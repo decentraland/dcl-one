@@ -1,0 +1,13 @@
+/target
+/scripts/gentest/target
+/yoga_test_fixtures
+/yoga_test_fixtures_grouped
+/test_fixtures/_scratch
+
+**/*.rs.bk
+Cargo.lock
+.DS_Store
+
+.vscode
+
+*-test-names.txt
