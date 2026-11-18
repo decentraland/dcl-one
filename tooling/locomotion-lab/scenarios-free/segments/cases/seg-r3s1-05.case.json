@@ -1,0 +1,416 @@
+{
+ "id": "seg-r3s1-05",
+ "run": "r3s1",
+ "i0": 4879,
+ "i1": 5336,
+ "lead": 0.336,
+ "scenario": {
+  "format": 1,
+  "id": "seg-r3s1-05",
+  "seed": 9104,
+  "fps": 60,
+  "camera_yaw": 4.5,
+  "settle": 1,
+  "duration": 9.015,
+  "events": [
+   {
+    "t": 0,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 0.3714,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.6366,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": true
+   },
+   {
+    "t": 0.7707,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.188,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.3544,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": true
+   },
+   {
+    "t": 1.3722,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": true
+   },
+   {
+    "t": 1.4702,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.9268,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.9599,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 2.0924,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 2.3246,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.3416,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 2.7229,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.8929,
+    "fwd": -1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.943,
+    "fwd": -1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.9599,
+    "fwd": -1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.0258,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.0733,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 3.111,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.2422,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 3.5275,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 3.6242,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.6438,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 3.8586,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.8923,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 3.9098,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 3.9433,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 4.0943,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 4.2096,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": true
+   },
+   {
+    "t": 4.2269,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 4.2436,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 4.492,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 4.5419,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 4.7036,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 5.0236,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 5.2416,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 5.5207,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 5.6601,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 5.7079,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 5.9445,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 6.0072,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 6.141,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 6.4141,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 6.6608,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 6.7926,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 7.1997,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 7.3497,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 8.0322,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   }
+  ]
+ },
+ "scenario_spawn": [
+  128.654,
+  0,
+  60.522
+ ],
+ "spawn_yaw": 94.5
+}

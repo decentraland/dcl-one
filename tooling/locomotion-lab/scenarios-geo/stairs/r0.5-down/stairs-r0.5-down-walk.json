@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "stairs-r0.5-down-walk",
+  "seed": 5034,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 6.9,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": false },
+    { "t": 5.369, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

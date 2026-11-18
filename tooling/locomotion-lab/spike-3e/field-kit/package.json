@@ -1,0 +1,19 @@
+{
+  "name": "movement-cell-field-kit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve.mjs --lan",
+    "test": "node tests/node-acceptance.mjs",
+    "selftest": "node selftest.mjs --https"
+  },
+  "devDependencies": {
+    "@dcl/ecs-math": "2.1.0",
+    "assemblyscript": "0.28.20",
+    "esbuild": "0.28.2",
+    "qrcode-terminal": "0.12.0",
+    "selfsigned": "5.5.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "dj-ledge-walkoff",
+  "seed": 3081,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 2.9,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

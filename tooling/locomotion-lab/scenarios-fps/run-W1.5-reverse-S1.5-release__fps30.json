@@ -1,0 +1,32 @@
+{
+ "format": 1,
+ "id": "run-W1.5-reverse-S1.5-release",
+ "seed": 2,
+ "fps": 30,
+ "camera_yaw": 0,
+ "settle": 1.0,
+ "duration": 5.0,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true
+  },
+  {
+   "t": 1.5,
+   "fwd": -1,
+   "right": 0,
+   "walk": false,
+   "sprint": true
+  },
+  {
+   "t": 3.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ]
+}

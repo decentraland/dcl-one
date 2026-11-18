@@ -1,0 +1,14 @@
+{
+  "name": "locomotion-harness",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "extract": "tsx extract.ts",
+    "harness": "tsx run.ts"
+  },
+  "devDependencies": {
+    "@dcl/ecs-math": "^2.1.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "stairs-r0.5-down-jog",
+  "seed": 5035,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 2.7,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.19, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

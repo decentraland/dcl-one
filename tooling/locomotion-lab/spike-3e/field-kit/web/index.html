@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movement cell field kit v2</title>
+<style>
+  :root { color-scheme: light dark; --accent: #ff2d55; --muted: #8a8a8e; --ok: #2e9d4f; --bad: #d33; }
+  body { font: 15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0 auto; max-width: 1000px; padding: 12px 14px 40px; }
+  h1 { font-size: 1.3rem; margin: .4rem 0 .2rem; }
+  h2 { font-size: 1.05rem; margin: 1.2rem 0 .4rem; }
+  #version { display: inline-block; font-weight: 600; padding: 4px 10px; border-radius: 8px; background: #2e9d4f22; border: 1px solid var(--ok); margin: 4px 0 8px; }
+  .muted { color: var(--muted); font-size: .88rem; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 22px; }
+  @media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+  ol { margin: .2rem 0; padding-left: 1.3rem; }
+  label { display: inline-flex; align-items: center; gap: 6px; margin: 4px 14px 4px 0; }
+  input[type=text] { font: inherit; padding: 8px 10px; width: min(100%, 360px); box-sizing: border-box; }
+  select { font: inherit; padding: 4px; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 16px; cursor: pointer; touch-action: manipulation; }
+  #run { display: block; width: 100%; font-size: 1.25rem; font-weight: 600; padding: 18px; margin: 14px 0 8px; background: var(--accent); color: #fff; }
+  #run:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  progress { width: 100%; height: 18px; }
+  #status { min-height: 1.4em; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { border-collapse: collapse; font-size: .86rem; font-variant-numeric: tabular-nums; min-width: 100%; }
+  th, td { border-bottom: 1px solid #8884; padding: 3px 7px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  .warn { color: var(--bad); }
+  .good { color: var(--ok); }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: .78rem; max-height: 240px; overflow: auto; background: #8881; padding: 8px; }
+  details { margin: 8px 0; }
+</style>
+</head>
+<body>
+<h1>Movement cell field kit</h1>
+<div id="version">loading version…</div>
+<div class="muted">Measures the final candidates for a creator "movement cell" called on every 50 Hz physics tick, on this device: <b>AssemblyScript cell + injected fuel + memory cap</b> (main), <b>QuickJS-ng wasm + injected fuel + memory cap</b> (fallback), <b>postMessage to a worker</b> (today's async path) and the AS cell without limits (reference). The cell is the same plain-TS creator controller (walk/jog/run, jump, coyote time, jetpack). Results go only to the PC serving this page ("Send to PC"), or you download / copy them.</div>
+<div id="env" class="warn" hidden style="margin-top:8px"></div>
+<noscript><p class="warn">JavaScript is off: the kit cannot run.</p></noscript>
+<script nomodule>document.write('<p class="warn">This browser is too old for the kit (no JavaScript modules). Please note the browser and version.</p>');</script>
+
+<h2>Before you press Run / Перед запуском</h2>
+<div class="cols">
+  <ol>
+    <li>Plug in the charger (phones and laptops).</li>
+    <li>Close other tabs and heavy apps.</li>
+    <li>Keep this tab visible and the screen on; do not switch apps.</li>
+    <li>Do not touch the device for about <b id="eta-en">3 min</b>.</li>
+  </ol>
+  <ol>
+    <li>Подключите зарядку (телефон, ноутбук).</li>
+    <li>Закройте другие вкладки и тяжёлые программы.</li>
+    <li>Не сворачивайте вкладку, экран не должен гаснуть.</li>
+    <li>Не трогайте устройство примерно <b id="eta-ru">3 мин</b>.</li>
+  </ol>
+</div>
+
+<div>
+  <label for="devname">Device name (e.g. "QA Pixel 6", "old ThinkPad"; no personal names):</label><br>
+  <input id="devname" type="text" maxlength="60" autocomplete="off" placeholder="Device name">
+</div>
+<div>
+  <label><input id="quick" type="checkbox"> Quick check (~40 s, to see that everything works)</label>
+  <label><input id="load" type="checkbox"> Extra CPU load</label>
+  <label>workers <select id="loadn"></select></label>
+</div>
+
+<button id="run" disabled>Run</button>
+<progress id="progress" max="1" value="0"></progress>
+<div id="status" class="muted">Loading…</div>
+
+<div id="out" hidden>
+  <div class="row">
+    <button id="send" style="background:var(--accent);color:#fff;font-weight:600">Send to PC</button>
+    <button id="download">Download JSON</button>
+    <button id="copy">Copy JSON</button>
+    <span id="copied" class="muted"></span>
+  </div>
+  <div id="warnings"></div>
+  <h2>Summary</h2>
+  <div class="muted"><b>call</b>: one tick's call through the path (IO in, call, IO out), rAF-paced. <b>miss</b>: the same rule for every path: no accepted result (fuel, trap, refused output, no reply) or finished after the frame's useful deadline (frame start + period − engine work). <b>frame share</b>: the cell's time in a frame / frame period (p50 at rAF, max over all modes). <b>250 ms hitch</b>: share of the frame taken by the 12 catch-up ticks after a 250 ms stall. <b>hang abort</b>: an infinite loop stopped by fuel; <b>recovery</b>: a fresh instance (QuickJS: post-init memory copied in).</div>
+  <div class="table-wrap"><table id="t-summary"></table></div>
+  <h2>Per frame pacing</h2>
+  <div class="muted"><b>dev</b> = largest difference from the engine's own controller (the same creator code as plain JS) on the same inputs / ticks with a different discrete output. "batch" only when the timer is coarse.</div>
+  <div class="table-wrap"><table id="t-paced"></table></div>
+  <h2>Hitch: 50 / 100 / 250 ms stalls, then catch-up ticks in one frame</h2>
+  <div class="muted">Delta clamped to 250 ms as in Bevy. Jump is pressed during each stall: the catch-up ticks share that input and must jump at most once.</div>
+  <div class="table-wrap"><table id="t-hitch"></table></div>
+  <h2>Hot-loop call cost and startup</h2>
+  <div class="table-wrap"><table id="t-micro"></table></div>
+  <h2>Limits</h2>
+  <div class="muted">Hang = infinite loop; alloc bomb = allocate until stopped; memory cap = the alloc bomb with practically unlimited fuel; reset after trap = hidden state + trap, then the next step must equal the reference; bad output = NaN must be refused.</div>
+  <div class="table-wrap"><table id="t-limits"></table></div>
+  <details><summary>Raw JSON</summary><pre id="json"></pre></details>
+</div>
+
+<h2>This device</h2>
+<div class="table-wrap"><table id="t-device"></table></div>
+<div class="muted" style="margin-top:10px">Collected: browser, OS/model hints, CPU cores, memory class, GPU name, screen size and refresh, battery charging state. No names, accounts or location.</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

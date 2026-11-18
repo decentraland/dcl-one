@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "free-stairs-jog-B",
+  "seed": 9003,
+  "fps": 60,
+  "camera_yaw": 8.8,
+  "settle": 1,
+  "duration": 4.287,
+  "events": [
+    {"t": 0, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.5161, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.5834, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.5987, "fwd": 1, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.6982, "fwd": 0, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.9829, "fwd": 1, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.1493, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.1667, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.334, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.4845, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": true},
+    {"t": 1.636, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.9492, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.0167, "fwd": 0, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.6221, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.6367, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.7394, "fwd": -1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.8896, "fwd": 0, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 3.3038, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false}
+  ]
+}

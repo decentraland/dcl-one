@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "id": "edge-d1-o0.15-stand4",
+  "seed": 3075,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 0.0,
+  "duration": 4.0,
+  "events": [
+    { "t": 0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

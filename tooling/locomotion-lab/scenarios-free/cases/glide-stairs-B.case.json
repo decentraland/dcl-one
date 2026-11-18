@@ -1,0 +1,169 @@
+{
+ "id": "glide-stairs-B",
+ "run": "r3s2",
+ "i0": 710,
+ "i1": 848,
+ "lead": 0.34,
+ "scenario": {
+  "format": 1,
+  "id": "free-glide-stairs-B",
+  "seed": 9002,
+  "fps": 60,
+  "camera_yaw": 87.7,
+  "settle": 1,
+  "duration": 3.684,
+  "events": [
+   {
+    "t": 0,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 0.34,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 0.4547,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 0.616,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 0.7531,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 1.0224,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 1.1555,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 1.3766,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 1.3862,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 1.4874,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 2.1455,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.2497,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.3668,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.3808,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.4819,
+    "fwd": -1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.5482,
+    "fwd": -1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.6618,
+    "fwd": -1,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.7007,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   }
+  ]
+ },
+ "scenario_spawn": [
+  119.359,
+  0,
+  68.361
+ ],
+ "kind": "glide over stairs",
+ "what": "sprint on the track, jump, air jump, glide diagonally over the 0.5 stairs, landing on the 0.6 stairs' 5th step (slide flag)"
+}

@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Out-of-Unity check of the locomotion recorder's camera track: compiles the real
+       LocomotionScenario.cs, LocomotionTrace.cs and LocomotionScenarioShould.cs from the worktree
+       (C# 9, nullable, as Unity 6 compiles them) against Unity's UnityEngine.CoreModule and
+       Newtonsoft, with stubs for the rest of the assembly (Stubs.cs), and runs the tests that do not
+       need the engine. LocomotionTrace.cs is compiled from a copy whose UnityEngine.Application calls
+       (native, unavailable outside Unity) are replaced by constants. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS1591;NUnit2005;NUnit2007;NUnit1001</NoWarn>
+    <WorktreeRecorder Condition="'$(WorktreeRecorder)' == ''">$(UNITY_EXPLORER_DIR)/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder</WorktreeRecorder>
+    <UnityManaged Condition="'$(UnityManaged)' == ''">C:/Program Files/Unity/Hub/Editor/6000.5.9f1/Editor/Data/Managed</UnityManaged>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(WorktreeRecorder)/LocomotionScenario.cs" Link="src/LocomotionScenario.cs" />
+    <Compile Include="$(WorktreeRecorder)/Tests/LocomotionScenarioShould.cs" Link="src/LocomotionScenarioShould.cs" />
+    <Compile Include="Stubs.cs" />
+    <Compile Include="RealTracks.cs" />
+  </ItemGroup>
+  <Target Name="PatchTraceWriter" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <TraceSource>$([System.IO.File]::ReadAllText('$(WorktreeRecorder)/LocomotionTrace.cs'))</TraceSource>
+      <TraceSource>$(TraceSource.Replace('Application.version', '"test"').Replace('Application.isEditor', 'true').Replace('Application.unityVersion', '"test"'))</TraceSource>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)LocomotionTrace.patched.cs" Lines="$(TraceSource)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)LocomotionTrace.patched.cs" />
+    </ItemGroup>
+  </Target>
+  <ItemGroup>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityManaged)/UnityEngine/UnityEngine.CoreModule.dll</HintPath></Reference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="NUnit" Version="4.5.1" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
+  </ItemGroup>
+</Project>

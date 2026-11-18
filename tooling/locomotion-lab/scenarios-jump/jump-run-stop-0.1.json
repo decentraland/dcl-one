@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "jump-run-stop-0.1",
+  "seed": 152,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 3.4,
+  "events": [
+    { "t": 0.0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.1, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.2, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

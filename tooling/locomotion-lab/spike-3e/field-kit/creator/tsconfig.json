@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2020", "module": "ESNext", "moduleResolution": "Bundler", "strict": true, "noEmit": true,
+    "baseUrl": ".",
+    "paths": { "@dcl/sdk/math": ["../node_modules/@dcl/ecs-math"], "@dcl/sdk/movement": ["../sdk/movement.ts"] },
+    "allowImportingTsExtensions": true
+  },
+  "include": ["*.ts"]
+}

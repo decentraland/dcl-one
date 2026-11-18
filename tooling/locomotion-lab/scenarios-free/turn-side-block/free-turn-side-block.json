@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "free-turn-side-block",
+  "seed": 9004,
+  "fps": 60,
+  "camera_yaw": 110.5,
+  "settle": 1,
+  "duration": 3.479,
+  "events": [
+    {"t": 0, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 0.7131, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 0.7788, "fwd": 0, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 1.2293, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.2454, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 1.8097, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": true},
+    {"t": 1.9417, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 2.4956, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false}
+  ]
+}

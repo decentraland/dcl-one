@@ -1,0 +1,481 @@
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionScenario.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionScenario.cs
+index 9fd6413275..e9d74339b5 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionScenario.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionScenario.cs
+@@ -3,6 +3,7 @@ using Newtonsoft.Json.Linq;
+ using System;
+ using System.Collections.Generic;
+ using System.IO;
++using UnityEngine;
+ 
+ namespace DCL.CharacterMotion.LocomotionRecorder
+ {
+@@ -38,15 +39,32 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+         public bool IsMoving => Fwd != 0 || Right != 0;
+     }
+ 
++    /// <summary>A camera track sample: the camera's world yaw at <see cref="T" />, degrees clockwise from north (+z).</summary>
++    public readonly struct LocomotionCameraSample
++    {
++        public readonly float T;
++        public readonly float Yaw;
++
++        public LocomotionCameraSample(float t, float yaw)
++        {
++            T = t;
++            Yaw = yaw;
++        }
++    }
++
+     /// <summary>
+-    ///     A locomotion scenario (trace format v1, shared with the Bevy recorder): a step function of digital keys
+-    ///     (movement, walk, sprint and jump),
+-    ///     played under a held camera yaw at a locked frame rate after an idle settle.
++    ///     A locomotion scenario (shared with the Bevy recorder): a step function of digital keys (movement, walk, sprint
++    ///     and jump), played at a locked frame rate after an idle settle under a held camera yaw, or, in format 2, a
++    ///     camera yaw that follows a track by time.
+     /// </summary>
+     public sealed class LocomotionScenario
+     {
++        /// <summary>The trace format, and the scenario format without a camera track.</summary>
+         public const int FORMAT = 1;
+ 
++        /// <summary>The scenario format that may carry a camera track (<c>camera: [{t, yaw, pitch?}]</c>).</summary>
++        public const int CAMERA_TRACK_FORMAT = 2;
++
+         /// <summary>
+         ///     A frame clock accumulates rounding error, so a frame within this much before an event's time (far less than a
+         ///     frame) counts as reaching it; otherwise an event on a frame boundary (t = 2.0 at 60 fps) lands on either frame.
+@@ -61,7 +79,11 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+         public readonly float Duration;
+         public readonly IReadOnlyList<LocomotionInputStep> Events;
+ 
+-        private LocomotionScenario(string id, long seed, int fps, float cameraYaw, float settle, float duration, IReadOnlyList<LocomotionInputStep> events)
++        /// <summary>Format 2: the camera's yaw by time, ordered by t; empty when the camera is held at <see cref="CameraYaw" />.</summary>
++        public readonly IReadOnlyList<LocomotionCameraSample> CameraTrack;
++
++        private LocomotionScenario(string id, long seed, int fps, float cameraYaw, float settle, float duration, IReadOnlyList<LocomotionInputStep> events,
++            IReadOnlyList<LocomotionCameraSample> cameraTrack)
+         {
+             Id = id;
+             Seed = seed;
+@@ -70,6 +92,51 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+             Settle = settle;
+             Duration = duration;
+             Events = events;
++            CameraTrack = cameraTrack;
++        }
++
++        public bool HasCameraTrack => CameraTrack.Count > 0;
++
++        /// <summary>
++        ///     The camera yaw at run time <paramref name="t" />: <see cref="CameraYaw" /> without a track; with one, in
++        ///     (-180, 180], linear between the samples around <paramref name="t" /> the short way round, and held at the
++        ///     first sample before it and at the last after it. Pitch is not played: see <c>docs/locomotion.md</c>.
++        /// </summary>
++        public float CameraYawAt(float t)
++        {
++            if (CameraTrack.Count == 0)
++                return CameraYaw;
++
++            // the first sample after t
++            int lo = 0, hi = CameraTrack.Count;
++
++            while (lo < hi)
++            {
++                int mid = (lo + hi) / 2;
++
++                if (CameraTrack[mid].T > t)
++                    hi = mid;
++                else
++                    lo = mid + 1;
++            }
++
++            if (lo == 0)
++                return NormalizeYaw(CameraTrack[0].Yaw);
++
++            if (lo == CameraTrack.Count)
++                return NormalizeYaw(CameraTrack[lo - 1].Yaw);
++
++            LocomotionCameraSample a = CameraTrack[lo - 1];
++            LocomotionCameraSample b = CameraTrack[lo];
++            float f = (t - a.T) / (b.T - a.T);
++            return NormalizeYaw(a.Yaw + (Mathf.DeltaAngle(a.Yaw, b.Yaw) * f));
++        }
++
++        /// <summary>Trace-format yaw range: (-180, 180].</summary>
++        internal static float NormalizeYaw(float yaw)
++        {
++            float r = Mathf.Repeat(yaw, 360f);
++            return r > 180f ? r - 360f : r;
+         }
+ 
+         /// <summary>The input held at <paramref name="t" />: the last event at or before it (within <see cref="TIME_TOLERANCE" />), idle before the first one.</summary>
+@@ -107,7 +174,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+             return scenarios;
+         }
+ 
+-        /// <exception cref="FormatException">The text is not a valid v1 scenario or array of scenarios.</exception>
++        /// <exception cref="FormatException">The text is not a valid format 1 or 2 scenario or array of scenarios.</exception>
+         public static List<LocomotionScenario> Parse(string json, string source)
+         {
+             JToken root;
+@@ -130,8 +197,8 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+         {
+             int format = Required<int>(json, "format", source);
+ 
+-            if (format != FORMAT)
+-                throw new FormatException($"{source}: format {format} is not supported, expected {FORMAT}");
++            if (format != FORMAT && format != CAMERA_TRACK_FORMAT)
++                throw new FormatException($"{source}: format {format} is not supported, expected {FORMAT} or {CAMERA_TRACK_FORMAT}");
+ 
+             string id = Required<string>(json, "id", source);
+ 
+@@ -160,7 +227,69 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+                 events.Add(step);
+             }
+ 
+-            return new LocomotionScenario(id, json.Value<long?>("seed") ?? 0, fps, json.Value<float?>("camera_yaw") ?? 0f, settle, duration, events);
++            return new LocomotionScenario(id, json.Value<long?>("seed") ?? 0, fps, json.Value<float?>("camera_yaw") ?? 0f, settle, duration, events,
++                CameraTrackOf(json, format, $"{source} ({id})"));
++        }
++
++        /// <summary>
++        ///     The optional <c>camera</c> track, as the Bevy recorder validates it: format 2 only, times non-negative and
++        ///     ordered, a finite yaw on every sample, and a pitch in [-90, 90] on every sample or on none. The pitch is
++        ///     checked, not kept.
++        /// </summary>
++        private static IReadOnlyList<LocomotionCameraSample> CameraTrackOf(JObject json, int format, string source)
++        {
++            JToken? token = json["camera"];
++
++            if (token == null || token.Type == JTokenType.Null)
++                return Array.Empty<LocomotionCameraSample>();
++
++            JArray rawTrack = token as JArray ?? throw new FormatException($"{source}: camera must be an array");
++
++            if (rawTrack.Count > 0 && format != CAMERA_TRACK_FORMAT)
++                throw new FormatException($"{source}: a camera track needs format {CAMERA_TRACK_FORMAT}");
++
++            var track = new List<LocomotionCameraSample>(rawTrack.Count);
++            var withPitch = false;
++
++            foreach (JToken rawSample in rawTrack)
++            {
++                JObject s = rawSample as JObject ?? throw new FormatException($"{source}: a camera sample is not an object");
++                float t = Number(s, "t", source) ?? throw new FormatException($"{source}: a camera sample has no t");
++                float yaw = Number(s, "yaw", source) ?? throw new FormatException($"{source}: the camera sample at {t} has no yaw");
++                float? pitch = Number(s, "pitch", source);
++
++                if (t < 0f || (track.Count > 0 && t < track[track.Count - 1].T))
++                    throw new FormatException($"{source}: camera sample times must be non-negative and in order: {t}");
++
++                if (track.Count == 0)
++                    withPitch = pitch.HasValue;
++
++                if (pitch.HasValue != withPitch || pitch is < -90f or > 90f)
++                    throw new FormatException($"{source}: camera pitch is in [-90, 90] on every sample or on none: sample at {t}");
++
++                track.Add(new LocomotionCameraSample(t, yaw));
++            }
++
++            return track;
++        }
++
++        /// <summary>A finite JSON number, or null when absent.</summary>
++        private static float? Number(JObject json, string key, string source)
++        {
++            JToken? token = json[key];
++
++            if (token == null || token.Type == JTokenType.Null)
++                return null;
++
++            if (token.Type is not (JTokenType.Integer or JTokenType.Float))
++                throw new FormatException($"{source}: {key} must be a number, got {token}");
++
++            float value = token.Value<float>();
++
++            if (float.IsNaN(value) || float.IsInfinity(value))
++                throw new FormatException($"{source}: {key} must be finite, got {token}");
++
++            return value;
+         }
+ 
+         private static int Axis(JObject json, string key, string source)
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionSuiteSession.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionSuiteSession.cs
+index cccf74c806..c66a3d3584 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionSuiteSession.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionSuiteSession.cs
+@@ -279,11 +279,26 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+             }
+         }
+ 
++        /// <summary>
++        ///     The camera yaw the suite holds this frame, or false when it holds none: the scenario's yaw at its t = 0
++        ///     while the run is set up, then the yaw at the run time (constant without a camera track).
++        /// </summary>
+         public bool TryGetHeldCameraYaw(out float yaw)
+         {
+-            bool held = Phase is LocomotionSuitePhase.Spawning or LocomotionSuitePhase.Settling or LocomotionSuitePhase.Armed or LocomotionSuitePhase.Running;
+-            yaw = held ? Scenario.CameraYaw : 0f;
+-            return held;
++            switch (Phase)
++            {
++                case LocomotionSuitePhase.Running:
++                    yaw = Scenario.CameraYawAt(RunTime());
++                    return true;
++                case LocomotionSuitePhase.Spawning:
++                case LocomotionSuitePhase.Settling:
++                case LocomotionSuitePhase.Armed:
++                    yaw = Scenario.CameraYawAt(0f);
++                    return true;
++                default:
++                    yaw = 0f;
++                    return false;
++            }
+         }
+ 
+         /// <summary>Moves to the next run; false when the suite is complete.</summary>
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionTrace.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionTrace.cs
+index 010873a58f..e665e8db15 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionTrace.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/LocomotionTrace.cs
+@@ -33,6 +33,10 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+         public bool Grounded;
+         public float YawAvatar;
+         public float YawCamera;
++
++        /// <summary>The yaw the scenario holds the camera at this frame (<c>extra.cam.yaw</c> when the scenario has a camera track).</summary>
++        public float CamYaw;
++
+         public int PhysicsTick;
+ 
+         /// <summary>A jump (ground or air) started on a fixed tick since the previous frame.</summary>
+@@ -131,7 +135,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+                 if (i > 0 && frame.Dt > droppedThreshold)
+                     dropped++;
+ 
+-                AppendFrame(sb, i, in frame);
++                AppendFrame(sb, i, in frame, scenario.HasCameraTrack);
+             }
+ 
+             sb.Append("{\"type\":\"footer\",\"frames\":").Append(frames.Count)
+@@ -166,11 +170,17 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+               .Append(",\"spawn\":").AppendVector(run.Spawn)
+               .Append(",\"spawn_yaw\":").AppendFloat(run.SpawnYaw)
+               .Append(",\"double_jump\":").Append(run.DoubleJump ? "true" : "false")
+-              .Append(",\"gliding\":").Append(run.Gliding ? "true" : "false")
+-              .Append("}}\n");
++              .Append(",\"gliding\":").Append(run.Gliding ? "true" : "false");
++
++            // as the Bevy recorder: only a run whose camera turns states how
++            if (scenario.HasCameraTrack)
++                sb.Append(",\"camera_control\":\"track\"");
++
++            sb.Append("}}\n");
+         }
+ 
+-        private static void AppendFrame(StringBuilder sb, int index, in LocomotionFrameSample frame)
++        /// <param name="cameraTrack">The run follows a camera track: the frame adds <c>extra.cam.yaw</c>, the yaw the track holds.</param>
++        private static void AppendFrame(StringBuilder sb, int index, in LocomotionFrameSample frame, bool cameraTrack)
+         {
+             sb.Append("{\"type\":\"frame\",\"i\":").Append(index)
+               .Append(",\"t\":").AppendFloat(frame.T)
+@@ -191,8 +201,12 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+               .Append(",\"vel_gravity_y\":").AppendFloat(frame.GravityVelY)
+               .Append(",\"jump_triggered\":").Append(frame.JumpTriggered ? "true" : "false")
+               .Append(",\"jump_count\":").Append(frame.JumpCount)
+-              .Append(",\"glide\":\"").Append(GlideName(frame.Glide)).Append('"')
+-              .Append("}}\n");
++              .Append(",\"glide\":\"").Append(GlideName(frame.Glide)).Append('"');
++
++            if (cameraTrack)
++                sb.Append(",\"cam\":{\"yaw\":").AppendFloat(frame.CamYaw).Append('}');
++
++            sb.Append("}}\n");
+         }
+ 
+         private static string KindName(MovementKind kind) =>
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionCameraYawSystem.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionCameraYawSystem.cs
+index ae2aa54b34..928a620c73 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionCameraYawSystem.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionCameraYawSystem.cs
+@@ -11,9 +11,10 @@ using ECS.Abstract;
+ namespace DCL.CharacterMotion.LocomotionRecorder
+ {
+     /// <summary>
+-    ///     Holds the third-person camera at the scenario's yaw while a run is set up and played: the orbit's heading is
+-    ///     re-asserted after the production camera input and before the brain update, so mouse look cannot turn it.
+-    ///     The orbit binds in world space, so its X axis value is the world yaw.
++    ///     Holds the third-person camera at the scenario's yaw, or along its camera track by run time, while a run is set
++    ///     up and played: the orbit's heading is re-asserted after the production camera input and before the brain
++    ///     update, so mouse look cannot turn it. The orbit binds in world space, so its X axis value is the world yaw.
++    ///     The orbit's height (Y axis) is left as it is: the track's pitch is not played.
+     /// </summary>
+     [UpdateInGroup(typeof(CameraGroup))]
+     [UpdateAfter(typeof(ApplyCinemachineCameraInputSystem))]
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionSuiteSystem.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionSuiteSystem.cs
+index 1ed71ea238..df08839773 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionSuiteSystem.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Systems/LocomotionSuiteSystem.cs
+@@ -153,7 +153,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+                 return;
+ 
+             LocomotionScenario scenario = session.Scenario;
+-            float yaw = session.SpawnYaw ?? scenario.CameraYaw;
++            float yaw = session.SpawnYaw ?? scenario.CameraYawAt(0f);
+             Vector3 facing = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+ 
+             // Every run starts from the same state: no residual velocity from the previous run (smooth damping never reaches exact zero).
+@@ -231,6 +231,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+                 Grounded = rigidTransform.IsGrounded,
+                 YawAvatar = Yaw(avatarTransform.forward),
+                 YawCamera = Yaw(camera.GetCameraComponent(World).Camera.transform.forward),
++                CamYaw = scenario.CameraYawAt(runTime),
+                 PhysicsTick = physicsTick.GetPhysicsTickComponent(World).Tick,
+                 JumpTriggered = jumpTriggered,
+                 JumpCount = World.Get<JumpState>(playerEntity).JumpCount,
+@@ -257,7 +258,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder
+                 camera.GetCameraComponent(World).Mode.ToString(),
+                 session.SceneBaseParcel,
+                 session.Spawn,
+-                session.SpawnYaw ?? scenario.CameraYaw,
++                session.SpawnYaw ?? scenario.CameraYawAt(0f),
+                 FeaturesRegistry.Instance.IsEnabled(FeatureId.DoubleJump),
+                 FeaturesRegistry.Instance.IsEnabled(FeatureId.Gliding));
+ 
+diff --git a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Tests/LocomotionScenarioShould.cs b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Tests/LocomotionScenarioShould.cs
+index 8bf0306126..c16eb1cb35 100644
+--- a/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Tests/LocomotionScenarioShould.cs
++++ b/Explorer/Assets/DCL/Character/CharacterMotion/LocomotionRecorder/Tests/LocomotionScenarioShould.cs
+@@ -35,6 +35,24 @@ namespace DCL.CharacterMotion.LocomotionRecorder.Tests
+             ]
+         }";
+ 
++        /// <summary>A free play converted to format 2: the camera track crosses 180 between its first two samples.</summary>
++        private const string FREE_PLAY = @"{
++            ""format"": 2,
++            ""id"": ""free-play-replay"",
++            ""fps"": 60,
++            ""camera_yaw"": 170,
++            ""settle"": 0.2,
++            ""duration"": 300.0,
++            ""events"": [
++                { ""t"": 0.0, ""fwd"": 1 }
++            ],
++            ""camera"": [
++                { ""t"": 0.0, ""yaw"": 170, ""pitch"": -20 },
++                { ""t"": 1.0, ""yaw"": -170, ""pitch"": -10 },
++                { ""t"": 2.0, ""yaw"": -100, ""pitch"": -10 }
++            ]
++        }";
++
+         [Test]
+         public void ParseAScenario()
+         {
+@@ -94,7 +112,7 @@ namespace DCL.CharacterMotion.LocomotionRecorder.Tests
+         [TestCase("\"fwd\": 1", "\"fwd\": 2")]
+         [TestCase("\"walk\": false", "\"walk\": 0")]
+         [TestCase("\"t\": 2.0", "\"t\": -1.0")]
+-        [TestCase("\"format\": 1", "\"format\": 2")]
++        [TestCase("\"format\": 1", "\"format\": 3")]
+         [TestCase("\"fps\": 60", "\"fps\": 0")]
+         [TestCase("\"id\": \"jog-W-hold2.0-release\"", "\"id\": \"a/b\"")]
+         public void RejectAnInvalidScenario(string valid, string invalid)
+@@ -102,6 +120,83 @@ namespace DCL.CharacterMotion.LocomotionRecorder.Tests
+             Assert.Throws<FormatException>(() => LocomotionScenario.Parse(JOG_W.Replace(valid, invalid), "test"));
+         }
+ 
++        [Test]
++        public void ParseAFormat2CameraTrack()
++        {
++            LocomotionScenario scenario = LocomotionScenario.Parse(FREE_PLAY, "test")[0];
++
++            Assert.That(scenario.HasCameraTrack, Is.True);
++            Assert.That(scenario.CameraTrack.Count, Is.EqualTo(3));
++            Assert.That(scenario.CameraTrack[1].T, Is.EqualTo(1f));
++            Assert.That(scenario.CameraTrack[1].Yaw, Is.EqualTo(-170f));
++            Assert.That(scenario.Duration, Is.EqualTo(300f));
++        }
++
++        [Test]
++        public void ReadAFormat2ScenarioWithoutATrackAsAHeldYaw()
++        {
++            LocomotionScenario scenario = LocomotionScenario.Parse(JOG_W.Replace("\"format\": 1", "\"format\": 2"), "test")[0];
++
++            Assert.That(scenario.HasCameraTrack, Is.False);
++            Assert.That(scenario.CameraYawAt(3f), Is.EqualTo(90f));
++        }
++
++        [TestCase(-1f, 170f)]
++        [TestCase(0f, 170f)]
++        [TestCase(0.25f, 175f)]
++        [TestCase(0.75f, -175f)]
++        [TestCase(1f, -170f)]
++        [TestCase(1.5f, -135f)]
++        [TestCase(2f, -100f)]
++        [TestCase(10f, -100f)]
++        public void FollowTheCameraTrackTheShortWayRound(float t, float expectedYaw)
++        {
++            LocomotionScenario scenario = LocomotionScenario.Parse(FREE_PLAY, "test")[0];
++
++            Assert.That(scenario.CameraYawAt(t), Is.EqualTo(expectedYaw).Within(1e-3f));
++        }
++
++        [TestCase("\"format\": 2", "\"format\": 1")]
++        [TestCase("\"t\": 2.0, \"yaw\": -100", "\"t\": 0.5, \"yaw\": -100")]
++        [TestCase("\"yaw\": -100", "\"yaw\": \"west\"")]
++        [TestCase("\"yaw\": -170, \"pitch\": -10", "\"yaw\": -170")]
++        [TestCase("\"pitch\": -20", "\"pitch\": -95")]
++        [TestCase("\"camera\": [", "\"camera\": 1, \"unused\": [")]
++        public void RejectAnInvalidCameraTrack(string valid, string invalid)
++        {
++            Assert.That(FREE_PLAY, Does.Contain(valid));
++            Assert.Throws<FormatException>(() => LocomotionScenario.Parse(FREE_PLAY.Replace(valid, invalid), "test"));
++        }
++
++        [Test]
++        public void WriteTheTrackYawInEachFrameOfATrackedRun()
++        {
++            LocomotionScenario tracked = LocomotionScenario.Parse(FREE_PLAY, "test")[0];
++            LocomotionScenario held = LocomotionScenario.Parse(JOG_W, "test")[0];
++            string directory = Path.Combine(Path.GetTempPath(), "locomotion-trace-test-" + Guid.NewGuid().ToString("N"));
++
++            var frames = new List<LocomotionFrameSample> { new () { T = 0.25f, Kind = MovementKind.Jog, Fwd = 1f, CamYaw = tracked.CameraYawAt(0.25f), Expected = tracked.SampleAt(0.25f) } };
++
++            var run = new LocomotionRunInfo(1, false, "test", "2026-01-01T00:00:00Z", LocomotionInputSeam.Component, false, 0.02f, "ThirdPerson",
++                Vector2Int.zero, Vector3.zero, 0f, doubleJump: true, gliding: false);
++
++            try
++            {
++                string[] trackedLines = File.ReadAllLines(LocomotionTraceWriter.Write(directory, tracked, in run, frames).Path);
++                string[] heldLines = File.ReadAllLines(LocomotionTraceWriter.Write(directory, held, in run, frames).Path);
++
++                Assert.That(trackedLines[0], Does.Contain("\"camera_control\":\"track\""));
++                Assert.That(trackedLines[1], Does.Contain("\"cam\":{\"yaw\":175.0}"));
++                Assert.That(heldLines[0], Does.Not.Contain("camera_control"));
++                Assert.That(heldLines[1], Does.Not.Contain("\"cam\""));
++            }
++            finally
++            {
++                if (Directory.Exists(directory))
++                    Directory.Delete(directory, true);
++            }
++        }
++
+         [TestCase(0f, 0f, 1f, 0f)]
+         [TestCase(1f, 0f, 0f, 90f)]
+         [TestCase(0f, 0f, -1f, 180f)]
+diff --git a/docs/locomotion.md b/docs/locomotion.md
+index f1867f8c28..47b6e96a9c 100644
+--- a/docs/locomotion.md
++++ b/docs/locomotion.md
+@@ -123,6 +123,8 @@ In a running client the MCP server starts suites without a restart: `run_locomot
+ 
+ Per run: the player is teleported to the spawn point (the instant teleport `movePlayerTo` uses), its movement velocity is zeroed and it faces the spawn yaw; it then stays idle for the settle time with the frame rate locked (`Application.targetFrameRate`, vsync off) and the third-person camera held at the scenario's yaw. The next frame is t = 0.
+ 
++Scenario format 2 adds an optional camera track, `"camera": [{"t", "yaw", "pitch"}]` (yaw in degrees clockwise from north; times non-negative and ordered; pitch in [-90, 90] on every sample or on none), so a recorded free play, keys and camera, can be replayed. Format 1 refuses a track. During the run the camera's yaw follows the track by run time, interpolated the short way round between samples and held at the first sample before it and at the last after it; the setup holds the yaw at t = 0, which is also the spawn facing without a spawn yaw. Pitch is checked but not played: the orbit's Y axis is a 0..1 position across three rigs, not an angle, and movement uses only the flattened camera forward, so pitch does not change the path. A tracked run's header adds `extra.camera_control: "track"` and each frame `extra.cam.yaw`, the yaw the track holds; `yaw_camera` stays the rendered camera's. Replay in third person: other camera modes are not held.
++
+ | Part | Where it runs |
+ |---|---|
+ | Keys | `keyboard` seam: a virtual keyboard (W/A/S/D, Shift, Ctrl, Space) whose state is queued in `InputSystem.onBeforeUpdate`, so `UpdateInputMovementSystem` and `UpdateInputJumpSystem` read it in the same frame through the DCLInput actions. In the Editor the Game view must have focus, or the Editor keeps keyboard input for itself; the run waits until it has (the status reports `waitingForFocus`). Created by the first keyboard suite. `component` seam: `LocomotionComponentInputSystem` overwrites `MovementInputComponent` after `UpdateInputMovementSystem` and `JumpInputComponent` after `UpdateInputJumpSystem` (the same jump gates; a press arms the trigger for the next fixed tick, as the action's `WasPressedThisFrame` does); needs no focus. |

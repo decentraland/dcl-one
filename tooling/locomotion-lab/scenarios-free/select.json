@@ -1,0 +1,104 @@
+[
+ {
+  "id": "chain-track",
+  "run": "r3s1",
+  "t0": 21.37,
+  "t1": 26,
+  "kind": "chain",
+  "what": "landing from a glide, jump at once, air jump, glide, landing with jump held, reversal at 10 m/s, walk toggle (8k5c chain), open track"
+ },
+ {
+  "id": "riser05-hop",
+  "run": "r3s1",
+  "t0": 82.32,
+  "t1": 85.8,
+  "kind": "stairs/riser",
+  "what": "jog D into the 0.5 m riser (blocked), jump onto the steps, blocked again, jump to the top, run off its east edge, air jump back, glide over the 0.5 stairs, land on the top"
+ },
+ {
+  "id": "glide-stairs-B",
+  "run": "r3s2",
+  "t0": 11.94,
+  "t1": 14.3,
+  "kind": "glide over stairs",
+  "what": "sprint on the track, jump, air jump, glide diagonally over the 0.5 stairs, landing on the 0.6 stairs' 5th step (slide flag)"
+ },
+ {
+  "id": "stairs-jog-B",
+  "run": "r3s2",
+  "t0": 56.68,
+  "t1": 59.6,
+  "kind": "stairs up/down",
+  "what": "jog east in the gap beside the 0.4 stairs, into the 0.4 riser (blocked), back out, jump onto the stairs, up, back west and off the edge, up the 0.4 stairs again (Bevy steps 0.4, Unity StepOffset 0.35 does not)"
+ },
+ {
+  "id": "turn-side-block",
+  "run": "r3s1",
+  "t0": 48.26,
+  "t1": 50.5,
+  "kind": "turn/wall",
+  "what": "landing on the 0.2 stairs' top, reversal at 8-10 m/s on the steps, fall off, blocked against the side face of the stair lane, jump onto it and run along"
+ },
+ {
+  "id": "slope-crest-slide",
+  "run": "r3s1",
+  "t0": 89.45,
+  "t1": 91.1,
+  "kind": "slope/slide-along",
+  "camera_yaw": 4,
+  "shift": [
+   -0.1,
+   0
+  ],
+  "ground": true,
+  "what": "sprint north along x 147.2-147.6 over the ramp crests 40..46 deg (grounded), then 47/50/60 deg: slides down along the ramps to the ground at z 95 (replaces slope-crest-run: starts after the 30/40 deg edge hop the sim cannot reproduce; lead-in = same sprint on the 40 deg ramp; spawn 0.1 m west of the recording: the recording sat within 0.05 m of the crest-or-slide threshold)"
+ },
+ {
+  "id": "slope80-block-B",
+  "run": "r3s2",
+  "t0": 115.64,
+  "t1": 118.4,
+  "kind": "wall/steep slope",
+  "what": "W held into the 80 deg ramp (blocked), jumps up it, slides back down (sliding)"
+ },
+ {
+  "id": "slope60-climb",
+  "run": "r3s1",
+  "t0": 125.65,
+  "t1": 131.2,
+  "kind": "slopes",
+  "what": "W held into the 60 deg ramp, repeated jumps and slides, finally a sprint jump onto the plateau"
+ },
+ {
+  "id": "plateau-walkoff",
+  "run": "r3s1",
+  "t0": 120.06,
+  "t1": 122.4,
+  "kind": "ledge/drop",
+  "what": "on the 3 m plateau: turn, jog west off the edge onto the 70 deg ramp, fall to its foot, into the 80 deg ramp, jump, slide"
+ },
+ {
+  "id": "stun-ledge10",
+  "run": "r3s1",
+  "t0": 63.31,
+  "t1": 67.2,
+  "kind": "hard landing",
+  "what": "run off the 10 m ledge north with a jump, air jump, glide, fall ~14 m, hard landing (stun 0.75 s), keys held (camera turns ~15 deg)"
+ },
+ {
+  "id": "flat-camspin",
+  "run": "r3s1b",
+  "t0": 0,
+  "t1": 2.9,
+  "kind": "turns/camera",
+  "what": "from rest at the track spawn: D and W/A/S changes while the camera spins ~230 deg (fixed-camera transfer stress test)"
+ },
+ {
+  "id": "flat-turns-jump",
+  "run": "r3s1b",
+  "t0": 2.91,
+  "t1": 9.1,
+  "kind": "turns",
+  "what": "jog/run with reversals (135-180 deg key turns at 8 m/s), sprint jump, air jump, keys released in the air, landing"
+ }
+]

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "dj-stand-tap-2nd0.50",
+  "seed": 2004,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 3.6,
+  "events": [
+    { "t": 0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.4, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.8, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.9, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

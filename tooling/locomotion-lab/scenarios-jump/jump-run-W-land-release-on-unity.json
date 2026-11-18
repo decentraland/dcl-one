@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "jump-run-W-land-release-on-unity",
+  "seed": 165,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 3.8,
+  "events": [
+    { "t": 0.0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 2.25, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

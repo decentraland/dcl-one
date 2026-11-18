@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "jump-walk-W-holdland",
+  "seed": 106,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 4.2,
+  "events": [
+    { "t": 0.0, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": false },
+    { "t": 1.0, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": true },
+    { "t": 2.3, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": false },
+    { "t": 2.7, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

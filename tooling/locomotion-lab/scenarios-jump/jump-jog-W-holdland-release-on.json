@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "id": "jump-jog-W-holdland-release-on",
+  "seed": 136,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 3.5,
+  "events": [
+    { "t": 0.0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 2.0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

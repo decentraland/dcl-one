@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "id": "slope-a46-jump-tap",
+  "seed": 4057,
+  "fps": 60,
+  "camera_yaw": 90,
+  "settle": 1.0,
+  "duration": 2.5,
+  "events": [
+    { "t": 0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.4, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

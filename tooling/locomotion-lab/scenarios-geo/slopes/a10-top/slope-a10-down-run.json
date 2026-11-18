@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "slope-a10-down-run",
+  "seed": 4010,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 4.2,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 2.686, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

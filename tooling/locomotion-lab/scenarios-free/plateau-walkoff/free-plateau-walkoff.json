@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "free-plateau-walkoff",
+  "seed": 9008,
+  "fps": 60,
+  "camera_yaw": 85.9,
+  "settle": 1,
+  "duration": 3.438,
+  "events": [
+    {"t": 0, "fwd": 0, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.1839, "fwd": -1, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.4721, "fwd": -1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.7041, "fwd": -1, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.7862, "fwd": 0, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.8891, "fwd": 1, "right": -1, "walk": false, "sprint": false, "jump": false},
+    {"t": 0.9217, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 1.6045, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true},
+    {"t": 1.8065, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.4551, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false}
+  ]
+}

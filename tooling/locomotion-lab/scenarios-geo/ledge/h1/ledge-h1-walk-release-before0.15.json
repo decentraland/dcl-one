@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "ledge-h1-walk-release-before0.15",
+  "seed": 3014,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 6.7,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": false },
+    { "t": 2.602, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

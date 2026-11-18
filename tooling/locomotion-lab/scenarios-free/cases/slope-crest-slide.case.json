@@ -1,0 +1,49 @@
+{
+ "id": "slope-crest-slide",
+ "run": "r3s1",
+ "i0": 5311,
+ "i1": 5408,
+ "lead": 0.451,
+ "scenario": {
+  "format": 1,
+  "id": "free-slope-crest-slide",
+  "seed": 9005,
+  "fps": 60,
+  "camera_yaw": 4,
+  "settle": 1,
+  "duration": 3.07,
+  "events": [
+   {
+    "t": 0,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 1.7367,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.0868,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   }
+  ]
+ },
+ "scenario_spawn": [
+  147.008,
+  2.259,
+  79.133
+ ],
+ "kind": "slope/slide-along",
+ "what": "sprint north along x 147.2-147.6 over the ramp crests 40..46 deg (grounded), then 47/50/60 deg: slides down along the ramps to the ground at z 95 (replaces slope-crest-run: starts after the 30/40 deg edge hop the sim cannot reproduce; lead-in = same sprint on the 40 deg ramp; spawn 0.1 m west of the recording: the recording sat within 0.05 m of the crest-or-slide threshold)"
+}

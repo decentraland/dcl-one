@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>spike-3e movement cell bench</title>
+<pre id="log">starting...</pre>
+<script type="module">
+const log = (s) => { document.getElementById("log").textContent += "\n" + s; console.log(s); };
+const base = location.origin;
+const plan = await (await fetch("/plan.json")).json();
+log(`crossOriginIsolated=${self.crossOriginIsolated} cores=${navigator.hardwareConcurrency}`);
+
+// page rAF rate (what --disable-gpu-vsync / --disable-frame-rate-limit give in this Chrome)
+const rafFps = await new Promise((res) => {
+  let n = 0; const t0 = performance.now();
+  const f = () => { n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else res(n / ((performance.now() - t0) / 1000)); };
+  requestAnimationFrame(f);
+});
+log(`page rAF fps ~ ${rafFps.toFixed(1)}`);
+
+const results = [];
+for (const cfg of plan.runs) {
+  const w = new Worker("/web/engine-worker.js", { type: "module" });
+  const r = await new Promise((res) => { w.onmessage = (m) => res(m.data); w.onerror = (e) => res({ ok: false, error: e.message, cfg }); w.postMessage({ cfg, base }); });
+  w.terminate();
+  results.push(r);
+  log(JSON.stringify(r.ok ? { path: cfg.path, pacing: cfg.pacing, load: cfg.load, micro: !!cfg.micro, lat: r.result.latencyMs || r.result.perCallUs, misses: r.result.misses, fps: r.result.fps } : r));
+  await new Promise((s) => setTimeout(s, 300));
+}
+await fetch(`/results?name=${encodeURIComponent(plan.name)}`, {
+  method: "POST",
+  body: JSON.stringify({ name: plan.name, ua: navigator.userAgent, crossOriginIsolated: self.crossOriginIsolated, cores: navigator.hardwareConcurrency, rafFps, workerRaf: null, results }, null, 1),
+});
+log("DONE");
+</script>

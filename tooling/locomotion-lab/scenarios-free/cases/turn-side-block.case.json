@@ -1,0 +1,89 @@
+{
+ "id": "turn-side-block",
+ "run": "r3s1",
+ "i0": 2862,
+ "i1": 2994,
+ "lead": 0.253,
+ "scenario": {
+  "format": 1,
+  "id": "free-turn-side-block",
+  "seed": 9004,
+  "fps": 60,
+  "camera_yaw": 110.5,
+  "settle": 1,
+  "duration": 3.479,
+  "events": [
+   {
+    "t": 0,
+    "fwd": 1,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 0.7131,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 0.7788,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 1.2293,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.2454,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 1.8097,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": true
+   },
+   {
+    "t": 1.9417,
+    "fwd": 0,
+    "right": 1,
+    "walk": false,
+    "sprint": true,
+    "jump": false
+   },
+   {
+    "t": 2.4956,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   }
+  ]
+ },
+ "scenario_spawn": [
+  131.35,
+  1.218225,
+  49.492
+ ],
+ "kind": "turn/wall",
+ "what": "landing on the 0.2 stairs' top, reversal at 8-10 m/s on the steps, fall off, blocked against the side face of the stair lane, jump onto it and run along"
+}

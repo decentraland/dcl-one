@@ -1,0 +1,25 @@
+{
+ "format": 1,
+ "id": "walk-D-tap0.1",
+ "seed": 3,
+ "fps": 144,
+ "camera_yaw": 0,
+ "settle": 1.0,
+ "duration": 2.0,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 0,
+   "right": 1,
+   "walk": true,
+   "sprint": false
+  },
+  {
+   "t": 0.1,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ]
+}

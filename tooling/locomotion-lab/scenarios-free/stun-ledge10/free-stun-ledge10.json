@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "free-stun-ledge10",
+  "seed": 9009,
+  "fps": 60,
+  "camera_yaw": -43,
+  "settle": 1,
+  "duration": 5.135,
+  "events": [
+    {"t": 0, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 0.2862, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": true},
+    {"t": 0.4858, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 0.6707, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": true},
+    {"t": 0.8187, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 1.1437, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 1.2104, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": true},
+    {"t": 1.6287, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": true},
+    {"t": 1.7614, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.0789, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.4285, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 2.7137, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 2.9666, "fwd": 1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 3.2502, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false},
+    {"t": 3.2828, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.6507, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.7494, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.7672, "fwd": 0, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.8665, "fwd": -1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 4.0821, "fwd": 0, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 4.1517, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false}
+  ]
+}

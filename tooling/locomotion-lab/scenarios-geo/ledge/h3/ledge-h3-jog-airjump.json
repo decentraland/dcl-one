@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "ledge-h3-jog-airjump",
+  "seed": 3031,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 4.5,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.028, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.128, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 2.96, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

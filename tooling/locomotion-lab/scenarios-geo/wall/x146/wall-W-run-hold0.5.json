@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "wall-W-run-hold0.5",
+  "seed": 6005,
+  "fps": 60,
+  "camera_yaw": 90,
+  "settle": 1.0,
+  "duration": 3.5,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 0.3, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 0.8, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 2.5, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

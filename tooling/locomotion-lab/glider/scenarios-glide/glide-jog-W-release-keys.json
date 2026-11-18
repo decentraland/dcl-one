@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "glide-jog-W-release-keys",
+  "seed": 3112,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 5.0,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.1, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.35, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.45, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 2.3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

@@ -1,0 +1,44 @@
+# sub	spawn (scene x,y,z; yaw = scenario camera_yaw)	start (Bevy /movement_trace --start; empty = still)
+h0.5	134,0.5,4
+h1	134,1,10
+h2	134,2,16
+h3	134,3,22
+h4.7	134,4.7,28
+h10	134,10,34
+edge-d0.3-o0.00	130,0.3,49.5	placed
+edge-d0.3-o0.05	129.95,0.3,49.5	placed
+edge-d0.3-o0.10	129.9,0.3,49.5	placed
+edge-d0.3-o0.15	129.85,0.3,49.5	placed
+edge-d0.3-o0.20	129.8,0.3,49.5	placed
+edge-d0.3-o0.25	129.75,0.3,49.5	placed
+edge-d0.3-o0.30	129.7,0.3,49.5	placed
+edge-d0.3-o0.35	129.65,0.3,49.5	placed
+edge-d0.3-o0.40	129.6,0.3,49.5	placed
+edge-d0.4-o0.00	130,0.4,57.5	placed
+edge-d0.4-o0.05	129.95,0.4,57.5	placed
+edge-d0.4-o0.10	129.9,0.4,57.5	placed
+edge-d0.4-o0.15	129.85,0.4,57.5	placed
+edge-d0.4-o0.20	129.8,0.4,57.5	placed
+edge-d0.4-o0.25	129.75,0.4,57.5	placed
+edge-d0.4-o0.30	129.7,0.4,57.5	placed
+edge-d0.4-o0.35	129.65,0.4,57.5	placed
+edge-d0.4-o0.40	129.6,0.4,57.5	placed
+edge-d0.5-o0.00	130,0.5,4	placed
+edge-d0.5-o0.05	129.95,0.5,4	placed
+edge-d0.5-o0.10	129.9,0.5,4	placed
+edge-d0.5-o0.15	129.85,0.5,4	placed
+edge-d0.5-o0.20	129.8,0.5,4	placed
+edge-d0.5-o0.25	129.75,0.5,4	placed
+edge-d0.5-o0.30	129.7,0.5,4	placed
+edge-d0.5-o0.35	129.65,0.5,4	placed
+edge-d0.5-o0.40	129.6,0.5,4	placed
+edge-d1-o0.00	130,1,10	placed
+edge-d1-o0.05	129.95,1,10	placed
+edge-d1-o0.10	129.9,1,10	placed
+edge-d1-o0.15	129.85,1,10	placed
+edge-d1-o0.20	129.8,1,10	placed
+edge-d1-o0.25	129.75,1,10	placed
+edge-d1-o0.30	129.7,1,10	placed
+edge-d1-o0.35	129.65,1,10	placed
+edge-d1-o0.40	129.6,1,10	placed
+dj-near	131,4.7,28

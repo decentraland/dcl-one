@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "djoff-stand-hold0.3-2nd0.34-hold1.0",
+  "seed": 2062,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 3.4,
+  "events": [
+    { "t": 0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.6, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.64, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.64, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

@@ -1,0 +1,179 @@
+{
+ "stage": "S5-cpu",
+ "what": "stored reference for B-only S5 runs: A (old scene) and C (empty portable) medians per variant@fps",
+ "engineSha": "c9b868f6c",
+ "engineVersion": "bevy-web-c9b868f6c0b3c741d05512f6dfd12c53a63b2138",
+ "date": "2026-11-16",
+ "startedAt": "2026-11-16T16:56:15.742Z",
+ "source": "traces/stages/S5-cpu-2026-11-16T16-56-15",
+ "scenario": "cpu-circle-jump-20s",
+ "headless": false,
+ "vsync": false,
+ "variants": {
+  "A": {
+   "label": "old scene (219bc65f9 src)",
+   "portable": "http://localhost:8011",
+   "hash": "b64-QzpcRENMXE9ORVwuYWdlbnQtd29ya1xsb2NvbW90aW9uXGxvY2FsLXNjZW5lLWFcbW92ZW1lbnQtc2NlbmUtWE1HLUJFVFRFTFdVUkY=",
+   "gameJsSha256": "d52cdcea544ac0d7bf1cb1742789ae4b80c5eddd33664be9d12e2cf8fc03a069",
+   "sceneRev": "219bc65f9",
+   "sceneSrc": null
+  },
+  "C": {
+   "label": "empty portable (no movement code)",
+   "portable": "http://localhost:8012",
+   "hash": "b64-QzpcRENMXE9ORVwuYWdlbnQtd29ya1xsb2NvbW90aW9uXGxvY2FsLXNjZW5lLWNcbW92ZW1lbnQtc2NlbmUtWE1HLUJFVFRFTFdVUkY=",
+   "gameJsSha256": "77ee5dab0b6520ecad2b2bc19538282d6b7ed5cc5f26ff0a56d9c525768f8cd1",
+   "sceneRev": "c9b868f6c",
+   "sceneSrc": "tooling/locomotion-lab/stages/S5-cpu/empty-scene/src"
+  }
+ },
+ "summary": {
+  "A@1000": {
+   "variant": "A",
+   "fps": 1000,
+   "runs": 3,
+   "fpsMeasured": 99.57,
+   "frameMs": {
+    "mean": 10.043,
+    "p50": 9.61,
+    "p95": 12.12,
+    "p99": 17.2,
+    "max": 55.495,
+    "p95Spread": 0.505
+   },
+   "mainTaskShare": 0.048,
+   "share": 0.544,
+   "lagFramesP95": 1,
+   "lagMsP50": 18.845,
+   "lagMsP95": 23.205,
+   "ticksPerS": 53.886,
+   "perTickUs": {
+    "scene": 11.14,
+    "sdkCrdt": 261.976,
+    "sdk": 14.747,
+    "ops": 98.797,
+    "runtime": 305.425,
+    "gc": 11.305,
+    "relayEngine": 1025.931,
+    "relayJs": 782.058,
+    "program": 608.421,
+    "other": 0,
+    "tick": 681.396,
+    "floor": 2433.912,
+    "total": 3115.308
+   },
+   "workerBusyMsPerS": 171.598,
+   "tickMsPerS": 38.132,
+   "memory": {
+    "workerHeapMB": 22.749,
+    "workerHeapTotalMB": 38.668,
+    "engineMiB": 308,
+    "appHeapMB": 41.566
+   },
+   "mismatch": [
+    null,
+    null,
+    null
+   ],
+   "endDist": 5.957
+  },
+  "A@60": {
+   "variant": "A",
+   "fps": 60,
+   "runs": 3,
+   "fpsMeasured": 59.216,
+   "frameMs": {
+    "mean": 16.887,
+    "p50": 16.75,
+    "p95": 21.89,
+    "p99": 25.75,
+    "max": 61.06,
+    "p95Spread": 0.6
+   },
+   "mainTaskShare": 0.05,
+   "share": 0.952,
+   "lagFramesP95": 1,
+   "lagMsP50": 16.91,
+   "lagMsP95": 27.49,
+   "ticksPerS": 56.454,
+   "perTickUs": {
+    "scene": 8.667,
+    "sdkCrdt": 320.343,
+    "sdk": 14.16,
+    "ops": 66.593,
+    "runtime": 342.064,
+    "gc": 13.543,
+    "relayEngine": 1102.817,
+    "relayJs": 867.002,
+    "program": 559.931,
+    "other": 0,
+    "tick": 778.527,
+    "floor": 2524.951,
+    "total": 3286.121
+   },
+   "workerBusyMsPerS": 189.474,
+   "tickMsPerS": 42.793,
+   "memory": {
+    "workerHeapMB": 20.768,
+    "workerHeapTotalMB": 29.039,
+    "engineMiB": 292,
+    "appHeapMB": 33.7
+   },
+   "mismatch": [
+    null,
+    null,
+    null
+   ],
+   "endDist": 5.482
+  },
+  "C@60": {
+   "variant": "C",
+   "fps": 60,
+   "runs": 2,
+   "fpsMeasured": 45.307,
+   "frameMs": {
+    "mean": 17.724,
+    "p50": 17.03,
+    "p95": 21.775,
+    "p99": 36.61,
+    "max": 90.85,
+    "p95Spread": 12.155
+   },
+   "mainTaskShare": 0.016,
+   "share": 0,
+   "lagFramesP95": null,
+   "lagMsP50": null,
+   "lagMsP95": null,
+   "ticksPerS": 26.372,
+   "perTickUs": {
+    "scene": 0,
+    "sdkCrdt": 93.389,
+    "sdk": 3.225,
+    "ops": 56.851,
+    "runtime": 103.857,
+    "gc": 11.042,
+    "relayEngine": 105.14,
+    "relayJs": 109.192,
+    "program": 33.845,
+    "other": 0,
+    "tick": 455.071,
+    "floor": 248.177,
+    "total": 703.248
+   },
+   "workerBusyMsPerS": 21.03,
+   "tickMsPerS": 12.001,
+   "memory": {
+    "workerHeapMB": 15.673,
+    "workerHeapTotalMB": 17.18,
+    "engineMiB": 235,
+    "appHeapMB": 26.932
+   },
+   "mismatch": [
+    null,
+    null
+   ],
+   "endDist": 0
+  }
+ },
+ "writtenAt": "2026-11-16T17:07:02.714Z"
+}

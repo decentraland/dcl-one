@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "wall45-run-tap0.2",
+  "seed": 6010,
+  "fps": 60,
+  "camera_yaw": 45,
+  "settle": 1.0,
+  "duration": 2.9,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 0.65, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 0.85, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.9, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

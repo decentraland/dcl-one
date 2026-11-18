@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "dj-run-W-to-jog-at-2nd",
+  "seed": 2030,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 4.6,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.6, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.7, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

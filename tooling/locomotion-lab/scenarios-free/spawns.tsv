@@ -1,0 +1,13 @@
+# sub	spawn (scene x,y,z; yaw = scenario camera_yaw)	start
+chain-track	123.634,0,58.965	still
+riser05-hop	129.7,0,60.439	still
+glide-stairs-B	119.359,0,68.361	still
+stairs-jog-B	128.792,0,55.878	still
+turn-side-block	131.35,1.218,49.492	still
+slope-crest-slide	147.008,2.259,79.133	still
+slope80-block-B	147.219,0,99.055	still
+slope60-climb	146.095,0,94.461	still
+plateau-walkoff	150.128,3,96.018	still
+stun-ledge10	136.192,10,33.915	still
+flat-camspin	64,0,64	still
+flat-turns-jump	65.196,0,59.427	still

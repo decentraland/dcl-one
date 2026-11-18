@@ -1,0 +1,105 @@
+{
+ "id": "plateau-walkoff",
+ "run": "r3s1",
+ "i0": 7126,
+ "i1": 7263,
+ "lead": 0.119,
+ "scenario": {
+  "format": 1,
+  "id": "free-plateau-walkoff",
+  "seed": 9008,
+  "fps": 60,
+  "camera_yaw": 85.9,
+  "settle": 1,
+  "duration": 3.438,
+  "events": [
+   {
+    "t": 0,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.1839,
+    "fwd": -1,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.4721,
+    "fwd": -1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.7041,
+    "fwd": -1,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.7862,
+    "fwd": 0,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.8891,
+    "fwd": 1,
+    "right": -1,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 0.9217,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 1.6045,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": true
+   },
+   {
+    "t": 1.8065,
+    "fwd": 1,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   },
+   {
+    "t": 2.4551,
+    "fwd": 0,
+    "right": 0,
+    "walk": false,
+    "sprint": false,
+    "jump": false
+   }
+  ]
+ },
+ "scenario_spawn": [
+  150.128,
+  3,
+  96.018
+ ],
+ "kind": "ledge/drop",
+ "what": "on the 3 m plateau: turn, jog west off the edge onto the 70 deg ramp, fall to its foot, into the 80 deg ramp, jump, slide"
+}

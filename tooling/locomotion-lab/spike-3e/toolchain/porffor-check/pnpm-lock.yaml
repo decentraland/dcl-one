@@ -1,0 +1,82 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      porffor:
+        specifier: 0.0.0-alpha.23
+        version: 0.0.0-alpha.23
+
+packages:
+
+  '@porffor/darwin-arm64@0.0.0-alpha.23':
+    resolution: {integrity: sha512-bEbfv1zu67bdGTJYbyrlpK3mVdQgChvypd9MPYoXnYS7CaxI7uTtVV8PPY73tKbFGe/I5Y/8cojOBqKCNyqzww==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@porffor/darwin-x64@0.0.0-alpha.23':
+    resolution: {integrity: sha512-teXvi54cxJaG5i1MfPJriq8O0Q9Cs2Fm6+rwH4hUo8yQ8TDCyb71e3abNlPLVLiHImyF2H41yjK7sFgSBmeHfw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@porffor/linux-arm64-musl@0.0.0-alpha.23':
+    resolution: {integrity: sha512-uuat/I+Tu8PbvJdTsPdD2n3XFggigitBXXYezEOf5Qx3WpDf62B4O4btUftVt4g7Nn2hW9cCh3upY5t+FDoiGg==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@porffor/linux-arm64@0.0.0-alpha.23':
+    resolution: {integrity: sha512-ykFwxDoZ5AhhpdKt1Qd0gc8io0k5hYUwWGBz3GQOhPN613z3qm8VC/KmIiYdolawvj28n1mfQKOecjO7qx45EA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@porffor/linux-x64-musl@0.0.0-alpha.23':
+    resolution: {integrity: sha512-ui5IzTmy+JUzSR709v3O0PgJOULzsm69+UPdZZUv9ln+8vvUieAPvgUrAhUh1WgB8x6y2PI+S4jG5OQGBjMezw==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@porffor/linux-x64@0.0.0-alpha.23':
+    resolution: {integrity: sha512-YdjPIRHVyvpWpJ9xKndlpV0lQkXSMRilu5h7uPfx1RpI8SWDuiUC0UfwSbe9FsDNdxMGhHPRGRiHDW7q8rp2LA==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  porffor@0.0.0-alpha.23:
+    resolution: {integrity: sha512-edES04CHHWmg0zDxl6E/wwueihdsvxLIqeDlmx2B2cEdYFCh1nn0zrdrwSR7aVvuzQ2Bomhtr9zi/Ni1H5w90g==}
+    hasBin: true
+
+snapshots:
+
+  '@porffor/darwin-arm64@0.0.0-alpha.23':
+    optional: true
+
+  '@porffor/darwin-x64@0.0.0-alpha.23':
+    optional: true
+
+  '@porffor/linux-arm64-musl@0.0.0-alpha.23':
+    optional: true
+
+  '@porffor/linux-arm64@0.0.0-alpha.23':
+    optional: true
+
+  '@porffor/linux-x64-musl@0.0.0-alpha.23':
+    optional: true
+
+  '@porffor/linux-x64@0.0.0-alpha.23':
+    optional: true
+
+  porffor@0.0.0-alpha.23:
+    optionalDependencies:
+      '@porffor/darwin-arm64': 0.0.0-alpha.23
+      '@porffor/darwin-x64': 0.0.0-alpha.23
+      '@porffor/linux-arm64': 0.0.0-alpha.23
+      '@porffor/linux-arm64-musl': 0.0.0-alpha.23
+      '@porffor/linux-x64': 0.0.0-alpha.23
+      '@porffor/linux-x64-musl': 0.0.0-alpha.23

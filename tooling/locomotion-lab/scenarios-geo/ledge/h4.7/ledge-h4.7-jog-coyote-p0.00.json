@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "ledge-h4.7-jog-coyote-p0.00",
+  "seed": 3035,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 4.1,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.728, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.828, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 2.58, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

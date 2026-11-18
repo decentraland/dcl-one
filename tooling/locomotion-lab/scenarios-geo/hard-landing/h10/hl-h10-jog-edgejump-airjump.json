@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "hl-h10-jog-edgejump-airjump",
+  "seed": 7009,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 6.2,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.648, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.748, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.998, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.098, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 4.62, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

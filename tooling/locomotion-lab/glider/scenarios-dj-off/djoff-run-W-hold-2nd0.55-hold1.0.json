@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "djoff-run-W-hold-2nd0.55-hold1.0",
+  "seed": 3115,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 4.2,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.55, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 2.55, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false }
+  ]
+}

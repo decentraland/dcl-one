@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "stairs-r0.3-down-run",
+  "seed": 5018,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 2.6,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.038, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

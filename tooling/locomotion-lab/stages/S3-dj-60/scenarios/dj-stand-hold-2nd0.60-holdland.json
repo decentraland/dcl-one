@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "dj-stand-hold-2nd0.60-holdland",
+  "seed": 2016,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 4.1,
+  "events": [
+    { "t": 0, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.3, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 0.8, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.9, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 2.6, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

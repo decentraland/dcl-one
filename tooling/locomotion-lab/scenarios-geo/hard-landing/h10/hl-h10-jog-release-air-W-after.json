@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "hl-h10-jog-release-air-W-after",
+  "seed": 7004,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 5.2,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.028, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 2.17, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 3.67, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

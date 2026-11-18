@@ -1,0 +1,26 @@
+[package]
+name = "kit-engine"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+# Engine side of the movement cell, compiled to wasm32 for the page (and used by build.mjs to
+# pre-instrument QuickJS): module validation + load-time fuel injection. Nothing else.
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+wasmparser = { version = "0.228.0", default-features = false, features = ["std", "features", "validate"] }
+
+[dev-dependencies]
+wat = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

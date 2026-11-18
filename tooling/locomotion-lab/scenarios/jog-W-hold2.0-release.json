@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "jog-W-hold2.0-release",
+  "seed": 1,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 4.0,
+  "events": [
+    { "t": 0.0, "fwd": 1, "right": 0, "walk": false, "sprint": false },
+    { "t": 2.0, "fwd": 0, "right": 0, "walk": false, "sprint": false }
+  ]
+}

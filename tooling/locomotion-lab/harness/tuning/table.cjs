@@ -1,0 +1,10 @@
+const fs=require('fs');
+const cols=[['base','r-baseline.json','bevy'],['A0','r-A0.json','bevy'],['delay','r-delay.json','bevy'],['adapt','r-adapt1.7.json','bevy'],['grid','r-grid1.7-0.02.json','bevy'],['budget','r-Y1ct0.012.json','bevy'],['F','r-F.json','bevy'],['final','r-tracked.json','bevy'],['fin/ideal','r-tracked.json','ideal'],['fin/eng','r-engine-speeds.json','bevy'],['floor','r-floor.json','unity50']];
+const data=cols.map(([n,f,m])=>JSON.parse(fs.readFileSync(f)).scores[m]);
+const S={'jog-W-hold2.0-release':'jog','run-W1.5-reverse-S1.5-release':'rev','walk-D-tap0.1':'tap'};
+let out='metric        fps   unity   final  |'+cols.map(c=>c[0].padStart(8)).join('')+'\n';
+const rows=data[0].rows;
+rows.forEach((r,i)=>{const fin=data[7].rows[i];
+ out+=`${(S[r.scenario]+' '+r.metric).padEnd(13)} ${String(r.fps).padStart(4)} ${r.unity.toFixed(3).padStart(7)} ${fin.cand.toFixed(3).padStart(7)}  |`+data.map(d=>d.rows[i].nerr.toFixed(2).padStart(8)).join('')+'\n';});
+out+='SCORE'.padEnd(36)+'|'+data.map(d=>d.score.toFixed(1).padStart(8)).join('')+'\n';
+process.stdout.write(out);

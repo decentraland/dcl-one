@@ -1,0 +1,20 @@
+{
+  "name": "spike-3e-movement-cell",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "bench": "node run-bench.mjs",
+    "serve": "node server.mjs"
+  },
+  "devDependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "^0.32.0",
+    "assemblyscript": "^0.28.20",
+    "esbuild": "^0.28.2",
+    "porffor": "0.61.13",
+    "qrcode-terminal": "^0.12.0",
+    "quickjs-emscripten": "^0.32.0",
+    "quickjs-emscripten-core": "^0.32.0",
+    "selfsigned": "^5.5.0"
+  }
+}

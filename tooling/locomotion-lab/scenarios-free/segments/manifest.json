@@ -1,0 +1,588 @@
+[
+ {
+  "id": "seg-r3s1-01",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 3.9161 m"
+  ],
+  "start": "stand",
+  "end": "run",
+  "t0": 0,
+  "t1": 10.53,
+  "dur": 10.53,
+  "format": 2,
+  "camera_yaw": -60.4534,
+  "camSpread": 179.077,
+  "dirErrMax": 22.165,
+  "cameraSamples": 82,
+  "lead": 0,
+  "v0": 0,
+  "velOff": 0,
+  "leadMiss": 0,
+  "spawn": "64,0,64,0",
+  "sim": {
+   "recVsSim": 1.2255,
+   "recVsSimV": 3.9161,
+   "convVsOrig": 0.0788,
+   "sens": 0.05,
+   "sensV": 0,
+   "airs": 3
+  },
+  "endRec": [
+   114.18,
+   0,
+   64.02
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-01.json"
+ },
+ {
+  "id": "seg-r3s1-02",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [],
+  "start": "run",
+  "end": "run",
+  "t0": 10.53,
+  "t1": 16.506,
+  "dur": 5.976,
+  "format": 2,
+  "camera_yaw": 92.4337,
+  "camSpread": 27.158,
+  "dirErrMax": 22.381,
+  "cameraSamples": 53,
+  "lead": 0.456,
+  "v0": 10,
+  "velOff": 0,
+  "leadMiss": 0.001,
+  "spawn": "112.074,0,64.104,92.434",
+  "sim": {
+   "recVsSim": 0.3992,
+   "recVsSimV": 0.3203,
+   "convVsOrig": 0.0836,
+   "sens": 0.0601,
+   "sensV": 0.0763,
+   "airs": 5
+  },
+  "endRec": [
+   132.85,
+   2.1,
+   53.49
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-02.json"
+ },
+ {
+  "id": "seg-r3s1-03",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "lead-in turned 31.823 deg off the keys (velocity direction)"
+  ],
+  "start": "run",
+  "end": "run",
+  "t0": 16.506,
+  "t1": 26.342,
+  "dur": 9.836,
+  "format": 2,
+  "camera_yaw": 119.592,
+  "camSpread": 102.582,
+  "dirErrMax": 22.474,
+  "cameraSamples": 155,
+  "lead": 0.304,
+  "v0": 8.562,
+  "velOff": 31.823,
+  "leadMiss": 0.001,
+  "spawn": "133.195,2.1,54.663,-163.586",
+  "sim": {
+   "recVsSim": 0.7265,
+   "recVsSimV": 0.2202,
+   "convVsOrig": 0.0289,
+   "sens": 0.4569,
+   "sensV": 0.09,
+   "airs": 5
+  },
+  "endRec": [
+   112.32,
+   0,
+   84.94
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-03.json"
+ },
+ {
+  "id": "seg-r3s1-04",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 2.714 m"
+  ],
+  "start": "run",
+  "end": "run",
+  "t0": 29.372,
+  "t1": 40.614,
+  "dur": 11.242,
+  "format": 2,
+  "camera_yaw": 78.1816,
+  "camSpread": 54.657,
+  "dirErrMax": 22.339,
+  "cameraSamples": 49,
+  "lead": 0.37,
+  "v0": 10,
+  "velOff": 0,
+  "leadMiss": 0,
+  "spawn": "123.398,0,75.809,123.182",
+  "sim": {
+   "recVsSim": 2.714,
+   "recVsSimV": 1.5,
+   "convVsOrig": 0.2342,
+   "sens": 0.0501,
+   "sensV": 0.0989,
+   "airs": 7
+  },
+  "endRec": [
+   130.47,
+   0,
+   47.7
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-04.json"
+ },
+ {
+  "id": "seg-r3s1-05",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 15.6502 m"
+  ],
+  "start": "run",
+  "end": "run",
+  "t0": 82.204,
+  "t1": 89.884,
+  "dur": 7.68,
+  "format": 1,
+  "camera_yaw": 4.5,
+  "camSpread": 2.307,
+  "dirErrMax": 1.605,
+  "cameraSamples": 0,
+  "lead": 0.336,
+  "v0": 6.866,
+  "velOff": 0.102,
+  "leadMiss": 0,
+  "spawn": "128.654,0,60.522,94.5",
+  "sim": {
+   "recVsSim": 15.6502,
+   "recVsSimV": 2.9017,
+   "convVsOrig": 0.1594,
+   "sens": 0.05,
+   "sensV": 0.0234,
+   "airs": 5
+  },
+  "endRec": [
+   147.5,
+   2.61,
+   85.35
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-05.json"
+ },
+ {
+  "id": "seg-r3s1-06",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 2.4333 m"
+  ],
+  "start": "run",
+  "end": "run",
+  "t0": 89.884,
+  "t1": 100.248,
+  "dur": 10.364,
+  "format": 2,
+  "camera_yaw": 3.5075,
+  "camSpread": 179.919,
+  "dirErrMax": 22.247,
+  "cameraSamples": 224,
+  "lead": 0.456,
+  "v0": 9.888,
+  "velOff": -0.003,
+  "leadMiss": 0.01,
+  "spawn": "147.398,2.522,83.312,3.507",
+  "sim": {
+   "recVsSim": 2.4333,
+   "recVsSimV": 0.9179,
+   "convVsOrig": 0.1214,
+   "sens": 0.2991,
+   "sensV": 0.0621,
+   "airs": 7
+  },
+  "endRec": [
+   148.81,
+   3,
+   89.84
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-06.json"
+ },
+ {
+  "id": "seg-r3s1-07",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 8.3342 m"
+  ],
+  "start": "run",
+  "end": "blocked",
+  "t0": 100.248,
+  "t1": 108.705,
+  "dur": 8.457,
+  "format": 2,
+  "camera_yaw": 148.5108,
+  "camSpread": 38.65,
+  "dirErrMax": 19.64,
+  "cameraSamples": 59,
+  "lead": 0.387,
+  "v0": 8,
+  "velOff": 0.64,
+  "leadMiss": 0,
+  "spawn": "150.034,3,90.59,-121.489",
+  "sim": {
+   "recVsSim": 8.3342,
+   "recVsSimV": 1.1232,
+   "convVsOrig": 0.0396,
+   "sens": 0.1555,
+   "sensV": 0.1303,
+   "airs": 4
+  },
+  "endRec": [
+   145.72,
+   0,
+   92.3
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-07.json"
+ },
+ {
+  "id": "seg-r3s1-08",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "lead-in turned 32.147 deg off the keys (velocity direction)"
+  ],
+  "start": "run",
+  "end": "blocked",
+  "t0": 109.315,
+  "t1": 114.319,
+  "dur": 5.004,
+  "format": 2,
+  "camera_yaw": 124.0196,
+  "camSpread": 40.716,
+  "dirErrMax": 22.278,
+  "cameraSamples": 95,
+  "lead": 0.236,
+  "v0": 6.671,
+  "velOff": 32.147,
+  "leadMiss": 0,
+  "spawn": "144.831,0,91.648,-158.833",
+  "sim": {
+   "recVsSim": 0.3444,
+   "recVsSimV": 0.1619,
+   "convVsOrig": 0.176,
+   "sens": 0.0806,
+   "sensV": 0.0186,
+   "airs": 3
+  },
+  "endRec": [
+   145.07,
+   0,
+   88.12
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-08.json"
+ },
+ {
+  "id": "seg-r3s1-09",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [],
+  "start": "run",
+  "end": "run",
+  "t0": 117.386,
+  "t1": 125.469,
+  "dur": 8.083,
+  "format": 2,
+  "camera_yaw": 82.3292,
+  "camSpread": 21.751,
+  "dirErrMax": 18.08,
+  "cameraSamples": 63,
+  "lead": 0.371,
+  "v0": 8,
+  "velOff": 0,
+  "leadMiss": 0,
+  "spawn": "148.03,3,93.422,82.329",
+  "sim": {
+   "recVsSim": 0.8498,
+   "recVsSimV": 0.526,
+   "convVsOrig": 0.6641,
+   "sens": 0.1093,
+   "sensV": 0.0582,
+   "airs": 6
+  },
+  "endRec": [
+   146.04,
+   0,
+   94.73
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-09.json"
+ },
+ {
+  "id": "seg-r3s1-10",
+  "run": "r3s1",
+  "recorded_in": "A",
+  "flags": [
+   "sim misses the recording by 10.6933 m",
+   "lead-in turned 1.129 deg off the keys (velocity direction)"
+  ],
+  "start": "run",
+  "end": "stand",
+  "t0": 140.701,
+  "t1": 155.172,
+  "dur": 14.471,
+  "format": 2,
+  "camera_yaw": -141.8653,
+  "camSpread": 165.034,
+  "dirErrMax": 22.478,
+  "cameraSamples": 291,
+  "lead": 0.355,
+  "v0": 10,
+  "velOff": 1.129,
+  "leadMiss": 0,
+  "spawn": "151.194,3,97.408,-95.737",
+  "sim": {
+   "recVsSim": 10.6933,
+   "recVsSimV": 2.4643,
+   "convVsOrig": 0.389,
+   "sens": 0.5501,
+   "sensV": 0.2886,
+   "airs": 10
+  },
+  "endRec": [
+   128.12,
+   0,
+   49.95
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s1-10.json"
+ },
+ {
+  "id": "seg-r3s2-01",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [],
+  "start": "stand",
+  "end": "run",
+  "t0": 0,
+  "t1": 10.053,
+  "dur": 10.053,
+  "format": 2,
+  "camera_yaw": -102.6208,
+  "camSpread": 179.984,
+  "dirErrMax": 22.286,
+  "cameraSamples": 272,
+  "lead": 0,
+  "v0": 0,
+  "velOff": 0,
+  "leadMiss": 0,
+  "spawn": "64,0,64,0",
+  "sim": {
+   "recVsSim": 0.4734,
+   "recVsSimV": 0.1687,
+   "convVsOrig": 0.3461,
+   "sens": 0.05,
+   "sensV": 0,
+   "airs": 1
+  },
+  "endRec": [
+   112.56,
+   0,
+   65.97
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-01.json"
+ },
+ {
+  "id": "seg-r3s2-02",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [],
+  "start": "run",
+  "end": "run",
+  "t0": 10.053,
+  "t1": 20.802,
+  "dur": 10.749,
+  "format": 2,
+  "camera_yaw": 77.9091,
+  "camSpread": 53.642,
+  "dirErrMax": 21.2,
+  "cameraSamples": 56,
+  "lead": 0.454,
+  "v0": 9.95,
+  "velOff": 0,
+  "leadMiss": 0,
+  "spawn": "110.542,0,65.542,77.909",
+  "sim": {
+   "recVsSim": 0.2133,
+   "recVsSimV": 0.2614,
+   "convVsOrig": 0.2763,
+   "sens": 0.3949,
+   "sensV": 0.6277,
+   "airs": 6
+  },
+  "endRec": [
+   149.42,
+   3,
+   85.33
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-02.json"
+ },
+ {
+  "id": "seg-r3s2-03",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [
+   "lead-in turned -31.684 deg off the keys (velocity direction)"
+  ],
+  "start": "run",
+  "end": "run",
+  "t0": 46.279,
+  "t1": 57.538,
+  "dur": 11.259,
+  "format": 2,
+  "camera_yaw": -63.8618,
+  "camSpread": 91.596,
+  "dirErrMax": 22.414,
+  "cameraSamples": 172,
+  "lead": 0.32,
+  "v0": 8.631,
+  "velOff": -31.684,
+  "leadMiss": 0,
+  "spawn": "142.142,0,23.331,-50.546",
+  "sim": {
+   "recVsSim": 1.3291,
+   "recVsSimV": 0.3,
+   "convVsOrig": 0.2034,
+   "sens": 0.2527,
+   "sensV": 0.2229,
+   "airs": 6
+  },
+  "endRec": [
+   129.41,
+   0,
+   56.57
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-03.json"
+ },
+ {
+  "id": "seg-r3s2-04",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [
+   "sim misses the recording by 25.1976 m"
+  ],
+  "start": "run",
+  "end": "blocked",
+  "t0": 59.992,
+  "t1": 68.669,
+  "dur": 8.677,
+  "format": 2,
+  "camera_yaw": -1.617,
+  "camSpread": 63.246,
+  "dirErrMax": 22.496,
+  "cameraSamples": 100,
+  "lead": 0.387,
+  "v0": 7.657,
+  "velOff": 0.006,
+  "leadMiss": 0.001,
+  "spawn": "132.333,2.349,56.965,88.383",
+  "sim": {
+   "recVsSim": 25.1976,
+   "recVsSimV": 3.2232,
+   "convVsOrig": 0.3104,
+   "sens": 0.0966,
+   "sensV": 0.1682,
+   "airs": 10
+  },
+  "endRec": [
+   131.2,
+   1.8,
+   65.31
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-04.json"
+ },
+ {
+  "id": "seg-r3s2-05",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [
+   "sim misses the recording by 1.6065 m",
+   "lead-in turned -9.736 deg off the keys (velocity direction)"
+  ],
+  "start": "run",
+  "end": "blocked",
+  "t0": 128.61,
+  "t1": 140.019,
+  "dur": 11.409,
+  "format": 2,
+  "camera_yaw": 91.2061,
+  "camSpread": 77.825,
+  "dirErrMax": 22.021,
+  "cameraSamples": 86,
+  "lead": 0.287,
+  "v0": 7.457,
+  "velOff": -9.736,
+  "leadMiss": 0,
+  "spawn": "145.505,0,92.686,-53.529",
+  "sim": {
+   "recVsSim": 1.6065,
+   "recVsSimV": 1.0339,
+   "convVsOrig": 0.0479,
+   "sens": 0.05,
+   "sensV": 0,
+   "airs": 6
+  },
+  "endRec": [
+   145.07,
+   0,
+   87.62
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-05.json"
+ },
+ {
+  "id": "seg-r3s2-06",
+  "run": "r3s2",
+  "recorded_in": "B",
+  "flags": [
+   "sim misses the recording by 5.8247 m"
+  ],
+  "start": "run",
+  "end": "blocked",
+  "t0": 142.841,
+  "t1": 157.336,
+  "dur": 14.495,
+  "format": 2,
+  "camera_yaw": 78.9003,
+  "camSpread": 166.94,
+  "dirErrMax": 22.479,
+  "cameraSamples": 347,
+  "lead": 0.302,
+  "v0": 5.769,
+  "velOff": -0.001,
+  "leadMiss": 0.004,
+  "spawn": "145.669,0.718,84.498,78.9",
+  "sim": {
+   "recVsSim": 5.8247,
+   "recVsSimV": 3.8319,
+   "convVsOrig": 0.2093,
+   "sens": 0.1544,
+   "sensV": 0.3102,
+   "airs": 10
+  },
+  "endRec": [
+   131.87,
+   0,
+   47.7
+  ],
+  "file": "tooling/locomotion-lab/scenarios-free/segments/play/seg-r3s2-06.json"
+ }
+]

@@ -1,0 +1,23 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { bundleScene } from '../harness/lib/scene.ts';
+import { runBevy } from '../harness/lib/engines.ts';
+import { withBevySchedule } from '../harness/lib/jump.ts';
+import { scenarioProfile, setQuantize } from '../harness/lib/dj.ts';
+import { ROOT } from '../harness/lib/profile.ts';
+import { traceProfile } from '../harness/candidates/scratch-tools/tracefit.ts';
+const [scene, file, h, si, shift, f0, f1] = process.argv.slice(2);
+setQuantize('ceil');
+const code = await bundleScene(path.resolve(scene));
+const tdir = path.join(ROOT, 'traces/stages/S3-jumps-60-2026-11-16T20-15-25');
+const b = fs.readdirSync(tdir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => traceProfile(path.join(tdir, f)).prof)[+si];
+const sc = JSON.parse(fs.readFileSync(file, 'utf8'));
+const u = scenarioProfile(sc, 60, +shift);
+const p: any = { ...withBevySchedule(u, b), settle_dt: (b as any).settle_dt, settle_sdt: (b as any).settle_sdt, ledge: { h: +h, r: 4.1 } };
+const G = globalThis as any; G.__dbgH = []; G.__dbgV = [];
+const o = runBevy(code, {}, p);
+const { d, r } = p.ticks;
+const off = G.__dbgV.length - d.filter((x: number) => x >= 0).length;
+let k = off;
+for (let q = 0; q < d.length; q++) { if (d[q] < 0) continue; if (d[q] >= +f0 && d[q] <= +f1) console.log(`dispatch f${d[q]} reply f${r[q]}: ${G.__dbgV[k]}`); k++; }
+for (let i = +f0; i <= +f1 + 4; i++) console.log(`f${i} y ${o.y![i].toFixed(3)} hs ${Math.hypot(o.series.vx[i], o.series.vz[i]).toFixed(2)}`);

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "id": "free-chain-track",
+  "seed": 9000,
+  "fps": 60,
+  "camera_yaw": 17,
+  "settle": 1,
+  "duration": 5.947,
+  "events": [
+    {"t": 0, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 0.336, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": true},
+    {"t": 0.906, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 1.4626, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": true},
+    {"t": 1.9984, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 2.1152, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": true},
+    {"t": 2.6309, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 2.7497, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": true},
+    {"t": 2.8175, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.1253, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": true},
+    {"t": 3.7413, "fwd": 1, "right": -1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.7749, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.8622, "fwd": 1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 3.9463, "fwd": 0, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 4.1136, "fwd": -1, "right": 1, "walk": false, "sprint": true, "jump": false},
+    {"t": 4.1478, "fwd": -1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 4.4644, "fwd": -1, "right": 1, "walk": true, "sprint": false, "jump": false},
+    {"t": 4.8812, "fwd": -1, "right": 1, "walk": false, "sprint": false, "jump": false},
+    {"t": 4.9637, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false}
+  ]
+}

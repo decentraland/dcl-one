@@ -1,0 +1,7 @@
+# suite	group (OUT subdir)	spawn (scene x,y,z; yaw = scenario camera_yaw = 0, facing north +z)
+h-core	h	64,0,52
+jump-core	jump	64,0,52
+dj-core	dj	64,0,52
+h-rest	h	64,0,52
+jump-rest	jump	64,0,52
+dj-rest	dj	64,0,52

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "ledge-h2-walk-walkoff",
+  "seed": 3019,
+  "fps": 60,
+  "camera_yaw": -90,
+  "settle": 1.0,
+  "duration": 5.8,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": true, "sprint": false, "jump": false },
+    { "t": 4.22, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

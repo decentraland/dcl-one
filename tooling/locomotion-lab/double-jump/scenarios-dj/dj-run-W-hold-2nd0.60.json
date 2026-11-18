@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "dj-run-W-hold-2nd0.60",
+  "seed": 2021,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 5.3,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 1.6, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": true },
+    { "t": 1.7, "fwd": 1, "right": 0, "walk": false, "sprint": true, "jump": false },
+    { "t": 3.76, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}

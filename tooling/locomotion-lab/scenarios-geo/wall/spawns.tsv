@@ -1,0 +1,5 @@
+# sub	spawn (scene x,y,z; yaw = scenario camera_yaw)
+x146	146,0,115
+x148	148,0,115
+diag	145,0,110
+control	110,0,100

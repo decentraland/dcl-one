@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "dj-jog-W-hold-2nd0.60",
+  "seed": 2019,
+  "fps": 60,
+  "camera_yaw": 0,
+  "settle": 1.0,
+  "duration": 5.2,
+  "events": [
+    { "t": 0, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.5, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 1.6, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.7, "fwd": 1, "right": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 3.66, "fwd": 0, "right": 0, "walk": false, "sprint": false, "jump": false }
+  ]
+}
