@@ -4,6 +4,7 @@ pub mod avatar_movement;
 pub mod camera;
 mod camera_collision;
 mod debug_panel;
+pub mod movement_trace;
 pub mod point_at;
 
 use bevy::{app::Propagate, ecs::query::Has, prelude::*, render::view::RenderLayers};
@@ -24,6 +25,7 @@ use scene_runner::{
 };
 
 use crate::avatar_movement::AvatarMovementPlugin;
+use crate::movement_trace::MovementTracePlugin;
 use crate::point_at::PointAtPlugin;
 
 use self::camera::{update_camera, update_camera_position};
@@ -35,7 +37,7 @@ pub struct UserInputPlugin;
 
 impl Plugin for UserInputPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((AvatarMovementPlugin, PointAtPlugin));
+        app.add_plugins((AvatarMovementPlugin, PointAtPlugin, MovementTracePlugin));
         app.add_plugins(debug_panel::InputDebugPanelPlugin);
         app.add_systems(
             Update,
