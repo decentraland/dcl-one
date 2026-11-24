@@ -100,6 +100,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           ACTION: ${{ github.event.action }}
+          EVENT_AT: ${{ github.event.pull_request.updated_at }}
           PR: ${{ github.event.pull_request.number }}
         run: python3 tooling/creator-hub-ci.py plan
       - name: Take the e2e label off the pushed commit
