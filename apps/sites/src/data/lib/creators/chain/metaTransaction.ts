@@ -31,6 +31,9 @@ export class MetaTransactionError extends Error {
   }
 }
 
+/** The relayer answered a signed meta-transaction with a refusal: it sent nothing. */
+export class RelayRefusedError extends MetaTransactionError {}
+
 /** The wallet requests a meta-transaction makes; lib/auth answers them over the session's provider. */
 export type MetaTransactionWallet = {
   /** `eth_getCode` at the latest block. */
@@ -202,12 +205,13 @@ export async function sendMetaTransaction(
       // no transaction and one that broadcast it, and an answer forwarded from an upstream relay never says either way.
       const notSent = body?.not_sent === true
       if (body?.message && body.code) {
+        if (notSent) throw new RelayRefusedError(body.message, body.code)
         const refused = new MetaTransactionError(body.message, body.code)
-        refused.indeterminate = !notSent
+        refused.indeterminate = true
         throw refused
       }
       const status = `HTTP Error. Status: ${response.status}.`
-      if (notSent) throw new MetaTransactionError(status, MetaTransactionErrorCode.UNKNOWN)
+      if (notSent) throw new RelayRefusedError(status, MetaTransactionErrorCode.UNKNOWN)
       throw new Error(status)
     }
     // Waiting on a missing hash would poll forever, and anything but 32 bytes names no transaction.
