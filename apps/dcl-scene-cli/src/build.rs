@@ -96,7 +96,6 @@ pub struct Staged {
     pub sdk_opts: EsbuildOptions,
     pub scene_opts: EsbuildOptions,
     pub loader: split::Loader,
-    pub ignore_composite: bool,
 }
 
 /// Generate the entrypoint and the runtime-chunk entry under `.dcl-one/`, and
@@ -106,12 +105,7 @@ pub fn stage(project: &Project, opts: &BuildOptions, art_root: &Path) -> Result<
     let main = project.main_output()?;
     let tsconfig = project.tsconfig()?;
     let paths = split::ChunkPaths::of(&main);
-    let generated = entrypoint::generate(
-        project,
-        opts.ignore_composite,
-        opts.custom_entry_point,
-        true,
-    )?;
+    let generated = entrypoint::generate(project, opts.ignore_composite, opts.custom_entry_point)?;
     split::write_generated(project, &generated.dir, generated.has_scripts)?;
     split::write_marker(&generated.dir)?;
     let sdk_opts = sdk_chunk_options(
@@ -143,7 +137,6 @@ pub fn stage(project: &Project, opts: &BuildOptions, art_root: &Path) -> Result<
         sdk_opts,
         scene_opts,
         loader,
-        ignore_composite: opts.ignore_composite,
     })
 }
 
@@ -200,8 +193,11 @@ pub async fn emit_chunks(
         art_root,
         staging.path(),
         &paths.smart,
-        staged.generated.editor_scene,
-        staged.generated.has_scripts,
+        prebuilt::SmartCheck {
+            editor_scene: staged.generated.editor_scene,
+            has_scripts: staged.generated.has_scripts,
+            custom_entry: staged.generated.custom_entry,
+        },
         verified,
     )?;
     staging.commit_with_sourcemap(&final_scene, !staged.scene_opts.production)?;
@@ -537,18 +533,13 @@ pub(crate) struct PrebuiltVerify {
 /// needs it, without deleting any existing live `smart_rel` yet (callers write
 /// the updated loader stub and remove any stale `smart_rel` only after
 /// `scene.js` has been atomically renamed into place).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "internal helper shared by build and watch with explicit prebuilt verification state"
-)]
 pub(crate) fn prepare_smart_chunk(
     project: &Project,
     prebuilt: Option<&prebuilt::Prebuilt>,
     art_root: &Path,
     scene_chunk: &Path,
     smart_rel: &str,
-    editor_scene: bool,
-    has_scripts: bool,
+    check: prebuilt::SmartCheck,
     verified: PrebuiltVerify,
 ) -> Result<bool> {
     prepare_smart_chunk_with(
@@ -557,8 +548,7 @@ pub(crate) fn prepare_smart_chunk(
         art_root,
         scene_chunk,
         smart_rel,
-        editor_scene,
-        has_scripts,
+        check,
         verified,
         prebuilt::install_if_changed,
     )
@@ -575,15 +565,14 @@ pub(crate) fn prepare_smart_chunk_with(
     art_root: &Path,
     scene_chunk: &Path,
     smart_rel: &str,
-    editor_scene: bool,
-    has_scripts: bool,
+    check: prebuilt::SmartCheck,
     verified: PrebuiltVerify,
     install_smart: impl FnOnce(&Path, &Path) -> Result<bool>,
 ) -> Result<(bool, PrebuiltVerify)> {
     let Some(chunks) = prebuilt else {
         return Ok((false, verified));
     };
-    if !prebuilt::scene_needs_smart_chunk(scene_chunk, editor_scene, has_scripts) {
+    if !prebuilt::scene_needs_smart_chunk(scene_chunk, check) {
         let verified = prebuilt::verify_prebuilt_delta(
             project,
             chunks,
@@ -620,7 +609,7 @@ pub(crate) fn prepare_smart_chunk_with(
         PrebuiltVerify {
             core: true,
             smart: true,
-            archive: has_scripts,
+            archive: prebuilt::scene_runs_scripts(scene_chunk, check),
         },
     )?;
     if install_smart(smart, &art_root.join(smart_rel))? {
@@ -639,8 +628,7 @@ pub fn install_smart_chunk(
     art_root: &Path,
     scene_rel: &str,
     smart_rel: &str,
-    editor_scene: bool,
-    has_scripts: bool,
+    check: prebuilt::SmartCheck,
 ) -> Result<bool> {
     let scene_chunk = art_root.join(scene_rel);
     let installed = prepare_smart_chunk(
@@ -649,8 +637,7 @@ pub fn install_smart_chunk(
         art_root,
         &scene_chunk,
         smart_rel,
-        editor_scene,
-        has_scripts,
+        check,
         PrebuiltVerify::default(),
     )?;
     if prebuilt.is_some() && !installed {

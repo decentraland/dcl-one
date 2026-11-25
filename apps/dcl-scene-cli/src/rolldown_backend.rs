@@ -89,6 +89,12 @@ fn bundler_options(project: &Project, opts: &EsbuildOptions) -> Result<BundlerOp
         cwd: Some(project.root.clone()),
         file: Some(opts.outfile.display().to_string()),
         code_splitting: Some(CodeSplittingMode::Bool(false)),
+        // External specifiers (`~sdk/*`, `@dcl/*`, `~system/*`) only exist in the split
+        // loader's `require` shim, never as native ESM modules on disk. With `false`, the
+        // bundler writes each `import()` of one argument as a promise of `require()`: an
+        // external specifier, and also a computed `import(expr)`, whose value the loader's
+        // `require` then gets at run time. An `import()` with a second argument is not changed.
+        dynamic_import_in_cjs: Some(false),
         format: Some(OutputFormat::Cjs),
         platform: Some(Platform::Browser),
         external: Some(externals(&opts.externals)?),
