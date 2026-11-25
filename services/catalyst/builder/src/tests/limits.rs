@@ -1542,6 +1542,7 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "onchain::PAGE_SIZE",
         "validator::RETRY_BACKOFF",
         "publication::MAX_ITEMS",
+        "publication_fee::WEI_PER_USD_CENT",
         "validator::MAX_ITEMS",
         "validator::DAILY_REQUESTS",
         "validator::LEASE",
