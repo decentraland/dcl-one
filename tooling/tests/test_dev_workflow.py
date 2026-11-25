@@ -593,11 +593,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_creator_hub_workflows_track_shared_ui_sources(self):
         ci = CREATOR_HUB.read_text()
         push_patterns = re.findall(r"^      - '([^']+)'$", ci, re.M)
-        pr_pattern = re.search(r"grep -qE '([^']+)'", ci)[1]
-        roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
-        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
-        shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
-
+        selection = json.loads((WORKFLOW.parents[2] / 'apps/creator-hub/e2e-selection.json').read_text())['creator-hub']
+        def selected(path):
+            return any(fnmatch.fnmatch(path, pattern) for pattern in selection)
+        shared_filter = {'library/ui/components/Tooltip/**', 'library/ui/package.json'}
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
@@ -610,10 +609,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                      'library/ui/css-modules.d.ts']:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
-                self.assertRegex(path, pr_pattern)
-        for unrelated in ['docs/ui-components.md', 'library/ui/gallery/README.md',
-                          'library/ui/apps/creatorHub.test.ts', 'library/ui/pnpm-lock.yaml']:
-            self.assertNotRegex(unrelated, pr_pattern)
+                self.assertTrue(selected(path))
+        for unrelated in ['docs/ui-components.md', 'library/ui/components/Button/Button.tsx',
+                          'library/ui/index.ts', 'library/ui/pnpm-lock.yaml']:
+            self.assertFalse(selected(unrelated), unrelated)
 
         for workflow in ['build', 'e2e']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
