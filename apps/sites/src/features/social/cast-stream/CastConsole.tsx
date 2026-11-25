@@ -7,8 +7,9 @@ import { StCastStreamer as CastStreamerView } from "@dcl/one-ui";
 
 import type { TrackContext } from "@/core/lib/telemetry/track";
 import SitesLayout from "../../components/chrome/SitesLayout";
+import { failureWords } from "../cast-live/answer";
 import { CastNotFoundScreen } from "../cast-not-found/CastNotFound";
-import { castMachine, resolveCastSnapshot, slugToState, stateToSlug, DEFAULT_DEVICES, type EndCastFn, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn, type ShareScreenFn, type StopShareFn, type TrackFn } from "./machine";
+import { castMachine, resolveCastSnapshot, slugToState, stateToSlug, DEFAULT_DEVICES, DEVICES_BLOCKED, type EndCastFn, type GoLiveFn, type RequestPermissionsFn, type ResolveTokenFn, type ShareScreenFn, type StopShareFn, type TrackFn } from "./machine";
 
 /** What a real session adds to the console; the story pages leave it out. */
 export type LiveBindings = {
@@ -217,7 +218,7 @@ function CastConsoleInner({
                   {
                     id: "perm",
                     title: "Camera & microphone blocked",
-                    message: "Allow access to your camera and microphone, then retry to continue.",
+                    message: DEVICES_BLOCKED,
                     action: { label: "Retry", onClick: () => send({ type: "RETRY_PERMISSIONS" }) },
                     onDismiss: () => send({ type: "BACK" }),
                   },
@@ -243,7 +244,7 @@ function CastConsoleInner({
                     title: state.context.rejoining
                       ? "Your cast was disconnected"
                       : "Could not join the cast",
-                    message: state.context.joinError,
+                    message: state.context.joinWords ?? failureWords(state.context.joinError),
                     action: { label: "Retry", onClick: () => send({ type: "JOIN", name }) },
                   },
                 ]
@@ -291,6 +292,7 @@ function CastConsoleInner({
           onLeaveStream={() => send({ type: "LEAVE" })}
           tabMuted={tabMuted}
           onToggleTabMute={() => setTabMuted((muted) => !muted)}
+          reconnecting={live?.reconnecting}
           toasts={[
             ...(live?.reconnecting
               ? [
@@ -364,31 +366,45 @@ function CastConsoleInner({
         />
       )}
 
-      {value === "ended" && (
+      {value === "ended" && state.context.removed && (
+        // What the server ended has no Rejoin: the server would refuse it.
+        <StCastStreamer
+          state="error"
+          streamName={placeName}
+          errorTitle="You were removed from this Cast"
+          errorMessage="The server closed your connection. To cast again, get a new stream link from the Admin Smart Item in your scene."
+          toasts={[]}
+        />
+      )}
+
+      {value === "ended" && !state.context.removed && (
         <StCastStreamer
           state="error"
           streamName={placeName}
           errorTitle={
-            state.context.removed
-              ? "Your cast was closed"
-              : state.context.connectionLost
-                ? "Your cast was disconnected"
-                : "Your cast has ended"
+            state.context.connectionLost
+              ? "Your cast was disconnected"
+              : "Your cast has ended"
           }
           errorMessage={
-            state.context.removed
-              ? "The cast was closed from the scene, or its stream link was replaced. Ask the scene's admin for the current link."
-              : state.context.connectionLost
-                ? "The connection to the scene was lost. Open the stream link again to rejoin."
-                : "Thanks for casting. Start a new cast from the Admin Smart Item in your scene."
+            state.context.connectionLost
+              ? "The connection to the scene was lost. Rejoin checks your stream link and opens its lobby."
+              : "Thanks for casting. Start a new cast from the Admin Smart Item in your scene."
           }
-          // Opening the stream link again is a reload of this page; a replaced link would not load.
-          onRetry={
-            live && state.context.connectionLost && !state.context.removed
-              ? () => window.location.reload()
-              : undefined
-          }
-          retryLabel="Rejoin"
+          onRetry={state.context.connectionLost ? () => send({ type: "RETRY" }) : undefined}
+          retryLabel={state.context.connectionLost ? "Rejoin" : undefined}
+          toasts={[]}
+        />
+      )}
+
+      {value === "unreachable" && (
+        <StCastStreamer
+          state="error"
+          streamName={placeName}
+          errorTitle="Could not open this stream link"
+          errorMessage={failureWords(state.context.invalidReason)}
+          onRetry={() => send({ type: "RETRY" })}
+          retryLabel="Retry"
           toasts={[]}
         />
       )}
@@ -396,7 +412,7 @@ function CastConsoleInner({
       {value === "invalid" && (
         <CastNotFoundScreen
           description={
-            (state.context.invalidReason ?? "Invalid streaming key") +
+            (state.context.invalidWords ?? "Invalid streaming key") +
             ". Stream links are generated on-demand by the Admin Smart Item in Decentraland scenes."
           }
         />

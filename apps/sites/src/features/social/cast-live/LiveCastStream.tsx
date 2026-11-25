@@ -52,8 +52,12 @@ export default function LiveCastStream({
   /** The microphone and camera as last published, which a rejoin restores; null before a join. */
   const published = useRef<Publish | null>(null);
   const [deviceProblem, setDeviceProblem] = useState<DeviceNotice | null>(null);
-  const busy = useRef(false);
-  const [toggling, setToggling] = useState(false);
+  const requestedRef = useRef<{ microphone?: boolean; camera?: boolean }>({});
+  const [requested, setRequested] = useState<{ microphone?: boolean; camera?: boolean }>({});
+  const pendingRef = useRef<{ microphone: boolean; camera: boolean }>({ microphone: false, camera: false });
+  // The count of toggles of each source: only the latest one ends the pending state.
+  const toggleSeqRef = useRef({ microphone: 0, camera: 0 });
+  const [pending, setPending] = useState<{ microphone: boolean; camera: boolean }>({ microphone: false, camera: false });
   const tracks = useCastTracks(session);
   const [info, setInfo] = useState<CastPageInfo | null>(null);
   usePageView(castPageView(CAST_STREAMER_TITLE, info));
@@ -66,8 +70,9 @@ export default function LiveCastStream({
 
   useEffect(
     () => () => {
-      void sessionRef.current?.disconnect();
+      const current = sessionRef.current;
       sessionRef.current = null;
+      void current?.disconnect();
     },
     [],
   );
@@ -115,6 +120,15 @@ export default function LiveCastStream({
     // After any join: a streamer who was only sharing their screen comes back with nothing on.
     setDeviceProblem(joinNotice(published.current, rejoin));
     sessionRef.current = next;
+    toggleSeqRef.current.microphone += 1;
+    toggleSeqRef.current.camera += 1;
+    requestedRef.current = {
+      microphone: next.isPublishing("microphone"),
+      camera: next.isPublishing("camera"),
+    };
+    pendingRef.current = { microphone: false, camera: false };
+    setRequested({ ...requestedRef.current });
+    setPending({ microphone: false, camera: false });
     setSession(next);
     return credentials;
   }, []);
@@ -131,6 +145,7 @@ export default function LiveCastStream({
     const s = sessionRef.current;
     sessionRef.current = null;
     published.current = null;
+    setSession(null);
     await s?.disconnect();
   }, []);
 
@@ -142,6 +157,9 @@ export default function LiveCastStream({
     (onEnded: () => void) => {
       let sharing = session?.isPublishing("screen_share") ?? false;
       return bindSession(session, (s) => {
+        // LiveKit's full-reconnect republish temporarily unpublishes local tracks
+        // without stopping capture; do not drop the Share screen button mid-reconnect.
+        if (Boolean(s.reconnecting())) return;
         const now = s.isPublishing("screen_share");
         if (sharing && !now) onEnded();
         sharing = now;
@@ -156,6 +174,7 @@ export default function LiveCastStream({
         // Our own leave clears the ref first; anything else is a lost room.
         if (s.disconnected() && sessionRef.current === s) {
           sessionRef.current = null;
+          setSession(null);
           onLost(s.removed());
         }
       };
@@ -168,29 +187,52 @@ export default function LiveCastStream({
 
   const toggle = useCallback(async (source: "microphone" | "camera") => {
     const s = sessionRef.current;
-    if (!s || busy.current) return;
-    busy.current = true;
-    setToggling(true);
+    if (!s) return;
+    const useRequested =
+      (Boolean(s.reconnecting()) || pendingRef.current[source]) && requestedRef.current[source] !== undefined;
+    const currentOn = useRequested ? requestedRef.current[source]! : s.isPublishing(source);
+    const nextOn = !currentOn;
+    const seq = ++toggleSeqRef.current[source];
+    const latest = () => sessionRef.current === s && toggleSeqRef.current[source] === seq;
+    requestedRef.current = { ...requestedRef.current, [source]: nextOn };
+    pendingRef.current = { ...pendingRef.current, [source]: true };
+    setRequested({ ...requestedRef.current });
+    setPending({ ...pendingRef.current });
     try {
-      const on = !s.isPublishing(source);
-      if (source === "microphone") await s.setMicrophone(on);
-      else await s.setCamera(on);
-      setDeviceProblem((notice) => noticeAfterToggle(notice, source, on));
-      if (published.current) published.current = { ...published.current, [source]: on };
+      if (source === "microphone") await s.setMicrophone(nextOn);
+      else await s.setCamera(nextOn);
+      // Only the latest toggle of a source corrects the request or ends the pending state:
+      // an older call that ends must not change what a newer click asked for.
+      const reconnectingNow = Boolean(s.reconnecting());
+      const publishedNow = nextOn && !reconnectingNow ? s.isPublishing(source) : nextOn;
+      if (latest() && nextOn && !reconnectingNow && !publishedNow) {
+        requestedRef.current = { ...requestedRef.current, [source]: false };
+        setRequested({ ...requestedRef.current });
+      }
+      setDeviceProblem((notice) => noticeAfterToggle(notice, source, publishedNow));
+      if (published.current) published.current = { ...published.current, [source]: publishedNow };
     } catch (error) {
+      if (latest()) {
+        requestedRef.current = { ...requestedRef.current, [source]: s.isPublishing(source) };
+        setRequested({ ...requestedRef.current });
+      }
       // The browser refused the device: say so, the button alone shows nothing.
       setDeviceProblem(deviceError(source, error));
     } finally {
-      busy.current = false;
-      setToggling(false);
+      if (latest()) {
+        pendingRef.current = { ...pendingRef.current, [source]: false };
+        setPending({ ...pendingRef.current });
+      }
     }
   }, []);
 
-  const micOn = tracks.some((t) => t.local && t.source === "microphone" && !t.muted);
-  const camOn = tracks.some((t) => t.local && t.source === "camera" && !t.muted);
+  const liveMicOn = tracks.some((t) => t.local && t.source === "microphone" && !t.muted);
+  const liveCamOn = tracks.some((t) => t.local && t.source === "camera" && !t.muted);
   const audioBlocked = session ? !session.canPlaybackAudio() : false;
   // `tracks` changes on every room event, so this is read again on each of them.
-  const reconnecting = session ? session.reconnecting() : false;
+  const reconnecting = session ? Boolean(session.reconnecting()) : false;
+  const micOn = (reconnecting || pending.microphone) && requested.microphone !== undefined ? requested.microphone : liveMicOn;
+  const camOn = (reconnecting || pending.camera) && requested.camera !== undefined ? requested.camera : liveCamOn;
 
   const live = useMemo<LiveBindings>(
     () => ({
@@ -204,7 +246,7 @@ export default function LiveCastStream({
       cameraOn: camOn,
       toggleMicrophone: () => void toggle("microphone"),
       toggleCamera: () => void toggle("camera"),
-      devicesBusy: toggling,
+      devicesBusy: false,
       audioBlocked,
       enableAudio: () => void session?.startAudio(),
       reconnecting,
@@ -220,7 +262,6 @@ export default function LiveCastStream({
       tracks,
       micOn,
       camOn,
-      toggling,
       toggle,
       audioBlocked,
       reconnecting,

@@ -19,7 +19,7 @@
 //!   build never reaches that code.
 //! * Size, rust 1.98.1 and rolldown 1.2.11 with the SDK embedded: 14,270,599
 //!   bytes release, 9,991,983 after `wasm-opt -Oz` (binaryen 129, 3,393,067
-//!   gzipped, 2,280,724 brotli). It imports 23 `wasi_snapshot_preview1`
+//!   gzipped, 2,280,724 brotli). It imports only `wasi_snapshot_preview1`
 //!   functions and nothing else. Through the sites WASI shim it builds the
 //!   sdk7-scene-template in about 90 ms once compiled, and its `bin/*` and
 //!   `main.crdt` match the native dcl-scene-cli build byte for byte in
@@ -51,9 +51,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use dcl_scene_authoring::composite_norm::CompositeNormalizer;
 use dcl_scene_authoring::crdt_gen::{self, GenError};
 use dcl_scene_authoring::{
-    COMPOSITE_FILE_MAX_BYTES, SceneFiles, entity_names, find_composites, is_pruned_dir,
+    COMPOSITE_FILE_MAX_BYTES, SceneFiles, Scripts, entity_names, find_composites, is_pruned_dir,
 };
 use rolldown::Bundler;
+use rolldown::plugin::Plugin;
 use rolldown_common::{
     BundlerOptions, BundlerTransformOptions, ChecksOptions, CodeSplittingMode, CommentsOptions,
     Either, InputItem, IsExternal, OutputFormat, Platform, RawMinifyOptions, ResolveOptions,
@@ -75,6 +76,7 @@ const LOADER_TEMPLATE: &str = include_str!(concat!(
 const SDK_DIR: &str = "node_modules/@dcl/sdk";
 const SDK_CORE: &str = "node_modules/@dcl/sdk/prebuilt/core.js";
 const SDK_SMART: &str = "node_modules/@dcl/sdk/prebuilt/smart.js";
+const SDK_REGISTRY: &str = "node_modules/@dcl/sdk/prebuilt/registry.json";
 const WORK_DIR: &str = ".dcl-one";
 
 /// dcl-scene-cli `rolldown_backend::externals`' fixed head.
@@ -178,7 +180,26 @@ pub fn build(root: &Path, opts: &Options) -> Result<Report> {
         .block_on(build_async(root, opts))
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\` / `//?/`, plus `\\?\UNC\` -> `\\`)
+/// before handing paths to Rolldown, which otherwise turns `\\?\C:\...` into
+/// `//?/C:/...` and fails `[UNRESOLVED_ENTRY]`.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| s.strip_prefix("//?/UNC/"))
+    {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
 async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
+    let root_buf = strip_verbatim(root);
+    let root = root_buf.as_path();
     let mut warnings = Vec::new();
     let scene_json = load_scene_json(root)?;
     let main = main_output(root, &scene_json)?;
@@ -203,6 +224,7 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         false => entity_names::collect(&scene),
     };
 
+    let build_lock = acquire_build_lock(root).await?;
     // entrypoint::generate (split, generated entrypoint). Its script-utils.js
     // and split::write_generated's files are left out: the scene chunk keeps
     // `~sdk/script-utils` external, and the others feed the source-path SDK chunk.
@@ -216,10 +238,19 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         all_composites(&scene, opts.ignore_composite)?,
     )?;
     write(&work.join("sdk-boot.js"), SDK_BOOT)?;
+    // entrypoint::scripts, and its part of prebuilt::scene_needs_smart_chunk.
+    let mut scripts = if opts.ignore_composite {
+        Default::default()
+    } else {
+        dcl_scene_authoring::scripts(&scene, &root.display().to_string())
+    };
+    let editor_scene = !opts.ignore_composite && is_editor_scene(root);
+    let has_scripts = !scripts.is_empty();
+    warnings.append(&mut scripts.skipped);
     let entrypoint = work.join("entrypoint.ts");
     write(
         &entrypoint,
-        entrypoint_code(&safe_entry, is_editor_scene(root)),
+        entrypoint_code(&safe_entry, editor_scene, &scripts),
     )?;
     let max_composite_entity = match opts.ignore_composite {
         true => 0,
@@ -241,61 +272,76 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
         outputs.push(entity_names::OUTPUT_PATH.to_string());
     }
 
-    // build::emit_chunks over a prebuilt SDK.
-    let sdk_rel = beside(&main, "sdk-runtime.js");
-    let scene_rel = beside(&main, "scene.js");
-    let smart_rel = beside(&main, "sdk-smart-items.js");
-    copy(&root.join(SDK_CORE), &root.join(&sdk_rel))?;
-    outputs.push(sdk_rel.clone());
-    let unresolved = bundle(
-        root,
-        &entrypoint,
-        &root.join(&scene_rel),
-        &tsconfig,
-        opts.production,
-        &mut warnings,
-    )
-    .await?;
-    outputs.push(scene_rel.clone());
-    let scene_code = std::fs::read_to_string(root.join(&scene_rel)).unwrap_or_default();
-    let smart_items = is_editor_scene(root)
-        || scene_code.contains("require(\"@dcl/asset-packs")
-        || scene_code.contains("require('@dcl/asset-packs");
-    if smart_items {
-        if !root.join(SDK_SMART).is_file() {
-            bail!(
-                "this scene uses smart items but {SDK_DIR} has no smart-item chunk ({SDK_SMART})"
-            );
+    // build::emit_chunks over a prebuilt SDK, serialized with `.dcl-one/build.lock`.
+    let (unresolved, smart_items) = {
+        let sdk_rel = beside(&main, "sdk-runtime.js");
+        let scene_rel = beside(&main, "scene.js");
+        let smart_rel = beside(&main, "sdk-smart-items.js");
+        let core_path = root.join(SDK_CORE);
+        verify_core_chunk(&core_path)?;
+        copy(&core_path, &root.join(&sdk_rel))?;
+        outputs.push(sdk_rel.clone());
+        let final_scene = root.join(&scene_rel);
+        let staging = dcl_scene_authoring::StagedScene::new(&final_scene)?;
+        let unresolved = bundle(
+            root,
+            &entrypoint,
+            staging.path(),
+            &tsconfig,
+            opts.production,
+            &mut warnings,
+        )
+        .await?;
+        let scene_code = std::fs::read_to_string(staging.path()).unwrap_or_default();
+        let smart_items = editor_scene
+            || has_scripts
+            || scene_code.contains("require(\"@dcl/asset-packs")
+            || scene_code.contains("require('@dcl/asset-packs");
+        if smart_items {
+            let smart_path = root.join(SDK_SMART);
+            if !smart_path.is_file() {
+                bail!(
+                    "this scene uses smart items but {SDK_DIR} has no smart-item chunk ({SDK_SMART})"
+                );
+            }
+            verify_smart_chunk(&smart_path)?;
+            copy(&smart_path, &root.join(&smart_rel))?;
         }
-        copy(&root.join(SDK_SMART), &root.join(&smart_rel))?;
-        outputs.push(smart_rel.clone());
-    } else {
-        let _ = std::fs::remove_file(root.join(&smart_rel));
-    }
+        staging.commit(&final_scene)?;
+        if !smart_items {
+            let _ = std::fs::remove_file(root.join(&smart_rel));
+        }
+        outputs.push(scene_rel.clone());
+        if smart_items {
+            outputs.push(smart_rel.clone());
+        }
 
-    // split::Loader::write.
-    let mp = scene_json
-        .get("authoritativeMultiplayer")
-        .and_then(Value::as_bool)
-        == Some(true);
-    let loader = LOADER_TEMPLATE
-        .replace("__DCL_SCENE_CLI_CHUNK__", &sdk_rel)
-        .replace(
-            "__DCL_ONE_SMART_CHUNK__",
-            if smart_items { &smart_rel } else { "" },
-        )
-        .replace("__DCL_ONE_SCENE_CHUNK__", &scene_rel)
-        .replace(
-            "__DCL_ONE_MAX_COMPOSITE_ENTITY__",
-            &max_composite_entity.to_string(),
-        )
-        .replace("__DCL_ONE_MP__", if mp { "true" } else { "false" });
-    let loader = match opts.production {
-        true => dcl_scene_authoring::compact_loader(&loader),
-        false => loader,
+        // split::Loader::write.
+        let mp = scene_json
+            .get("authoritativeMultiplayer")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let loader = LOADER_TEMPLATE
+            .replace("__DCL_SCENE_CLI_CHUNK__", &sdk_rel)
+            .replace(
+                "__DCL_ONE_SMART_CHUNK__",
+                if smart_items { &smart_rel } else { "" },
+            )
+            .replace("__DCL_ONE_SCENE_CHUNK__", &scene_rel)
+            .replace(
+                "__DCL_ONE_MAX_COMPOSITE_ENTITY__",
+                &max_composite_entity.to_string(),
+            )
+            .replace("__DCL_ONE_MP__", if mp { "true" } else { "false" });
+        let loader = match opts.production {
+            true => dcl_scene_authoring::compact_loader(&loader),
+            false => loader,
+        };
+        write(&outfile, loader)?;
+        outputs.push(main.clone());
+        (unresolved, smart_items)
     };
-    write(&outfile, loader)?;
-    outputs.push(main.clone());
+    drop(build_lock);
 
     // data_layer::regenerate_main_crdt, without the node fallback.
     let main_crdt = match opts.ignore_composite {
@@ -467,12 +513,16 @@ async fn bundle(
         .chain(SCENE_EXTERNALS)
         .map(|p| external_pattern(p))
         .collect::<Result<Vec<_>>>()?;
+    let root = strip_verbatim(root);
+    let entry = strip_verbatim(entry);
+    let outfile = strip_verbatim(outfile);
+    let tsconfig = strip_verbatim(tsconfig);
     let options = BundlerOptions {
         input: Some(vec![InputItem {
             name: Some("index".into()),
             import: entry.display().to_string(),
         }]),
-        cwd: Some(root.to_path_buf()),
+        cwd: Some(root.clone()),
         file: Some(outfile.display().to_string()),
         code_splitting: Some(CodeSplittingMode::Bool(false)),
         format: Some(OutputFormat::Cjs),
@@ -483,7 +533,7 @@ async fn bundle(
             alias: Some(vec![]),
             ..Default::default()
         }),
-        tsconfig: Some(TsConfig::Manual(tsconfig.to_path_buf())),
+        tsconfig: Some(TsConfig::Manual(tsconfig)),
         transform: Some(BundlerTransformOptions {
             target: Some(Either::Left("es2020".to_string())),
             ..Default::default()
@@ -503,8 +553,11 @@ async fn bundle(
         sourcemap: (!production).then_some(SourceMapType::Inline),
         ..Default::default()
     };
-    let mut bundler =
-        Bundler::new(options).map_err(|e| anyhow!("the bundler failed to initialize: {e:?}"))?;
+    let plugins = vec![ScriptBoundaryPlugin::new_shared(ScriptBoundaryPlugin::new(
+        entry, root,
+    ))];
+    let mut bundler = Bundler::with_plugins(options, plugins)
+        .map_err(|e| anyhow!("the bundler failed to initialize: {e:?}"))?;
     let output = bundler.write().await.map_err(|e| {
         anyhow!(
             "build failed \u{2014} rolldown reported errors:\n{}",
@@ -524,6 +577,63 @@ async fn bundle(
         }
     }
     Ok(unresolved)
+}
+
+/// Defense-in-depth Rolldown plugin verifying that every import emitted into
+/// the generated `.dcl-one/entrypoint.ts` resolves inside the scene root.
+#[derive(Debug)]
+struct ScriptBoundaryPlugin {
+    boundary: dcl_scene_authoring::containment::EntryBoundary,
+}
+
+impl ScriptBoundaryPlugin {
+    fn new(entrypoint: PathBuf, scene_root: PathBuf) -> Self {
+        Self {
+            boundary: dcl_scene_authoring::containment::EntryBoundary::new(entrypoint, scene_root),
+        }
+    }
+}
+
+impl rolldown::plugin::Plugin for ScriptBoundaryPlugin {
+    fn name(&self) -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("dcl-script-boundary")
+    }
+
+    fn register_hook_usage(&self) -> rolldown::plugin::HookUsage {
+        rolldown::plugin::HookUsage::ResolveId
+    }
+
+    async fn resolve_id(
+        &self,
+        ctx: &rolldown::plugin::PluginContext,
+        args: &rolldown::plugin::HookResolveIdArgs<'_>,
+    ) -> rolldown::plugin::HookResolveIdReturn {
+        if !self.boundary.should_check(args.importer, args.specifier) {
+            return Ok(None);
+        }
+        let resolved = ctx
+            .resolve(
+                args.specifier,
+                args.importer,
+                Some(rolldown::plugin::PluginContextResolveOptions {
+                    import_kind: args.kind,
+                    is_entry: args.is_entry,
+                    skip_self: true,
+                    custom: std::sync::Arc::clone(&args.custom),
+                    attributes: args.attributes.clone(),
+                }),
+            )
+            .await?;
+        let Ok(resolved) = resolved else {
+            return Ok(None);
+        };
+        if resolved.external.is_external() {
+            return Ok(None);
+        }
+        self.boundary
+            .verify_resolved(args.specifier, resolved.id.as_str())?;
+        Ok(None)
+    }
 }
 
 fn external_pattern(pattern: &str) -> Result<StringOrRegex> {
@@ -574,6 +684,152 @@ fn write_new(path: &Path, content: &str) -> Result<()> {
     }
 }
 
+const SMART_REGISTRY_KEYS: &[&str] = &[
+    "@dcl/asset-packs",
+    "@dcl/asset-packs/dist/scene-entrypoint",
+    "@dcl/asset-packs/dist/admin-toolkit-ui",
+    "@dcl/asset-packs/dist/admin-toolkit-ui/panel-api",
+    "@dcl/asset-packs/dist/components",
+    "@dcl/asset-packs/dist/definitions",
+    "@dcl/asset-packs/dist/events",
+    "@dcl/asset-packs/dist/helpers",
+    "@dcl/asset-packs/dist/triggers",
+    "~sdk/script-utils",
+];
+
+fn chunk_publishes(code: &str, spec: &str) -> bool {
+    if code.contains(&format!("\"{spec}\":")) || code.contains(&format!("'{spec}':")) {
+        return true;
+    }
+    if !spec.is_empty()
+        && spec
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    {
+        return code.contains(&format!(",{spec}:"))
+            || code.contains(&format!("{{{spec}:"))
+            || code.contains(&format!(" {spec}:"));
+    }
+    false
+}
+
+fn embedded_core_registry_keys() -> Vec<String> {
+    let Some((_, bytes)) = SDK_FILES.iter().find(|(rel, _)| *rel == SDK_REGISTRY) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|doc| {
+            doc.get("core").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Verify an existing `core.js` (and adjacent `registry.json`, when present)
+/// publishes every core key from the embedded prebuilt registry. Catches an
+/// older prebuilt SDK left on disk before copying it into the scene output.
+fn verify_core_chunk(core: &Path) -> Result<()> {
+    let expected = embedded_core_registry_keys();
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let mut missing: Vec<String> = Vec::new();
+    let manifest = core.with_file_name("registry.json");
+    if manifest.is_file() {
+        let raw = std::fs::read_to_string(&manifest)
+            .with_context(|| format!("reading {}", manifest.display()))?;
+        let doc: Value = serde_json::from_str(&raw)
+            .with_context(|| format!("parsing {}", manifest.display()))?;
+        let keys: Vec<&str> = doc
+            .get("core")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for key in &expected {
+            if !keys.contains(&key.as_str()) {
+                missing.push(key.clone());
+            }
+        }
+    }
+    let code =
+        std::fs::read_to_string(core).with_context(|| format!("reading {}", core.display()))?;
+    for key in &expected {
+        if !chunk_publishes(&code, key) && !missing.contains(key) {
+            missing.push(key.clone());
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        bail!(
+            "the prebuilt core chunk ({}) is out of date and needs refreshing; \
+             missing from core registry: {}",
+            core.display(),
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Verify an existing `smart.js` (and adjacent `registry.json`, when present)
+/// publishes every key this builder's smart-item runtime expects. Catches an
+/// older prebuilt SDK left on disk before copying it into the scene output.
+fn verify_smart_chunk(smart: &Path) -> Result<()> {
+    let mut missing: Vec<&str> = Vec::new();
+    let manifest = smart.with_file_name("registry.json");
+    if manifest.is_file() {
+        let raw = std::fs::read_to_string(&manifest)
+            .with_context(|| format!("reading {}", manifest.display()))?;
+        let doc: Value = serde_json::from_str(&raw)
+            .with_context(|| format!("parsing {}", manifest.display()))?;
+        let keys: Vec<&str> = doc
+            .get("smart")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for key in SMART_REGISTRY_KEYS {
+            if !keys.contains(key) {
+                missing.push(*key);
+            }
+        }
+    }
+    let code =
+        std::fs::read_to_string(smart).with_context(|| format!("reading {}", smart.display()))?;
+    for key in SMART_REGISTRY_KEYS {
+        if !chunk_publishes(&code, key) && !missing.contains(key) {
+            missing.push(*key);
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort_unstable();
+        bail!(
+            "the prebuilt smart-item chunk ({}) is out of date and needs refreshing; \
+             missing from smart registry: {}",
+            smart.display(),
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
+async fn acquire_build_lock(root: &Path) -> Result<dcl_scene_authoring::BuildLock> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        dcl_scene_authoring::BuildLock::acquire(root)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let root = root.to_path_buf();
+        tokio::task::spawn_blocking(move || dcl_scene_authoring::BuildLock::acquire(&root))
+            .await
+            .context("joining scene build lock task")?
+    }
+}
+
 fn copy(from: &Path, to: &Path) -> Result<()> {
     let bytes = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
     if let Some(dir) = to.parent() {
@@ -608,6 +864,10 @@ impl SceneFiles for SceneDir {
     fn read(&self, rel: &str) -> Option<Vec<u8>> {
         std::fs::read(self.root.join(rel)).ok()
     }
+
+    fn is_contained(&self, rel: &str) -> bool {
+        dcl_scene_authoring::is_within_root(&self.root, rel)
+    }
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<String>) {
@@ -615,12 +875,18 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, warnings: &mut Vec<Strin
         return;
     };
     for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
+        if file_type.is_dir() {
             if !is_pruned_dir(&name) {
                 walk(root, &path, out, warnings);
             }
+            continue;
+        }
+        if file_type.is_symlink() {
             continue;
         }
         let rel = path
@@ -649,8 +915,52 @@ const SDK_BOOT: &str = "import { engine, setCompositeProvider } from '@dcl/sdk/e
 /// dcl-scene-cli `entrypoint::entrypoint_code` for a split build. Its comments
 /// are part of the output: a development build inlines this file's source
 /// into the scene chunk's sourcemap.
-fn entrypoint_code(safe_entry: &str, editor_scene: bool) -> String {
-    let composite_fill = "import { compositeFromLoader as __sceneComposites } from './all-composites.js'\nObject.assign(compositeFromLoader, __sceneComposites)\n";
+fn entrypoint_code(safe_entry: &str, editor_scene: bool, scripts: &Scripts) -> String {
+    let composite_fill = format!(
+        "import {{ compositeFromLoader as __sceneComposites }} from './all-composites.js'\nObject.assign(compositeFromLoader, __sceneComposites)\n{}",
+        scripts.imports
+    );
+    let script_instances = &scripts.argument;
+    let startup_block = if scripts.is_empty() {
+        r#"if ((entrypoint as any).main !== undefined) {
+  function _INTERNAL_startup_system() {
+    try {
+      _initializeScripts(engine)
+
+      const maybePromise = (entrypoint as any).main()
+      if (maybePromise && typeof maybePromise === 'object' && typeof (maybePromise as unknown as Promise<unknown>).then === 'function') {
+        maybePromise.catch(__reportSceneError)
+      }
+    } catch (e) {
+      __reportSceneError(e)
+    } finally {
+      engine.removeSystem(_INTERNAL_startup_system)
+    }
+  }
+  engine.addSystem(_INTERNAL_startup_system, Infinity)
+}"#
+        .to_string()
+    } else {
+        format!(
+            r#"function _INTERNAL_startup_system() {{
+  try {{
+    _initializeScripts(engine{script_instances})
+
+    if ((entrypoint as any).main !== undefined) {{
+      const maybePromise = (entrypoint as any).main()
+      if (maybePromise && typeof maybePromise === 'object' && typeof (maybePromise as unknown as Promise<unknown>).then === 'function') {{
+        maybePromise.catch(__reportSceneError)
+      }}
+    }}
+  }} catch (e) {{
+    __reportSceneError(e)
+  }} finally {{
+    engine.removeSystem(_INTERNAL_startup_system)
+  }}
+}}
+engine.addSystem(_INTERNAL_startup_system, Infinity)"#
+        )
+    };
     let editor_block = if editor_scene {
         "\nimport { syncEntity } from '@dcl/sdk/network'\nimport players from '@dcl/sdk/players'\nimport { setCompositeProvider } from '@dcl/sdk/ecs'\nimport { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nsetCompositeProvider(engine, compositeProvider)\ninitAssetPacks(engine, { syncEntity }, players)\n"
             .to_string()
@@ -692,27 +1002,70 @@ function __reportSceneError(e: any) {{
   console.error(e && e.stack ? e.stack : e)
 }}
 
-if ((entrypoint as any).main !== undefined) {{
-  function _INTERNAL_startup_system() {{
-    try {{
-      _initializeScripts(engine)
-
-      const maybePromise = (entrypoint as any).main()
-      if (maybePromise && typeof maybePromise === 'object' && typeof (maybePromise as unknown as Promise<unknown>).then === 'function') {{
-        maybePromise.catch(__reportSceneError)
-      }}
-    }} catch (e) {{
-      __reportSceneError(e)
-    }} finally {{
-      engine.removeSystem(_INTERNAL_startup_system)
-    }}
-  }}
-  engine.addSystem(_INTERNAL_startup_system, Infinity)
-}}
+{startup_block}
 
 export * from '@dcl/sdk'
 export * from {safe_entry}
 export * from '~sdk/script-utils'
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_verbatim_removes_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\dcl\scene")),
+            PathBuf::from(r"C:\dcl\scene")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("//?/C:/dcl/scene")),
+            PathBuf::from("C:/dcl/scene")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\scene")),
+            PathBuf::from(r"\\server\share\scene")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("/tmp/scene")),
+            PathBuf::from("/tmp/scene")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scene_dir_walk_does_not_follow_directory_or_file_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "dcl-scene-walk-symlink-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outside = dir.join("outside");
+        let scene = dir.join("scene");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(scene.join("assets")).unwrap();
+        std::fs::write(outside.join("secret.composite"), "{}").unwrap();
+        std::fs::write(scene.join("assets/main.composite"), "{}").unwrap();
+        // Directory symlink cycle and out-of-root directory symlink.
+        std::os::unix::fs::symlink(&scene, scene.join("assets/loop")).unwrap();
+        std::os::unix::fs::symlink(&outside, scene.join("assets/escape")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("secret.composite"),
+            scene.join("assets/link.composite"),
+        )
+        .unwrap();
+
+        let mut warnings = Vec::new();
+        let walked = SceneDir::walk(&scene, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(find_composites(&walked), vec!["assets/main.composite"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
