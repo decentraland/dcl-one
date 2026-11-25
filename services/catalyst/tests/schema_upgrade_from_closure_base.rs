@@ -107,6 +107,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0093_builder_slot_cheques_outlive_collections",
             "0094_shop_historical_holdings",
             "0095_builder_collection_contract_lowercase",
+            "0096_credits_publication_fee_line",
             "0096_credits_revocation_recorded_sends",
             "0097_builder_uploaded_video_checked",
             "0098_shop_curation_strict",
