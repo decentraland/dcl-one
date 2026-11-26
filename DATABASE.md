@@ -2117,7 +2117,8 @@ Invariants:
   provider's lock, so concurrent publishes of one provider spend each slot
   once and no publish locks another collection's item.
 - The forward is at least once: at most six attempts, the wait doubling from
-  a minute; a row the warehouse took is never claimed again.
+  a minute; a row the warehouse took is never claimed again, and one it
+  refused with a status other than 5xx, 408 or 429 gets no attempt left.
 
 Upgrade: step `0087_builder_collection_lock` adds `collections.lock`; the
 schema's object pass creates `builder.terms_acceptances` and its indexes.
