@@ -104,6 +104,7 @@ pub async fn get_curation_collections(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemStatusBody {
     pub status: String,
     #[serde(default, rename = "contentHash", alias = "content_hash")]
@@ -139,6 +140,7 @@ pub async fn patch_item_status(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BulkItemStatusBody {
     pub status: String,
     #[serde(rename = "itemIds", alias = "item_ids")]
