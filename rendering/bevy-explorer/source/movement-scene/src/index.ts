@@ -804,6 +804,25 @@ function writeMovement() {
   })
 
   Vector3.copyFrom(velocity, lastPublished);
+  logLocomotion(animation);
+}
+
+// Measurement only: the movement model's state and the animation's for the engine's movement trace, one console line
+// `LOCO {...}` printed when any field changes; the trace keeps the latest. `anim` is the animation state, `mb` the
+// movement blend to 0.05, `clip` the published clip's file name, `blend` its blend (s).
+const GLIDE_NAMES: Record<GlideProp, string> = {
+  [GlideProp.CLOSED]: 'closed', [GlideProp.OPENING]: 'opening', [GlideProp.GLIDING]: 'gliding', [GlideProp.CLOSING]: 'closing',
+};
+const loco = { gait: '', grounded: false, jump_count: -1, glide: '', stunned: false, anim: '', mb: -1, clip: '', blend: -1 };
+function logLocomotion(animation: MovementAnimation) {
+  const next = {
+    gait, grounded, jump_count: jumpCount(), glide: GLIDE_NAMES[glideProp], stunned: stunned(), anim: animState,
+    mb: Math.round(moveBlend * 20) / 20, clip: animation.src.replace(/^.*\//, '').replace(/\.glb$/, ''),
+    blend: animation.transitionSeconds ?? -1,
+  };
+  if ((Object.keys(loco) as (keyof typeof loco)[]).every((k) => loco[k] === next[k])) return;
+  Object.assign(loco, next);
+  console.log('LOCO ' + JSON.stringify({ t: tick, ...loco }));
 }
 
 function applyMovement() {
