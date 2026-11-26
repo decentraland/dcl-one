@@ -27,7 +27,7 @@ fn missing(id: &str) -> ApiError {
 }
 
 fn not_its_manager(id: &str) -> ApiError {
-    ApiError::unauthorized("You are not the manager of this Third Party.")
+    ApiError::forbidden("You are not the manager of this Third Party.")
         .with_data(json!({ "id": id }))
 }
 
@@ -87,7 +87,7 @@ pub async fn slots(
     Path(id): Path<String>,
 ) -> Result<Json<ApiData<Value>>, ApiError> {
     if id.len() > ID_MAX {
-        return Err(ApiError::unauthorized(
+        return Err(ApiError::forbidden(
             "Unauthorized access. Account is not manager of the collection",
         )
         .with_data(json!({ "eth_address": signer.as_str() })));
@@ -122,7 +122,7 @@ pub async fn slots(
 /// `DELETE /v1/thirdParties/:id` (`removeVirtualThirdParty`): once the
 /// registry has the provider, a manager the registry lists removes it
 /// ([`access::removes_virtual_third_party`]); a missing one is 404 before
-/// the registry is read, another signer 401, and a wallet it lists 400
+/// the registry is read, another signer 403, and a wallet it lists 400
 /// while the registry doesn't have the provider.
 pub async fn delete(
     State(state): State<SharedState>,
@@ -169,8 +169,8 @@ pub async fn delete(
 /// holding `isProgrammatic`, a boolean (400 otherwise), and anything else is
 /// ignored; a manager of the virtual third party that also manages the
 /// provider ([`access::changes_virtual_third_party`]) sets it. A missing one
-/// is 404 and a wallet it doesn't list 401 before the registry is read;
-/// then another signer is 401, and 503 while the registry can't be read.
+/// is 404 and a wallet it doesn't list 403 before the registry is read;
+/// then another signer is 403, and 503 while the registry can't be read.
 pub async fn update(
     State(state): State<SharedState>,
     Signed(signer): Signed,
