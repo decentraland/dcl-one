@@ -2,7 +2,9 @@
 //! this branch with the scene loop's stage marks (`scene_runner::tick_stages`) in each frame's
 //! `extra.stage` and the CPU probe's spans in `extra.cpu`. Velocities come from the engine's
 //! last movement step (`LastMovementStep`); `landed` is `grounded`, as this branch keeps no
-//! contact height apart from the ground's.
+//! contact height apart from the ground's. Each frame's `extra.anim` and `extra.anim_state` hold
+//! the player's own animation, in the layout the Unity recorder and the offline replay of its
+//! animator controller write ([`anim_json`]).
 //!
 //! `/movement_trace`: plays a scripted keyboard scenario on the player and records its movement
 //! frame by frame, to compare locomotion across clients, frame rates and builds.
@@ -33,12 +35,15 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
+use avatar::animate::AvatarAnimPlayer;
 use bevy::{
+    animation::graph::AnimationNodeType,
     diagnostic::FrameCount,
     input::{
         keyboard::{Key, KeyboardInput, NativeKey},
         ButtonState, InputSystem,
     },
+    platform::collections::HashMap,
     prelude::*,
     time::TimeUpdateStrategy,
     window::PrimaryWindow,
@@ -49,7 +54,8 @@ use common::{
     rpc::{RpcCall, RpcCallEvent},
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        AvatarDynamicState, CurrentRealm, PrimaryCamera, PrimaryUser, SessionGraphics, Version,
+        AvatarDynamicState, Clips, CurrentRealm, PrimaryCamera, PrimaryUser, SceneDrivenAnim,
+        SessionGraphics, Version,
     },
     util::RingBufferReceiver,
 };
@@ -101,6 +107,11 @@ const GROUNDED_WAIT: f64 = 5.0;
 /// The start of the console line in which the scene controlling movement prints its movement
 /// model's state: `LOCO ` and a JSON object, from `console.log('LOCO ' + JSON.stringify(state))`.
 const LOCOMOTION_LINE: &str = "LOCO ";
+/// The header's `extra.anim_source`: what wrote the frames' `extra.anim`. The offline replay of
+/// the Unity animator controller writes the same keys with a source starting `sim:`.
+const ANIM_SOURCE: &str = "capture: the player's animation player after the frame's animation";
+/// A clip that runs once and has ended holds its phase here, below 1, as the Unity recorder does.
+const ENDED_PHASE: f64 = 0.9999;
 
 pub struct MovementTracePlugin;
 
@@ -721,10 +732,15 @@ fn num3(v: f64) -> String {
 }
 
 fn num(v: f64) -> String {
+    fixed(v, 6)
+}
+
+/// `v` to `places` decimals without trailing zeros, keeping one; null when not finite.
+fn fixed(v: f64, places: usize) -> String {
     if !v.is_finite() {
         return "null".into();
     }
-    let s = format!("{v:.6}");
+    let s = format!("{v:.places$}");
     let s = s.trim_end_matches('0');
     let s = if s.ends_with('.') {
         format!("{s}0")
@@ -767,6 +783,113 @@ fn locomotion_line(message: &str) -> Option<String> {
     let state: serde_json::Value =
         serde_json::from_str(text.strip_prefix(LOCOMOTION_LINE)?).ok()?;
     state.is_object().then(|| state.to_string())
+}
+
+/// A clip on the player's animation player in a frame, as `extra.anim` reads it.
+#[derive(Clone, Debug, PartialEq)]
+struct PlayingClip {
+    clip: String,
+    /// the weight as the player holds it
+    weight: f32,
+    /// seconds into the clip
+    seek: f32,
+    duration: f32,
+    /// the playback speed with its sign, 0 while paused
+    speed: f32,
+    /// a clip that runs once and has ended
+    ended: bool,
+}
+
+impl PlayingClip {
+    /// Seconds over the clip's length: the fractional part, or held below 1 once a clip that
+    /// runs once has ended.
+    fn phase(&self) -> f64 {
+        if self.duration <= 0.0 {
+            return 0.0;
+        }
+        let t = self.seek as f64 / self.duration as f64;
+        if self.ended {
+            t.clamp(0.0, ENDED_PHASE)
+        } else {
+            t.rem_euclid(1.0)
+        }
+    }
+}
+
+/// The name `extra.anim` gives the clip a full-body node plays under `urn`: the file name of the
+/// movement scene's animation `src` without its folder and `.glb` (`Walk`), learned from the
+/// scene's requests in `names`, or the urn itself for an engine clip (`walk`, `Idle_Male`) and
+/// any clip the run never saw requested.
+fn clip_name(urn: &str, names: &HashMap<String, String>) -> String {
+    names.get(urn).cloned().unwrap_or_else(|| urn.to_owned())
+}
+
+/// `src`'s file name without its folder and a `.glb` extension.
+fn src_clip_name(src: &str) -> String {
+    let file = src.rsplit(['/', '\\']).next().unwrap_or(src);
+    let stem = file.len().checked_sub(4).filter(|&n| {
+        file.get(n..)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(".glb"))
+    });
+    file[..stem.unwrap_or(file.len())].to_owned()
+}
+
+/// A frame's `extra.anim`: `[{clip, w, t, speed}]`, one entry per clip with weight, heaviest
+/// first, in the layout the Unity recorder writes for its animator's base layer. `w` is the
+/// weight over the sum of the clips', `t` the phase ([`PlayingClip::phase`]), `speed` the
+/// playback speed; `w` and `t` to 4 decimals, `speed` to 3. Clips under one name are one entry, at
+/// their summed weight and the heavier one's phase and speed.
+fn anim_json(clips: &[PlayingClip]) -> String {
+    let total: f64 = clips.iter().map(|c| c.weight.max(0.0) as f64).sum();
+    // name, summed weight, heaviest weight, its phase and speed
+    let mut entries: Vec<(&str, f64, f64, f64, f32)> = Vec::new();
+    for clip in clips.iter().filter(|c| c.weight > 0.0) {
+        let weight = clip.weight as f64;
+        match entries.iter_mut().find(|e| e.0 == clip.clip) {
+            Some(entry) => {
+                entry.1 += weight;
+                if weight > entry.2 {
+                    (entry.2, entry.3, entry.4) = (weight, clip.phase(), clip.speed);
+                }
+            }
+            None => entries.push((clip.clip.as_str(), weight, weight, clip.phase(), clip.speed)),
+        }
+    }
+    entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let items: Vec<String> = entries
+        .iter()
+        .map(|(clip, weight, _, phase, speed)| {
+            // a phase that rounds to 1 has wrapped; an ended clip holds below it
+            let rounded = (phase * 1e4).round() / 1e4;
+            let phase = if rounded < 1.0 { rounded } else { 0.0 };
+            format!(
+                "{{\"clip\":{},\"w\":{},\"t\":{},\"speed\":{}}}",
+                serde_json::Value::from(*clip),
+                fixed(weight / total, 4),
+                fixed(phase, 4),
+                fixed(*speed as f64, 3),
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// A frame's `extra.anim_state`: the movement scene's animation request this frame, its `src` and
+/// `transition` (s), null without one, and `wsum`, the clips' weights as the player holds them,
+/// summed (1 outside a cross-fade that does not hand the pose over linearly).
+fn anim_state_json(request: Option<(&str, f32)>, clips: &[PlayingClip]) -> String {
+    let wsum: f64 = clips.iter().map(|c| c.weight.max(0.0) as f64).sum();
+    let (src, transition) = match request {
+        Some((src, transition)) => (
+            serde_json::Value::from(src).to_string(),
+            fixed(transition as f64, 3),
+        ),
+        None => ("null".into(), "null".into()),
+    };
+    format!(
+        "{{\"src\":{src},\"transition\":{transition},\"wsum\":{}}}",
+        fixed(wsum, 4),
+    )
 }
 
 fn utc_now() -> String {
@@ -897,6 +1020,9 @@ struct Run {
     scene_log: Option<(Entity, RingBufferReceiver<SceneLogMessage>)>,
     /// the latest movement model state that scene printed (JSON), `None` before the first
     locomotion: Option<String>,
+    /// the clip names of the movement scene's animations by urn, from its requests (see
+    /// [`clip_name`])
+    clip_names: HashMap<String, String>,
     /// where the player stood when the run started
     start_position: Option<Vec3>,
     last_position: Vec3,
@@ -926,7 +1052,8 @@ impl Run {
     ///   the scenario's `camera_yaw`, `settle` and `duration`, `input_seam` (`keyboard`: keys
     ///   pressed by the run; `external`: keys from outside), `dt_mode` (`real`, or `fixed` at
     ///   1/fps), `camera_mode`, `scene_base_parcel`, `spawn`, `spawn_yaw`, `start_pos` (where
-    ///   the player stood before t = 0) and, for a run with `--start placed`, `start`
+    ///   the player stood before t = 0), `anim_source` ([`ANIM_SOURCE`]) and, for a run with
+    ///   `--start placed`, `start`
     ///   (`placed`: the player need not have been still or at the spawn at t = 0).
     /// - frame: `i`, `t` and `dt` (s, the frame clock), `in` (the movement input given this
     ///   frame: `fwd` and `right`, normalised on a diagonal, `walk` and `sprint` from the gait,
@@ -940,7 +1067,9 @@ impl Run {
     ///   one), `scene_sent`, `scene_reply_late` and `scene_reply_frames` (the scene's dispatch
     ///   and reply times against the frame's deadline, [`tick_timing_json`]) and `locomotion`
     ///   (the latest movement model state the controlling scene printed in a
-    ///   `LOCO {...}` console line, as printed; `null` before the first).
+    ///   `LOCO {...}` console line, as printed; `null` before the first), then `anim` (the
+    ///   player's full-body clips, [`anim_json`]) and `anim_state` ([`anim_state_json`]), or
+    ///   `anim` null alone while the player has no animation player.
     /// - footer: `frames`, `dropped` (frames after the first longer than 1.5 target intervals)
     ///   and `extra.input_mismatch_frames` (frames whose input differs from the scenario's) and
     ///   `extra.scene_tick_frames`.
@@ -1010,7 +1139,8 @@ impl Run {
                 "\"scenario\":{},\"seed\":{},\"fps_target\":{},\"animations\":{},\"position\":{},",
                 "\"started_utc\":{},\"extra\":{{\"repeat\":{},\"camera_yaw\":{},\"settle\":{},",
                 "\"duration\":{},\"input_seam\":\"{}\",\"dt_mode\":\"{}\",\"camera_mode\":\"{}\",",
-                "\"scene_base_parcel\":[{},{}],\"spawn\":{},\"spawn_yaw\":{},\"start_pos\":{}{}{}}}}}"
+                "\"scene_base_parcel\":[{},{}],\"spawn\":{},\"spawn_yaw\":{},\"start_pos\":{},",
+                "\"anim_source\":{}{}{}}}}}"
             ),
             FORMAT,
             serde_json::Value::from(self.client_version.as_str()),
@@ -1035,6 +1165,7 @@ impl Run {
             vector(self.spawn),
             num(self.spawn_yaw),
             self.start_position.map_or("null".into(), vector),
+            serde_json::Value::from(ANIM_SOURCE),
             // the earlier header form unless the run started on placement
             match self.start {
                 StartCondition::Still => "",
@@ -1361,6 +1492,7 @@ fn movement_trace_command(
                     scene_ticks: 0,
                     scene_log: None,
                     locomotion: None,
+                    clip_names: HashMap::default(),
                     start_position: None,
                     last_position: Vec3::ZERO,
                     last_t: 0.0,
@@ -1529,6 +1661,8 @@ fn record_frame(
             &AvatarDynamicState,
             &ActivePlayerComponent<AvatarMovement>,
             Has<OutOfWorld>,
+            Option<&AvatarAnimPlayer>,
+            Option<&SceneDrivenAnim>,
         ),
         With<PrimaryUser>,
     >,
@@ -1536,6 +1670,11 @@ fn record_frame(
     step: Res<LastMovementStep>,
     scenes: Query<&RendererSceneContext>,
     stages: Res<TickStages>,
+    animators: Query<(&AnimationPlayer, &Clips, &AnimationGraphHandle)>,
+    (graphs, animation_clips): (
+        Option<Res<Assets<AnimationGraph>>>,
+        Option<Res<Assets<AnimationClip>>>,
+    ),
     mut session: Option<ResMut<SessionGraphics>>,
     mut strategy: Option<ResMut<TimeUpdateStrategy>>,
 ) {
@@ -1545,7 +1684,9 @@ fn record_frame(
     let Some(run) = trace.run.as_mut() else {
         return;
     };
-    let Ok((transform, dynamics, movement, out_of_world)) = player.single() else {
+    let Ok((transform, dynamics, movement, out_of_world, anim_player, scene_anim)) =
+        player.single()
+    else {
         return;
     };
     if out_of_world {
@@ -1567,6 +1708,14 @@ fn record_frame(
     let uses_jump = run.scenario.uses_jump() || run.camera == CameraControl::Free;
     let consumed = run.consumed.take().unwrap_or_default();
     let consumed = consumed.with_jump(uses_jump && consumed.jump);
+    // the movement scene's animation request this frame; its urn names the clip it plays
+    let scene_anim = scene_anim.and_then(|anim| anim.active.as_ref());
+    if let Some(request) = scene_anim.filter(|r| !r.src.is_empty()) {
+        if !run.clip_names.contains_key(&request.urn) {
+            run.clip_names
+                .insert(request.urn.clone(), src_clip_name(&request.src));
+        }
+    }
 
     // the controlling scene's console: keep the latest movement model state it printed
     let scene = movement.scene();
@@ -1684,13 +1833,56 @@ fn record_frame(
             None if run.records_camera() => ",\"cam\":null".into(),
             _ => String::new(),
         };
+        // the player's full-body clips as they stand after this frame's animation; an
+        // upper-body overlay's are not in `Clips` and stay out: the trace holds the base layer
+        let anim = match anim_player.and_then(|p| animators.get(p.0).ok()) {
+            Some((animator, clips, graph)) => {
+                let graph = graphs.as_ref().and_then(|graphs| graphs.get(graph));
+                let playing: Vec<PlayingClip> = animator
+                    .playing_animations()
+                    .filter_map(|(ix, active)| {
+                        let (urn, _) = clips.named.iter().find(|(_, (node, _))| node == ix)?;
+                        let duration = graph
+                            .and_then(|graph| graph.get(*ix))
+                            .and_then(|node| match &node.node_type {
+                                AnimationNodeType::Clip(clip) => {
+                                    animation_clips.as_ref().and_then(|assets| assets.get(clip))
+                                }
+                                _ => None,
+                            })
+                            .map_or(0.0, AnimationClip::duration);
+                        Some(PlayingClip {
+                            clip: clip_name(urn, &run.clip_names),
+                            weight: active.weight(),
+                            seek: active.seek_time(),
+                            duration,
+                            speed: if active.is_paused() {
+                                0.0
+                            } else {
+                                active.speed()
+                            },
+                            ended: active.is_finished(),
+                        })
+                    })
+                    .collect();
+                format!(
+                    ",\"anim\":{},\"anim_state\":{}",
+                    anim_json(&playing),
+                    anim_state_json(
+                        scene_anim.map(|r| (r.src.as_str(), r.transition_seconds)),
+                        &playing
+                    ),
+                )
+            }
+            None => ",\"anim\":null".into(),
+        };
         run.frames.push(format!(
             concat!(
                 "{{\"type\":\"frame\",\"i\":{},\"t\":{},\"dt\":{},\"in\":{},",
                 "\"pos\":{},\"vel\":{},\"grounded\":{},",
                 "\"yaw_avatar\":{},\"yaw_camera\":{},\"extra\":{{\"kind\":\"{}\",",
                 "\"vel_requested\":{},\"vel_external\":{},\"scene_tick\":{},{}{}",
-                "\"locomotion\":{}{}}}}}"
+                "\"locomotion\":{}{}{}}}}}"
             ),
             i,
             num(t),
@@ -1709,6 +1901,7 @@ fn record_frame(
             cpu,
             run.locomotion.as_deref().unwrap_or("null"),
             cam,
+            anim,
         ));
         run.last_position = position;
         run.last_t = t;
@@ -2054,6 +2247,7 @@ mod tests {
             scene_ticks: 0,
             scene_log: None,
             locomotion: None,
+            clip_names: HashMap::default(),
             start_position: None,
             last_position: Vec3::ZERO,
             last_t: 0.0,
@@ -2168,6 +2362,10 @@ mod tests {
             serde_json::from_str(run.finish().lines().next().unwrap()).unwrap();
         assert_eq!(header["extra"]["camera_control"], "track");
         assert_eq!(header["format"], FORMAT);
+        // the frames' animation is told from the offline replay's by its source
+        assert!(header["extra"]["anim_source"]
+            .as_str()
+            .is_some_and(|source| source.starts_with("capture:")));
     }
 
     #[test]
@@ -2421,6 +2619,106 @@ mod tests {
         ] {
             assert_eq!(locomotion_line(other), None, "{other}");
         }
+    }
+
+    fn clip(name: &str, weight: f32, seek: f32, duration: f32) -> PlayingClip {
+        PlayingClip {
+            clip: name.into(),
+            weight,
+            seek,
+            duration,
+            speed: 1.0,
+            ended: false,
+        }
+    }
+
+    #[test]
+    fn the_animation_is_written_in_the_unity_recorders_layout() {
+        // weights over their sum, heaviest first; the phase is the fractional part of the
+        // clip's time; w and t to 4 decimals, speed to 3
+        let crossfade = [clip("Jog", 0.25, 2.0, 1.6), clip("Walk", 0.5, 3.3, 1.2)];
+        assert_eq!(
+            anim_json(&crossfade),
+            concat!(
+                r#"[{"clip":"Walk","w":0.6667,"t":0.75,"speed":1.0},"#,
+                r#"{"clip":"Jog","w":0.3333,"t":0.25,"speed":1.0}]"#
+            )
+        );
+        assert_eq!(anim_json(&[]), "[]");
+        // a clip without weight is left out, the speed keeps its sign
+        let reversed = PlayingClip {
+            speed: -0.5,
+            ..clip("Walk", 1.0, 0.3, 1.2)
+        };
+        assert_eq!(
+            anim_json(&[reversed, clip("Idle", 0.0, 0.0, 2.0)]),
+            r#"[{"clip":"Walk","w":1.0,"t":0.25,"speed":-0.5}]"#
+        );
+    }
+
+    #[test]
+    fn an_ended_clip_holds_its_phase_below_one_and_a_loop_wraps() {
+        let ended = PlayingClip {
+            ended: true,
+            ..clip("Jump_Start", 1.0, 0.9, 0.9)
+        };
+        assert_eq!(
+            anim_json(&[ended]),
+            r#"[{"clip":"Jump_Start","w":1.0,"t":0.9999,"speed":1.0}]"#
+        );
+        // a loop a hair before its end rounds to its start, not to 1
+        assert_eq!(
+            anim_json(&[clip("Walk", 1.0, 0.99999, 1.0)]),
+            r#"[{"clip":"Walk","w":1.0,"t":0.0,"speed":1.0}]"#
+        );
+        // a clip of no length has phase 0
+        assert_eq!(clip("Walk", 1.0, 0.5, 0.0).phase(), 0.0);
+    }
+
+    #[test]
+    fn clips_under_one_name_are_one_entry() {
+        let clips = [
+            clip("Walk", 0.375, 0.1, 1.0),
+            clip("Idle", 0.5, 0.0, 2.0),
+            clip("Walk", 0.125, 0.6, 1.0),
+        ];
+        // summed weight, the heavier one's phase; a tie goes by name
+        assert_eq!(
+            anim_json(&clips),
+            concat!(
+                r#"[{"clip":"Idle","w":0.5,"t":0.0,"speed":1.0},"#,
+                r#"{"clip":"Walk","w":0.5,"t":0.1,"speed":1.0}]"#
+            )
+        );
+    }
+
+    #[test]
+    fn the_animation_state_holds_the_scenes_request_and_the_raw_weight_sum() {
+        let clips = [clip("Jog", 0.25, 0.0, 1.0), clip("Walk", 0.5, 0.0, 1.0)];
+        assert_eq!(
+            anim_state_json(Some(("assets/animations/Walk.glb", 0.2)), &clips),
+            r#"{"src":"assets/animations/Walk.glb","transition":0.2,"wsum":0.75}"#
+        );
+        assert_eq!(
+            anim_state_json(None, &[]),
+            r#"{"src":null,"transition":null,"wsum":0.0}"#
+        );
+    }
+
+    #[test]
+    fn a_clip_is_named_by_the_scenes_file_or_by_its_urn() {
+        assert_eq!(
+            src_clip_name("assets/animations/DoubleJump_Base2.glb"),
+            "DoubleJump_Base2"
+        );
+        assert_eq!(src_clip_name("Walk.GLB"), "Walk");
+        assert_eq!(src_clip_name(r"assets\Run.glb"), "Run");
+        assert_eq!(src_clip_name("Idle"), "Idle");
+        assert_eq!(src_clip_name("glb"), "glb");
+        let mut names = HashMap::default();
+        names.insert("urn:scene-emote:a-b-false".to_string(), "Walk".to_string());
+        assert_eq!(clip_name("urn:scene-emote:a-b-false", &names), "Walk");
+        assert_eq!(clip_name("Idle_Male", &names), "Idle_Male");
     }
 
     #[test]
