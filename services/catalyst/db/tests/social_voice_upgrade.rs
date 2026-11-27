@@ -271,10 +271,10 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0091_builder_uploaded_video_size",
             "0092_builder_validation_retry",
             "0093_builder_slot_cheques_outlive_collections",
-            "0094_builder_uploaded_video_checked",
             "0094_shop_historical_holdings",
             "0095_builder_collection_contract_lowercase",
             "0096_credits_revocation_recorded_sends",
+            "0097_builder_uploaded_video_checked",
             "0098_shop_curation_strict",
             "0101_shop_escrow_name_recorded_sends",
         ])
