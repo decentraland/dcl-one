@@ -12,6 +12,8 @@
     clippy::cast_precision_loss
 )]
 
+// Shared with the scene CLI; not part of the documented API.
+#[doc(hidden)]
 pub mod casts;
 pub mod composite_norm;
 pub mod crdt_gen;
