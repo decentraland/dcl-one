@@ -1445,7 +1445,7 @@ fn movement_trace_command(
                     None => (scene_position(transform.translation, base), None),
                 };
                 let camera_mode = match camera.single() {
-                    Ok(camera) if camera.distance < 0.05 => "first_person",
+                    Ok(camera) if camera.view() == common::structs::CameraView::FirstPerson => "first_person",
                     Ok(_) => "third_person",
                     Err(_) => "none",
                 };
