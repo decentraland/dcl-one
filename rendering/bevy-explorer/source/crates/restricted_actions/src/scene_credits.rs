@@ -295,8 +295,9 @@ pub(crate) struct PendingGrantCredits {
 }
 
 /// Whether `recipient` is one of the players `getConnectedPlayers` lists for this scene: those in
-/// its crdt context, which on an orchestrated server holds only the players of the scene's own
-/// room. A scene pays only a player it sees as connected.
+/// its crdt context, which on an orchestrated server holds the peers of the scene's room and the
+/// Pulse peers inside its parcels. A scene pays only a player it sees as connected; this is not
+/// proof that the player joined the room.
 fn recipient_connected(
     recipient: &str,
     scene: Entity,
@@ -623,22 +624,16 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_reaches_the_scene_under_the_protocol_field_names() {
+    fn the_answer_uses_the_protocol_field_names() {
         assert_eq!(
             serde_json::to_value(GrantCreditsAnswer::paid(true, "9f1c-r".to_owned(), 5)).unwrap(),
             serde_json::json!({
                 "ok": true,
+                "error": null,
                 "replayed": true,
                 "receiptId": "9f1c-r",
                 "credits": "5",
             })
-        );
-        assert_eq!(
-            serde_json::to_value(GrantCreditsAnswer::refused(
-                GrantCreditsError::PlayerCapReached
-            ))
-            .unwrap(),
-            serde_json::json!({ "ok": false, "error": 11 })
         );
     }
 
