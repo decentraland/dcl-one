@@ -355,6 +355,12 @@ impl std::fmt::Display for CreditsRefusal {
     }
 }
 
+/// How long a Credits claim must still have to run, by this server's clock, for the engine to send
+/// a request with it. It is longer than the request's timeout, which makes a claim lapsing on the
+/// way to credits-server, and being refused there as not authorized, unlikely; scheduling delay or
+/// clock skew can still use it up. Within it the scene is told to retry: a renewal is on the way.
+pub const CREDITS_SEND_MARGIN_MILLIS: i64 = 30_000;
+
 /// Per-scene Credits assignments, held only by an orchestrated headless server. There is no
 /// fallback slot: a process-wide Credits credential would act for every co-tenant scene.
 ///
@@ -433,8 +439,9 @@ impl CreditsDelegations {
         Ok(())
     }
 
-    pub fn remove(&mut self, scene: &str) {
-        self.slots.remove(scene);
+    /// End the scene's Credits assignment. Returns whether it had one.
+    pub fn remove(&mut self, scene: &str) -> bool {
+        self.slots.remove(scene).is_some()
     }
 
     /// Whether the scene has a Credits assignment, filled or not.
@@ -442,12 +449,16 @@ impl CreditsDelegations {
         self.slots.contains_key(scene)
     }
 
-    /// The scene's delegation while it is valid, and only when its claim names that scene.
+    /// The scene's delegation while it has more than [`CREDITS_SEND_MARGIN_MILLIS`] left to run,
+    /// and only when its claim names that scene.
     pub fn valid_for(&self, scene: &str, now_millis: i64) -> Option<&CreditsDelegation> {
         self.slots
             .get(scene)
             .and_then(|slot| slot.delegation.as_ref())
-            .filter(|d| d.scene_id == scene && !d.is_expired(now_millis))
+            .filter(|d| {
+                d.scene_id == scene
+                    && !d.is_expired(now_millis.saturating_add(CREDITS_SEND_MARGIN_MILLIS))
+            })
     }
 
     /// `(scene, assignment)` for every slot that is empty or expires within `buffer_millis`.
@@ -693,22 +704,45 @@ mod test {
     }
 
     #[test]
-    fn a_credits_delegation_serves_only_its_scene_until_it_expires() {
+    fn a_credits_delegation_serves_only_its_scene_until_30_seconds_before_it_expires() {
         let mut delegations = CreditsDelegations::default();
         let encoded = credits_claim_for(&credits_lines("2030-01-01T00:00:00.000Z"));
         delegations
             .assign("bafkreiplaza", "a1".into(), Some(&encoded))
             .unwrap();
-        let before = 1_893_455_999_999;
-        assert!(delegations.valid_for("bafkreiplaza", before).is_some());
-        assert!(delegations.valid_for("bafkreiplaza", before + 1).is_none());
+        let expiry = 1_893_456_000_000;
+        // just over 30 s left: sent
+        assert!(delegations
+            .valid_for("bafkreiplaza", expiry - 30_001)
+            .is_some());
+        // exactly 30 s left: it could lapse before credits-server reads it
+        assert!(delegations
+            .valid_for("bafkreiplaza", expiry - 30_000)
+            .is_none());
+        assert!(delegations.valid_for("bafkreiplaza", expiry).is_none());
         // a claim for the plaza is never stored for another scene
         assert_eq!(
             delegations.assign("bafkreiother", "a2".into(), Some(&encoded)),
             Err(CreditsRefusal::WrongScene)
         );
         assert!(delegations.is_assigned("bafkreiother"));
-        assert!(delegations.valid_for("bafkreiother", before).is_none());
+        assert!(delegations
+            .valid_for("bafkreiother", expiry - 30_001)
+            .is_none());
+    }
+
+    #[test]
+    fn a_fresh_renewal_serves_a_scene_whose_claim_is_within_30_seconds_of_expiry() {
+        let mut delegations = CreditsDelegations::default();
+        let expiring = credits_claim_for(&credits_lines("2030-01-01T00:00:00.000Z"));
+        let fresh = credits_claim_for(&credits_lines("2030-01-01T00:15:00.000Z"));
+        delegations
+            .assign("bafkreiplaza", "a1".into(), Some(&expiring))
+            .unwrap();
+        let now = 1_893_456_000_000 - 10_000;
+        assert!(delegations.valid_for("bafkreiplaza", now).is_none());
+        delegations.renew("bafkreiplaza", "a1", &fresh).unwrap();
+        assert!(delegations.valid_for("bafkreiplaza", now).is_some());
     }
 
     #[test]
@@ -729,12 +763,14 @@ mod test {
         delegations
             .assign("bafkreiplaza", "a1".into(), Some(&encoded))
             .unwrap();
-        delegations.remove("bafkreiplaza");
+        assert!(delegations.remove("bafkreiplaza"));
         assert_eq!(
             delegations.renew("bafkreiplaza", "a1", &encoded),
             Err(CreditsRefusal::NotAssigned)
         );
         assert!(!delegations.is_assigned("bafkreiplaza"));
+        // nothing left to end
+        assert!(!delegations.remove("bafkreiplaza"));
     }
 
     #[test]

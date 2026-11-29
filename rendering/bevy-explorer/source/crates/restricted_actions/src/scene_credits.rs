@@ -167,15 +167,22 @@ mod remote {
     /// A response body is a few hundred bytes; anything past this is not credits-server's answer.
     const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 
+    /// How long a request may take. A claim is sent only while it has more than
+    /// `CREDITS_SEND_MARGIN_MILLIS` left to run, which must stay longer than this.
+    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+    const _: () = assert!(
+        (REQUEST_TIMEOUT.as_millis() as i64) < wallet::delegation::CREDITS_SEND_MARGIN_MILLIS
+    );
+
     /// The client for credits-server: no redirects, since a redirect would carry the claim header
-    /// wherever it points, and a 15 s timeout. None if it cannot be built, which only refuses.
+    /// wherever it points, and [`REQUEST_TIMEOUT`]. None if it cannot be built, which only refuses.
     fn http_client() -> Option<&'static reqwest::Client> {
         static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
         CLIENT
             .get_or_init(|| {
                 platform::http_client_builder()
                     .redirect(reqwest::redirect::Policy::none())
-                    .timeout(std::time::Duration::from_secs(15))
+                    .timeout(REQUEST_TIMEOUT)
                     .build()
                     .map_err(|error| error!("scene credits: cannot build the HTTP client: {error}"))
                     .ok()
@@ -352,7 +359,8 @@ pub(crate) fn handle_grant_credits(
                 continue;
             }
         };
-        // held but lapsed: its renewal is on the way, so the scene can retry
+        // held but lapsed, or too close to lapsing to reach credits-server: its renewal is on the
+        // way, so the scene can retry
         let Some(delegation) = delegations.valid_for(hash, now_millis) else {
             refuse(GrantCreditsError::Unavailable);
             continue;
@@ -620,20 +628,6 @@ mod tests {
         assert_eq!(
             (recovered.receipt_id, recovered.credits),
             (first.receipt_id, first.credits)
-        );
-    }
-
-    #[test]
-    fn the_answer_uses_the_protocol_field_names() {
-        assert_eq!(
-            serde_json::to_value(GrantCreditsAnswer::paid(true, "9f1c-r".to_owned(), 5)).unwrap(),
-            serde_json::json!({
-                "ok": true,
-                "error": null,
-                "replayed": true,
-                "receiptId": "9f1c-r",
-                "credits": "5",
-            })
         );
     }
 

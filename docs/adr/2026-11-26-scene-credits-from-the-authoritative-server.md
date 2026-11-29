@@ -16,7 +16,7 @@ A scene's code is public and runs on every client. Nothing in it, or in its Scen
   - the world, scene entity id and base parcel;
   - its own ephemeral address;
   - an expiry at most 15 minutes away.
-- **The assignment.** The claim travels in `add-scene` with an assignment id. The engine asks for a renewal 5 minutes before expiry, naming that assignment. A renewal never opens a slot or moves one to another scene.
+- **The assignment.** The claim travels in `add-scene` with an assignment id. The engine asks for a renewal 5 minutes before expiry, naming that assignment. A renewal never opens a slot or moves one to another scene. The engine stops sending with a claim 30 seconds before it expires by its own clock, longer than a request's 15 s timeout, and answers `GCE_UNAVAILABLE` until the renewal arrives, so the scene retries. This makes it unlikely that a claim lapses on the way and draws `GCE_NOT_AUTHORIZED` from credits-server; scheduling delay or clock skew can still use up the margin.
 - **The signed request.** The engine signs each request itself with the claim's ephemeral key: a two-link signed-fetch chain over `POST /scene-rewards/programs/:programId/grants`. The SHA-256 of the body goes into the signed metadata, and the claim travels in `x-authoritative-scope`.
 - **What the scene sees.** Scene code never sees the claim or the key, and the engine never signs a scene's own fetch with them.
 - **A separate key.** Credits gets its own ephemeral key, never World storage's. A signed-fetch signature does not cover the host, so with a shared key a request captured at one service could be replayed at the other wherever the paths overlap. The envelope decoding, the delegated signer and the renewal system are shared.

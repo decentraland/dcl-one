@@ -981,7 +981,7 @@ fn drain_control_commands(
                     store_delegation(&scene_id, encoded, &mut delegations);
                 }
                 // every add-scene ends the previous Credits assignment, even one refused below
-                credits.remove(&scene_id);
+                let credits_dropped = credits.remove(&scene_id);
                 scene_realms.0.insert(scene_id.clone(), realm);
                 ctl_emit(&serde_json::json!({"type": "scene-added", "scene": scene_id}));
                 let credential = match adapter {
@@ -989,11 +989,13 @@ fn drain_control_commands(
                     Some(adapter) => {
                         if let Err(error) = livekit_address(&adapter) {
                             // a scene already running keeps its room, but not its Credits
-                            // assignment, ended above; a new one never starts
-                            let (event, error) = if orch.wanted.contains_key(&scene_id) {
+                            // assignment, if it had one, ended above; a new one never starts
+                            let (event, error) = if !orch.wanted.contains_key(&scene_id) {
+                                ("scene-failed", error)
+                            } else if credits_dropped {
                                 ("error", format!("{error}; credits assignment dropped"))
                             } else {
-                                ("scene-failed", error)
+                                ("error", error)
                             };
                             ctl_emit(
                                 &serde_json::json!({"type": event, "scene": scene_id, "error": error}),
