@@ -4312,10 +4312,17 @@ mirrors. Island and journey leave ownership empty and their mirrors off.
 
 Once `shop.collection_projection.owned_at` is set, bounding or disabling
 the walk or removing the network from `MARKETPLACE_COLLECTIONS_INDEX_OWNS`
-leaves database ownership in place. The mirrors continue to skip the
-network until hand-back. If publication stops, descriptive reads can
-serve a standing fold at any age. Priced and authorizing reads require
-freshness, and a rewind can withdraw readiness for every purpose.
+leaves database ownership in place. Until hand-back, keep the network
+in every running writer's ownership list or stop its collections walk
+on every writer. A walk that keeps publishing outside the ownership
+list advances `folded_block` while `projected_through` stays behind.
+The mismatch makes the catalogue gate refuse the network for every
+purpose, including descriptive reads. The mirrors continue to skip
+the network while ownership stands.
+
+When the walk is stopped, descriptive reads can serve a standing fold
+at any age. Priced and authorizing reads require freshness, and a
+rewind can withdraw readiness for every purpose.
 
 A separate API reader uses the committed database ownership of each
 network. While a network is unowned, the reader uses its own effective
@@ -4343,8 +4350,9 @@ signal for `/v1/trendings` and the `/v1/owners` path on a node without
 the native NFT reader. These calls can require the URLs with
 `MARKETPLACE_MIRRORS_ENABLED=false`. A missing URL can return a named
 503 at request time even when local catalogue reads work. The mirror
-posture checks the writer configuration and allows blank direct-read
-URLs when a mainnet configuration projects both networks.
+posture validates each network separately. Subject to its bounded
+replay check, it allows a blank collections URL for a network configured
+to project natively or when mirror jobs are disabled.
 
 For a startup check on direct reads, prefer a warning when the effective
 configuration has no source. The route's named 503 leaves the local

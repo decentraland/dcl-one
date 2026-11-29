@@ -313,8 +313,10 @@ requests and 37 minutes back to back, plus the pause a job adds between passes (
 `CatalystIndexLagging` fires for `collections` on `ethereum` until the cursor catches up.
 For the standard two-network cutover, set `MARKETPLACE_COLLECTIONS_INDEX_OWNS=matic,ethereum`
 explicitly on every writer. Each network changes ownership on its own first projection commit.
-An explicit `ethereum` list projects Ethereum alone. Polygon remains under its
-existing database ownership until any required hand-back.
+For an Ethereum-only setup, hand back any owned Polygon catalogue with the
+writers stopped before restarting them with `MARKETPLACE_COLLECTIONS_INDEX_OWNS=ethereum`.
+A Polygon walk left running with that list can publish a fold without projecting
+it, making the owned Polygon catalogue refuse even descriptive reads.
 
 Trade digest upgrade: run `catalyst schema migrate` before deploying. Step `0069_shop_trade_digest` adds
 `shop.trades.trade_digest` and `shop.trade_chain_state.digest_failed_at`, and needs no backfill: the next
