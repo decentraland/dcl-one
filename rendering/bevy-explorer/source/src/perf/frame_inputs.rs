@@ -43,7 +43,7 @@ pub struct FrameInputs {
     /// The session's Bevy variant load counts, in `VariantEntityKind::ALL` order; `None` before
     /// every count has a measurement.
     pub bevy_variant_load_counts: Option<[VariantLoadCounts; 3]>,
-    /// The effective frame-rate target: the session override, else the configured target;
+    /// The effective frame-rate target: the configured one, a run's override included;
     /// `None` with vsync on or uncapped.
     pub target_fps: Option<f32>,
     /// The session and focus signals the sampling status follows.
