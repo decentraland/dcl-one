@@ -137,12 +137,13 @@ writes already in progress when it asks for the row. A publish that arrives
 during a fold waits for that fold's commit, and then reads its publication. The
 whole wait is bounded by `HOLD_WAIT` (5 s, as the share statement's
 `statement_timeout`, restored after it; a caller already under a shorter bound
-keeps it), including a wait queued behind another fold. Past it the publish answers the names index's retryable 503, so it never
-holds the world and store locks behind a long refold. A transient database fault
-reading the names index (a lost connection, a deadlock or serialization failure,
-a cancelled statement) is the same retryable 503, with a fixed message; any other
-failed read is the fail-closed 403. Personal and ENS worlds, and a node reading
-NAMEs from the subgraph, hold nothing.
+keeps it), including a wait queued behind another fold. Past it the publish
+answers the names index's retryable 503, so it never holds the world and store
+locks behind a long refold. A transient database fault reading the names index
+(a lost connection, a deadlock or serialization failure, a cancelled statement)
+is the same retryable 503, with a fixed message; any other failed read is the
+fail-closed 403. Personal and ENS worlds, and a node reading NAMEs from the
+subgraph, hold nothing.
 
 Partial batches for one entity hold a session advisory lock from their first
 pending-upload/replay read through the staging or committed-publication decision.
@@ -4349,8 +4350,29 @@ they predate the live window.
 The mainnet mirror posture defaults to `matic,ethereum` with the
 collections index enabled for the mainnet chain pair. A start or stop
 block override in the environment excludes its network from the default
-list. Sepolia and Amoy keep both
-mirrors. Island and journey leave ownership empty and their mirrors off.
+list. Sepolia and Amoy keep both mirrors and their subgraphs. Island and
+journey leave ownership empty and their mirrors off.
+
+On mainnet the posture derives the rest from the effective ownership list:
+- A network the index owns gets no collections subgraph URL.
+- `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks.
+- A network left to the mirror gets its subgraph URL, with the mirrors on.
+- The creator plane (`CREATE_WRITES_ENABLED=true`) keeps both URLs for the
+  Builder's on-chain routes (`builder/src/onchain.rs`), with the mirrors
+  still off. On any other node those routes (`/v1/{address}/collections`,
+  `/v1/{address}/items` and the curation queue) answer 503 "marketplace data
+  unavailable", never empty data.
+- `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
+  LAND and DCL NAMEs from its own indexes.
+
+These are defaults. An explicit value in the environment wins, including an
+inherited `MARKETPLACE_MIRRORS_ENABLED=false` or a blank URL. At startup a
+mainnet `serve` logs one line naming each subgraph fallback still on and why
+("mainnet subgraph fallbacks"). The posture expands from the environment
+before the arguments are parsed, so set ownership in the environment. A
+command-line `MARKETPLACE_COLLECTIONS_INDEX_OWNS` or
+`MARKETPLACE_COLLECTIONS_INDEX_ENABLED` that hands a network back is refused
+at startup unless that network's mirror and URL are passed too.
 
 Once `shop.collection_projection.owned_at` is set, bounding or disabling
 the walk or removing the network from `MARKETPLACE_COLLECTIONS_INDEX_OWNS`
@@ -4376,7 +4398,9 @@ A configured native network can use an existing complete mirror pass
 bound to the served chain before its first projection. Each requested
 mirror needs that proof, including an empty copy. Priced reads also
 need a fresh items pass. Once ownership commits, catalogue reads that
-need that network follow the native publication.
+need that network follow the native publication. A brand-new mainnet
+database with the default settings has no mirror copy, so it serves the
+catalogue only after the collections index's first publication.
 
 The lambdas catalogue can read a configured collections subgraph when
 the local mirror gate refuses and the snapshot has no owned networks
@@ -4385,23 +4409,21 @@ reader whose ownership settings differ from the writer's can therefore
 lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
 
-On processes serving the direct subgraph reads, configure both
-`ETH_COLLECTIONS_SUBGRAPH_URL` and `MATIC_COLLECTIONS_SUBGRAPH_URL`
-even after catalogue ownership commits. Both URLs supply the `/v1/owners`
-path on a node without the native NFT reader, and the trending readers'
-sales signal (`/v1/trendings`, `/v3/catalog/trending`, `/v3/catalog/creators`,
-the suggested floor and the suggest tiebreak) on a node without the mainnet
-sales index. These calls can require the URLs with
-`MARKETPLACE_MIRRORS_ENABLED=false`. A missing URL can return a named
-503 at request time even when local catalogue reads work. The mirror
-posture validates each network separately. Subject to its bounded
-replay check, it allows a blank collections URL for a network configured
-to project natively or when mirror jobs are disabled.
-
-For a startup check on direct reads, prefer a warning when the effective
-configuration has no source. The route's named 503 leaves the local
-catalogue and unrelated routes available. Reserve startup refusal for
-invalid writer posture, such as a required mirror with no URL.
+Direct reads on a mainnet mirror-posture node need neither collections
+subgraph URL. The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
+`/v3/catalog/creators`, the suggested floor and the suggest tiebreak) read
+the mainnet sales index, and `/v1/owners` reads the NFT index; that posture
+walks both. A node with `MARKETPLACE_SALES_INDEX_ENABLED` or
+`MARKETPLACE_NFT_INDEX_ENABLED` explicitly off still reads the trending
+signal or `/v1/owners` from both URLs. A missing one returns a named 503 at
+request time (the suggest only drops its tiebreak) while local catalogue
+reads keep working. The mirror posture validates each network separately.
+Subject to its bounded replay check, it allows a blank collections URL for a
+network configured to project natively or when mirror jobs are disabled. A
+direct read without its source therefore never stops startup: its route
+answers a named 503 and the startup line names the URLs still set. Startup
+refusal is reserved for invalid writer posture, such as a required mirror
+with no URL.
 
 **Before switching an existing database**
 
@@ -4411,7 +4433,10 @@ invalid writer posture, such as a required mirror with no URL.
    every writer, including standby writers, and enable
    `MARKETPLACE_MIRRORS_ENABLED=true` on the mirror workers. Keep the
    subgraph URLs that supply those mirrors. Align the API readers'
-   effective ownership lists with the warming settings.
+   effective ownership lists with the warming settings. Under the mirror
+   posture the empty list alone turns the mirrors and both URLs on, but an
+   inherited `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides that
+   default: remove it on the mirror workers.
 2. Verify `shop.chain_cursor` rows for `indexer='collections'` and the
    networks being handed over. Polygon is chain 137 from block 15,202,000.
    Ethereum is chain 1 from block 8,828,687. Each cursor needs full history,
@@ -4430,9 +4455,12 @@ invalid writer posture, such as a required mirror with no URL.
    and standby that could publish, including processes with mirrors
    disabled. For a two-network takeover, set it to `matic,ethereum`.
    Align readers that expect native ownership before resuming traffic
-   through them. Keep the URLs required by any direct reads still in use.
-   Keep the replacement writers running through the first publication on
-   every network being handed over.
+   through them. Remove the warming phase's explicit
+   `MARKETPLACE_MIRRORS_ENABLED=true` and collections subgraph URLs unless a
+   process still needs them: with both networks owned, the mainnet posture
+   leaves the mirrors and the collections subgraphs off, and the startup
+   line names anything still on. Keep the replacement writers running
+   through the first publication on every network being handed over.
 4. Check ownership and publication for every network being handed over.
    Edit the `VALUES` list to match the cutover scope. A network still
    appears if its cursor or projection row is missing.
@@ -4541,9 +4569,13 @@ and confirm their transactions have ended before running the query in
 step 4. Use the committed `owned_at` value separately for each selected
 network.
 
-- If `owned_at` is null, restore that network's pre-cutover mirror settings
-  and leave it out of the explicit `MARKETPLACE_COLLECTIONS_INDEX_OWNS`
-  list. Keep the existing catalogue rows and mirror passes.
+- If `owned_at` is null, leave that network out of the explicit
+  `MARKETPLACE_COLLECTIONS_INDEX_OWNS` list on every writer and standby, and
+  restore its pre-cutover mirror settings on the mirror workers:
+  `MARKETPLACE_MIRRORS_ENABLED=true` and the network's
+  `*_COLLECTIONS_SUBGRAPH_URL`. The mirror posture derives both from the
+  list, but an inherited `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL
+  overrides it. Keep the existing catalogue rows and mirror passes.
 - If `owned_at` is set and the network is returning to the mirror, follow
   the hand-back below. Keep any network staying native in the ownership
   list on every writer.
@@ -4563,13 +4595,17 @@ transactions have ended.
    acquire a lease, and wait for their transactions to end. On each
    writer set the same explicit `MARKETPLACE_COLLECTIONS_INDEX_OWNS`
    list of networks that stay owned, or an empty value if neither
-   stays owned. A writer left on the mainnet posture default can reclaim
-   a handed-back network on its next publication, even with mirrors
-   disabled. On the mirror workers, enable
-   `MARKETPLACE_MIRRORS_ENABLED=true` and set the handed-back network's
-   collections subgraph URL explicitly. Align the readers' effective
-   ownership lists too, so they apply the mirror rule after hand-back.
-   Keep the URLs required by direct subgraph reads on those readers.
+   stays owned, in the environment rather than on the command line. A
+   writer left on the mainnet posture default can reclaim a handed-back
+   network on its next publication, even with mirrors disabled. On the
+   mirror workers, enable `MARKETPLACE_MIRRORS_ENABLED=true` and set the
+   handed-back network's collections subgraph URL explicitly. The posture
+   derives both from the list, but an inherited
+   `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides it; with the
+   mirrors on, a blank URL is refused at startup. Align the readers'
+   effective ownership lists too, so they apply the mirror rule after
+   hand-back. Keep the URLs required by direct subgraph reads on those
+   readers.
 2. Before restarting, run this transaction. It takes the exclusive
    catalogue lock and removes the network's rows, pass markers and ownership
    together. For Ethereum, replace `'matic'` with `'ethereum'` and use `1`
