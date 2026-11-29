@@ -5,9 +5,9 @@
 //! for. The request is this operation's alone, never a scene's signed fetch: the engine builds the
 //! body, signs it with the delegation's ephemeral key (the signed metadata carries the body digest)
 //! and sends the delegation's claim as `x-authoritative-scope` to the one credits-server route.
-//! Whether the recipient is connected comes from the scene's own room, the room the orchestrator
-//! assigned it. Credits-server decides everything else; this answers with its verdict mapped to the
-//! protocol's `GrantCreditsError`.
+//! Whether the recipient is connected follows the rule `getConnectedPlayers` answers the scene by.
+//! Credits-server decides everything else; this answers with its verdict mapped to the protocol's
+//! `GrantCreditsError`.
 
 use bevy::{
     platform::collections::HashMap,
@@ -23,7 +23,7 @@ use common::{
     structs::server_mode,
     util::{DespawnWith, TaskCompat, TaskExt},
 };
-use comms::{global_crdt::ForeignPlayer, scene_rooms::SceneRooms};
+use comms::global_crdt::ForeignPlayer;
 use wallet::delegation::CreditsDelegations;
 
 use crate::ScenePresence;
@@ -294,32 +294,21 @@ pub(crate) struct PendingGrantCredits {
     task: Task<GrantCreditsAnswer>,
 }
 
-/// Whether `recipient` is connected to THIS scene's room, in this scene's crdt context: the room
-/// the orchestrator assigned the scene, so a player in a co-tenant scene never counts, even one
-/// whose scene shares the entity id.
+/// Whether `recipient` is one of the players `getConnectedPlayers` lists for this scene: those in
+/// its crdt context, which on an orchestrated server holds only the players of the scene's own
+/// room. A scene pays only a player it sees as connected.
 fn recipient_connected(
     recipient: &str,
     scene: Entity,
-    hash: &str,
     players: &Query<&ForeignPlayer>,
-    scene_rooms: &SceneRooms,
     presence: &ScenePresence,
 ) -> bool {
     let Ok(recipient) = recipient.parse::<alloy_core::primitives::Address>() else {
         return false;
     };
-    let Some(room) = scene_rooms
-        .room(hash)
-        .filter(|_| scene_rooms.connected(hash))
-    else {
-        return false;
-    };
-    let context = presence.context_of(scene);
-    players.iter().any(|player| {
-        player.address == recipient
-            && player.context == context
-            && player.transports.contains(&room)
-    })
+    presence
+        .connected(Some(scene), players)
+        .any(|player| player.address == recipient)
 }
 
 pub(crate) fn handle_grant_credits(
@@ -327,7 +316,6 @@ pub(crate) fn handle_grant_credits(
     mut events: EventReader<RpcCallEvent>,
     delegations: Option<Res<CreditsDelegations>>,
     players: Query<&ForeignPlayer>,
-    scene_rooms: SceneRooms,
     presence: ScenePresence,
     pending: Query<&PendingGrantCredits>,
 ) {
@@ -380,14 +368,7 @@ pub(crate) fn handle_grant_credits(
             continue;
         };
 
-        let connected = recipient_connected(
-            &valid.recipient,
-            *entity,
-            hash,
-            &players,
-            &scene_rooms,
-            &presence,
-        );
+        let connected = recipient_connected(&valid.recipient, *entity, &players, &presence);
         let body = remote::request_body(&valid, connected);
         let task = IoTaskPool::get().spawn_compat(remote::send(url, body, delegation.clone()));
         commands.spawn((
@@ -647,11 +628,17 @@ mod tests {
             serde_json::to_value(GrantCreditsAnswer::paid(true, "9f1c-r".to_owned(), 5)).unwrap(),
             serde_json::json!({
                 "ok": true,
-                "error": null,
                 "replayed": true,
                 "receiptId": "9f1c-r",
                 "credits": "5",
             })
+        );
+        assert_eq!(
+            serde_json::to_value(GrantCreditsAnswer::refused(
+                GrantCreditsError::PlayerCapReached
+            ))
+            .unwrap(),
+            serde_json::json!({ "ok": false, "error": 11 })
         );
     }
 
@@ -709,6 +696,22 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
+    }
+
+    #[test]
+    fn a_receipt_id_is_at_most_128_characters() {
+        let answer = |length: usize| {
+            let body = format!(
+                r#"{{"ok":true,"replayed":false,"receiptId":"{}","credits":5}}"#,
+                "r".repeat(length)
+            );
+            interpret(201, body.as_bytes())
+        };
+        assert!(answer(128).ok);
+        assert_eq!(
+            answer(129),
+            GrantCreditsAnswer::refused(GrantCreditsError::Unavailable)
+        );
     }
 
     // ---- the network boundary, against local listeners ----

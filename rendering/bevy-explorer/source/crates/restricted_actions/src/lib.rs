@@ -1470,6 +1470,20 @@ impl ScenePresence<'_, '_> {
             .map(|ctx| self.contexts.for_scene_hash(&ctx.hash))
             .unwrap_or_else(|_| self.contexts.shared())
     }
+
+    /// The foreign players `scene` sees as connected: those in the crdt context it reads. An
+    /// engine request (console) has no scene and reads the shared context. `getConnectedPlayers`
+    /// lists them, and `grantCredits` reports only them as connected.
+    fn connected<'a>(
+        &self,
+        scene: Option<Entity>,
+        players: impl IntoIterator<Item = &'a ForeignPlayer>,
+    ) -> impl Iterator<Item = &'a ForeignPlayer> {
+        let context = scene.map_or_else(|| self.contexts.shared(), |scene| self.context_of(scene));
+        players
+            .into_iter()
+            .filter(move |player| player.context == context)
+    }
 }
 
 fn get_connected_players(
@@ -1482,14 +1496,8 @@ fn get_connected_players(
         RpcCall::GetConnectedPlayers { response } => Some((ev.origin.scene(), response)),
         _ => None,
     }) {
-        // an engine request (console) has no scene: it resolves to the shared context
-        let scene_context = scene.map_or_else(
-            || presence.contexts.shared(),
-            |scene| presence.context_of(scene),
-        );
-        let others = others
-            .iter()
-            .filter(|f| f.context == scene_context)
+        let others = presence
+            .connected(scene, &others)
             .map(|f| format!("{:#x}", f.address));
         // a headless server has no real local player — don't report its fake player as
         // a connected peer (it would appear as a ghost to every scene)

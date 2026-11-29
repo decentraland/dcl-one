@@ -407,14 +407,19 @@ pub struct GrantCreditsRequest {
 /// `grantCredits`'s answer, shaped like the protocol's `GrantCreditsResponse`
 /// (`library/protocol`'s `kernel/apis/scene_credits.proto`). A paid answer carries the whole
 /// receipt: `replayed`, `receipt_id` and `credits` (whole Credits as a decimal string), and no
-/// `error`. A refusal carries only `error`, a `GrantCreditsError` number.
+/// `error`. A refusal carries only `error`, a `GrantCreditsError` number. The scene receives it
+/// as is, with the fields an answer does not carry left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantCreditsAnswer {
     pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub replayed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub credits: Option<String>,
 }
 

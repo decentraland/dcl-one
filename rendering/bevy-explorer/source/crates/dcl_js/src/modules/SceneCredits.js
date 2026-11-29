@@ -38,27 +38,8 @@ function text(value) {
     return typeof value === 'string' ? value : '';
 }
 
+// The engine's answer, as it gives it: it confirms a payment only with its whole receipt.
 module.exports.grantCredits = async function (body) {
     const request = body ?? {};
-    const op = Deno.core.ops.op_grant_credits;
-    if (typeof op !== 'function') {
-        return { ok: false, error: GrantCreditsError.GCE_NOT_AVAILABLE };
-    }
-    const answer = await op(text(request.programId), text(request.recipient), text(request.outcomeId));
-    if (answer?.ok === true) {
-        // a payment is confirmed only with its whole receipt: a boolean replay flag, a receipt id of 1 to 128
-        // visible ASCII characters, and a positive whole number of Credits written canonically. Anything less is
-        // an unknown outcome, so the scene retries with the same outcome id.
-        const { replayed, receiptId, credits } = answer;
-        if (typeof replayed !== 'boolean' || typeof receiptId !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(receiptId) ||
-            typeof credits !== 'string' || !/^[1-9][0-9]*$/.test(credits)) {
-            return { ok: false, error: GrantCreditsError.GCE_UNAVAILABLE };
-        }
-        return { ok: true, replayed, receiptId, credits };
-    }
-    // an answer that is not a refusal object (null, undefined, a host speaking another shape) is an unknown outcome
-    if (answer?.ok !== false) {
-        return { ok: false, error: GrantCreditsError.GCE_UNAVAILABLE };
-    }
-    return { ok: false, error: answer.error ?? GrantCreditsError.GCE_UNSPECIFIED };
+    return await Deno.core.ops.op_grant_credits(text(request.programId), text(request.recipient), text(request.outcomeId));
 };
