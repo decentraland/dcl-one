@@ -76,6 +76,18 @@ const PNG_CACHE_BYTES: usize = 128 << 20;
 const TILES_CACHE_BYTES: usize = 256 << 20;
 const FLIGHT_PRUNE_AT: usize = 64;
 
+/// A cached body as a response body that shares the cache's allocation: a
+/// slow reader of a large body holds a reference, not a copy of its own.
+pub(super) fn shared_body(body: Arc<Vec<u8>>) -> bytes::Bytes {
+    struct Held(Arc<Vec<u8>>);
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    bytes::Bytes::from_owner(Held(body))
+}
+
 pub struct Grid {
     pub tiles: HashMap<String, Tile>,
     /// The grid's stamp (`/v2/tiles/info`'s `lastUpdatedAt`, ms): it moves

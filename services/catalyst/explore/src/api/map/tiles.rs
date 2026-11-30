@@ -3,7 +3,8 @@
 //! shape) and `/v2/tiles/info` over the built grid.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -14,6 +15,27 @@ use serde_json::{Map, Value, json};
 
 use super::super::Shared;
 use super::http_cache;
+
+/// Tile bodies built at once. A build holds the projected grid as JSON
+/// values and then its serialized body, and each distinct bbox or projection
+/// is a key of its own, so the per-key flight alone does not bound them.
+const MAX_CONCURRENT_BUILDS: usize = 2;
+/// How long a miss waits for a build slot before it answers 503.
+const BUILD_QUEUE_WAIT: Duration = Duration::from_secs(10);
+static BUILDS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_BUILDS));
+
+fn builder_busy() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (header::RETRY_AFTER, "5"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        "tile builder busy",
+    )
+        .into_response()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -340,7 +362,7 @@ fn cached_json(body: Arc<Vec<u8>>, last: i64, key: &str) -> Response {
     let mut resp = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json")],
-        body.as_ref().clone(),
+        super::shared_body(body),
     )
         .into_response();
     let etag = http_cache::etag_for(last, key);
@@ -391,6 +413,9 @@ async fn serve_tiles(
     if let Some(body) = state.map.cached_tiles(&key) {
         return cached_json(body, last, &key);
     }
+    let Ok(Ok(_slot)) = tokio::time::timeout(BUILD_QUEUE_WAIT, BUILDS.acquire()).await else {
+        return builder_busy();
+    };
     state.map.count_tiles_build();
     let mut map = Map::new();
     for (id, value) in filter_tiles(&grid.tiles, q) {

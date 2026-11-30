@@ -175,7 +175,7 @@ fn png_response(bytes: Arc<Vec<u8>>) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "image/png")],
-        Body::from(bytes.as_ref().clone()),
+        Body::from(super::shared_body(bytes)),
     )
         .into_response()
 }

@@ -44,6 +44,12 @@ const MEM_CACHE_BYTES: usize = 64 << 20;
 /// A bundle is tens of MB at most; anything past this is not a bundle.
 pub const BODY_CAP: usize = 256 << 20;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(120);
+/// Upstream reads in flight at once. Each buffers a whole bundle before it
+/// lands in the file cache, and every uncached key is a read of its own, so
+/// a burst of distinct misses is bounded here; the rest wait their turn.
+const UPSTREAM_IN_FLIGHT: usize = 16;
+static UPSTREAM_READS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(UPSTREAM_IN_FLIGHT);
 pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
@@ -131,6 +137,10 @@ async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Option<Vec<
     let url = format!("{}/{key}", state.settings.sources.ab_cdn);
     let target = state.settings.guarded_url(&url)?;
     let shown = super::mirror::shown(&url);
+    let _slot = UPSTREAM_READS
+        .acquire()
+        .await
+        .context("ab-cdn upstream limit closed")?;
     let resp = state
         .http
         .get(target)
