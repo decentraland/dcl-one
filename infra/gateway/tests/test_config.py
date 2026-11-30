@@ -406,10 +406,12 @@ class ConfigurationTest(unittest.TestCase):
         source = (root / "builder/src/items/video.rs").read_text()
         video = re.search(r"pub const DEFAULT_MAX_BYTES: u64 = ([^;]+);", source)[1].replace("_", "")
         limit = re.search(r"pub const BODY_LIMIT: usize = ([^;]+);", source)[1]
-        idle = re.search(r"pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs\((\d+)\);", source)[1]
+        places = (root / "builder/src/items/places.rs").read_text()
+        idle = re.search(r"pub const IDLE_TIMEOUT: Duration = Duration::from_secs\((\d+)\);", places)[1]
         expr = limit.replace("DEFAULT_MAX_BYTES as usize", f"({video})")
         self.assertRegex(expr, r"^[\d\s*+()]+$")
         self.assertEqual(gateway.BUILDER_VIDEO_CAP, str(eval(expr)))
+        self.assertEqual(gateway.BUILDER_VIDEO_IDLE, f"{idle}s")
         _, regexes = self.worlds_locations()
         for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos",
                      "/builder-api/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos"]:
@@ -418,8 +420,8 @@ class ConfigurationTest(unittest.TestCase):
                 self.assertIn("proxy_pass http://apis;", body)
                 self.assertIn(f"client_max_body_size {gateway.BUILDER_VIDEO_CAP};", body)
                 self.assertIn("proxy_request_buffering off;", body)
-                self.assertIn(f"client_body_timeout {idle}s;", body)
-                self.assertIn(f"proxy_send_timeout {idle}s;", body)
+                self.assertIn(f"client_body_timeout {gateway.BUILDER_VIDEO_IDLE};", body)
+                self.assertIn(f"proxy_send_timeout {gateway.BUILDER_VIDEO_IDLE};", body)
                 self.assertIn("limit_conn deploy_uploads", body)
         for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/files",
                      "/x/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/videos",

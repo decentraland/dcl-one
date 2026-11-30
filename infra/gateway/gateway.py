@@ -32,6 +32,7 @@ CAMERA_REEL_UPLOAD_CAP = "7m"
 # The root alias whose upload path takes CAMERA_REEL_UPLOAD_CAP.
 CAMERA_REEL_ALIAS = "^~ /camera-reel/"
 BUILDER_VIDEO_CAP = "251048576"
+BUILDER_VIDEO_IDLE = "30s"
 BUILDER_LARGE_BODY_CAP = "2m"
 # The content server's `POST /entities` route limit at the default
 # `MAX_UPLOAD_*` values (`max_deployment_body_bytes`: 2 GiB of files and
@@ -397,8 +398,8 @@ def render(table, cfg, mime):
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/files/*$",
                           proxy("apis", f"client_max_body_size 21m; {uploads}"))
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/videos/*$", proxy("apis",
-        f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; client_body_timeout 30s; "
-        f"proxy_send_timeout 30s; {uploads}"))
+        f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; "
+        f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}"))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
     locations += pair("/auth-api/socket.io", "auth_socket", True)
     # Keep the Sites .data regex after every API regex.
