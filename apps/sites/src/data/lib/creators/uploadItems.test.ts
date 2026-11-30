@@ -189,6 +189,21 @@ describe('executeUpload', () => {
     })
   })
 
+  describe('when a plain failure comes first and a later operation is refused at a bound', () => {
+    const reason = 'Too many file uploads of this wallet in progress'
+
+    beforeEach(() => {
+      saveItemMock
+        .mockRejectedValueOnce(new BuilderServerError('boom', 500))
+        .mockRejectedValueOnce(new BuilderServerError(reason, 429, {}, { reason, retryAfterSecs: 30 }))
+    })
+
+    it("should still carry the node's own words and the wait it asked for", async () => {
+      const result = await executeUpload('0xowner', await planUpload([draft('a'), draft('b')], []))
+      expect(result.refusal).toEqual({ message: reason, retryAfterSecs: 30 })
+    })
+  })
+
   it("keeps the node's words of the failure it shows when a later operation fails for another reason", async () => {
     const reason = 'The upload is too large'
     saveItemMock

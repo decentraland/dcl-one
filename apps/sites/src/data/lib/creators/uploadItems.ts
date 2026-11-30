@@ -175,10 +175,8 @@ export async function executeUpload(
       savedDraftIds.push(...operation.draftIds)
     } catch (error) {
       const reason = toFailureReason(error)
-      if (failureReason === null || reason !== 'generic') {
-        failureReason = reason
-        refusal = boundRefusal(error)
-      }
+      if (failureReason === null || reason !== 'generic') failureReason = reason
+      refusal = boundRefusal(error) ?? refusal
       failedDraftIds.push(...operation.draftIds)
       if (ABORTING_REASONS.includes(reason)) {
         for (const remaining of operations.slice(i + 1)) {
