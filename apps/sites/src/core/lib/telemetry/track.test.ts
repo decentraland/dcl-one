@@ -695,6 +695,16 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
     expect(sent(fetchMock)[0].body.writeKey).toBe("shop-server-key");
   });
 
+  it("sends the sign-in pages' events with the auth source's own key, never Sites' or the Shop's", () => {
+    stubBrowser({ publicEnv: { SEGMENT_WRITE_KEY: "key-1", SHOP_SEGMENT_WRITE_KEY: "shop-key", AUTH_SEGMENT_WRITE_KEY: "auth-key" } });
+    trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+    expect(sent(fetchMock)[0].body.writeKey).toBe("auth-key");
+    fetchMock.mockClear();
+    stubBrowser({ publicEnv: { SEGMENT_WRITE_KEY: "key-1", SHOP_SEGMENT_WRITE_KEY: "shop-key" } });
+    trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   describe("createTelemetryClient", () => {
     it("carries the identified user on later events, lowercased", () => {
       stubBrowser({ publicEnv: { SHOP_SEGMENT_WRITE_KEY: "shop-key" } });

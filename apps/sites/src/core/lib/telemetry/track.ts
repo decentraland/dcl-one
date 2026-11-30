@@ -2,8 +2,11 @@ import { isbot } from "isbot";
 
 import type { TelemetryEventName, TelemetryEvents } from "./events";
 
-/** The app a message belongs to: it selects the write key and the browser gates. */
-export type TelemetrySource = "sites" | "shop";
+/**
+ * The app a message belongs to: it selects the write key and the browser gates. `auth` is the sign-in
+ * pages (`/auth/*`), which report to the auth dapp's own Segment source, as decentraland.org/auth did.
+ */
+export type TelemetrySource = "sites" | "shop" | "auth";
 
 export type TrackContext = {
   sid: string;
@@ -175,7 +178,7 @@ export function adoptSitesSegmentConfig(config: { segmentWriteKey?: string; segm
 }
 
 function setting(
-  name: "SEGMENT_WRITE_KEY" | "SHOP_SEGMENT_WRITE_KEY" | "SEGMENT_API_HOST",
+  name: "SEGMENT_WRITE_KEY" | "SHOP_SEGMENT_WRITE_KEY" | "AUTH_SEGMENT_WRITE_KEY" | "SEGMENT_API_HOST",
 ): string | undefined {
   const v = typeof window === "undefined"
     ? env(name) ?? publicEnv(name)
@@ -183,13 +186,19 @@ function setting(
   return v && v !== "" ? v : undefined;
 }
 
+const WRITE_KEYS = {
+  sites: "SEGMENT_WRITE_KEY",
+  shop: "SHOP_SEGMENT_WRITE_KEY",
+  auth: "AUTH_SEGMENT_WRITE_KEY",
+} as const satisfies Record<TelemetrySource, Parameters<typeof setting>[0]>;
+
 /**
  * The public Segment write key of a source (config, not a secret: it ships in the bundle): Sites
- * reads `SEGMENT_WRITE_KEY`, the Shop its own `SHOP_SEGMENT_WRITE_KEY`, with no fallback between
- * them. Unset, that source's messages are a no-op.
+ * reads `SEGMENT_WRITE_KEY`, the Shop its own `SHOP_SEGMENT_WRITE_KEY`, the sign-in pages theirs,
+ * `AUTH_SEGMENT_WRITE_KEY`, with no fallback between them. Unset, that source's messages are a no-op.
  */
 export function segmentWriteKey(source: TelemetrySource = "sites"): string | undefined {
-  return setting(source === "shop" ? "SHOP_SEGMENT_WRITE_KEY" : "SEGMENT_WRITE_KEY");
+  return setting(WRITE_KEYS[source]);
 }
 
 /**
