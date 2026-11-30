@@ -103,7 +103,7 @@ async fn post_items(
          ORDER BY i.created_at, i.id LIMIT $2",
     )
     .bind(id)
-    .bind(forum_text::MAX_ITEMS as i64)
+    .bind(crate::shared::casts::len_i64(forum_text::MAX_ITEMS))
     .bind(only)
     .fetch_all(conn)
     .await?)

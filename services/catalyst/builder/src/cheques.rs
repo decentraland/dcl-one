@@ -136,7 +136,7 @@ pub fn digest(network: &Network, third_party_id: &str, qty: i32, salt: B256) -> 
             hash_dynamic(CONSUME_SLOTS.as_bytes()),
             &[
                 hash_dynamic(third_party_id.as_bytes()),
-                word_u256(U256::from(qty.max(0) as u64)),
+                word_u256(U256::from(crate::shared::casts::count_u64(i64::from(qty)))),
                 salt.0,
             ],
         ),

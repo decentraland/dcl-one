@@ -131,7 +131,7 @@ pub async fn accept(
     if acceptance
         .hashes
         .as_ref()
-        .is_some_and(|hashes| hashes.len() as i64 > items)
+        .is_some_and(|hashes| crate::shared::casts::len_i64(hashes.len()) > items)
     {
         return Err(invalid_body());
     }

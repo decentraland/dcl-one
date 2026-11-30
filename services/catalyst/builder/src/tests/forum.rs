@@ -2,6 +2,12 @@
 //! it stores, what it answers, and that a collection gets one topic however
 //! its requests interleave with each other and with the forum's failures.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
