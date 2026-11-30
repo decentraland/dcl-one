@@ -1,10 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { chromium } from '@playwright/test'
 
-const engine = new URL('../../deploy/web/engine/', import.meta.url)
+const web = new URL('../../deploy/web/', import.meta.url)
+const engine = new URL('engine/', web)
 
 // Observe dispatch before Chromium applies its own per-origin connection limit.
 function observeTransport() {
@@ -59,6 +63,67 @@ function startupScene() {
   }
 }
 
+// The sandbox bundled as build-web.py does, so it loads under its own policy, with the
+// transport observer first for isolated fetch checks. The startup fixture keeps the
+// real INIT handler and stubs the wasm runtime and relay exports.
+async function bundleSandbox(startup = false) {
+  const stubs = {
+    './transport.js': startup ? `
+      (${stubEngineRelay})();
+      Object.defineProperty(self, 'syntheticWorkerProperty', { value: true, configurable: true })
+      Object.defineProperty(Object.getPrototypeOf(self), Symbol('synthetic prototype property'), {
+        value: true, configurable: true,
+      })
+      Object.defineProperty(navigator, 'syntheticNavigatorProperty', { value: true, configurable: true })
+    ` : `(${observeTransport})();`,
+    './pkg-scene/dcl_scene_wasm.js': startup ? `
+      export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
+      const reply = self.postMessage.bind(self)
+      const workerNavigator = self.navigator
+      export const op_report_surface = (_, names, fetchOwners, textBytes) => {
+        const navigatorNames = new Set()
+        for (let owner = workerNavigator; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
+          for (const name of Reflect.ownKeys(owner)) navigatorNames.add(String(name))
+        }
+        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], textBytes } })
+      }
+      export const is_super = () => false
+      export const builtin_module = () => ''
+      export const wasm_init_scene = () => ({
+        get_scene_title: () => 'startup test',
+        get_source: () => (${startupScene}).toString() + '\\nmodule.exports.onStart = startupScene();',
+      })
+      export const op_crdt_send_to_renderer = () => {}
+      export const op_set_elapsed = () => {}
+      export const op_end_start = () => {}
+      export const op_continue_running = () => false
+    ` : 'export default () => {}',
+  }
+  const result = await build({
+    stdin: {
+      contents: `import './transport.js'
+        import './sandbox_worker.js'
+        ${startup ? '' : `
+          import { createSceneScope } from './scene_global.js'
+          import { sandboxPolicyInForce } from './sandbox_policy.js'
+          self.createSceneScope = createSceneScope
+          self.policyInForce = sandboxPolicyInForce
+          const init = self.onmessage
+          self.onmessage = ({data}) => {
+            init({ data: { type: 'INIT_WORKER', payload: { sceneRoutes: data.payload.sceneRoutes } } })
+            postMessage({type:'INIT_COMPLETE', killToken:data.payload.killToken})
+          }`}`,
+      resolveDir: fileURLToPath(engine),
+    },
+    bundle: true, format: 'esm', write: false, logLevel: 'error',
+    plugins: [{ name: 'stubs', setup(b) {
+      b.onResolve({ filter: /^\.\/(transport|pkg-scene\/)/ }, args => ({ path: args.path, namespace: 'stub' }))
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+    } }],
+  })
+  return result.outputFiles[0].text
+}
+
 // Chrome's cold start on a CI runner has taken 1 s in some runs and over 30 s in others. The
 // budget covers it; the diagnostics and DEBUG=pw:browser in CI say where the time went.
 test('scene Fetch isolates workers and preserves the browser request', { timeout: 120_000 }, async t => {
@@ -70,6 +135,24 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
   const cookies = []
   // Requests that reached /probe or /steered, here or through the node's scene proxy.
   const probes = []
+  const [sandbox, startupSandbox] = await Promise.all([bundleSandbox(), bundleSandbox(true)])
+  // A cross-origin module host that would answer a scene's import().
+  const imports = []
+  const other = createServer((req, res) => {
+    imports.push(req.url)
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin')
+    res.setHeader('Content-Type', 'text/javascript')
+    res.end('export default 1')
+  })
+  // Answers the WebSocket handshake and nothing else.
+  other.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+  })
+  await new Promise(resolve => other.listen(0, '127.0.0.1', resolve))
+  t.after(() => { other.closeAllConnections(); return new Promise(resolve => other.close(resolve)) })
+  const otherOrigin = `http://127.0.0.1:${other.address().port}`
   const server = createServer(async (req, res) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
@@ -118,84 +201,56 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       return res.end(Buffer.from([0,97,115,109,1,0,0,0]))
     }
     res.setHeader('Content-Type', 'text/javascript')
-    if (path.endsWith('/transport.js')) return res.end(`(${observeTransport})();`)
-    if (path.endsWith('/sandbox_worker.bundle.js') && url.searchParams.has('startup')) {
-      return res.end(`
-        import '/startup-relay.js'
-        import '/engine/sandbox_worker.js'
-      `)
+    if (path === '/engine/pkg/sandbox_worker.bundle.js') {
+      return res.end(url.searchParams.has('startup') ? startupSandbox : sandbox)
     }
-    if (path === '/startup-relay.js') return res.end(`
-      (${stubEngineRelay})();
-      Object.defineProperty(self, 'syntheticWorkerProperty', { value: true, configurable: true })
-      Object.defineProperty(Object.getPrototypeOf(self), Symbol('synthetic prototype property'), {
-        value: true, configurable: true,
-      })
-      Object.defineProperty(navigator, 'syntheticNavigatorProperty', { value: true, configurable: true })
-    `)
-    if (path.endsWith('/sandbox_worker.bundle.js')) return res.end(`
-      import '/transport.js'
-      import '/engine/sandbox_worker.js'
-      import { createSceneScope } from '/engine/scene_global.js'
-      self.createSceneScope = createSceneScope
-      // The worker's own INIT_WORKER handler takes the routing map, then stops at the missing runtime.
-      const init = self.onmessage
-      self.onmessage = ({data}) => {
-        init({ data: { type: 'INIT_WORKER', payload: { sceneRoutes: data.payload.sceneRoutes } } })
-        postMessage({type:'INIT_COMPLETE', killToken:data.payload.killToken})
-      }
-    `)
-    if (path.endsWith('/dcl_scene_wasm.js')) return res.end(`
-      export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
-      const reply = self.postMessage.bind(self)
-      const workerNavigator = self.navigator
-      export const op_report_surface = (_, names, fetchOwners, textBytes) => {
-        const navigatorNames = new Set()
-        for (let owner = workerNavigator; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
-          for (const name of Reflect.ownKeys(owner)) navigatorNames.add(String(name))
-        }
-        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], textBytes } })
-      }
-      export const is_super = () => false
-      export const builtin_module = () => ''
-      export const wasm_init_scene = () => ({
-        get_scene_title: () => 'startup test',
-        get_source: () => (${startupScene}).toString() + '\\nmodule.exports.onStart = startupScene();',
-      })
-      export const op_crdt_send_to_renderer = () => {}
-      export const op_set_elapsed = () => {}
-      export const op_end_start = () => {}
-      export const op_continue_running = () => false
-    `)
-    const modules = ['/engine/sandbox_host.js', '/engine/sandbox_worker.js', '/engine/relay_copy.js', '/engine/scene_fetch.js', '/engine/scene_global.js']
+    const modules = ['/engine/sandbox_host.js', '/engine/scene_fetch.js', '/service_worker.js', '/preview_realm.js']
     if (!modules.includes(path)) return res.writeHead(404).end()
-    res.end(await readFile(new URL(path.slice('/engine/'.length), engine)))
+    res.end(await readFile(new URL(path.slice(1), web)))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)) })
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, timeout: 90_000 })
   t.after(() => browser.close())
   t.diagnostic(`browser launched at ${elapsed()}`)
-  const page = await browser.newPage()
-  page.on('console', message => {
-    if (message.text().includes('Error during scene execution')) t.diagnostic(message.text())
-  })
-  await page.goto(`http://127.0.0.1:${server.address().port}`)
-  await page.evaluate(async () => {
-    const { createSandboxHost } = await import('/engine/sandbox_host.js')
-    const onWorkerCrash = event => { event.preventDefault(); window.workerError = event.message }
-    window.client = createSandboxHost({ onWorkerCrash })
-    window.server = createSandboxHost({ onWorkerCrash, role: 'server' })
-  })
-  async function spawn(role) {
-    const ready = page.waitForEvent('worker')
-    await page.evaluate(role => window[role].spawn(), role)
+  const origin = `http://127.0.0.1:${server.address().port}`
+  async function openPage(page) {
+    await page.goto(origin)
+    await page.evaluate(async () => {
+      const { createSandboxHost } = await import('/engine/sandbox_host.js')
+      const onWorkerCrash = event => { event.preventDefault(); window.workerError = event.message }
+      window.client = createSandboxHost({ onWorkerCrash })
+      window.server = createSandboxHost({ onWorkerCrash, role: 'server' })
+    })
+    return page
+  }
+  async function openControlledPage() {
+    const context = await browser.newContext()
+    t.after(() => context.close())
+    const controlled = await openPage(await context.newPage())
+    await controlled.evaluate(async () => {
+      if (navigator.serviceWorker.controller) return
+      const changed = new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }))
+      await navigator.serviceWorker.register('/service_worker.js')
+      await changed
+    })
+    return controlled
+  }
+  // Without the service worker: the sandbox script carries no policy of its own.
+  const page = await openPage(await browser.newPage())
+  async function spawn(role, from = page) {
+    const ready = from.waitForEvent('worker')
+    await from.evaluate(role => window[role].spawn(), role)
     return ready
   }
   t.diagnostic(`page ready at ${elapsed()}`)
 
   await t.test('the real sandbox startup exposes exactly the declared worker capabilities', async () => {
-    const capabilities = await page.evaluate(async () => {
+    const controlled = await openControlledPage()
+    controlled.on('console', message => {
+      if (message.type() === 'error') t.diagnostic(message.text())
+    })
+    const capabilities = await controlled.evaluate(async () => {
       const worker = new Worker('/engine/pkg/sandbox_worker.bundle.js?startup', { type: 'module' })
       try {
         const emptyModule = await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
@@ -203,7 +258,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
           worker.onerror = event => reject(new Error(event.message))
           worker.onmessage = ({ data }) => {
             if (data.type === 'SCRUB_RESULT') resolve(data.capabilities)
-            if (data.type === 'INIT_FAILED' || data.type === 'SHUTDOWN_COMPLETE') {
+            if (['POLICY_RETRY', 'INIT_FAILED', 'SHUTDOWN_COMPLETE'].includes(data.type)) {
               reject(new Error('Sandbox exited without reporting scene capabilities'))
             }
           }
@@ -212,6 +267,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
           type: 'INIT_WORKER',
           payload: {
             compiledModule: emptyModule,
+            retryIfPolicyMissing: true,
             sceneModule: emptyModule,
             sharedMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
             killFlags: new SharedArrayBuffer(16),
@@ -502,5 +558,49 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       return { timeout, bodies: await Promise.all(responses.map(r => r.text().catch(e => e.name))), sent: sends.length }
     })
     assert.deepEqual(result, { timeout: 'TimeoutError', bodies: Array(5).fill('AbortError'), sent: 6 })
+  })
+
+  await t.test('the service worker keeps scene code from loading modules', async () => {
+    const controlled = await openControlledPage()
+    // Scene code runs as Function code in the worker realm (sandbox_worker.js runWithScope).
+    const probe = (worker, url) => worker.evaluate(async ({ url, otherOrigin }) => {
+      const scene = new Function('url', 'return import(url).then(() => "loaded", () => "blocked")')
+      const socket = new WebSocket(otherOrigin.replace('http', 'ws'))
+      const opened = await new Promise(resolve => { socket.onopen = () => resolve(true); socket.onerror = () => resolve(false) })
+      socket.close()
+      const blob = URL.createObjectURL(new Blob(['blob body']))
+      const blobModule = URL.createObjectURL(new Blob(['export default 1'], { type: 'text/javascript' }))
+      return {
+        imported: await scene(url),
+        sameOrigin: await scene('/engine/sandbox_host.js'),
+        dataModule: await scene('data:text/javascript,export default 1'),
+        blobModule: await scene(blobModule),
+        wasm: await WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => 'compiled', e => e.name),
+        fetched: await (await fetch('/echo', { referrer: location.origin + '/chosen' })).text(),
+        data: await (await fetch('data:text/plain,data body')).text(),
+        blob: await (await fetch(blob)).text(),
+        opened,
+        sent: sends.length,
+        policy: await policyInForce(),
+        url: location.pathname + location.search,
+      }
+    }, { url, otherOrigin })
+
+    const open = await probe(await spawn('client'), `${otherOrigin}/open.js?scene=data`)
+    assert.deepEqual([open.imported, open.dataModule, open.blobModule], ['loaded', 'loaded', 'loaded'])
+    // This probe checks policy detection independently of the worker's initialization handler.
+    assert.equal(open.policy, false)
+    assert.deepEqual(imports, ['/open.js?scene=data'])
+
+    for (const role of ['client', 'server']) {
+      const result = await probe(await spawn(role, controlled), `${otherOrigin}/blocked.js?scene=data`)
+      assert.deepEqual(result, {
+        imported: 'blocked', sameOrigin: 'blocked', dataModule: 'blocked', blobModule: 'blocked', wasm: 'compiled',
+        fetched: new URL('/chosen', origin).href, data: 'data body', blob: 'blob body', opened: true,
+        sent: 3, policy: true,
+        url: `/engine/pkg/sandbox_worker.bundle.js${role === 'server' ? '?server' : ''}`,
+      })
+    }
+    assert.deepEqual(imports, ['/open.js?scene=data'])
   })
 })

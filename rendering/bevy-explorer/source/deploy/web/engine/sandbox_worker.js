@@ -4,6 +4,7 @@
 // of the relay uses (relayStart below). The engine's own glue is never loaded here.
 import initSceneRuntime, * as sceneRuntimeExports from "./pkg-scene/dcl_scene_wasm.js";
 import { relayCopyWasm } from "./relay_copy.js";
+import { sandboxPolicyInForce } from "./sandbox_policy.js";
 import { createSceneFetch } from "./scene_fetch.js";
 import { createSceneScope, scrubSceneGlobal } from "./scene_global.js";
 
@@ -231,7 +232,7 @@ const sceneApi = sceneRuntimeExports;
 var wasmContext = undefined;
 var sceneId = undefined;
 // Per-worker secrets from engine.js (INIT_WORKER payload). Scene code shares this realm and
-// can reach the bare postMessage and dispatchEvent, but module-scope vars are invisible to
+// can dispatch events, but module-scope vars are invisible to
 // it (`new Function` scopes to the global only) — so killToken proves an outbound message
 // came from this script, and shutdownToken proves an inbound SHUTDOWN came from engine.js.
 // They are separate secrets: killToken never travels inbound after scene code runs, so a
@@ -571,6 +572,14 @@ self.onmessage = async (event) => {
       return;
     }
 
+    const policyInForce = await sandboxPolicyInForce();
+    if (!policyInForce && event.data.payload.retryIfPolicyMissing) {
+      // Let the host replace this worker before it takes a scene from the relay queue.
+      postToEngine({ type: "POLICY_RETRY" });
+      workerClose();
+      return;
+    }
+
     try {
       setPhase("relay start");
       await relayStart(compiledModule, sharedMemory, event.data.payload.sceneModule);
@@ -603,6 +612,12 @@ self.onmessage = async (event) => {
 
       // self.close();
     });
+
+    if (!policyInForce) {
+      postToEngine({ type: "POLICY_MISSING" });
+      tearDown();
+      return;
+    }
 
     try {
       setPhase("scene construction");

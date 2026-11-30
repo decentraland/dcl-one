@@ -12,14 +12,14 @@ The standalone scene Fetch regression runs with `pnpm run test:scene-fetch` from
 production sandbox scripts. Two client scenes and two hosted scenes each fetch 40
 URLs. The test checks that each worker dispatches five at a time in FIFO order,
 that a blocked scene leaves its neighbour free to finish, and that queued and
-active calls respect caller abort signals. It also checks that the scrubbed worker
-global has no storage API, `XMLHttpRequest`, `EventSource`, `importScripts`, device API,
-`WebTransport`, `FontFace` or native `fetch` up its prototype chain, that a scene fetch sends
-and stores no cookies, bypasses the HTTP cache and drops `X-IPFS`. The page's own fetch still
-uses cookies and the HTTP cache. The test checks that replacing `Set` and `EventTarget` methods
-preserves the five-send limit, and that timers work both as bare names and as methods of
-`globalThis`. A startup case sends the worker's normal initialization message and checks
-which globals the scene can see at `onStart`. Install Chromium with `pnpm exec playwright install chromium`
+active calls respect caller abort signals. The startup case uses the normal
+initialization message under the service worker's CSP. It compares the scene's
+worker globals with the declared list and checks that the scene fetch is the only
+fetch binding. Scene requests omit cookies, bypass the HTTP cache and drop X-IPFS.
+The service worker case checks that the sandbox blocks module loads while wasm,
+fetch and WebSocket keep working, and that it detects a missing policy. The
+host's node-only test covers retry after a service worker takes over and reporting
+a missing policy. Install Chromium with `pnpm exec playwright install chromium`
 or set `CHROME_BIN` to an installed Chromium executable.
 
 The scene request routing test runs with `node --test react-web/e2e/scene-routes.test.mjs`

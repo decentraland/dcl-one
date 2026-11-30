@@ -61,8 +61,7 @@ the node, with `credentials: "omit"` and `cache: "no-store"`. Native scene fetch
 HTTP cache, and browser scene requests leave the page's cache untouched. The wrapper strips
 the `X-IPFS` header for pages still controlled by an older service worker that uses it for
 content caching. Request routing and the five-send limit use functions captured at load.
-`WebSocket` uses the browser's handshake and can carry the target host's cookies. A dynamic
-`import()` uses the browser's module loader. On native the runtime registers no
+`WebSocket` uses the browser's handshake and can carry the target host's cookies. On native the runtime registers no
 storage extension besides that `localStorage`. Any other state a scene must keep goes through
 an engine API that scopes it, not a browser store.
 
@@ -94,8 +93,7 @@ A new kind of scene or portable (a smart wearable, say) resolves there too, with
 answers first from a manifest or an up-front grant; the per-use prompt shows the player what is
 asked each time. Fetch and WebSocket go through that path on native, where `dcl_deno` asks
 `Fetch` and `Websocket` per use (`crates/dcl_deno/src/js/fetch/mod.rs`,
-`crates/dcl_deno/src/js/websocket.rs`); on web they are deliberately ungated. WebSocket and module loads in the
-browser worker use paths outside the scene fetch wrapper.
+`crates/dcl_deno/src/js/websocket.rs`); on web they are deliberately ungated. WebSocket handshakes use the browser's WebSocket transport.
 
 ## Network capabilities
 
@@ -104,6 +102,14 @@ granting scene network access. Verify that the dialled addresses are checked, in
 addresses selected after a redirect where the transport follows redirects. Keep link-local
 and metadata addresses blocked. State the scope for each transport and platform in the
 [running guide](running.md).
+
+The service worker adds a `Content-Security-Policy` to the
+sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
+font loads. Before taking a scene, the sandbox checks that a `data:` module import fails
+(`deploy/web/engine/sandbox_policy.js`). If the check fails, the host waits briefly for the
+service worker to take control and retries once. A sandbox that still lacks policy after the
+retry drops the scene without running it. The HUD shows a notice without blocking the session.
+New sandboxes can start as soon as the current service worker controls the page.
 
 For signed service routing, verify the path the destination actually checks against the real
 proxy rewrite. Reject paths whose interpretation can shift the request to another service
