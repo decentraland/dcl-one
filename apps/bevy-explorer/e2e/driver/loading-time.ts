@@ -4,7 +4,7 @@
 // arrival (`/world_state`'s `arrivals`): `/scene_loading_state`'s `firstRing` names the latest
 // arrival whose first ring has been ready and dates it (`sinceReadyMs` before the reply), so the
 // poll interval adds nothing to a measurement.
-import type { Explorer, SceneLoadingState } from './explorer.ts'
+import type { Explorer, SceneStateReport } from './explorer.ts'
 import { parsePosition } from './session.ts'
 import { sleep, until } from './wait.ts'
 
@@ -96,12 +96,12 @@ export async function waitFirstRingReady(explorer: Explorer, options: { arrival:
   let receivedAt = 0
   const state = await until(
     async () => {
-      const reply = await explorer.sceneLoadingState()
+      const reply = await explorer.sceneState()
       receivedAt = Date.now()
       return reply
     },
     // a reply without the key ends the wait too, to fail it below rather than time out
-    (reply: SceneLoadingState) => !('firstRing' in reply) || (reply.firstRing != null && reply.firstRing.arrival >= options.arrival),
+    (reply: SceneStateReport) => !('firstRing' in reply) || (reply.firstRing != null && reply.firstRing.arrival >= options.arrival),
     { timeoutMs: options.timeoutMs ?? FIRST_RING_TIMEOUT_MS, intervalMs: 250, what: options.what }
   )
   if (!('firstRing' in state)) throw new Error(FIRST_RING_UNSUPPORTED)
