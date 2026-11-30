@@ -52,8 +52,9 @@ pub(crate) mod scatter;
 mod tests;
 
 /// Grass reaches no farther than this from the player, in metres, whatever the Landscape
-/// Distance: as far as a parcel is drawn.
-const MAX_REACH: f32 = FADE_END as f32 + PARCEL_HALF_DIAGONAL;
+/// Distance: as far as an instance is drawn. Reach is measured to the nearest point of a parcel's
+/// square, so every parcel in reach has its centre inside the range it is drawn in.
+const MAX_REACH: f32 = FADE_END as f32;
 /// At most this many parcels carry grass: the nearest, when more are in reach.
 const MAX_PARCELS: usize = 256;
 /// A parcel within this many metres of the player gets its meshes in the frame it appears, so
@@ -506,7 +507,7 @@ fn build_parcels(
                 MeshMaterial3d(assets.material.clone()),
                 aabb,
                 NotShadowCaster,
-                VisibilityRange::abrupt(0.0, MAX_REACH),
+                VisibilityRange::abrupt(0.0, FADE_END as f32 + PARCEL_HALF_DIAGONAL),
                 ChildOf(entity),
             ));
         }

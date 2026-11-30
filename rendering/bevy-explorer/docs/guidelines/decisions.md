@@ -1140,8 +1140,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     grid to 128 and 64 instances a parcel (flowers and reeds in proportion) by an ordered
     dither, and Off grows nothing.
   - Grass grows on the parcels whose square comes within the reach of the player, the nearest
-    256, where Unity takes those in the camera's view out to 180 m. The reach is the distance a
-    parcel is drawn at, 100 m plus half its diagonal, so no parcel is built that is never drawn.
+    256, where Unity takes those in the camera's view out to 180 m. The reach is the 100 m the
+    instances fade out by, measured to the nearest point of a parcel's square, and a parcel is
+    drawn while its centre is within 100 m plus half its diagonal, so no parcel is built that is
+    never drawn.
     Only parcels the realm has confirmed empty and that lie inside the coast carry grass.
   - Instances stand upright, where Unity tilts each to the terrain's normal. They are lit as
     the slope they stand on: with the ground material's surface values and the normal of the

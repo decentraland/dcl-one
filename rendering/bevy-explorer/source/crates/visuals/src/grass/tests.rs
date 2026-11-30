@@ -109,7 +109,6 @@ fn scatter_counts_per_setting() {
 /// Reach is the Landscape Distance up to the distance grass is drawn at.
 #[test]
 fn reach_capped_at_the_draw_distance() {
-    assert_eq!(MAX_REACH, 100.0 + 8.0 * SQRT_2);
     assert_eq!(grass_reach(7000.0), MAX_REACH);
     assert_eq!(grass_reach(500.0), MAX_REACH);
     assert_eq!(grass_reach(100.0), 100.0);
@@ -117,7 +116,13 @@ fn reach_capped_at_the_draw_distance() {
     let player = Vec2::splat(8.0);
     let mut row = grass_parcels(player, grass_reach(7000.0), |parcel| parcel.y == 0);
     row.sort_by_key(|parcel| parcel.x);
-    assert_eq!(row, (-7..=7).map(|x| IVec2::new(x, 0)).collect::<Vec<_>>());
+    assert_eq!(row, (-6..=6).map(|x| IVec2::new(x, 0)).collect::<Vec<_>>());
+    // and each of them has its centre inside the range its meshes are drawn in
+    let drawn_within = FADE_END as f32 + PARCEL_HALF_DIAGONAL;
+    for parcel in grass_parcels(player, MAX_REACH, |_| true) {
+        let centre = parcel.as_vec2() * 16.0 + 8.0;
+        assert!(centre.distance(player) <= drawn_within, "{parcel}");
+    }
 }
 
 /// When more than 256 empty parcels are in reach, the nearest 256 carry grass.
