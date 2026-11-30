@@ -1250,6 +1250,14 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         ("limits::NODE_FILES", count(l::NODE_FILES)),
         ("limits::UNPUBLISHED_KEPT", span(l::UNPUBLISHED_KEPT)),
         (
+            "review::MAX_EVENTS",
+            count(crate::review::MAX_EVENTS as u64),
+        ),
+        (
+            "review::MAX_VERDICT_PAYLOAD",
+            binary(crate::review::MAX_VERDICT_PAYLOAD as u64),
+        ),
+        (
             "limits::SOURCE_UPLOAD_MIB",
             binary(u64::from(l::SOURCE_UPLOAD_MIB) << 20),
         ),
@@ -1528,8 +1536,9 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "review::APPEALS_PER_CALLER",
         "review::MAX_TEXT",
         "review::DEFAULT_EVENTS",
-        "review::MAX_EVENTS",
         "review::MAX_PAGE",
+        "onchain::MAX_SKIP",
+        "validator::RETRY_BACKOFF",
         "publication::MAX_ITEMS",
         "validator::MAX_ITEMS",
         "validator::DAILY_REQUESTS",

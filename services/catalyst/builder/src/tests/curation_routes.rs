@@ -287,7 +287,7 @@ async fn third_party(pool: &PgPool, anchored: bool) -> (Uuid, Uuid) {
         .execute(pool)
         .await
         .unwrap();
-        item_curation(pool, anchor, "approved").await;
+        item_curation(pool, anchor, "approved", &hash(9)).await;
     }
     (id, item)
 }
@@ -305,7 +305,7 @@ async fn collection_curation(pool: &PgPool, collection: Uuid, status: &str) {
     .unwrap();
 }
 
-async fn item_curation(pool: &PgPool, item: Uuid, status: &str) {
+async fn item_curation(pool: &PgPool, item: Uuid, status: &str, reviewed: &str) {
     sqlx::query(
         "INSERT INTO builder.item_curations (id, item_id, status, content_hash, created_at, updated_at) \
          VALUES ($1, $2, $3, $4, timezone('UTC', now()) - interval '1 hour', timezone('UTC', now()) - interval '1 hour')",
@@ -313,7 +313,7 @@ async fn item_curation(pool: &PgPool, item: Uuid, status: &str) {
     .bind(Uuid::new_v4())
     .bind(item)
     .bind(status)
-    .bind(hash(9))
+    .bind(reviewed)
     .execute(pool)
     .await
     .unwrap();
@@ -409,7 +409,7 @@ async fn every_cell_of_the_transition_table_answers_and_writes_as_the_table_says
                         Curation::Item => {
                             let (_, item) = third_party(&n.pool, true).await;
                             if let Some(from) = from {
-                                item_curation(&n.pool, item, from.as_str()).await;
+                                item_curation(&n.pool, item, from.as_str(), &hash(9)).await;
                             }
                             (item, format!("/v1/items/{item}/curation"))
                         }
@@ -505,6 +505,9 @@ async fn every_cell_of_the_transition_table_answers_and_writes_as_the_table_says
 /// The operator's item status route, signed by an admin address, for every
 /// status from every newest curation: the answer, the rows and the audit row
 /// the table gives the operator, the content hash taken again on a write.
+/// An approval names the content its newest curation reviewed, so these
+/// read the item's hash from there; an item saved since is refused
+/// (`tests::curations`).
 #[tokio::test]
 async fn the_operator_sets_an_item_status_only_as_the_table_gives_it_and_every_write_is_audited() {
     let Some(n) = node(Options::default()).await else {
@@ -520,8 +523,13 @@ async fn the_operator_sets_an_item_status_only_as_the_table_gives_it_and_every_w
     ] {
         for to in Status::ALL {
             let (collection, item) = third_party(&n.pool, true).await;
+            let reviewed = if to == Status::Approved {
+                hash(1)
+            } else {
+                hash(9)
+            };
             if let Some(from) = from {
-                item_curation(&n.pool, item, from.as_str()).await;
+                item_curation(&n.pool, item, from.as_str(), &reviewed).await;
             }
             let label = format!("from {from:?} to {to:?}");
             let request = Asked::Update {
@@ -588,7 +596,7 @@ async fn an_operator_write_waits_for_the_collection_lock_and_decides_the_newest_
         return;
     };
     let (collection, item) = third_party(&n.pool, true).await;
-    item_curation(&n.pool, item, "rejected").await;
+    item_curation(&n.pool, item, "rejected", &hash(9)).await;
     let mut holder = n.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM builder.collections WHERE id = $1 FOR UPDATE")
         .bind(collection)
@@ -629,7 +637,7 @@ async fn an_operator_bulk_write_on_a_collection_deleted_meanwhile_answers_not_fo
         return;
     };
     let (collection, item) = third_party(&n.pool, true).await;
-    item_curation(&n.pool, item, "pending").await;
+    item_curation(&n.pool, item, "pending", &hash(9)).await;
     let mut holder = n.pool.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM builder.collections WHERE id = $1 FOR UPDATE")
         .bind(collection)
@@ -806,7 +814,7 @@ async fn a_former_committee_member_and_an_admin_address_get_no_curation() {
         .await
         .unwrap();
     let (_, item) = third_party(&n.pool, true).await;
-    item_curation(&n.pool, item, "pending").await;
+    item_curation(&n.pool, item, "pending", &hash(9)).await;
     let path = format!("/v1/collections/{id}/curation");
     for key in [FORMER_KEY, ADMIN_KEY, STRANGER_KEY] {
         for (method, path, body) in [
@@ -861,7 +869,7 @@ async fn a_registry_that_cant_be_read_answers_503_to_third_party_curations() {
     )
     .await;
     let (collection, item) = third_party(&n.pool, false).await;
-    item_curation(&n.pool, item, "approved").await;
+    item_curation(&n.pool, item, "approved", &hash(9)).await;
     registry.fail(true);
     for (method, path) in [
         ("GET", format!("/v1/collections/{collection}/curation")),
