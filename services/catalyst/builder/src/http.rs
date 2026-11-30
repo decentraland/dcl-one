@@ -249,14 +249,21 @@ pub fn iso_timestamp_opt<S: Serializer>(
     }
 }
 
+/// Logs and takes the cause a 500 carries, so a caller outside the builder's
+/// router, such as the operator console's direct handler calls, records it as
+/// [`enveloped`] does for the router's own answers.
+pub fn log_failure(method: &str, route: &str, response: &mut Response) {
+    if let Some(Failure { kind, detail }) = response.extensions_mut().remove::<Failure>() {
+        tracing::error!(method, route, kind, error = %detail, "builder route failed");
+    }
+}
+
 /// A refusal the router answered itself (an extractor's, a method the route
 /// does not serve) in the envelope, with the status's own words instead of
 /// the parser's; an unusable JSON body is upstream's `Invalid request body`.
 /// A 500's cause is logged here with the request's method and route.
 pub async fn enveloped(method: Method, route: MatchedPath, mut response: Response) -> Response {
-    if let Some(Failure { kind, detail }) = response.extensions_mut().remove::<Failure>() {
-        tracing::error!(%method, route = route.as_str(), kind, error = %detail, "builder route failed");
-    }
+    log_failure(method.as_str(), route.as_str(), &mut response);
     let status = response.status();
     let is_json = response
         .headers()
@@ -298,6 +305,15 @@ mod tests {
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn a_handler_called_outside_the_router_logs_the_cause_and_stops_carrying_it() {
+        let mut answer = ApiError::internal("the pool is closed").into_response();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(answer.extensions().get::<Failure>().is_some());
+        log_failure("PATCH", "/v1/collections/{id}/items/status", &mut answer);
+        assert!(answer.extensions().get::<Failure>().is_none());
     }
 
     #[tokio::test]
