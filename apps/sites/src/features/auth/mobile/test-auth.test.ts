@@ -82,4 +82,38 @@ describe("the BFF's test sign-in", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { address: SIGNER } }), { status: 200 })));
     await expect(verifyTestAuthCode("qa@test.example", "123456", CONFIG)).rejects.toThrow("no usable identity");
   });
+
+  it("lets go of a sent code's or a refusal's unread body", async () => {
+    for (const status of [200, 403]) {
+      const res = new Response("{}", { status });
+      const cancel = vi.spyOn(res.body!, "cancel");
+      vi.stubGlobal("fetch", vi.fn(async () => res));
+      await sendTestAuthCode("qa@test.example", CONFIG);
+      expect(cancel, String(status)).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("gives up on a BFF that doesn't answer, rather than leave the sign-in waiting", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // A fetch that only ever settles when its signal aborts, as a hung connection would.
+      const hung = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+          }),
+      );
+      vi.stubGlobal("fetch", hung);
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      const sent = sendTestAuthCode("qa@test.example", CONFIG);
+      const verified = verifyTestAuthCode("qa@test.example", "123456", CONFIG);
+      sent.catch(() => {});
+      verified.catch(() => {});
+      expect(timeout).toHaveBeenCalledTimes(2);
+      for (const [, init] of hung.mock.calls) expect(init?.signal).toBeInstanceOf(AbortSignal);
+      timeout.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
