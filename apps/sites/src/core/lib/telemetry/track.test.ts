@@ -705,6 +705,63 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  describe("the auth source's page fields", () => {
+    const AUTH = { AUTH_SEGMENT_WRITE_KEY: "auth-key" };
+
+    it("keep a desktop sign-in's id and ephemeral key out of the page view and its context", () => {
+      stubBrowser({ path: "/auth/native", search: "?id=SECRET-ID&ephemeral=0xEPHEMERAL&expiration=2026-12-01", publicEnv: AUTH });
+      page("/auth/native", {}, { sid: "s", source: "auth" });
+      const [{ body }] = sent(fetchMock);
+      const raw = JSON.stringify(body);
+      for (const secret of ["SECRET-ID", "EPHEMERAL", "expiration"]) expect(raw, secret).not.toContain(secret);
+      expect(body.properties).toMatchObject({ url: "https://sites.example/auth/native", path: "/auth/native", search: "" });
+      expect(body.context.page).toMatchObject({ url: "https://sites.example/auth/native", path: "/auth/native", search: "" });
+    });
+
+    it("name a pairing session and an approval request by their route, never their id", () => {
+      for (const [path, route] of [
+        ["/auth/pair/PAIR-SESSION-1", "/auth/pair/:session"],
+        ["/AUTH/requests/123e4567-e89b-42d3-a456-426614174000", "/AUTH/requests/:id"],
+      ]) {
+        fetchMock.mockClear();
+        stubBrowser({ path, search: "?authRequestId=REQ-1&flow=deeplink", publicEnv: AUTH });
+        vi.stubGlobal("document", { referrer: `https://sites.example${path}?x=1`, title: "Sign in" });
+        page(path, {}, { sid: "s", source: "auth" });
+        const [{ body }] = sent(fetchMock);
+        const raw = JSON.stringify(body);
+        expect(raw).not.toContain("PAIR-SESSION-1");
+        expect(raw).not.toContain("123e4567");
+        expect(raw).not.toContain("REQ-1");
+        expect(body.name).toBe(route);
+        expect(body.properties).toMatchObject({ path: route, url: `https://sites.example${route}`, referrer: `https://sites.example${route}` });
+      }
+    });
+
+    it("drop a nested redirect, whatever it carries, and keep the campaign", () => {
+      stubBrowser({
+        path: "/auth/login",
+        search: "?redirectTo=%2Fcast%2Fs%2FSTREAMKEY%3Ftoken%3DSECRET&utm_source=mail&utm_campaign=winter",
+        publicEnv: AUTH,
+      });
+      page("/auth/login", { url: "https://sites.example/auth/login?redirectTo=%2Fx%3Ftoken%3DSECRET", search: "?token=SECRET" }, { sid: "s", source: "auth" });
+      trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+      for (const { body } of sent(fetchMock)) {
+        const raw = JSON.stringify(body);
+        expect(raw).not.toContain("SECRET");
+        expect(raw).not.toContain("STREAMKEY");
+        expect(body.context.page).toMatchObject({ url: "https://sites.example/auth/login", search: "" });
+        expect(body.context.campaign).toEqual({ source: "mail", name: "winter" });
+      }
+      expect(sent(fetchMock)).toHaveLength(2);
+    });
+
+    it("leave the Sites source's page fields as they were", () => {
+      stubBrowser({ path: "/create", search: "?utm_source=mail&tab=x" });
+      page("/create", {}, { sid: "s" });
+      expect(sent(fetchMock)[0].body.properties).toMatchObject({ url: "https://sites.example/create?utm_source=mail&tab=x", search: "?utm_source=mail&tab=x" });
+    });
+  });
+
   describe("createTelemetryClient", () => {
     it("carries the identified user on later events, lowercased", () => {
       stubBrowser({ publicEnv: { SHOP_SEGMENT_WRITE_KEY: "shop-key" } });

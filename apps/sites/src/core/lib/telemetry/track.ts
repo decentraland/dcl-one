@@ -319,6 +319,49 @@ function timezone(): string | undefined {
 }
 
 /** The browser's page, as analytics.js reports it in `context.page` and a page call's properties. */
+/**
+ * The sign-in pages' ids, as placeholders: a pairing session and an approval request are short-lived capabilities, and
+ * grouping by page needs the route, not the id.
+ */
+const AUTH_PATH_IDS: Array<[RegExp, string]> = [
+  [/^(\/auth\/pair\/)[^/?#]+/i, "$1:session"],
+  [/^(\/auth\/requests\/)[^/?#]+/i, "$1:id"],
+];
+
+/** A sign-in page's path with its ids as placeholders. */
+export function authPagePath(path: string): string {
+  let out = withoutSensitivePath(path);
+  for (const [pattern, replacement] of AUTH_PATH_IDS) out = out.replace(pattern, replacement);
+  return out;
+}
+
+/** `origin` plus the placeholder path of `url`, nothing else: no query, no fragment. Empty when it isn't a URL. */
+function originAndAuthPath(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${authPagePath(parsed.pathname)}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The page as the auth source records it: the path alone. Sign-in URLs carry short-lived capabilities in their
+ * queries (a desktop sign-in's `id` and ephemeral key, an approval's `authRequestId`, a nested `redirectTo` that may
+ * hold the previous page's credentials), and none of them is needed to count a sign-in, so the query and the fragment
+ * never leave, here or in the referrer. The campaign is read separately, from the `utm_*` parameters alone.
+ */
+function authPage(): SegmentPage {
+  const path = authPagePath(window.location.pathname);
+  return {
+    url: originAndAuthPath(window.location.href),
+    path,
+    referrer: typeof document !== "undefined" && document.referrer ? originAndAuthPath(document.referrer) : "",
+    search: "",
+    title: typeof document !== "undefined" ? document.title : "",
+  };
+}
+
 function currentPage(): SegmentPage {
   return {
     url: withoutSensitiveParams(window.location.href),
@@ -363,11 +406,11 @@ function userAgentData(): SegmentUserAgentData | undefined {
 }
 
 /** Segment stamps `context.ip` only for a request marked `direct`, so the browser sets it and SSR does not. */
-function context(): SegmentContext {
+function context(source: TelemetrySource = "sites"): SegmentContext {
   if (!isBrowser()) return { library: LIBRARY };
   const tz = timezone();
-  const page = currentPage();
-  const utm = campaign(page.search);
+  const page = source === "auth" ? authPage() : currentPage();
+  const utm = campaign(source === "auth" ? withoutSensitiveParams(window.location.search ?? "") : page.search);
   const uaData = userAgentData();
   return {
     direct: true,
@@ -385,6 +428,7 @@ export function buildSegmentPayload<B extends SegmentBody>(
   body: B,
   writeKey: string,
   now: Date = new Date(),
+  source: TelemetrySource = "sites",
 ): SegmentPayload<B> {
   const at = now.toISOString();
   const integrations: Record<string, never> = {};
@@ -395,7 +439,7 @@ export function buildSegmentPayload<B extends SegmentBody>(
     messageId: messageId(),
     timestamp: at,
     sentAt: at,
-    context: context(),
+    context: context(source),
   };
 }
 
@@ -485,7 +529,7 @@ function sendToSegment(body: SegmentBody, ctx: GateContext): boolean {
   }
 
   const url = segmentApiUrl(body.type);
-  const payload = JSON.stringify(buildSegmentPayload(body, writeKey));
+  const payload = JSON.stringify(buildSegmentPayload(body, writeKey, new Date(), ctx.source));
 
   if (browser) {
     try {
@@ -620,9 +664,13 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
     const sent = sendToSegment(
       {
         type: "page",
-        name: withoutSensitivePath(name),
+        name: ctx.source === "auth" ? authPagePath(name) : withoutSensitivePath(name),
         ...identity(ctx),
-        properties: sanitizedPageProperties({ ...currentPage(), ...properties }),
+        // The auth source's page fields are its own (authPage): a caller can't bring a query back into them.
+        properties:
+          ctx.source === "auth"
+            ? { ...sanitizedPageProperties(properties), ...authPage() }
+            : sanitizedPageProperties({ ...currentPage(), ...properties }),
       },
       ctx,
     );
