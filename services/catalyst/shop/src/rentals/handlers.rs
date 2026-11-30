@@ -17,7 +17,9 @@ use super::db::{
 use super::http::{ApiError, Ok2};
 use super::nft::{LandNft, NftReadError};
 use super::signature::{has_valid_v, rentals_contract, verify_rentals_listing_signature};
-use super::types::{ADDRESS_ZERO, ContractRentalListing, RentalListingCreation};
+use super::types::{
+    ADDRESS_ZERO, ContractRentalListing, RentalListingCreation, RentalListingPeriodInput,
+};
 use super::{SharedState, signed_path};
 use crate::market::{Source, is_valid_eth_address, unavailable};
 
@@ -66,6 +68,10 @@ pub(crate) fn urldecode(s: &str) -> String {
             let hi = (bytes[i + 1] as char).to_digit(16);
             let lo = (bytes[i + 2] as char).to_digit(16);
             if let (Some(hi), Some(lo)) = (hi, lo) {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "two hex digits make a byte"
+                )]
                 out.push(((hi << 4) | lo) as u8);
                 i += 3;
                 continue;
@@ -263,6 +269,11 @@ pub async fn create_rentals_listing(
             "The rental listing needs at least one period",
         ));
     }
+    if !period_days_fit(&body.periods) {
+        return Err(ApiError::bad_request(
+            "minDays and maxDays must be between 0 and 2147483647",
+        ));
+    }
 
     // One chain is served: a listing signed for another is not fillable here.
     let served_chain = body.chain_id;
@@ -272,11 +283,13 @@ pub async fn create_rentals_listing(
         ));
     }
     // The stored address drives the status sync, so it is the served contract's, never the caller's.
-    let Some(rentals) = rentals_contract(served_chain as u64) else {
+    let Some(rentals) = u64::try_from(served_chain).ok().and_then(rentals_contract) else {
         return Err(ApiError::bad_request(format!(
             "There is no rentals contract for chain id {served_chain}"
         )));
     };
+    let chain = super::index::RentalsChain::from_id(served_chain)
+        .ok_or_else(|| ApiError::bad_request("Unsupported Rentals chain"))?;
     if !body.rental_contract_address.eq_ignore_ascii_case(rentals) {
         return Err(ApiError::bad_request(
             "The rental contract address does not match the Rentals contract of the given chain",
@@ -285,7 +298,8 @@ pub async fn create_rentals_listing(
     body.rental_contract_address = rentals.to_string();
 
     let contract = ContractRentalListing::from_creation(&signer, &body);
-    let chain_id = body.chain_id as u64;
+    let chain_id = u64::try_from(body.chain_id)
+        .map_err(|_| ApiError::bad_request("Unsupported Rentals chain"))?;
     match verify_rentals_listing_signature(&contract, chain_id) {
         Ok(true) => {}
         Ok(false) => {
@@ -335,7 +349,7 @@ pub async fn create_rentals_listing(
     // A third-party LAND owner needs no Rentals check unless that conflict exists.
     if (rentals_unavailable || indexed_third_party)
         && let Some(conflict) = state.db.open_listing_conflict(&body).await?
-        && (rentals_unavailable || !super::index::ready(state.db.pool(), now).await)
+        && (rentals_unavailable || !super::index::ready_on(state.db.pool(), chain, now).await)
     {
         return Err(ApiError::conflict(conflict.message()));
     }
@@ -384,7 +398,7 @@ pub async fn create_rentals_listing(
     let mut tx = state.db.pool().begin().await?;
     let write_time = chrono::Utc::now();
     if let Some(expected) = nft.land_cursor_updated_at
-        && !super::status::land_publication_matches(&mut tx, expected).await?
+        && !super::status::land_publication_matches(&mut tx, chain.land(), expected).await?
     {
         return Ok(reader_unavailable(NftReadError::Unavailable));
     }
@@ -394,6 +408,7 @@ pub async fn create_rentals_listing(
         && let Some(transfer_block) = nft.transfer_block
         && super::index::observed_running_rent(
             &mut tx,
+            chain,
             &body.contract_address,
             &body.token_id,
             transfer_block,
@@ -406,12 +421,11 @@ pub async fn create_rentals_listing(
         ));
     }
     if let Some(evidence) = &rent_evidence {
-        let chain = super::index::RentalsChain::Mainnet;
         let cursor = super::index::lock_cursor(&mut tx, chain).await?;
         if cursor != evidence.cursor
-            || !cursor
-                .as_ref()
-                .is_some_and(|c| crate::market::chain_walk::is_ready_on(c, chain.id(), write_time))
+            || !cursor.as_ref().is_some_and(|c| {
+                crate::market::chain_walk::fresh_fold_on(c, chain.id(), write_time).is_some()
+            })
         {
             return Ok(unavailable(
                 Source::RentalsIndex,
@@ -529,6 +543,12 @@ pub async fn get_rentals_index(State(state): State<SharedState>) -> Response {
     Ok2(StatusCode::OK, super::index::status(state.db.pool()).await).into_response()
 }
 
+/// Whether every period's day bounds are non-negative and fit their `integer` columns.
+fn period_days_fit(periods: &[RentalListingPeriodInput]) -> bool {
+    let fits = |days: i64| (0..=i64::from(i32::MAX)).contains(&days);
+    periods.iter().all(|p| fits(p.min_days) && fits(p.max_days))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,6 +561,23 @@ mod tests {
         assert_eq!(rental_days(raw), vec![7]);
         assert!(all_values(raw, "missing").is_empty());
         assert_eq!(urldecode("a+b%20c%zz"), "a b c%zz");
+    }
+
+    #[test]
+    fn period_days_outside_zero_to_the_integer_max_do_not_fit() {
+        let period = |min_days, max_days| RentalListingPeriodInput {
+            min_days,
+            max_days,
+            price_per_day: "1".to_string(),
+        };
+        assert!(period_days_fit(&[period(1, 30)]));
+        assert!(!period_days_fit(&[
+            period(1, 30),
+            period(1, i64::from(i32::MAX) + 1)
+        ]));
+        assert!(!period_days_fit(&[period(i64::from(i32::MIN) - 1, 1)]));
+        assert!(!period_days_fit(&[period(-1, 1)]));
+        assert!(period_days_fit(&[period(0, i64::from(i32::MAX))]));
     }
 
     #[test]

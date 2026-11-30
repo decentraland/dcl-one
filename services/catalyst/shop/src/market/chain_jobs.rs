@@ -138,7 +138,7 @@ impl PortalSettings {
         for net in ChainNet::ALL {
             let reader = settings.reader(net).map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
-                reader.chain() == net.chain_id() as u64,
+                reader.chain() == net.chain_id_u64(),
                 "the {} portal dataset {:?} is not {} mainnet",
                 net.db_name(),
                 reader.dataset(),
@@ -1124,7 +1124,7 @@ async fn settle_one(
             slot.checkpoint = None;
             slot.invitable = false;
             slot.line = format!("failed; next in {} s", wait.as_secs());
-            tracing::warn!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), wait_ms = wait.as_millis() as u64, "marketplace chain index pass failed");
+            tracing::warn!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), wait_ms = super::casts::millis(wait), "marketplace chain index pass failed");
             ctx.error(format!("{}: {err:#}", projection.lease));
         }
         Attempt::Panicked(msg) => {
@@ -1448,21 +1448,16 @@ fn visit_projections(
             .with_error_backoff(Duration::from_secs(30))
     };
     let chain_id = settings.chain_id(net);
-    let mainnet = chain_id == net.chain_id();
+    let mainnet = settings.serves_mainnet(net);
     if settings.nft_enabled {
         let gate: Gate = {
             let state = state.clone();
             Arc::new(move || {
                 let state = state.clone();
                 async move {
-                    Ok(
-                        (!super::nft_index::mirror_complete(&state.pool, net, chain_id).await).then(|| {
-                            format!(
-                                "nft {}: waiting for the collections mirror's first complete pass",
-                                net.db_name()
-                            )
-                        }),
-                    )
+                    Ok(super::nft_index::catalogue_wait(&state.pool, net, chain_id)
+                        .await?
+                        .map(|why| format!("nft {}: {why}", net.db_name())))
                 }
                 .boxed()
             })
@@ -1473,7 +1468,8 @@ fn visit_projections(
             Arc::new(move || {
                 Arc::new(
                     super::nft_index::NftIndex::for_chain(net, chain_id)
-                        .expect("validated NFT index chain"),
+                        .expect("validated NFT index chain")
+                        .with_catalogue_gate(),
                 )
             }),
             Some(gate),
@@ -1489,8 +1485,13 @@ fn visit_projections(
             market_cfg(),
         );
     }
-    if settings.sales_enabled && net == ChainNet::Matic && mainnet {
-        let url = state.chain_rpc_url(net);
+    if settings.sales_enabled
+        && (net == ChainNet::Matic || chain_id == ChainNet::Ethereum.testnet_chain_id())
+    {
+        let index = super::sales_index::SalesIndex::for_chain(chain_id)
+            .expect("validated sales index chain")
+            .with_catalogue_gate();
+        let url = state.catalogue_rpc_url(net);
         let gate: Gate = {
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             let venues_checked = Arc::new(AtomicBool::new(false));
@@ -1500,12 +1501,12 @@ fn visit_projections(
                 async move {
                     if !venues_checked.load(Ordering::SeqCst) {
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
-                        super::sales_index::check_venues(&rpc, &state.pool).await?;
+                        super::sales_index::check_venues(&rpc, &state.pool, index).await?;
                         venues_checked.store(true, Ordering::SeqCst);
                     }
-                    Ok((!super::nft_index::mirror_complete(&state.pool, net, net.chain_id()).await).then(|| {
-                        "sales matic: waiting for the collections mirror's first complete pass".to_string()
-                    }))
+                    Ok(super::nft_index::catalogue_wait(&state.pool, net, chain_id)
+                        .await?
+                        .map(|why| format!("sales {}: {why}", net.db_name())))
                 }
                 .boxed()
             })
@@ -1513,8 +1514,8 @@ fn visit_projections(
         add(
             "sales-index",
             url,
-            Arc::new(|| Arc::new(super::sales_index::SalesIndex)),
-            Some(gate),
+            Arc::new(move || Arc::new(index)),
+            (net == ChainNet::Matic).then_some(gate),
             market_cfg(),
         );
     }
@@ -1528,7 +1529,9 @@ fn visit_projections(
             market_cfg(),
         );
     }
-    if settings.committee_enabled && net == ChainNet::Matic && mainnet {
+    // The switch alone: `add` schedules nothing without the URL, and the
+    // cursor stays in the monitored targets with none, an alertable gap.
+    if settings.walks_committee() && net == ChainNet::Matic {
         add(
             "committee-index",
             state.polygon_mainnet_rpc_url(),
@@ -1555,8 +1558,32 @@ fn visit_projections(
         add(
             "collections-index",
             url,
-            Arc::new(|| Arc::new(super::collections_index::CollectionsIndex::new())),
+            {
+                // Only a network the operator hands it is projected: the
+                // mirror and the fold never both write a network's rows.
+                let project = settings.collections_owned.contains(&ChainNet::Matic);
+                Arc::new(move || {
+                    Arc::new(super::collections_index::CollectionsIndex::projecting(
+                        project,
+                    ))
+                })
+            },
             Some(gate),
+            market_cfg(),
+        );
+    }
+    if settings.collections_enabled && net == ChainNet::Ethereum && mainnet {
+        // The closed collections-v1 set: a static filter, no gate.
+        let project = settings.collections_owned.contains(&ChainNet::Ethereum);
+        add(
+            "collections-index",
+            state.chain_rpc_url(net),
+            Arc::new(move || {
+                Arc::new(super::collections_v1::CollectionsV1Index::projecting(
+                    project,
+                ))
+            }),
+            None,
             market_cfg(),
         );
     }
@@ -1593,14 +1620,19 @@ fn visit_projections(
         }
         // A Sepolia endpoint opts the worker into the separate testnet history.
         if let Some(url) = state.sepolia_rentals_rpc_url() {
+            let fold_listings = settings.chain_id_ethereum == ChainNet::Ethereum.testnet_chain_id();
             add(
                 "rentals-index-sepolia",
                 Some(url),
-                Arc::new(|| Arc::new(RentalsIndex::sepolia())),
+                Arc::new(move || Arc::new(RentalsIndex::sepolia(fold_listings))),
                 None,
-                PeriodicCfg::every(settings.interval)
-                    .with_jitter(Duration::from_secs(20))
-                    .with_error_backoff(Duration::from_secs(1800)),
+                if fold_listings {
+                    market_cfg().with_jitter(Duration::from_secs(20))
+                } else {
+                    PeriodicCfg::every(settings.interval)
+                        .with_jitter(Duration::from_secs(20))
+                        .with_error_backoff(Duration::from_secs(1800))
+                },
             );
         }
     }
@@ -1612,7 +1644,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     log_switches(state, rentals);
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
-            && state.settings.market.indexes.chain_id(net) == net.chain_id()
+            && state.settings.market.indexes.serves_mainnet(net)
             && let Some(url) = state.chain_rpc_url(net)
         {
             let state = state.clone();
@@ -1719,15 +1751,15 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
     let settings = &state.settings.market.indexes;
     let any_url =
         |f: &dyn Fn(ChainNet) -> Option<String>| ChainNet::ALL.into_iter().any(|n| f(n).is_some());
-    let polygon_mainnet = settings.chain_id(ChainNet::Matic) == ChainNet::Matic.chain_id();
+    let polygon_mainnet = settings.serves_mainnet(ChainNet::Matic);
     if !polygon_mainnet {
         tracing::info!(
             chain_id = settings.chain_id(ChainNet::Matic),
-            "mainnet-only sales, committee, collections and third-party registry walks are off for this catalogue"
+            "mainnet-only committee, collections and third-party registry walks are off for this catalogue"
         );
     }
     for net in ChainNet::ALL {
-        if settings.mana_transfers_enabled && settings.chain_id(net) != net.chain_id() {
+        if settings.mana_transfers_enabled && !settings.serves_mainnet(net) {
             tracing::info!(
                 network = net.db_name(),
                 "mainnet-only MANA transfer walk is off for this catalogue"
@@ -1741,7 +1773,9 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
         );
     } else {
         for net in ChainNet::ALL {
-            if settings.chain_id(net) == net.chain_id() && state.chain_rpc_url(net).is_none() {
+            if (net == ChainNet::Matic || settings.serves_mainnet(net))
+                && state.catalogue_rpc_url(net).is_none()
+            {
                 tracing::warn!(
                     job = "sales-index",
                     network = net.db_name(),
@@ -1799,6 +1833,23 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
             "collections index enabled but no Polygon JSON-RPC endpoint is configured (TRADE_RPC_URLS 137=): it stays off"
         );
     }
+    let ethereum_walk = settings.serves_mainnet(ChainNet::Ethereum)
+        && state.chain_rpc_url(ChainNet::Ethereum).is_some();
+    if settings.collections_enabled && settings.serves_mainnet(ChainNet::Ethereum) && !ethereum_walk
+    {
+        tracing::warn!(
+            job = "collections-index",
+            "collections index enabled but no Ethereum JSON-RPC endpoint is configured (TRADE_RPC_URLS 1=, else ETH_RPC_URL): the collections-v1 walk stays off"
+        );
+    }
+    if settings.collections_owned.contains(&ChainNet::Ethereum)
+        && !(settings.collections_enabled && ethereum_walk)
+    {
+        tracing::warn!(
+            job = "collections-index",
+            "MARKETPLACE_COLLECTIONS_INDEX_OWNS lists ethereum, but this process runs no collections-v1 walk (it needs MARKETPLACE_COLLECTIONS_INDEX_ENABLED, Ethereum mainnet and an Ethereum JSON-RPC endpoint), so it walks and projects nothing on Ethereum"
+        );
+    }
     if settings.third_party_registry_enabled
         && polygon_mainnet
         && state.polygon_mainnet_rpc_url().is_none()
@@ -1810,7 +1861,7 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
     }
     if rentals == Some(false) {
         tracing::info!(
-            "rentals index off (SHOP_RENTALS_INDEX_ENABLED=false): on mainnet NFT walkers, owner pages that include LAND return 503 rentals-index while the Rentals publication is unavailable"
+            "rentals index off (SHOP_RENTALS_INDEX_ENABLED=false): on NFT walkers, owner pages that include LAND return 503 rentals-index while the Rentals publication is unavailable"
         );
     } else if state.venue_rpc_url(1).is_none() {
         let why = "no chain-1 JSON-RPC endpoint is configured (TRADE_RPC_URLS 1=, or ETH_RPC_URL on mainnet)";

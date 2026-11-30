@@ -17,6 +17,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import textwrap
@@ -663,6 +664,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'EXPLORER_LISTS_SOURCE_URL': 'https://dcl-lists.decentraland.org',
             'EXPLORER_DENYLIST_SOURCE_URL': 'https://config.decentraland.org/denylist.json',
             'EXPLORER_FEATURE_FLAGS_SOURCE_URL': 'https://feature-flags.decentraland.org/explorer.json',
+            'EVENTS_FEATURE_FLAGS_URL': 'https://feature-flags.decentraland.org',
             'EXPLORER_REGISTRY_SOURCE_URL': 'https://asset-bundle-registry.decentraland.org',
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
@@ -753,9 +755,10 @@ def testnet_env(config, refuse_exposed_relayer=True):
         'MARKETPLACE_INDEX_INTERVAL_SECS': '5',
         'MARKETPLACE_INDEX_CHAIN_ID_MATIC': '80002',
         'MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM': '11155111',
-        # This testnet stack uses its configured graph readers.
+        # The local dev profile serves the catalogue immediately through its configured
+        # graph readers. A testnet mirror with the NFT walk enabled waits for the local folds.
         'MARKETPLACE_NFT_INDEX_ENABLED': 'false',
-        # The Rentals contract is mainnet's; there is no chain-1 endpoint here.
+        # This non-walking dev profile uses the graph for rental assets.
         'SHOP_RENTALS_INDEX_ENABLED': 'false',
         # The Committee contracts are Polygon mainnet's; RPC_ENDPOINT_POLYGON is Amoy here.
         'MARKETPLACE_COMMITTEE_INDEX_ENABLED': 'false',
@@ -1304,6 +1307,25 @@ def stale_graph(config):
     return set(project(config)['processes']) - running
 
 
+# LiveKit Ingress binds `<TMPDIR>/<resource id>/service_ipc.sock`; macOS caps a socket path at 103 bytes.
+INGRESS_SOCKET_SUFFIX = len('/RT_000000000000/service_ipc.sock')
+SOCKET_PATH_MAX = 103
+
+
+def supervisor_temporary():
+    """The stack's TMPDIR: `.cache/dev/tmp`, or a private folder under /tmp when a deep checkout would make
+    the ingress's socket path too long."""
+    temporary = STATE / 'tmp'
+    if len(os.fsencode(temporary)) + INGRESS_SOCKET_SUFFIX > SOCKET_PATH_MAX:
+        digest = hashlib.sha256(os.fsencode(STATE.resolve())).hexdigest()[:12]
+        temporary = Path('/tmp') / f'foundation-dev-{digest}'
+    temporary.mkdir(exist_ok=True, mode=0o700)
+    found = temporary.lstat()
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077:
+        raise RuntimeError(f'{temporary} must be a folder only you can use; remove it and run foundation-dev up again.')
+    return temporary
+
+
 def prepare_supervisor(postgres_only=False):
     """Write the process graph; returns the supervisor's `up` arguments and environment, or None if it runs."""
     config = settings(create=True)
@@ -1322,8 +1344,7 @@ def prepare_supervisor(postgres_only=False):
     if not ports_free(config['port'], pulse_ports(config)[:2] if public(config) else ()) \
             or not ingress_ports_free(config['ingress_port'], router=bool(message_router_bin(config))):
         raise RuntimeError('Configured ports are occupied. Stop the conflicting service or edit .cache/dev/settings.json.')
-    temporary = STATE / 'tmp'
-    temporary.mkdir(exist_ok=True, mode=0o700)
+    temporary = supervisor_temporary()
     save_json(STATE / 'process-compose.json', project(config, postgres_only))
     return (['up', '--config', str(STATE / 'process-compose.json'), '--disable-dotenv', '--ordered-shutdown', '--tui=false'],
             {**os.environ, 'TMPDIR': str(temporary), 'TMP': str(temporary), 'TEMP': str(temporary)})
