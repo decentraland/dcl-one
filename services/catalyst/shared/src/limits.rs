@@ -289,14 +289,14 @@ impl RateLimiter {
                 self.capacity,
             )));
         }
-        let charged = self.store(&mut buckets, &key, old, remaining, debt, now);
+        let charged = self.charge(&mut buckets, &key, old, remaining, debt, now);
         Ok(RateLimitReceipt {
             limiter: self,
             spend: Some((key, charged, cost)),
         })
     }
 
-    fn store(
+    fn charge(
         &self,
         buckets: &mut Buckets,
         key: &BucketKey,
@@ -351,7 +351,7 @@ impl RateLimiter {
         let old = buckets.get(&bucket);
         let remaining = old.map_or(0, |b| b.remaining(now, self.capacity));
         let debt = remaining.saturating_add(u128::from(cost) * self.window_nanos);
-        self.store(&mut buckets, &bucket, old, remaining, debt, now);
+        self.charge(&mut buckets, &bucket, old, remaining, debt, now);
     }
 
     /// Gives back `cost` tokens spent on work that did not happen. The debt it
