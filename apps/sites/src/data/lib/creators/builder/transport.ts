@@ -78,6 +78,14 @@ export function isOutOfReach(error: unknown): boolean {
 export const baseUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? config.get('BUILDER_SERVER_URL') : `${catalystUrl()}/builder-api/v1`
 
+/**
+ * Whether the builder-api of this page is upstream builder-server rather than the node's.
+ * @returns true on a Decentraland host, where a 401 also means a signer the subgraph has not caught up with; on
+ *   the node a 401 only means the identity is unknown
+ */
+export const servedByUpstream = (host = typeof window === 'undefined' ? '' : window.location.host) =>
+  isDecentralandHost(host)
+
 export const UNPUBLISHED_COLLECTION_STATUS = 409
 
 export const COLLECTION_LOCKED_STATUS = 423

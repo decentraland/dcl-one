@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContractNetwork } from '@dcl/schemas'
 import {
   TEST_SIGNER,
@@ -500,17 +500,34 @@ describe('publishLinkedItems', () => {
     expect(result.itemCurations).toEqual(publishedResult.itemCurations)
   })
 
-  it('should retry the publish while upstream builder-server does not list this run’s registration yet', async () => {
-    const publish = vi
-      .fn<PublishLinkedDeps['publishLinkedItems']>()
-      .mockRejectedValueOnce(serverError(401, 'Unauthorized'))
-      .mockResolvedValueOnce(publishedResult)
-    const deps = makeDeps({ publishLinkedItems: publish })
+  describe('and upstream builder-server does not list this run’s registration yet', () => {
+    afterEach(() => vi.unstubAllGlobals())
 
-    const result = await publishLinkedItems(makeParams(), deps)
+    it('should retry the publish on a Decentraland host, where upstream answers the 401', async () => {
+      vi.stubGlobal('location', { ...window.location, host: 'decentraland.zone' })
+      const publish = vi
+        .fn<PublishLinkedDeps['publishLinkedItems']>()
+        .mockRejectedValueOnce(serverError(401, 'Unauthorized'))
+        .mockResolvedValueOnce(publishedResult)
+      const deps = makeDeps({ publishLinkedItems: publish })
 
-    expect(publish).toHaveBeenCalledTimes(2)
-    expect(result.itemCurations).toEqual(publishedResult.itemCurations)
+      const result = await publishLinkedItems(makeParams(), deps)
+
+      expect(publish).toHaveBeenCalledTimes(2)
+      expect(result.itemCurations).toEqual(publishedResult.itemCurations)
+    })
+
+    it('should stop on a node, whose 401 only means the identity is unknown', async () => {
+      const publish = vi
+        .fn<PublishLinkedDeps['publishLinkedItems']>()
+        .mockRejectedValue(serverError(401, 'Unauthorized'))
+      const deps = makeDeps({ publishLinkedItems: publish })
+
+      const error = await failure(publishLinkedItems(makeParams(), deps))
+
+      expect(error.step).toBe('publish')
+      expect(publish).toHaveBeenCalledTimes(1)
+    })
   })
 
   it.each([

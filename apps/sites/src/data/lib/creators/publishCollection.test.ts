@@ -781,13 +781,30 @@ describe('syncPublishedItems', () => {
     vi.useRealTimers()
   })
 
-  it.each([
-    ['the node cannot tell whether the chain holds the collection', new BuilderServerError(CHAIN_UNKNOWN, 503)],
-    ['upstream builder-server answers 401 for the same wait', new BuilderServerError('Unauthorized', 401)]
-  ])('should retry while %s', async (_case, refusal) => {
-    const publish = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce({})
+  it('should retry while the node cannot tell whether the chain holds the collection', async () => {
+    const publish = vi
+      .fn()
+      .mockRejectedValueOnce(new BuilderServerError(CHAIN_UNKNOWN, 503))
+      .mockResolvedValueOnce({})
     await syncPublishedItems('col-1', { publishCollectionItems: publish }, 3, 0)
     expect(publish).toHaveBeenCalledTimes(2)
+  })
+
+  describe("when the answer is a 401, which upstream builder-server sends while it hasn't indexed the block", () => {
+    const refusal = new BuilderServerError('Unauthorized', 401)
+
+    it('should stop on a node, whose 401 only means the identity is unknown', async () => {
+      const publish = vi.fn().mockRejectedValue(refusal)
+      await expect(syncPublishedItems('col-1', { publishCollectionItems: publish }, 3, 0)).rejects.toBe(refusal)
+      expect(publish).toHaveBeenCalledTimes(1)
+    })
+
+    it('should retry on a Decentraland host, where upstream serves the page', async () => {
+      onDecentralandHost()
+      const publish = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce({})
+      await syncPublishedItems('col-1', { publishCollectionItems: publish }, 3, 0)
+      expect(publish).toHaveBeenCalledTimes(2)
+    })
   })
 
   it.each([
