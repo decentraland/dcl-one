@@ -1,4 +1,7 @@
+import { isIdentityExpired } from "@/data/lib/auth/expiry";
+import type { SignInKind } from "@/data/lib/auth/signin-kind";
 import type { AuthIdentity } from "@/data/lib/auth/types";
+import { loginPath } from "@/features/auth/login/redirect";
 
 const FLOW_PARAM = "flow";
 const DEEP_LINK_FLOW_VALUE = "deeplink";
@@ -167,50 +170,101 @@ export function launchDeepLink(url: string): Promise<boolean> {
   });
 }
 
-type DeepLinkSignInOutcome =
-  | { kind: "ok"; identityId: string; identity: AuthIdentity }
-  | { kind: "denied" }
-  | { kind: "wallet_error"; message: string }
-  | { kind: "post_error"; message: string; identity: AuthIdentity };
+// The `loginMethod` an app asks for, by the kind of account it signs in. Anything else asks for nothing in particular.
+const WALLET_LOGIN_METHODS = new Set(["metamask", "coinbase", "rabby", "wallet-connect", "fortmatic"]);
+const MANAGED_LOGIN_METHODS = new Set(["email", "google", "apple", "discord", "x"]);
 
-export type DeepLinkSignInDeps = {
-  connect: () => Promise<string>;
-  cachedIdentity: (sender: string) => AuthIdentity | null;
-  createIdentity: (sender: string) => Promise<AuthIdentity>;
-  postIdentity: (identity: AuthIdentity) => Promise<{ identityId: string }>;
-  isUserRejection: (err: unknown) => boolean;
-};
+/**
+ * An app's `loginMethod` as the sign-in page names its options. The Unity Explorer sends upper case (`METAMASK`), and
+ * the mobile app `walletconnect` / `wallet_connect` and `twitter`.
+ */
+export function normalizeLoginMethod(value: string): string {
+  const method = value.trim().toLowerCase().replace(/_/g, "-");
+  if (method === "walletconnect") return "wallet-connect";
+  if (method === "twitter") return "x";
+  return method;
+}
+
+/**
+ * Whether this browser's session was signed in some other way than the app asked for: a managed account (email or a
+ * social provider) when it asked for a wallet, or a wallet when it asked for email or a social provider. As upstream's
+ * page does, such a session is not handed over. An unrecorded kind, or no method, is never a mismatch.
+ */
+export function isSessionMismatch(kind: SignInKind | null, loginMethod: string): boolean {
+  const method = normalizeLoginMethod(loginMethod);
+  if (kind === "managed") return WALLET_LOGIN_METHODS.has(method);
+  if (kind === "web3") return MANAGED_LOGIN_METHODS.has(method);
+  return false;
+}
+
+/**
+ * The least a handed-over session must have left. The Explorer does not reuse a stored sign-in with a day or less left
+ * at its next start, so a session closer to its end would have the player sign in again almost at once.
+ */
+export const MIN_HANDOFF_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+// Marks a request URL the visitor comes back to after being signed out by this page: whatever they sign in with next
+// is theirs to hand over, even if it is still not the app's method (one the browser cannot offer, say), so the page
+// never signs them out twice.
+const REAUTH_PARAM = "reauth";
+
+export type DeepLinkSessionStep =
+  | { kind: "continue"; identity: AuthIdentity }
+  | { kind: "sign_in"; signOutFirst: boolean };
+
+/**
+ * What a deep-link sign-in does with this browser's session. A live one that fits the app's `loginMethod` is handed
+ * over as it is, like upstream's page posts the identity its login made. Without one the visitor signs in first, with
+ * any method. One that ends within a day, or (unless the visitor just signed in again here) was signed in another way
+ * than the app asked for, is signed out first, or the sign-in page would send it straight back.
+ */
+export function deepLinkSessionStep(
+  identity: AuthIdentity | null,
+  kind: SignInKind | null,
+  loginMethod: string,
+  { reauthenticated = false, now = Date.now() }: { reauthenticated?: boolean; now?: number } = {},
+): DeepLinkSessionStep {
+  if (!identity || isIdentityExpired(identity, now)) return { kind: "sign_in", signOutFirst: false };
+  if (isIdentityExpired(identity, now + MIN_HANDOFF_LIFETIME_MS)) return { kind: "sign_in", signOutFirst: true };
+  if (!reauthenticated && isSessionMismatch(kind, loginMethod)) return { kind: "sign_in", signOutFirst: true };
+  return { kind: "continue", identity };
+}
+
+/** Whether the visitor is back from a sign-in this page sent them to after signing them out. */
+export function isReauthenticated(params: URLSearchParams): boolean {
+  return params.has(REAUTH_PARAM);
+}
+
+/** `returnTo` (a path on this site) marked as the page to come back to after being signed out here. */
+export function withReauthMarker(returnTo: string): string {
+  const url = new URL(returnTo, "https://site.invalid");
+  url.searchParams.set(REAUTH_PARAM, "1");
+  return url.pathname + url.search + url.hash;
+}
+
+/** The sign-in page for a deep-link visitor: it comes back to `returnTo` and starts the app's chosen method. */
+export function deepLinkLoginPath(returnTo: string, loginMethod: string): string {
+  const path = loginPath(returnTo);
+  const method = normalizeLoginMethod(loginMethod);
+  return method ? `${path}&loginMethod=${encodeURIComponent(method)}` : path;
+}
+
+type IdentityHandoffOutcome = { kind: "ok"; identityId: string } | { kind: "post_error"; message: string };
 
 function messageOf(err: unknown, fallback: string): string {
   const message = (err as { message?: unknown } | null)?.message;
   return typeof message === "string" && message ? message : fallback;
 }
 
-export async function completeDeepLinkSignIn(
-  deps: DeepLinkSignInDeps,
-): Promise<DeepLinkSignInOutcome> {
-  let sender: string;
+/** Posts the session's identity for the app to pick up; a failure keeps nothing, so Try again posts it once more. */
+export async function handOffIdentity(
+  identity: AuthIdentity,
+  postIdentity: (identity: AuthIdentity) => Promise<{ identityId: string }>,
+): Promise<IdentityHandoffOutcome> {
   try {
-    sender = await deps.connect();
+    const { identityId } = await postIdentity(identity);
+    return { kind: "ok", identityId };
   } catch (err) {
-    if (deps.isUserRejection(err)) return { kind: "denied" };
-    return { kind: "wallet_error", message: messageOf(err, "Couldn't connect your wallet.") };
-  }
-
-  let identity = deps.cachedIdentity(sender);
-  if (!identity) {
-    try {
-      identity = await deps.createIdentity(sender);
-    } catch (err) {
-      if (deps.isUserRejection(err)) return { kind: "denied" };
-      return { kind: "wallet_error", message: messageOf(err, "Your wallet couldn't sign in.") };
-    }
-  }
-
-  try {
-    const { identityId } = await deps.postIdentity(identity);
-    return { kind: "ok", identityId, identity };
-  } catch (err) {
-    return { kind: "post_error", message: messageOf(err, "Unknown error"), identity };
+    return { kind: "post_error", message: messageOf(err, "Unknown error") };
   }
 }
