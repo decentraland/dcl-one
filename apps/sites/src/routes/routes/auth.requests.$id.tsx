@@ -14,7 +14,6 @@ import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
 import { getIdentity } from "@/data/lib/auth/session";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
-import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatUntrustedLabel } from "@/data/lib/auth/untrusted-label";
 import {
   connectWallet,
@@ -40,14 +39,16 @@ import {
   identityBindingFor,
   isBridgeOnlyEnabled,
   isDeepLinkFlowEnabled,
-  isReauthenticated,
+  isSameHandoff,
   isValidUuidV4,
   launchDeepLink,
   resolveAuthApiUrl,
   startsRequestRecovery,
-  withReauthMarker,
+  type DeepLinkSessionStep,
   type DeepLinkTarget,
 } from "../lib/auth-deeplink";
+import { isFramed, NO_FRAMES } from "../lib/auth-framing";
+import { OPTION_TITLES, requestedOption } from "@/features/auth/login/options";
 import {
   acknowledgmentBlocked,
   gatesOnPayloadReading,
@@ -84,6 +85,10 @@ import type { Route } from "./+types/auth.requests.$id";
 
 export function meta(_args: Route.MetaArgs) {
   return [{ title: "Approve sign-in request \u{2014} Decentraland" }];
+}
+
+export function headers(): Record<string, string> {
+  return { "Cache-Control": "no-store", ...NO_FRAMES };
 }
 
 const ID_RE = /^[0-9a-fA-F-]{30,80}$/;
@@ -363,7 +368,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   const [walletName, setWalletName] = useState<string | null>(null);
   const [identityId, setIdentityId] = useState<string | null>(null);
   const startedRef = useRef(false);
-  const [sessionIdentity, setSessionIdentity] = useState<AuthIdentity | null>(null);
+  // The session the deep-link card offers, as last checked: to hand over, or to renew.
+  const [sessionStep, setSessionStep] = useState<Exclude<DeepLinkSessionStep, { kind: "sign_in" }> | null>(null);
+  // Whether another page frames this one (auth-framing.ts): known on the client only, and nothing is read or posted
+  // until it is known not to be.
+  const [framed, setFramed] = useState<boolean | null>(null);
   const isApprovingRef = useRef(false);
   const isDenyingRef = useRef(false);
   const isDeepLinkSigningRef = useRef(false);
@@ -380,7 +389,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   }, []);
 
   useEffect(() => {
-    if (!startsRequestRecovery(loaded) || startedRef.current) return;
+    setFramed(isFramed());
+  }, []);
+
+  useEffect(() => {
+    if (framed !== false || !startsRequestRecovery(loaded) || startedRef.current) return;
     startedRef.current = true;
     let cancelled = false;
 
@@ -421,7 +434,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => {
       cancelled = true;
     };
-  }, [loaded.id, loaded.valid, authApi]);
+  }, [framed, loaded.id, loaded.valid, authApi]);
 
   useEffect(() => {
     if (!request) return;
@@ -561,66 +574,73 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   }, [request, loaded.id, authApi]);
 
   // A deep-link sign-in hands the app this browser's own session, whatever it signed in with (a wallet, email or a
-  // social provider), as upstream's page posts the identity its login made. Without a fitting one the visitor signs in
-  // on the sign-in page, which brings them back here.
+  // social provider), as upstream's page posts the identity its login made. Only a visitor without a live session is
+  // sent to sign in on their own; a signed-in one decides on the card, so opening a link never signs anyone out.
+  const checkSession = useCallback(
+    () => {
+      const identity = getIdentity();
+      return deepLinkSessionStep(identity, identity ? signInKindFor(identity.signer) : null, loaded.loginMethod);
+    },
+    [loaded.loginMethod],
+  );
+
+  // Leaves for the sign-in page, which brings the visitor back here. `signOutFirst` only ever comes from a click on the
+  // card (another account, the app's method, a fresh session): the sign-in page sends a signed-in visitor straight back.
   const goToSignIn = useCallback(
     async (signOutFirst: boolean) => {
-      // Once per page: the check runs twice under StrictMode, and a sign-out must not be posted twice.
+      // Once per page: the check runs twice under StrictMode.
       if (isLeavingRef.current) return;
       isLeavingRef.current = true;
       setPhase("deeplink_redirecting");
-      let returnTo = window.location.pathname + window.location.search;
       if (signOutFirst) {
         await disconnect();
         // A session this page cannot end (one the host owns) would come straight back from the sign-in page.
         const left = getIdentity();
         if (left && !isIdentityExpired(left)) {
           isLeavingRef.current = false;
-          setSessionIdentity(null);
+          setSessionStep(null);
           setError(SIGN_OUT_FAILED_MESSAGE);
           setPhase("client_login_error");
           return;
         }
-        returnTo = withReauthMarker(returnTo);
       }
-      window.location.replace(deepLinkLoginPath(returnTo, loaded.loginMethod));
+      window.location.replace(
+        deepLinkLoginPath(window.location.pathname + window.location.search, loaded.loginMethod),
+      );
     },
     [disconnect, loaded.loginMethod],
   );
 
   useEffect(() => {
-    if (phase !== "deeplink_checking") return;
-    const identity = getIdentity();
-    const step = deepLinkSessionStep(
-      identity,
-      identity ? signInKindFor(identity.signer) : null,
-      loaded.loginMethod,
-      { reauthenticated: isReauthenticated(new URLSearchParams(window.location.search)) },
-    );
-    if (step.kind === "continue") {
-      setSessionIdentity(step.identity);
-      setPhase("deeplink_ready");
-    } else {
-      void goToSignIn(step.signOutFirst);
+    if (phase !== "deeplink_checking" || framed !== false) return;
+    const step = checkSession();
+    if (step.kind === "sign_in") {
+      void goToSignIn(false);
+      return;
     }
-  }, [phase, loaded.loginMethod, goToSignIn]);
+    setSessionStep(step);
+    setPhase("deeplink_ready");
+  }, [phase, framed, checkSession, goToSignIn]);
 
   const onDeepLinkContinue = useCallback(async () => {
-    if (!sessionIdentity) return;
-    // The card may have been open for a while: hand over only the session this browser still holds, checked again.
-    const current = getIdentity();
-    if (current?.signer.toLowerCase() !== sessionIdentity.signer.toLowerCase() || current.expiration !== sessionIdentity.expiration) {
-      setSessionIdentity(null);
+    if (sessionStep?.kind !== "continue") return;
+    // The card may have been open for a while: the session this browser holds now, against the clock now, is the one
+    // handed over, and only the one the visitor confirmed. Anything else is shown again for a fresh decision.
+    const step = checkSession();
+    if (step.kind !== "continue" || !isSameHandoff(step.identity, sessionStep.identity)) {
+      setSessionStep(null);
+      setError(null);
       setPhase("deeplink_checking");
       return;
     }
+    const current = step.identity;
 
     await runExclusive(isDeepLinkSigningRef, async () => {
       setError(null);
       setPhase("deeplink_signing");
 
       // Loaded inside the post, so a chunk that fails to load ends on the error screen like a failed post.
-      const outcome = await handOffIdentity(sessionIdentity, async (identity) => {
+      const outcome = await handOffIdentity(current, async (identity) => {
         const { postIdentityHandoff } = await import("@/data/lib/auth/deeplink-identity");
         return handoffWithDeadline((opts) =>
           postIdentityHandoff(identity, loaded.authApiUrl, {
@@ -638,19 +658,27 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         setPhase("client_login_error");
       }
     });
-  }, [sessionIdentity, loaded]);
+  }, [sessionStep, checkSession, loaded]);
 
   const onRetryClientLogin = useCallback(() => {
-    if (sessionIdentity) {
+    if (sessionStep?.kind === "continue") {
       void onDeepLinkContinue();
     } else {
       window.location.reload();
     }
-  }, [sessionIdentity, onDeepLinkContinue]);
+  }, [sessionStep, onDeepLinkContinue]);
 
   useEffect(() => {
     setWalletName(hasWallet() ? "wallet" : null);
   }, []);
+
+  if (framed) {
+    return (
+      <Terminal title="Open this page in its own tab">
+        This page can&#x2019;t be used inside another page. Open the link in a new tab to continue.
+      </Terminal>
+    );
+  }
 
   if (phase === "loading") {
     return (
@@ -757,16 +785,19 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     );
   }
 
-  if ((phase === "deeplink_ready" || phase === "deeplink_signing") && sessionIdentity) {
+  if ((phase === "deeplink_ready" || phase === "deeplink_signing") && sessionStep) {
+    const option = sessionStep.kind === "continue" ? requestedOption(sessionStep.requestedMethod) : null;
     return (
       <DeepLinkContinueCard
         appName={loaded.target.appName}
         host={loaded.host}
-        account={sessionIdentity.signer}
+        account={sessionStep.identity.signer}
+        renew={sessionStep.kind === "renew"}
+        requestedMethod={option ? OPTION_TITLES[option] : null}
         isSigningIn={phase === "deeplink_signing"}
         error={error}
         onContinue={() => void onDeepLinkContinue()}
-        onUseAnotherAccount={() => void goToSignIn(true)}
+        onSignInAgain={() => void goToSignIn(true)}
       />
     );
   }
@@ -1034,24 +1065,32 @@ type DeepLinkContinueCardProps = {
   appName: string;
   host: string;
   account: string;
+  /** The session ends within a day: it is not handed over, and the visitor signs in again instead. */
+  renew: boolean;
+  /** The app's method, named, when the session was signed in another way. */
+  requestedMethod: string | null;
   isSigningIn: boolean;
   error: string | null;
   onContinue: () => void;
-  onUseAnotherAccount: () => void;
+  /** Signs out, then the sign-in page (with the app's method, if any), which comes back here. */
+  onSignInAgain: () => void;
 };
 
 /**
- * A deep-link sign-in in a browser that is already signed in: the visitor hands that account to the app, or signs out
- * and picks another. The page is opened by a link, so the account is never handed over without this click.
+ * A deep-link sign-in in a browser that is already signed in. The visitor hands that account to the app, or signs out
+ * and signs in again: with another account, with the method the app asked for, or for a fresh session when this one is
+ * about to end. The page is opened by a link, so nothing is handed over or signed out without a click here.
  */
 export function DeepLinkContinueCard({
   appName,
   host,
   account,
+  renew,
+  requestedMethod,
   isSigningIn,
   error,
   onContinue,
-  onUseAnotherAccount,
+  onSignInAgain,
 }: DeepLinkContinueCardProps) {
   return (
     <div style={card}>
@@ -1062,9 +1101,21 @@ export function DeepLinkContinueCard({
         <br />
         <span style={{ ...chip, wordBreak: "break-all" }}>{account}</span>
       </p>
-      <p style={{ ...subtle, fontSize: 14 }}>
-        {`Continue only if you started this sign-in in ${appName}: it signs the app in with this account, sharing this browser's session. It costs nothing and moves no funds.`}
-      </p>
+      {renew ? (
+        <p style={{ ...subtle, fontSize: 14 }}>
+          This session ends in less than a day, so it can&#x2019;t be handed to the app. Sign in again to start a fresh
+          one.
+        </p>
+      ) : (
+        <>
+          {requestedMethod ? (
+            <p style={{ ...subtle, fontSize: 14 }}>{`${appName} asked you to sign in with ${requestedMethod}.`}</p>
+          ) : null}
+          <p style={{ ...subtle, fontSize: 14 }}>
+            {`Continue only if you started this sign-in in ${appName}: it signs the app in with this account, sharing this browser's session. It costs nothing and moves no funds.`}
+          </p>
+        </>
+      )}
 
       {error ? (
         <p style={{ ...subtle, color: "#ff5c77", marginTop: 12 }} role="alert">
@@ -1072,12 +1123,20 @@ export function DeepLinkContinueCard({
         </p>
       ) : null}
 
-      <button style={button} onClick={onContinue} disabled={isSigningIn}>
-        {isSigningIn ? "Signing you in\u{2026}" : "Continue"}
-      </button>
-      <button style={denyButton} onClick={onUseAnotherAccount} disabled={isSigningIn}>
-        Use another account
-      </button>
+      {renew ? (
+        <button style={button} onClick={onSignInAgain} disabled={isSigningIn}>
+          Sign in again
+        </button>
+      ) : (
+        <>
+          <button style={button} onClick={onContinue} disabled={isSigningIn}>
+            {isSigningIn ? "Signing you in\u{2026}" : "Continue"}
+          </button>
+          <button style={denyButton} onClick={onSignInAgain} disabled={isSigningIn}>
+            {requestedMethod ? `Sign in with ${requestedMethod}` : "Use another account"}
+          </button>
+        </>
+      )}
 
       <p style={brandFooter}>This page signs you in to a Decentraland app on this device.</p>
     </div>

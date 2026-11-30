@@ -14,14 +14,13 @@ import {
   identityBindingFor,
   isBridgeOnlyEnabled,
   isDeepLinkFlowEnabled,
-  isReauthenticated,
+  isSameHandoff,
   isSessionMismatch,
   isValidUuidV4,
   MIN_HANDOFF_LIFETIME_MS,
   normalizeLoginMethod,
   resolveAuthApiUrl,
   startsRequestRecovery,
-  withReauthMarker,
 } from "./auth-deeplink";
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
@@ -192,51 +191,59 @@ describe("deepLinkSessionStep", () => {
   const NOW = Date.parse("2026-11-30T12:00:00Z");
   const at = (offset: number) => ({ ...identityFor(SENDER), expiration: new Date(NOW + offset).toISOString() });
   const live = at(7 * 24 * 60 * 60 * 1000);
-  const opts = { now: NOW };
 
-  it("hands over a live session that fits the app's method, whatever it signed in with", () => {
-    expect(deepLinkSessionStep(live, "managed", "", opts)).toEqual({ kind: "continue", identity: live });
-    expect(deepLinkSessionStep(live, "web3", "METAMASK", opts)).toEqual({ kind: "continue", identity: live });
-    expect(deepLinkSessionStep(live, "managed", "google", opts)).toEqual({ kind: "continue", identity: live });
-    expect(deepLinkSessionStep(live, null, "metamask", opts)).toEqual({ kind: "continue", identity: live });
+  it("offers a live session for the visitor to hand over, whatever it signed in with", () => {
+    const offer = { kind: "continue", identity: live, requestedMethod: null };
+    expect(deepLinkSessionStep(live, "managed", "", NOW)).toEqual(offer);
+    expect(deepLinkSessionStep(live, "web3", "METAMASK", NOW)).toEqual(offer);
+    expect(deepLinkSessionStep(live, "managed", "google", NOW)).toEqual(offer);
+    expect(deepLinkSessionStep(live, null, "metamask", NOW)).toEqual(offer);
   });
 
-  it("sends a visitor without a live session to sign in, and signs a mismatched one out first", () => {
-    expect(deepLinkSessionStep(null, null, "", opts)).toEqual({ kind: "sign_in", signOutFirst: false });
-    expect(deepLinkSessionStep(at(-1), "web3", "", opts)).toEqual({ kind: "sign_in", signOutFirst: false });
-    expect(deepLinkSessionStep(live, "managed", "metamask", opts)).toEqual({ kind: "sign_in", signOutFirst: true });
-    expect(deepLinkSessionStep(live, "web3", "email", opts)).toEqual({ kind: "sign_in", signOutFirst: true });
-  });
-
-  it("never hands over a session with a day or less left: it is signed out so a fresh one replaces it", () => {
-    expect(deepLinkSessionStep(at(MIN_HANDOFF_LIFETIME_MS), "managed", "", opts)).toEqual({
-      kind: "sign_in",
-      signOutFirst: true,
+  it("names the app's method when the session was signed in another way, and still leaves the choice to the visitor", () => {
+    expect(deepLinkSessionStep(live, "managed", "METAMASK", NOW)).toEqual({
+      kind: "continue",
+      identity: live,
+      requestedMethod: "metamask",
     });
-    expect(deepLinkSessionStep(at(60_000), null, "", opts)).toEqual({ kind: "sign_in", signOutFirst: true });
-    const justOverADay = at(MIN_HANDOFF_LIFETIME_MS + 60_000);
-    expect(deepLinkSessionStep(justOverADay, "managed", "", opts)).toEqual({ kind: "continue", identity: justOverADay });
+    expect(deepLinkSessionStep(live, "web3", "twitter", NOW)).toEqual({
+      kind: "continue",
+      identity: live,
+      requestedMethod: "x",
+    });
   });
 
-  it("accepts whatever the visitor signed in with after this page signed them out, but still not a dying session", () => {
-    const back = { ...opts, reauthenticated: true };
-    expect(deepLinkSessionStep(live, "managed", "metamask", back)).toEqual({ kind: "continue", identity: live });
-    expect(deepLinkSessionStep(at(60_000), "managed", "", back)).toEqual({ kind: "sign_in", signOutFirst: true });
+  it("sends only a visitor without a live session to sign in", () => {
+    expect(deepLinkSessionStep(null, null, "", NOW)).toEqual({ kind: "sign_in" });
+    expect(deepLinkSessionStep(at(-1), "web3", "metamask", NOW)).toEqual({ kind: "sign_in" });
+    expect(deepLinkSessionStep(at(0), "managed", "", NOW)).toEqual({ kind: "sign_in" });
+  });
+
+  it("never offers a session with a day or less left: the visitor is asked to sign in again", () => {
+    const edge = at(MIN_HANDOFF_LIFETIME_MS);
+    expect(deepLinkSessionStep(edge, "managed", "", NOW)).toEqual({ kind: "renew", identity: edge });
+    const minute = at(60_000);
+    expect(deepLinkSessionStep(minute, null, "metamask", NOW)).toEqual({ kind: "renew", identity: minute });
+    const justOverADay = at(MIN_HANDOFF_LIFETIME_MS + 60_000);
+    expect(deepLinkSessionStep(justOverADay, "managed", "", NOW).kind).toBe("continue");
+    // The same session, a couple of minutes later, has crossed the line.
+    expect(deepLinkSessionStep(justOverADay, "managed", "", NOW + 120_000)).toEqual({
+      kind: "renew",
+      identity: justOverADay,
+    });
   });
 });
 
-describe("the reauthentication marker", () => {
-  it("marks the request URL the visitor comes back to, keeping its query", () => {
-    const returnTo = `/auth/requests/${REQUEST_ID}?loginMethod=METAMASK&flow=deeplink&bridgeOnly`;
-    const marked = withReauthMarker(returnTo);
-    expect(marked.startsWith(`/auth/requests/${REQUEST_ID}?`)).toBe(true);
-    const params = new URLSearchParams(marked.split("?")[1]);
-    expect(params.get("loginMethod")).toBe("METAMASK");
-    expect(isDeepLinkFlowEnabled(params)).toBe(true);
-    expect(isBridgeOnlyEnabled(params)).toBe(true);
-    expect(isReauthenticated(params)).toBe(true);
-    expect(isReauthenticated(new URLSearchParams(returnTo.split("?")[1]))).toBe(false);
-    expect(withReauthMarker(marked)).toBe(marked);
+describe("isSameHandoff", () => {
+  it("is the same account, delegated key and expiration, whatever the case of the addresses", () => {
+    const a = identityFor(SENDER);
+    expect(isSameHandoff(a, { ...a })).toBe(true);
+    expect(isSameHandoff(a, { ...a, signer: SENDER.toUpperCase().replace("0X", "0x") })).toBe(true);
+    expect(isSameHandoff(a, { ...a, signer: "0xabc0000000000000000000000000000000000002" })).toBe(false);
+    expect(
+      isSameHandoff(a, { ...a, ephemeral: { ...a.ephemeral, address: "0x3333333333333333333333333333333333333333" } }),
+    ).toBe(false);
+    expect(isSameHandoff(a, { ...a, expiration: new Date(Date.parse(a.expiration) + 1000).toISOString() })).toBe(false);
   });
 });
 

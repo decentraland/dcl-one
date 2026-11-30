@@ -203,43 +203,39 @@ export function isSessionMismatch(kind: SignInKind | null, loginMethod: string):
  */
 export const MIN_HANDOFF_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
-// Marks a request URL the visitor comes back to after being signed out by this page: whatever they sign in with next
-// is theirs to hand over, even if it is still not the app's method (one the browser cannot offer, say), so the page
-// never signs them out twice.
-const REAUTH_PARAM = "reauth";
-
 export type DeepLinkSessionStep =
-  | { kind: "continue"; identity: AuthIdentity }
-  | { kind: "sign_in"; signOutFirst: boolean };
+  // No live session: the visitor signs in, with nothing to sign out.
+  | { kind: "sign_in" }
+  // A session that ends within a day: never handed over. The visitor chooses to sign in again.
+  | { kind: "renew"; identity: AuthIdentity }
+  // A session to hand over once the visitor confirms. `requestedMethod`: the app's `loginMethod` when the session was
+  // signed in another way (a managed account asked for a wallet, or the reverse), so the visitor can switch to it.
+  | { kind: "continue"; identity: AuthIdentity; requestedMethod: string | null };
 
 /**
- * What a deep-link sign-in does with this browser's session. A live one that fits the app's `loginMethod` is handed
- * over as it is, like upstream's page posts the identity its login made. Without one the visitor signs in first, with
- * any method. One that ends within a day, or (unless the visitor just signed in again here) was signed in another way
- * than the app asked for, is signed out first, or the sign-in page would send it straight back.
+ * What a deep-link sign-in offers with this browser's session. Only a visitor without a live session is sent anywhere
+ * on their own: the link decides nothing about a signed-in visitor, who confirms the handover, switches to the app's
+ * method or signs in again, so opening a link never signs anyone out.
  */
 export function deepLinkSessionStep(
   identity: AuthIdentity | null,
   kind: SignInKind | null,
   loginMethod: string,
-  { reauthenticated = false, now = Date.now() }: { reauthenticated?: boolean; now?: number } = {},
+  now: number = Date.now(),
 ): DeepLinkSessionStep {
-  if (!identity || isIdentityExpired(identity, now)) return { kind: "sign_in", signOutFirst: false };
-  if (isIdentityExpired(identity, now + MIN_HANDOFF_LIFETIME_MS)) return { kind: "sign_in", signOutFirst: true };
-  if (!reauthenticated && isSessionMismatch(kind, loginMethod)) return { kind: "sign_in", signOutFirst: true };
-  return { kind: "continue", identity };
+  if (!identity || isIdentityExpired(identity, now)) return { kind: "sign_in" };
+  if (isIdentityExpired(identity, now + MIN_HANDOFF_LIFETIME_MS)) return { kind: "renew", identity };
+  const requestedMethod = isSessionMismatch(kind, loginMethod) ? normalizeLoginMethod(loginMethod) : null;
+  return { kind: "continue", identity, requestedMethod };
 }
 
-/** Whether the visitor is back from a sign-in this page sent them to after signing them out. */
-export function isReauthenticated(params: URLSearchParams): boolean {
-  return params.has(REAUTH_PARAM);
-}
-
-/** `returnTo` (a path on this site) marked as the page to come back to after being signed out here. */
-export function withReauthMarker(returnTo: string): string {
-  const url = new URL(returnTo, "https://site.invalid");
-  url.searchParams.set(REAUTH_PARAM, "1");
-  return url.pathname + url.search + url.hash;
+/** Whether two sessions are the same handover: same account, same delegated key, same expiration. */
+export function isSameHandoff(a: AuthIdentity, b: AuthIdentity): boolean {
+  return (
+    a.signer.toLowerCase() === b.signer.toLowerCase() &&
+    a.ephemeral.address.toLowerCase() === b.ephemeral.address.toLowerCase() &&
+    a.expiration === b.expiration
+  );
 }
 
 /** The sign-in page for a deep-link visitor: it comes back to `returnTo` and starts the app's chosen method. */

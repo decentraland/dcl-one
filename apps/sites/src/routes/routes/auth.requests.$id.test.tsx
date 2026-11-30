@@ -34,6 +34,7 @@ import AuthRequestRoute, {
   ApprovalCard,
   DeepLinkContinueCard,
   describeRequest,
+  headers,
   loader,
 } from "./auth.requests.$id";
 
@@ -125,9 +126,11 @@ describe("loader and first paint", () => {
       appName: "Decentraland",
       host: "example.org",
       account: SENDER,
+      renew: false,
+      requestedMethod: null,
       error: null,
       onContinue: () => {},
-      onUseAnotherAccount: () => {},
+      onSignInAgain: () => {},
     };
     const html = renderToString(<DeepLinkContinueCard {...props} isSigningIn={false} />);
     expect(html).toContain("Sign in to Decentraland");
@@ -144,6 +147,28 @@ describe("loader and first paint", () => {
     expect(signing).toContain("Signing you in");
     expect(signing).toContain("Failed to create identity");
     expect(signing.match(/disabled=""/g)).toHaveLength(2);
+
+    const otherMethod = renderToString(
+      <DeepLinkContinueCard {...props} requestedMethod="MetaMask" isSigningIn={false} />,
+    );
+    expect(otherMethod).toContain("Decentraland asked you to sign in with MetaMask.");
+    expect(otherMethod).toContain(">Continue</button>");
+    expect(otherMethod).toContain(">Sign in with MetaMask</button>");
+
+    const renew = renderToString(<DeepLinkContinueCard {...props} renew isSigningIn={false} />);
+    expect(renew).toContain("ends in less than a day");
+    expect(renew).toContain(">Sign in again</button>");
+    expect(renew).not.toContain(">Continue</button>");
+  });
+});
+
+describe("document headers", () => {
+  it("refuses every frame and is never cached", () => {
+    expect(headers()).toEqual({
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+    });
   });
 });
 
