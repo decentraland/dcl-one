@@ -8953,20 +8953,6 @@ async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
     pool.close().await;
 }
 
-/// The suggest tiebreak's memo key on `state` as a request reading now would
-/// file it: the catalogue's sources, the sales generations and today's window.
-async fn suggest_sales_key(state: &SharedState) -> String {
-    let mut read = super::items::priced_preflight(state, None).await.unwrap();
-    let published = super::trending_sales::published(state, &mut read.tx)
-        .await
-        .unwrap();
-    super::search::suggest_sales_key(
-        &read.sources(),
-        &published,
-        super::items::midnight_days_ago(super::search::COLLECTION_SALES_WINDOW_DAYS),
-    )
-}
-
 /// Appends `sales` to `net`'s published history and advances its publication
 /// to `through` as an append-only pass does: the input cursors and the
 /// publication's block move, and its generation stays.
@@ -8998,207 +8984,179 @@ async fn append_sales(
         .unwrap();
 }
 
-/// The suggest tiebreak is memoized in the bounded ten-minute cache under
-/// the catalogue's sources, the sales histories' generations and the window.
-/// - A second request reuses the counts without reading the sales rows again.
-/// - So do a republished catalogue and an append-only advance of the sales
-///   history: the memo may lag an append by its ten minutes.
-/// - A replaced sales history reads them again.
-/// - A query that matches no collection reads no sales.
-/// - Nothing is left in the unbounded last-good map.
+/// The suggest tiebreak counts exactly what its own snapshot's SQL sees, and
+/// nothing is carried between requests. An older snapshot stays open while
+/// two things change:
+/// - a Polygon sale is appended, with the same generation;
+/// - an items pass adds the item an Ethereum v1 resale's Issue names, so the
+///   resale (a token ID, no item ID) becomes attributable.
+/// A newer request counts both, as its own read of the rows does. The older
+/// one counts neither, as its own read does.
 #[tokio::test]
-async fn the_suggest_tiebreak_is_memoized_in_the_bounded_cache() {
+async fn an_older_snapshot_counts_exactly_what_its_sql_sees() {
     use super::chain_walk::ChainNet;
-    use super::readers::Ttl;
-    let up = FakeGraph::new();
-    let Some((pool, state, polygon)) = owned_polygon_market(&up).await else {
-        return;
-    };
-    let uri = "/v3/catalog/suggest?search=item";
-    let sales = |body: &Value| body["collections"]["data"][0]["sales"].clone();
-    let now_s = chrono::Utc::now().timestamp();
-    let sale_at = |block| {
-        signal_sale(
-            ChainNet::Matic,
-            block,
-            now_s - 30,
-            "store",
-            &polygon,
-            "0",
-            "1000000000000000000",
-        )
-    };
-    let first_key = suggest_sales_key(&state).await;
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(sales(&body), 1, "{body}");
-    assert!(state.readers.fresh(Ttl::M10, &first_key).is_some());
-
-    // The rows go, the publications stay: the memo answers.
-    sqlx::query("DELETE FROM shop.sale_execution WHERE network = 'matic'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(suggest_sales_key(&state).await, first_key);
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(sales(&body), 1, "a hit, not a reread: {body}");
-
-    // A republished catalogue is served by the same sources: still the memo.
-    sqlx::query(
-        "UPDATE shop.collection_projection SET generation = generation + 1 WHERE network = 'matic'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(suggest_sales_key(&state).await, first_key);
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        sales(&body),
-        1,
-        "a republished catalogue keeps the memo: {body}"
-    );
-
-    // An append-only advance keeps the generation: still the memo, which
-    // lags the two appended sales (a reread would count them).
-    let mut read = super::items::priced_preflight(&state, None).await.unwrap();
-    let before = super::trending_sales::published(&state, &mut read.tx)
-        .await
-        .unwrap();
-    drop(read);
-    append_sales(&pool, ChainNet::Matic, &[sale_at(110), sale_at(111)], 120).await;
-    let mut read = super::items::priced_preflight(&state, None).await.unwrap();
-    let after = super::trending_sales::published(&state, &mut read.tx)
-        .await
-        .unwrap();
-    drop(read);
-    assert_ne!(after.key(), before.key(), "the publication advanced");
-    assert_eq!(after.generations(), before.generations());
-    assert_eq!(suggest_sales_key(&state).await, first_key);
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(sales(&body), 1, "an append keeps the memo: {body}");
-
-    // A replaced history rotates the generation: the rows are read again.
-    // Republished through block 100, it holds the two sales below it.
-    publish_sales(&pool, &[sale_at(7), sale_at(8)]).await;
-    let second_key = suggest_sales_key(&state).await;
-    assert_ne!(second_key, first_key);
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(sales(&body), 2, "{body}");
-
-    // A query that matches no collection reads no sales and files nothing.
-    publish_sales(&pool, &[]).await;
-    let third_key = suggest_sales_key(&state).await;
-    assert_ne!(third_key, second_key);
-    let (status, body) = get(
-        market_router(state.clone()),
-        "/v3/catalog/suggest?search=zzzzqqqq",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["collections"]["data"], json!([]), "{body}");
-    assert!(
-        state.readers.fresh(Ttl::M10, &third_key).is_none(),
-        "no collection, no sales read"
-    );
-    let (status, body) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(state.readers.fresh(Ttl::M10, &third_key).is_some());
-
-    for key in [&first_key, &second_key, &third_key] {
-        assert!(
-            state
-                .readers
-                .kept_within(key, Duration::from_secs(600))
-                .is_none(),
-            "{key} in the last-good map"
-        );
-    }
-    drop(state);
-    pool.close().await;
-}
-
-/// A request on an older snapshot never reuses counts read past its own
-/// publication (Auditor 2's probe). After an append that keeps the
-/// generation, a newer snapshot fills the memo with two sales. The older
-/// snapshot, whose publication holds one, reads its own count and leaves the
-/// newer entry in place for the requests that reach its height.
-#[tokio::test]
-async fn an_older_snapshot_never_reuses_counts_read_past_its_height() {
-    use super::chain_walk::ChainNet;
-    use super::readers::Ttl;
     let up = FakeGraph::new();
     let Some((pool, state, polygon)) = owned_polygon_market(&up).await else {
         return;
     };
     let from = super::items::midnight_days_ago(super::search::COLLECTION_SALES_WINDOW_DAYS);
+    let price = "1000000000000000000";
+    let now_s = chrono::Utc::now().timestamp();
+    let vintage = "0x00000000000000000000000000000000000000e1";
+    let urn = "urn:decentraland:ethereum:collections-v1:vintage";
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, \
+             is_completed, is_approved, is_editable, minters, created_at, updated_at, reviewed_at, mirrored_at) \
+         VALUES ('ethereum', $1, 1, 'Vintage', $2, $2, $3, true, true, false, ARRAY[]::text[], 1, 1, 1, \
+             timezone('UTC', now()))",
+    )
+    .bind(vintage)
+    .bind(CREATOR)
+    .bind(urn)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let item_sql = "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, \
+             creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, \
+             search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at) \
+         VALUES ('ethereum', $1, $2, 1, 'wearable_v1', $3, $4, 'rare', 1, 100, 99, 1, 'https://img/x', 'item', \
+             'hat', ARRAY['BaseMale'], true, 1, 1, 1, timezone('UTC', now()))";
+    sqlx::query(item_sql)
+        .bind(vintage)
+        .bind(8_i64)
+        .bind(format!("{urn}:cap"))
+        .bind(CREATOR)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, to_address, amount, detail) \
+         VALUES ('ethereum', 1, 1, 1, 'issue_v1', $1, $1, 1, $2, 1, 'hat')",
+    )
+    .bind(vintage)
+    .bind(CREATOR)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut resale = signal_sale(
+        ChainNet::Ethereum,
+        5,
+        now_s - 30,
+        "order",
+        vintage,
+        "0",
+        price,
+    );
+    resale.item_id = None;
+    resale.token_id = Some("1".into());
+    append_sales(&pool, ChainNet::Ethereum, &[resale], 120).await;
+
+    let count = |sales: &[super::trending_sales::SignalSale], contract: &str| {
+        i64::try_from(
+            sales
+                .iter()
+                .filter(|s| s.contract_address == contract)
+                .count(),
+        )
+        .unwrap()
+    };
     let mut older = super::items::priced_preflight(&state, None).await.unwrap();
     let old_pub = super::trending_sales::published(&state, &mut older.tx)
         .await
         .unwrap();
-    assert_eq!(
-        old_pub
-            .sales_since(&mut older.tx, from)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+
     let added = signal_sale(
         ChainNet::Matic,
         110,
-        chrono::Utc::now().timestamp() - 30,
+        now_s - 30,
         "store",
         &polygon,
         "0",
-        "1000000000000000000",
+        price,
     );
     append_sales(&pool, ChainNet::Matic, &[added], 120).await;
+    let mut pass = pool.begin().await.unwrap();
+    sqlx::query(item_sql)
+        .bind(vintage)
+        .bind(7_i64)
+        .bind(format!("{urn}:hat"))
+        .bind(CREATOR)
+        .execute(&mut *pass)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE shop.mirror_state SET last_complete_pass_at = timezone('UTC', now()) \
+         WHERE network = 'ethereum' AND mirror = 'items'",
+    )
+    .execute(&mut *pass)
+    .await
+    .unwrap();
+    pass.commit().await.unwrap();
+
     let mut newer = super::items::priced_preflight(&state, None).await.unwrap();
     let new_pub = super::trending_sales::published(&state, &mut newer.tx)
         .await
         .unwrap();
-    assert_ne!(new_pub.key(), old_pub.key());
-    assert_eq!(new_pub.generations(), old_pub.generations());
-    let key = super::search::suggest_sales_key(&newer.sources(), &new_pub, from);
-    assert_eq!(
-        key,
-        super::search::suggest_sales_key(&older.sources(), &old_pub, from),
-        "one memo key for both snapshots"
-    );
+    let sql = new_pub.sales_since(&mut newer.tx, from).await.unwrap();
+    assert_eq!((count(&sql, &polygon), count(&sql, vintage)), (2, 1));
     let counted = super::search::collection_sales_since(&state, &mut newer, from).await;
-    assert_eq!(counted.get(&polygon), Some(&2));
+    assert_eq!(counted.get(&polygon).copied(), Some(count(&sql, &polygon)));
+    assert_eq!(counted.get(vintage).copied(), Some(count(&sql, vintage)));
     drop(newer);
 
-    assert_eq!(
-        old_pub
-            .sales_since(&mut older.tx, from)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    let sql = old_pub.sales_since(&mut older.tx, from).await.unwrap();
+    assert_eq!((count(&sql, &polygon), count(&sql, vintage)), (1, 0));
     let counted = super::search::collection_sales_since(&state, &mut older, from).await;
     assert_eq!(
-        counted.get(&polygon),
-        Some(&1),
-        "the older snapshot counts no sale past its height"
+        counted.get(&polygon).copied(),
+        Some(count(&sql, &polygon)),
+        "the older snapshot counts the sales its own SQL sees"
+    );
+    assert_eq!(
+        counted.get(vintage),
+        None,
+        "nor a v1 resale its own catalogue can't attribute"
     );
     drop(older);
-    let filed: super::search::SalesMemo = serde_json::from_value(
-        state
-            .readers
-            .fresh(Ttl::M10, &key)
-            .unwrap()
-            .as_ref()
-            .clone(),
+    drop(state);
+    pool.close().await;
+}
+
+/// A suggest whose query matches no collection reads no sales. With the sales
+/// rows locked it still answers at once, while one that shows a collection
+/// waits on them, then counts its sale.
+#[tokio::test]
+async fn a_suggest_with_no_collection_reads_no_sales() {
+    let up = FakeGraph::new();
+    let Some((pool, state, _)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    let blocker = hold_sales_reads(&pool).await;
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(5),
+        get(
+            market_router(state.clone()),
+            "/v3/catalog/suggest?search=zzzzqqqq",
+        ),
     )
-    .unwrap();
-    assert_eq!(filed.heights, new_pub.heights(), "the newer entry stays");
-    assert_eq!(filed.sales.get(&polygon), Some(&2));
+    .await
+    .expect("it answers without the sales rows");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["collections"]["data"], json!([]), "{body}");
+
+    let mut shown = Box::pin(get(
+        market_router(state.clone()),
+        "/v3/catalog/suggest?search=item",
+    ));
+    tokio::select! {
+        answer = &mut shown => panic!("a shown collection reads the sales: {answer:?}"),
+        () = until_a_sales_read_waits(&pool) => {}
+    }
+    blocker.rollback().await.unwrap();
+    let (status, body) = shown.await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["collections"]["data"][0]["sales"], 1, "{body}");
     drop(state);
     pool.close().await;
 }
@@ -9232,12 +9190,11 @@ async fn only_an_unexpected_refusal_logs_a_dropped_tiebreak() {
     assert_eq!(source.as_deref(), Some("collections-index"));
 }
 
-/// A memoized suggest tiebreak answers only while the sales history is
-/// published: once Polygon's publication is withdrawn, the strict readers
-/// refuse and the suggest drops its tiebreak, still answering.
+/// The suggest tiebreak answers only while the sales history is published:
+/// once Polygon's publication is withdrawn, the strict readers refuse and the
+/// suggest drops its tiebreak, still answering.
 #[tokio::test]
-async fn a_withdrawn_sales_history_drops_the_warm_suggest_tiebreak() {
-    use super::readers::Ttl;
+async fn a_withdrawn_sales_history_drops_the_suggest_tiebreak() {
     let up = FakeGraph::new();
     let Some((pool, state, _)) = owned_polygon_market(&up).await else {
         return;
@@ -9246,11 +9203,6 @@ async fn a_withdrawn_sales_history_drops_the_warm_suggest_tiebreak() {
     let (status, first) = get(market_router(state.clone()), uri).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["collections"]["data"][0]["sales"], 1, "{first}");
-    let warm_key = suggest_sales_key(&state).await;
-    assert!(
-        state.readers.fresh(Ttl::M10, &warm_key).is_some(),
-        "the memo is warm before the withdrawal"
-    );
     let withdrawn = sqlx::query("DELETE FROM shop.sale_publication WHERE network = 'matic'")
         .execute(&pool)
         .await
@@ -9260,29 +9212,21 @@ async fn a_withdrawn_sales_history_drops_the_warm_suggest_tiebreak() {
     let (status, body) = get(market_router(state.clone()), "/v1/trendings").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["source"], "sales-index", "{body}");
-    let (status, warm) = get(market_router(state.clone()), uri).await;
-    assert_eq!(status, StatusCode::OK, "{warm}");
+    let (status, after) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
     assert_eq!(
-        warm["collections"]["data"][0]["sales"], 0,
-        "no counts from an unpublished history: {warm}"
-    );
-    assert!(
-        state.readers.fresh(Ttl::M10, &warm_key).is_some(),
-        "the memo was there to reuse"
+        after["collections"]["data"][0]["sales"], 0,
+        "no counts from an unpublished history: {after}"
     );
     drop(state);
     pool.close().await;
 }
 
-/// A warm suggest tiebreak never carries its window past midnight UTC. The
-/// window's start is in the memo key and bounds the read, so with the
-/// catalogue's sources and the sales publications held, counts filed for the
-/// window that starts one midnight are not reused for the next day's window.
-/// That window no longer holds the sale on the day that aged out (noon of
-/// the first window's first day).
+/// The suggest tiebreak counts the window it is given, which starts at the
+/// midnight taken once for the request. A sale at noon of a window's first
+/// day counts for that window and not for the next day's.
 #[tokio::test]
-async fn a_warm_suggest_tiebreak_does_not_carry_its_window_past_midnight() {
-    use super::readers::Ttl;
+async fn the_suggest_tiebreak_counts_the_window_it_is_given() {
     let up = FakeGraph::new();
     let Some((pool, state, polygon)) = owned_polygon_market(&up).await else {
         return;
@@ -9300,31 +9244,19 @@ async fn a_warm_suggest_tiebreak_does_not_carry_its_window_past_midnight() {
         "1000000000000000000",
     );
     publish_sales(&pool, &[aging]).await;
-
-    // One read: the same catalogue copy and the same publications throughout.
     let mut read = super::items::priced_preflight(&state, None).await.unwrap();
-    let sources = read.sources();
-    let published = super::trending_sales::published(&state, &mut read.tx)
-        .await
-        .unwrap();
-    let warm = super::search::collection_sales_since(&state, &mut read, before_midnight).await;
+    let before = super::search::collection_sales_since(&state, &mut read, before_midnight).await;
     assert_eq!(
-        warm.get(&polygon),
+        before.get(&polygon),
         Some(&2),
-        "both sales in the window: {warm:?}"
+        "both sales in the window: {before:?}"
     );
-    let warm_key = super::search::suggest_sales_key(&sources, &published, before_midnight);
-    assert!(state.readers.fresh(Ttl::M10, &warm_key).is_some());
-
-    let next = super::search::collection_sales_since(&state, &mut read, after_midnight).await;
+    let after = super::search::collection_sales_since(&state, &mut read, after_midnight).await;
     assert_eq!(
-        next.get(&polygon),
+        after.get(&polygon),
         Some(&1),
-        "the first day's sale aged out, not counted from the warm memo: {next:?}"
+        "the first day's sale aged out: {after:?}"
     );
-    let next_key = super::search::suggest_sales_key(&sources, &published, after_midnight);
-    assert_ne!(next_key, warm_key);
-    assert!(state.readers.fresh(Ttl::M10, &next_key).is_some());
     drop(read);
     drop(state);
     pool.close().await;

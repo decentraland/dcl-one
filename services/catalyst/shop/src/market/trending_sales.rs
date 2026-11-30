@@ -99,27 +99,6 @@ impl Published {
             .join(",")
     }
 
-    /// The published histories' identities without their heights: each
-    /// network's generation, which an append-only advance keeps and a
-    /// replaced history or a corrected sale rotates. A memo filed under it
-    /// may lag an append, never a replacement.
-    pub fn generations(&self) -> String {
-        self.nets
-            .iter()
-            .map(|(net, p)| format!("{}={}", net.db_name(), p.generation))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    /// Each network's published height (`through`) as this snapshot took
-    /// it, by the network's database name.
-    pub fn heights(&self) -> std::collections::BTreeMap<String, i64> {
-        self.nets
-            .iter()
-            .map(|(net, p)| (net.db_name().to_string(), p.through))
-            .collect()
-    }
-
     /// `503 sales-index` once a publication this snapshot took has expired:
     /// a route checks it when it answers, after everything it read on the
     /// signal, a memoized answer included.
@@ -141,7 +120,9 @@ impl Published {
 
     /// The sales after `from` (unix seconds) within these publications, read
     /// on `c`, the snapshot that took them. A publication that expires
-    /// during the read answers `503 sales-index`.
+    /// during the read answers `503 sales-index`. A 500 it answers is logged
+    /// where it is built ([`readers::index_read_error`]), which the suggest
+    /// tiebreak relies on when it drops one without a log of its own.
     pub async fn sales_since(
         &self,
         c: &mut PgConnection,
@@ -168,7 +149,9 @@ impl Published {
 
 /// Both networks' sales publications on `c`, the request's snapshot. A
 /// disabled index, or a network without a valid, fresh publication, answers
-/// `503 sales-index`, as `/v1/sales` does.
+/// `503 sales-index`, as `/v1/sales` does. A 500 it answers is logged where
+/// it is built ([`published_error`]), which the suggest tiebreak relies on
+/// when it drops one without a log of its own.
 pub async fn published(
     state: &MarketplaceState,
     c: &mut PgConnection,
