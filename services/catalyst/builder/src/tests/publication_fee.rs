@@ -365,7 +365,7 @@ async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
     .unwrap();
     assert_eq!(
         refusal(&node, OWNER_KEY, &linked.data()).await.0,
-        401,
+        403,
         "a linked collection has no publication to pay for"
     );
 }
