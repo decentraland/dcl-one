@@ -7508,14 +7508,6 @@
       "path": "library/ui/apps/sites/places",
       "entries": [
         {
-          "name": "Dialog.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "Dialog.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "ExploreBand.module.css",
           "kind": "regular"
         },
@@ -8090,6 +8082,10 @@
         },
         {
           "name": "Pager",
+          "kind": "directory"
+        },
+        {
+          "name": "PaginationDots",
           "kind": "directory"
         },
         {
@@ -9253,6 +9249,23 @@
         },
         {
           "name": "Pager.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/PaginationDots",
+      "entries": [
+        {
+          "name": "PaginationDots.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "PaginationDots.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "PaginationDots.tsx",
           "kind": "regular"
         }
       ]
@@ -10898,7 +10911,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "2b53b1048fa6bb9d1cdd9cdbba87a52d9a41ffdc7bd4437056d2b8e1e7f6fbbe"
+      "sha256": "421970e204c409fd334ec0b3efc1be251ced2556c72a1c00318798f381778f0f"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14162,7 +14175,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "6f6fe4e599c5bc9e38809877c64c2d770e3389c1a60171db216163a2d6a91229"
+      "sha256": "933b28d469efd714cec64ad24ec3910353170a04e8916cd511638c6ffbcd2d0d"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -14330,7 +14343,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "772e62d4f6e69432fcb084b64adc54442fe2139cc193c26309348aefdf21af24"
+      "sha256": "0661aeb7ea2ceba3799846729ed31c7e4bdf3f0406c00b815a2bc5eb9d4b14cd"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -14374,7 +14387,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "35c3bad35d962b65db2abcd285a181adaffb593dcab267bebad05b9154b1bac5"
+      "sha256": "397d614dee8d3a44eb717090677f7dc9c940548e6610f246571300e27dd32844"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -14430,7 +14443,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/skybox/SkyboxMenu.tsx",
-      "sha256": "805eddab20276d3a98a290f677e4ec52e4a14892bca3ac312d00ec9e159d113e"
+      "sha256": "93368fbc3e520fea1609da3378ecc245023032453b86f2cbbfed2e5f55fc9d71"
     },
     {
       "path": "library/ui/apps/hud/features/startup/GuestOrSignUp.module.css",
@@ -14690,7 +14703,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "5afac79d34977720f241246aaf9deed94aaf3552161b5f6010c499737a0a919b"
+      "sha256": "81c12fa7b10fdf2aff34b79ecac9ebc3c83183ead3c0845368b26572b8f5389e"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -15074,7 +15087,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "3280a91b35cdc13b8a05f7e7b73908a1ef52ffbc698d1c590d1aa37139bc1c5a"
+      "sha256": "fcc631d81926ff079e0131386f86aa18ac4c197e8683ba5fbc755acf196f3955"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
@@ -15142,7 +15155,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
-      "sha256": "f94952f4edcae9b03179db9d739b48ee33194f586c515d37b373b22d1e84a4d9"
+      "sha256": "d6955eb2101a33e7aca1741fd0ca0c96dced6b734e6ac852fa10cbb3d38ec96d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemActionShortcuts.test.tsx",
@@ -16470,11 +16483,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "773f54b93a11e18169aa8bade8b01ce07c24db4200908488ffdbd1436cd32be5"
+      "sha256": "6fc0df92b9d88dfdf231b2dac9773dccb8bbde32dae6bb78b16db32c3c457c82"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "13b36666d9583a6537d88bbd586eb0a09f8f33e4d55c55c46ebb674c98e28000"
+      "sha256": "7b66cb1ad154dc56c5470c5ad6a798f58dc78b1b2d8eb9921a5415bfaa80a218"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
@@ -16490,7 +16503,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/Upcoming.tsx",
-      "sha256": "424592a277ab556b6e1b6fac5fed23faf3f741e14f19058d0d5c52d213f337c3"
+      "sha256": "445a754c2c1f78e320d1d0ceead096edaa65ddf481b9eb0458c439c0b79abe20"
     },
     {
       "path": "library/ui/apps/sites/events/UsersTable.module.css",
@@ -16689,20 +16702,12 @@
       "sha256": "128cce16a40f1c661743fd9b2dcc79a2b147cef5ed44d6327c9ae4eb3b1470b0"
     },
     {
-      "path": "library/ui/apps/sites/places/Dialog.module.css",
-      "sha256": "cdfb71904229b806ace079c7eaa62955d7bbae70c269f887c37c29efb1db65f8"
-    },
-    {
-      "path": "library/ui/apps/sites/places/Dialog.tsx",
-      "sha256": "64ed5b290b4d8724b5d9504f1ae8ed1a8ba8e5732ae1044154e9719befcb2ce2"
-    },
-    {
       "path": "library/ui/apps/sites/places/ExploreBand.module.css",
-      "sha256": "219b4b5ad4799880d83168841b542aa44a435bfd743d5596c1dcd96b81e8d456"
+      "sha256": "b984cabb10b6b15374426d3fc9c53cf6bafecbb2363ca21efed068d6ff7dd886"
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "sha256": "71ebf667932cdff6cdec978017611eccfc954516bff32c52fa5921ddb1a724e3"
+      "sha256": "2dda3dbb050799161c4a433ce67819d1e02d543c130d61c833524d77648f0ac4"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
@@ -16918,11 +16923,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "b8aed4447fcda89b7043e744b752c6df122c06b34523266c260485e9a474d04c"
+      "sha256": "eb52651cc0764876e4c6e058cf4100443a222e17bfc0e931211c68f7a23b795c"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "22ec6e90537059209e41f6903bdcd3d35b2f2cc721feba632e1c36b2cb5f9219"
+      "sha256": "d62066f4c9e20e83f067d480db11db7f84668843dd7d42382859039247599f71"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -17358,11 +17363,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "9e2d627928ca4fa20c1e7f6ca6da6b0052e04fff86917b7de6fa9388d2e65afc"
+      "sha256": "5328e382414f36d09b7ef4705dc537d4ee006f69fce0eecdb4c929f5fadfe690"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "beb24a8854847a1d50ee45adbd129fba185a1adea587c49d5f127c2978add73c"
+      "sha256": "5f0a16bd64aa90a9fe0df051f00ce9f1279fd5e6568711b836ba017ae410acbf"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -17442,7 +17447,7 @@
     },
     {
       "path": "library/ui/components/PagedRail/PagedRail.tsx",
-      "sha256": "a2ae00277cc19951b9218dffe628001f0d232f6b74addd4aab332a1d9021aed5"
+      "sha256": "6b6a1b1880a4aef5a471c73e50e6704c4bfe99ab3e4fee789eb3e49e98d97443"
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
@@ -17451,6 +17456,14 @@
     {
       "path": "library/ui/components/Pager/Pager.tsx",
       "sha256": "7934a4bc7f94e7487194729d02525ed78cfd5440dc5d92797b40cf89088fb88a"
+    },
+    {
+      "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
+      "sha256": "143ad2f2cf20b24b482b07baadc395d0ca1f256b9af9d2b42b11aed521f2510c"
+    },
+    {
+      "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "sha256": "e8315f79442cc80e5a00aed2a80f9e9190734d1b145e111d02a481b7dc763660"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",
@@ -17774,7 +17787,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "ff0f393941cf2f3e7a30d9b79e73a698578f171dc4489ccfe55e95b88f5f4239"
+      "sha256": "1c4f65e22ba940e91b61ebc91ec217a44b103f106f699af1a84fd1056d41271b"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -52057,6 +52070,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
       "to": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
       "kind": "native:runtime"
     },
@@ -57922,6 +57950,21 @@
     },
     {
       "from": "library/ui/apps/sites/events/Rail.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/Rail.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/Rail.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/Rail.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -61506,21 +61549,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/places/Dialog.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/Dialog.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/Dialog.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/places/ExploreBand.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -61537,21 +61565,6 @@
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/apps/sites/places/Dialog.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
       "to": "library/ui/apps/sites/places/ExploreBand.module.css",
       "kind": "native:runtime"
     },
@@ -61582,21 +61595,6 @@
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/CloseButton/CloseButton.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/CloseButton/CloseButton.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/CloseButton/CloseButton.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
       "to": "library/ui/components/Dropdown/Dropdown.tsx",
       "kind": "native:runtime"
     },
@@ -61623,6 +61621,21 @@
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
       "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
       "kind": "test:runtime"
     },
     {
@@ -63468,6 +63481,21 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "test:runtime"
     },
     {
@@ -65508,6 +65536,21 @@
     {
       "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.module.css",
       "kind": "test:runtime"
     },
     {
@@ -67423,6 +67466,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Pager/Pager.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "test:runtime"
     },
     {
@@ -72247,11 +72305,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/places/Dialog.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/places/ExploreBand.tsx",
       "kind": "type"
     },
@@ -72753,6 +72806,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Pager/Pager.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "type"
     },
     {

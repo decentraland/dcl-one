@@ -444,6 +444,29 @@ These single-execution SQL timings reflect the local cache state.
 Primary, secondary, and mixed rails returned byte-identical pairs of
 15 rows in both plan modes, including listing counts and prices.
 
+## Legacy catalogue listing sorts
+
+The reconstructed two-network fixture held 12,432 items, 5.50M NFTs,
+1.17M legacy orders and 70,648 live orders. For the 24-item wearable
+page sorted by recently listed with the on-sale filter, the full query
+performed 70,648 NFT lookups. The per-item rank and complete page
+details performed 20,053 lookups together. The initial custom plans
+took 1.26 s for the full query and 0.41 s for the two statements.
+
+| Prepared wearable page | Generic warm median before | Generic warm median after |
+| --- | ---: | ---: |
+| Recently listed, on sale | 300 ms | 249 ms |
+| Cheapest, on sale | 290 ms | 249 ms |
+| Recently sold, on sale | 272 ms | 39 ms |
+| Recently listed, all | 301 ms | 229 ms |
+
+Each median uses 10 alternating executions per variant. All 32
+comparisons of rows and exact totals matched across the four shapes,
+four offsets and both plan modes. With 2,048 events beyond the Polygon
+fold and two competing local scans, the recently listed on-sale query
+took 1.26 s before and 0.52 s after. In reverse execution order it
+took 0.43 s before and 0.37 s after.
+
 ## Unscoped legacy catalogue price ranking
 
 The two-network fixture added 438 Ethereum items, 217,358 NFTs, and
@@ -482,6 +505,23 @@ to zero. The initial custom EXPLAIN took 6.66 s for the full query and
 Each p95 uses 20 warmed, alternating executions per variant. Under both
 plan modes, the rows and totals matched at offsets 0, 37, 500, and 15,000.
 The first two offsets used a proved price prefix.
+
+## Unified catalogue primary item page
+
+The synthetic two-network catalogue held 5.50M NFTs, 69,712 live resale
+trades, 9,131 live primary trades, and an equal number of expired trades.
+The grouped primary page with 12 items sorted by newest used to verify
+69,712 NFT owners before rejecting the resale rows. Applying the listing
+kind to the open-trade read eliminated those lookups. The initial custom
+EXPLAIN took 7.42 s with both trade kinds and 0.95 s with primaries alone.
+
+| Prepared primary page | Warm median before | Warm median after |
+| --- | ---: | ---: |
+| Custom plan | 5.07 s | 0.62 s |
+| Generic plan | 4.67 s | 0.63 s |
+
+Each median uses six alternating executions per variant. The full rows
+and totals matched at offsets 0, 12, 480, and 20,000 in both plan modes.
 
 ## Latest sale per token
 
