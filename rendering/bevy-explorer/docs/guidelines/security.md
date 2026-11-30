@@ -89,16 +89,15 @@ addresses selected after a redirect where the transport follows redirects. Keep 
 and metadata addresses blocked. State the scope for each transport and platform in the
 [running guide](running.md).
 
-On web, a scene's HTTP requests go through the sandbox's `createSceneFetch`
-(`deploy/web/engine/scene_fetch.js`). The sandbox removes the native `fetch`, `WebTransport` and
-`FontFace` from the worker global's whole prototype chain, not only the own property. The
-service worker adds a `Content-Security-Policy` to the sandbox script's response, which the
-worker takes as its own: it allows `eval` and wasm but loads no script, module, worker or font.
-A sandbox started outside it (from a page the service worker does not control, or that an older
-version still controls) has no policy, and scene code there could load modules with the origin's
-cookies. So the sandbox checks that a `data:` module import fails before any scene code runs,
-and runs no scene when it loads (`deploy/web/engine/sandbox_policy.js`). The service worker
-claims open pages when it activates, so a reload brings the policy back.
+On web, scene `fetch` uses the sandbox's `createSceneFetch` (`deploy/web/engine/scene_fetch.js`).
+The sandbox removes the browser's `fetch`, `WebTransport`, `FontFace` and `fonts` from the worker
+global's entire prototype chain. The service worker adds a `Content-Security-Policy` to the
+sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
+font loads. Before taking a scene, the sandbox checks that a `data:` module import fails
+(`deploy/web/engine/sandbox_policy.js`). If the check fails, the host waits briefly for the
+service worker to take control and retries once. A sandbox that still lacks policy after the
+retry drops the scene without running it and reports a reload notice to the host. New
+sandboxes can start as soon as the current service worker controls the page.
 
 For signed service routing, verify the path the destination actually checks against the real
 proxy rewrite. Reject paths whose interpretation can shift the request to another service

@@ -19,7 +19,7 @@ let sceneRoutes = null;
 const nativeFetch = self.fetch.bind(self);
 // Remove the native fetch, WebTransport and font APIs before installing the scene fetch.
 for (const name of ["fetch", "WebTransport", "FontFace", "fonts"]) {
-  for (let o = self; o != null; o = Object.getPrototypeOf(o)) delete o[name];
+  deleteFromPrototypeChain(self, name);
 }
 self.fetch = createSceneFetch(nativeFetch, () => sceneRoutes);
 // Stack traces are only ever formatted the default way: scene code can't install a formatter.
@@ -96,10 +96,7 @@ const allowListES2020 = [
 // the global and go with a plain delete; attributes like navigator.storage live on a prototype, and
 // deleting them off the instance silently succeeds without removing anything.
 function deleteFromPrototypeChain(obj, name) {
-  for (let o = obj; o != null; o = Object.getPrototypeOf(o)) {
-    if (Object.prototype.hasOwnProperty.call(o, name)) return delete o[name];
-  }
-  return false;
+  for (let o = obj; o != null; o = Object.getPrototypeOf(o)) delete o[name];
 }
 
 const jsContext = Object.create(null);
@@ -714,6 +711,14 @@ self.onmessage = async (event) => {
       return;
     }
 
+    const policyInForce = await sandboxPolicyInForce();
+    if (!policyInForce && event.data.payload.retryIfPolicyMissing) {
+      // Let the host replace this worker before it takes a scene from the relay queue.
+      postToEngine({ type: "POLICY_RETRY" });
+      workerClose();
+      return;
+    }
+
     try {
       setPhase("relay start");
       await relayStart(compiledModule, sharedMemory, event.data.payload.sceneModule);
@@ -747,6 +752,12 @@ self.onmessage = async (event) => {
       // self.close();
     });
 
+    if (!policyInForce) {
+      postToEngine({ type: "POLICY_MISSING" });
+      tearDown();
+      return;
+    }
+
     try {
       setPhase("scene construction");
       wasmContext = await sceneApi.wasm_init_scene();
@@ -762,9 +773,6 @@ self.onmessage = async (event) => {
     postToEngine({ type: "SCENE_READY", sceneId });
 
     try {
-      if (!(await sandboxPolicyInForce())) {
-        throw "no Content-Security-Policy on this sandbox (started outside the page's service worker): the scene does not run; reloading the page lets the current service worker take over";
-      }
       createJsContext(sceneApi, wasmContext);
       const ops = jsContext.Deno.core.ops;
 

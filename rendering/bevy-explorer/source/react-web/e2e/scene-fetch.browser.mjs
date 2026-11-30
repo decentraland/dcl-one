@@ -260,7 +260,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
 
     const open = await probe(await spawn('client'), `${otherOrigin}/open.js?scene=data`)
     assert.deepEqual([open.imported, open.dataModule, open.blobModule], ['loaded', 'loaded', 'loaded'])
-    // the sandbox sees it has no policy, and runs no scene (sandbox_worker.js)
+    // This probe checks policy detection independently of the worker's initialization handler.
     assert.deepEqual([open.policy, open.fonts], [false, 0])
     assert.deepEqual(imports, ['/open.js?scene=data'])
 
