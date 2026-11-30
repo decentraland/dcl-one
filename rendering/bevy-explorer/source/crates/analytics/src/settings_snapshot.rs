@@ -21,7 +21,7 @@ use crate::{
     segment_system::{SegmentConfig, SegmentMetricsEvents},
 };
 
-type Changed = serde_json::Map<String, serde_json::Value>;
+type ChangedSettings = serde_json::Map<String, serde_json::Value>;
 
 /// How long the changed settings stay the same before they are sent again, on the real clock so
 /// slow or throttled frames do not stretch it.
@@ -63,7 +63,7 @@ impl Plugin for SettingsSnapshotPlugin {
 /// The registry's changed settings, as the event reports them. A setting whose choices are filled
 /// in at runtime is left out: its choice names come from the device (the microphone list), not
 /// from the engine.
-pub(crate) fn snapshot(settings: &Settings) -> Changed {
+pub(crate) fn snapshot(settings: &Settings) -> ChangedSettings {
     changed_settings(
         settings
             .settings
@@ -76,7 +76,7 @@ pub(crate) fn snapshot(settings: &Settings) -> Changed {
 /// The settings that are not [`EXCLUDED`] and whose value differs from their default, by name:
 /// the variant's name when the setting has named variants, else the number. Unset (negative)
 /// values are skipped.
-fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> Changed {
+fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> ChangedSettings {
     let mut changed = std::collections::BTreeMap::new();
     for setting in settings {
         if EXCLUDED.iter().any(|title| title() == setting.name)
@@ -101,9 +101,9 @@ fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> 
 /// stayed the same for [`SETTLE`] and differ from the last map sent.
 #[derive(Default)]
 struct Reporter {
-    sent: Option<Changed>,
+    sent: Option<ChangedSettings>,
     /// The map waiting to settle and the time it was first seen.
-    pending: Option<(Changed, Duration)>,
+    pending: Option<(ChangedSettings, Duration)>,
 }
 
 impl Reporter {
@@ -111,9 +111,9 @@ impl Reporter {
     /// event's reason and map when one is due.
     fn observe(
         &mut self,
-        current: Option<Changed>,
+        current: Option<ChangedSettings>,
         now: Duration,
-    ) -> Option<(&'static str, Changed)> {
+    ) -> Option<(&'static str, ChangedSettings)> {
         let Some(sent) = &self.sent else {
             let map = current?;
             self.sent = Some(map.clone());
@@ -241,8 +241,8 @@ mod tests {
         assert_eq!(changed["Anti-aliasing"], serde_json::json!(9.0));
     }
 
-    fn map(value: i32) -> Changed {
-        let mut map = Changed::new();
+    fn map(value: i32) -> ChangedSettings {
+        let mut map = ChangedSettings::new();
         map.insert("Fog".to_owned(), value.into());
         map
     }
@@ -252,7 +252,10 @@ mod tests {
         let secs = Duration::from_secs;
         let mut reporter = Reporter::default();
         assert_eq!(
-            reporter.observe(Some(Changed::new()), secs(0)).unwrap().0,
+            reporter
+                .observe(Some(ChangedSettings::new()), secs(0))
+                .unwrap()
+                .0,
             "startup"
         );
         assert!(reporter.observe(None, secs(60)).is_none());
