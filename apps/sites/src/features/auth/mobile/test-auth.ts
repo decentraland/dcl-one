@@ -9,6 +9,15 @@ import type { AuthIdentity, AuthLink } from "@/data/lib/auth/types";
 
 export type TestAuthConfig = { emailDomain: string; bffUrl: string };
 
+/** How long a BFF call may take before the email button or the code modal stops waiting for it. */
+const BFF_TIMEOUT_MS = 15_000;
+
+function bffDeadline(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(BFF_TIMEOUT_MS)
+    : undefined;
+}
+
 export function isTestAuthEmail(email: string, config: TestAuthConfig | null): boolean {
   return !!config?.emailDomain && email.trim().toLowerCase().endsWith(`@${config.emailDomain.toLowerCase()}`);
 }
@@ -19,12 +28,17 @@ export async function sendTestAuthCode(email: string, config: TestAuthConfig): P
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ email: email.trim() }),
+    signal: bffDeadline(),
   });
-  if (res.status === 403) return false;
+  if (res.status === 403) {
+    void res.body?.cancel().catch(() => {});
+    return false;
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
     throw new Error(typeof body?.error === "string" && body.error ? body.error : "Failed to send test auth code");
   }
+  void res.body?.cancel().catch(() => {});
   return true;
 }
 
@@ -77,6 +91,7 @@ export async function verifyTestAuthCode(email: string, code: string, config: Te
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ email: email.trim(), code }),
+    signal: bffDeadline(),
   });
   const body = (await res.json().catch(() => null)) as { error?: unknown; data?: unknown } | null;
   if (!res.ok) {

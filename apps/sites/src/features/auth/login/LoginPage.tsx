@@ -510,6 +510,16 @@ export default function LoginPage({
     [auth, finish, handoff, otpEmail, sessionMs, testAuthEmail],
   );
 
+  const resendCode = useCallback(async () => {
+    if (!otpEmail) return;
+    // A test account's code comes from the BFF, which is also what checks it.
+    if (testAuthEmail && handoff?.testAuth) {
+      if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
+      return;
+    }
+    await auth.startEmailSignIn(otpEmail);
+  }, [auth, handoff, otpEmail, testAuthEmail]);
+
   const busy = pending !== null && modal !== null;
 
   return (
@@ -594,7 +604,7 @@ export default function LoginPage({
         <EmailLoginModal
           email={otpEmail}
           verify={verifyCode}
-          resend={() => auth.startEmailSignIn(otpEmail)}
+          resend={resendCode}
           onBack={() => setOtpEmail(null)}
           onClose={() => setOtpEmail(null)}
         />

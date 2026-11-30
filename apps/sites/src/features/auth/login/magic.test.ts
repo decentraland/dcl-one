@@ -171,6 +171,17 @@ describe("social sign-in through Magic", () => {
     expect(sdk.calls.some((c) => c.method === "personal_sign")).toBe(false);
   });
 
+  it("refuses, for the mobile app's sign-in, a return that brings no OAuth result of its own", async () => {
+    for (const result of [undefined, null, {}, { magic: {} }]) {
+      sdk.state.redirectResult = async () => result as never;
+      await expect(
+        finishMagicSignIn("pk_example123", 90 * 86_400_000, { requireRedirectResult: true }),
+        JSON.stringify(result),
+      ).rejects.toThrow("didn't complete");
+    }
+    expect(sdk.calls.some((c) => c.method === "eth_accounts" || c.method === "personal_sign")).toBe(false);
+  });
+
   it("passes any other provider failure on, and recognises a consumed OAuth session", async () => {
     sdk.state.redirectResult = async () => {
       throw Object.assign(new Error("PKCE missing"), { code: "MISSING_PKCE_METADATA" });

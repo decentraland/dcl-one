@@ -5,14 +5,17 @@
 // The end of the mobile app's sign-in, from /auth/mobile or from /auth/callback after a social provider: the session the
 // player signed is posted for the app, then the page opens the app on it.
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Button } from "@dcl/one-ui";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { postIdentityHandoff } from "@/data/lib/auth/deeplink-identity";
 import type { AuthIdentity } from "@/data/lib/auth/types";
+import { t } from "@/features/auth/login/copy";
 import type { MobileSignIn } from "@/features/auth/mobile/mobile-flow";
 
 import { handoffWithDeadline } from "./auth-api-client";
 import { getSigninDeeplink, launchDeepLink } from "./auth-deeplink";
+import styles from "./auth-mobile.module.css";
 
 /** The app the handoff opens, as upstream names it for the mobile targets. */
 export const MOBILE_APP_NAME = "Decentraland Mobile App";
@@ -33,31 +36,28 @@ type Step =
   | { kind: "opening"; identityId: string }
   | { kind: "not_opened"; identityId: string };
 
-const card: CSSProperties = {
-  maxWidth: 460,
-  // A 16px gutter on a phone, centred on anything wider.
-  margin: "10vh max(16px, calc((100% - 460px) / 2)) 0",
-  padding: "28px 24px 32px",
-  borderRadius: 12,
-  background: "#1b1822",
-  color: "#fcfcfc",
-  fontFamily: "Inter, system-ui, sans-serif",
-  textAlign: "center",
-};
-const subtle: CSSProperties = { color: "#a09ba8", fontSize: 15, lineHeight: 1.5, whiteSpace: "pre-line" };
-const button: CSSProperties = {
-  display: "block",
-  width: "100%",
-  padding: "14px 22px",
-  borderRadius: 10,
-  border: "none",
-  background: "var(--brand-cta)",
-  color: "#fff",
-  fontSize: 16,
-  fontWeight: 600,
-  cursor: "pointer",
-  marginTop: 16,
-};
+const APP = { explorerText: MOBILE_APP_NAME };
+
+/**
+ * One step of the handoff: its heading is the page's, and takes focus when the step changes (not on the first step, so
+ * the page doesn't jump on load), so a screen reader reads where the sign-in is.
+ */
+function HandoffStep({ step, title, children }: { step: string; title: string; children: ReactNode }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (step !== "confirm") heading.current?.focus();
+  }, [step]);
+  return (
+    <div className={styles.page}>
+      <section className={styles.card} aria-labelledby="mobile-handoff-title">
+        <h1 id="mobile-handoff-title" ref={heading} tabIndex={-1} className={styles.title}>
+          {title}
+        </h1>
+        {children}
+      </section>
+    </div>
+  );
+}
 
 export function MobileHandoff({ identity, signIn, authApiUrl, onStartOver }: Props) {
   // Nothing is posted before the player confirms: the link that opened the sign-in names the request the session is
@@ -76,7 +76,7 @@ export function MobileHandoff({ identity, signIn, authApiUrl, onStartOver }: Pro
       );
       setStep({ kind: "opening", identityId });
     } catch (err) {
-      setStep({ kind: "post_failed", message: err instanceof Error && err.message ? err.message : "Unknown error" });
+      setStep({ kind: "post_failed", message: err instanceof Error && err.message ? err.message : t("mobile_handoff.unknown_error") });
     } finally {
       posting.current = false;
     }
@@ -85,46 +85,41 @@ export function MobileHandoff({ identity, signIn, authApiUrl, onStartOver }: Pro
   const onFailed = useCallback(() => setStep((s) => (s.kind === "opening" ? { kind: "not_opened", identityId: s.identityId } : s)), []);
   const onRetry = useCallback(() => setStep((s) => (s.kind === "not_opened" ? { kind: "opening", identityId: s.identityId } : s)), []);
 
-  if (step.kind === "confirm") {
+  if (step.kind === "confirm" || step.kind === "posting") {
+    const busy = step.kind === "posting";
     return (
-      <div style={card}>
-        <h2>{`Sign in to the ${MOBILE_APP_NAME}`}</h2>
-        <p style={subtle}>You signed in as:</p>
-        <p style={{ ...subtle, fontFamily: "monospace", fontSize: 13, wordBreak: "break-all", color: "#fcfcfc" }}>{identity.signer}</p>
-        <p style={{ ...subtle, fontSize: 14 }}>
-          {`Continue only if you started this sign-in in the ${MOBILE_APP_NAME} on this phone: it signs the app in with this account.`}
+      <HandoffStep step="confirm" title={t("mobile_handoff.title", APP)}>
+        <p className={styles.text}>{t("mobile_handoff.signed_in_as")}</p>
+        <p className={`${styles.text} ${styles.account}`}>{identity.signer}</p>
+        <p className={styles.text}>{t("mobile_handoff.confirm", APP)}</p>
+        <p className={styles.text} role="status">
+          {busy ? t("mobile_handoff.posting", APP) : null}
         </p>
-        <button type="button" style={button} onClick={() => void post()}>
-          Continue
-        </button>
-        <button type="button" style={{ ...button, background: "transparent", color: "#a09ba8" }} onClick={onStartOver}>
-          Use another account
-        </button>
-      </div>
-    );
-  }
-
-  if (step.kind === "posting") {
-    return (
-      <div style={card}>
-        <h2>Signing you in&#x2026;</h2>
-        <p style={subtle}>{`Getting your session ready for the ${MOBILE_APP_NAME}.`}</p>
-      </div>
+        <div className={styles.actions}>
+          <Button size="lg" loading={busy} disabled={busy} onClick={() => void post()}>
+            {t("mobile_handoff.continue")}
+          </Button>
+          <Button size="lg" variant="text" disabled={busy} onClick={onStartOver}>
+            {t("mobile_handoff.use_another_account")}
+          </Button>
+        </div>
+      </HandoffStep>
     );
   }
 
   if (step.kind === "post_failed") {
     return (
-      <div style={card}>
-        <h2>Couldn&#x2019;t complete the sign-in</h2>
-        <p style={subtle}>Something went wrong handing your sign-in to the app.</p>
-        <p style={{ ...subtle, color: "#ff5c77" }} role="alert">
+      <HandoffStep step={step.kind} title={t("mobile_handoff.post_failed_title")}>
+        <p className={styles.text}>{t("mobile_handoff.post_failed")}</p>
+        <p className={`${styles.text} ${styles.error}`} role="alert">
           {step.message}
         </p>
-        <button type="button" style={button} onClick={() => void post()}>
-          Try again
-        </button>
-      </div>
+        <div className={styles.actions}>
+          <Button size="lg" onClick={() => void post()}>
+            {t("mobile_handoff.try_again")}
+          </Button>
+        </div>
+      </HandoffStep>
     );
   }
 
@@ -180,38 +175,39 @@ function OpenApp({
 
   if (failed) {
     return (
-      <div style={card}>
-        <h2>{`Could not open ${MOBILE_APP_NAME}`}</h2>
-        <p style={subtle}>{`The application could not be launched. Please make sure ${MOBILE_APP_NAME} is installed and try again.`}</p>
-        <button
-          type="button"
-          style={button}
-          onClick={() => {
-            autoLaunched.current = false;
-            setCountdown(COUNTDOWN_SECONDS);
-            onRetry();
-          }}
-        >
-          Try again
-        </button>
-        <button type="button" style={{ ...button, background: "transparent", color: "#a09ba8" }} onClick={onStartOver}>
-          Sign in again
-        </button>
-      </div>
+      <HandoffStep step="not_opened" title={t("mobile_auth.could_not_open", APP)}>
+        <p className={styles.text}>{t("mobile_auth.app_not_launched", APP)}</p>
+        <div className={styles.actions}>
+          <Button
+            size="lg"
+            onClick={() => {
+              autoLaunched.current = false;
+              setCountdown(COUNTDOWN_SECONDS);
+              onRetry();
+            }}
+          >
+            {t("mobile_handoff.try_again")}
+          </Button>
+          <Button size="lg" variant="text" onClick={onStartOver}>
+            {t("mobile_handoff.sign_in_again")}
+          </Button>
+        </div>
+      </HandoffStep>
     );
   }
 
   return (
-    <div style={card}>
-      <h2>Sign In Successful</h2>
-      <p style={subtle}>
+    <HandoffStep step="opening" title={t("mobile_auth.sign_in_successful")}>
+      <p className={styles.text} role="status">
         {countdown > 0
-          ? `You will be redirected to\n${MOBILE_APP_NAME} in ${countdown}...`
-          : `Redirecting to ${MOBILE_APP_NAME}...`}
+          ? t("mobile_auth.redirect_countdown", { ...APP, countdown: String(countdown) })
+          : t("mobile_auth.redirecting", APP)}
       </p>
-      <button type="button" style={button} onClick={() => void launch()}>
-        {`Return to ${MOBILE_APP_NAME}`}
-      </button>
-    </div>
+      <div className={styles.actions}>
+        <Button size="lg" onClick={() => void launch()}>
+          {t("mobile_auth.return_to", APP)}
+        </Button>
+      </div>
+    </HandoffStep>
   );
 }

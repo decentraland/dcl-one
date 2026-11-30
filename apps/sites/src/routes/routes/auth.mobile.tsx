@@ -3,6 +3,7 @@ import { useLoaderData } from "react-router";
 
 import { signInLayoutVariant } from "@/data/lib/auth/sign-in-flags.server";
 import type { AuthIdentity } from "@/data/lib/auth/types";
+import { t } from "@/features/auth/login/copy";
 import LoginPage from "@/features/auth/login/LoginPage";
 import {
   MALFORMED_MOBILE_LINK,
@@ -14,6 +15,7 @@ import {
 import type { TestAuthConfig } from "@/features/auth/mobile/test-auth";
 
 import { resolveAuthApiUrl } from "../lib/auth-deeplink";
+import styles from "../lib/auth-mobile.module.css";
 import { MobileHandoff } from "../lib/auth-mobile-handoff";
 
 import type { Route } from "./+types/auth.mobile";
@@ -92,11 +94,19 @@ export default function AuthMobileRoute() {
 
   if (framed === null) return null;
   if (framed) {
-    return <p style={{ margin: "40vh 24px 0", textAlign: "center" }}>Open this page in its own tab to sign in.</p>;
+    return (
+      <p className={styles.notice} role="alert">
+        {t("mobile_handoff.framed")}
+      </p>
+    );
   }
   // A link that names a request id that isn't one: nothing is signed or posted for it.
   if (!signIn) {
-    return <p style={{ margin: "40vh 24px 0", textAlign: "center" }}>{MALFORMED_MOBILE_LINK}</p>;
+    return (
+      <p className={styles.notice} role="alert">
+        {MALFORMED_MOBILE_LINK}
+      </p>
+    );
   }
 
   if (identity) {
