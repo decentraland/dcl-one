@@ -773,6 +773,9 @@ describe("the mobile app's sign-in (handoff)", () => {
   });
 
   const TEST_EMAIL = "qa@test.example";
+  // The BFF's calls only: the sign-in tracker reads the site's public config through fetch too.
+  const bffUrls = (mock: { mock: { calls: unknown[][] } }) =>
+    mock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("https://bff.example/"));
   async function askTestCode() {
     fireEvent.change(screen.getByPlaceholderText("Enter Your Email"), { target: { value: TEST_EMAIL } });
     await act(async () => {
@@ -794,8 +797,8 @@ describe("the mobile app's sign-in (handoff)", () => {
     expect(auth.startEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL);
     await typeCode();
     expect(auth.verifyEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL, "123456", { expirationMs: NINETY_DAYS, rethrow: true });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(onSignedIn).toHaveBeenCalledWith(identity);
+    expect(bffUrls(fetchMock)).toEqual(["https://bff.example/test-auth/send-code"]);
+    expect(onSignedIn).toHaveBeenCalledWith(identity, expect.anything());
   });
 
   it("keeps the code modal open, and hands nothing to the app, when the BFF refuses a test account's code", async () => {
@@ -832,7 +835,7 @@ describe("the mobile app's sign-in (handoff)", () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: /Resend Code/ }));
       });
-      expect((fetchMock.mock.calls as unknown as [string][]).map(([url]) => url)).toEqual([
+      expect(bffUrls(fetchMock)).toEqual([
         "https://bff.example/test-auth/send-code",
         "https://bff.example/test-auth/send-code",
       ]);
@@ -879,7 +882,7 @@ describe("the mobile app's sign-in (handoff)", () => {
       mobilePage(onSignedIn, "wallet-connect");
     });
     expect(auth.connectWalletConnect).toHaveBeenCalledWith(expect.objectContaining({ expirationMs: NINETY_DAYS }));
-    expect(onSignedIn).toHaveBeenCalledWith(identity);
+    expect(onSignedIn).toHaveBeenCalledWith(identity, { type: "web3", method: "wallet-connect" });
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -948,7 +951,7 @@ describe("a device clock the sign-in relay disagrees with", () => {
     vi.stubGlobal("fetch", fetchMock);
     await signInWithEmail({ authApiUrl: undefined });
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith("/health/live"))).toEqual([]);
   });
 
   it("drops the check's answer once the reader has closed the wait, or picked another way in", async () => {
