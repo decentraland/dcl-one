@@ -7,8 +7,9 @@
 //!
 //! - a `SetApproved` before the block where item rescues started
 //!   ([`rescue_start`]), approved or not as the event sets it;
-//! - from that block on, a `RescueItem` of new content: the item exists and
-//!   its content hash, as its last earlier `AddItem` or `RescueItem` left it,
+//! - from that block on, a `RescueItem` of new content: the item exists (an
+//!   earlier `AddItem` created it; a rescue alone creates nothing) and its
+//!   content hash, as its last earlier `AddItem` or `RescueItem` left it,
 //!   differs from the event's. Every `RescueItem` at that exact block
 //!   counts. Either one is an approval.
 //!
@@ -101,7 +102,10 @@ pub struct Curation {
 
 /// The curations of the collections in `$2`, at or below block `$3`, by the
 /// rules above (`$1` is [`rescue_start`]), each collection's newest first in
-/// the subgraph's order.
+/// the subgraph's order, behind `unresolved`: how many of the events that
+/// can be one (the candidates) have no resolved transaction. One statement,
+/// so the count and the rows see one snapshot. With none unresolved, a row
+/// with a NULL id stands for no curation at all.
 const CURATIONS_SQL: &str = "\
     WITH candidates AS ( \
         SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.flag AS is_approved \
@@ -113,7 +117,8 @@ const CURATIONS_SQL: &str = "\
         FROM ( \
             SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.kind, e.content_hash, \
                    lag(e.content_hash) OVER item AS previous_hash, \
-                   lag(e.kind) OVER item AS previous_kind \
+                   count(*) FILTER (WHERE e.kind = 'add_item') \
+                       OVER (item ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS added \
             FROM shop.collection_event e \
             WHERE e.network = 'matic' AND e.kind IN ('add_item', 'rescue_item') \
               AND e.contract_address = ANY($2) AND e.block_number <= $3 \
@@ -121,27 +126,25 @@ const CURATIONS_SQL: &str = "\
         ) r \
         WHERE r.kind = 'rescue_item' \
           AND (r.block_number = $1 \
-               OR (r.block_number > $1 AND r.previous_kind IS NOT NULL \
+               OR (r.block_number > $1 AND r.added > 0 \
                    AND r.previous_hash IS DISTINCT FROM r.content_hash)) \
-    ) \
-    SELECT c.contract_address, c.contract_address || '-' || x.tx_hash || '-' || c.log_index AS id, \
-           x.curator, c.is_approved, c.block_time \
-    FROM candidates c \
-    JOIN shop.collection_event_tx x \
-      ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index \
-    WHERE x.curator IS NOT NULL \
-    ORDER BY c.contract_address, c.block_time DESC, \
-             (c.contract_address || '-' || x.tx_hash || '-' || c.log_index) COLLATE \"C\" DESC";
-
-/// The `SetApproved` and `RescueItem` events of the collections in `$1`, at
-/// or below block `$2`, whose transaction is not resolved yet.
-const UNRESOLVED_SQL: &str = "\
-    SELECT count(*) FROM shop.collection_event e \
-    WHERE e.network = 'matic' AND e.kind IN ('set_approved', 'rescue_item') \
-      AND e.contract_address = ANY($1) AND e.block_number <= $2 \
-      AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                      WHERE x.network = e.network AND x.block_number = e.block_number \
-                        AND x.log_index = e.log_index AND x.resolved)";
+    ), \
+    joined AS ( \
+        SELECT c.*, x.tx_hash, x.curator, x.resolved \
+        FROM candidates c \
+        LEFT JOIN shop.collection_event_tx x \
+          ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index \
+    ), \
+    counted AS (SELECT count(*) FILTER (WHERE resolved IS NOT TRUE) AS unresolved FROM joined) \
+    SELECT k.unresolved, r.contract_address, r.id, r.curator, r.is_approved, r.block_time \
+    FROM counted k \
+    LEFT JOIN LATERAL ( \
+        SELECT v.contract_address, v.contract_address || '-' || v.tx_hash || '-' || v.log_index AS id, \
+               v.curator, v.is_approved, v.block_time \
+        FROM joined v \
+        WHERE v.resolved AND v.curator IS NOT NULL \
+    ) r ON k.unresolved = 0 \
+    ORDER BY r.contract_address, r.block_time DESC, r.id COLLATE \"C\" DESC";
 
 /// The curations of `collections` (lowercase) on the Polygon catalogue of
 /// chain `chain_id`, at or below block `through`, the collections index's
@@ -149,34 +152,43 @@ const UNRESOLVED_SQL: &str = "\
 /// orders a collection's curations: by time, then by id, descending and
 /// byte by byte.
 ///
-/// `Ok(None)` while any `SetApproved` or `RescueItem` event of those
-/// collections at or below `through` has no resolved transaction (the gate
-/// is still reading it): its curator is unknown, so no list of them is
-/// known complete. Run it in the snapshot that read `through`.
+/// `Ok(None)` while any event of those collections at or below `through`
+/// that can be a curation by the rules above has no resolved transaction
+/// (the gate is still reading it): its curator is unknown, so no list of
+/// them is known complete. A `SetApproved` past the rescue start, or a
+/// `RescueItem` that changes nothing, never waits. The readiness and the
+/// rows come from one statement, so they agree; `through` is the caller's,
+/// read in the snapshot it publishes.
 pub async fn curations(
     conn: &mut PgConnection,
     chain_id: i64,
     collections: &[String],
     through: i64,
 ) -> sqlx::Result<Option<Vec<Curation>>> {
-    let unresolved: i64 = sqlx::query_scalar(UNRESOLVED_SQL)
-        .bind(collections)
-        .bind(through)
-        .fetch_one(&mut *conn)
-        .await?;
-    if unresolved > 0 {
-        return Ok(None);
-    }
     let rows = sqlx::query(CURATIONS_SQL)
         .bind(rescue_start(chain_id))
         .bind(collections)
         .bind(through)
         .fetch_all(&mut *conn)
         .await?;
+    if rows
+        .first()
+        .map(|row| row.try_get::<i64, _>("unresolved"))
+        .transpose()?
+        .is_some_and(|n| n > 0)
+    {
+        return Ok(None);
+    }
     rows.iter()
-        .map(|row| {
+        .filter_map(|row| match row.try_get::<Option<String>, _>("id") {
+            Ok(Some(id)) => Some(Ok((row, id))),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .map(|found| {
+            let (row, id) = found?;
             Ok(Curation {
-                id: row.try_get("id")?,
+                id,
                 collection: row.try_get("contract_address")?,
                 curator: row.try_get("curator")?,
                 is_approved: row

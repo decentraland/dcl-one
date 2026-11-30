@@ -17953,32 +17953,45 @@ CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, cont
     WHERE kind <> 'issue';
 
 -- The events that can be a committee curation, in chain order: the gate's
--- backfill of their transactions.
+-- backfill of their rows, from its position (`shop.worker_progress`, worker
+-- `collection_curation_txs`).
 CREATE INDEX collection_event_curation_idx ON shop.collection_event (network, block_number, log_index)
     WHERE kind IN ('set_approved', 'rescue_item');
 
 -- The transaction behind each Polygon event that can be a committee curation
--- (`set_approved`, `rescue_item`), as the collections subgraph reads it: the
--- walk keeps the log's hash with the event, and the gate resolves the
--- curator from the transaction (`tx.from` for a direct `manageCollection`,
--- else the meta-transaction's signer), NULL when the input is no committee
--- call. An event that predates the table gets its row from the gate's
--- backfill. A rewind removes a row with its event.
+-- (`set_approved`, `rescue_item`), as the collections subgraph reads it, and
+-- the curator the gate resolves from it (`tx.from` for a direct
+-- `manageCollection`, else the meta-transaction's signer; NULL when the input
+-- is no committee call). The walk writes the row with the event and the log's
+-- hash; the gate's backfill writes it, without one, for an event that predates
+-- the table. The gate finds a missing hash and the transaction's index in its
+-- block (`tx_index`) in the block's logs, then reads the transaction by that
+-- position, which needs no transaction-hash index on the endpoint, and checks
+-- its hash. A write that attaches a transaction requires the event at the
+-- position to still be the one its evidence matched. `attempts` counts the
+-- reads that gave no usable answer: the gate reads the least tried first, so
+-- an unreadable transaction never holds the others. A rewind removes a row
+-- with its event.
 CREATE TABLE shop.collection_event_tx (
     network text NOT NULL,
     block_number bigint NOT NULL,
     log_index integer NOT NULL,
-    tx_hash text NOT NULL,
+    tx_hash text,
+    tx_index integer,
     resolved boolean NOT NULL DEFAULT false,
     curator varchar(42),
+    attempts integer NOT NULL DEFAULT 0,
     PRIMARY KEY (network, block_number, log_index),
     CONSTRAINT collection_event_tx_event FOREIGN KEY (network, block_number, log_index)
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE,
     CONSTRAINT collection_event_tx_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT collection_event_tx_index CHECK (tx_index >= 0),
+    CONSTRAINT collection_event_tx_attempts CHECK (attempts >= 0),
+    CONSTRAINT collection_event_tx_resolved CHECK (NOT resolved OR (tx_hash IS NOT NULL AND tx_index IS NOT NULL)),
     CONSTRAINT collection_event_tx_curator CHECK (curator IS NULL OR (resolved AND curator ~ '^0x[0-9a-f]{40}$'))
 );
 CREATE INDEX collection_event_tx_unresolved_idx
-    ON shop.collection_event_tx (network, block_number) WHERE NOT resolved;
+    ON shop.collection_event_tx (network, attempts, block_number, log_index) WHERE NOT resolved;
 
 -- The collections each factory lists (`collections(i)` at index `idx`), read
 -- by the collections index's gate before each attempt: the walk's address

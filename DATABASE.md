@@ -3908,13 +3908,12 @@ them.
 **Committee curations.** The collections subgraph records a `Curation` when
 a committee transaction approves or rejects a collection, and the Builder's
 curation queue shows each collection's newest one (#2806). The log alone
-does not name the curator, so the walk keeps the transaction hash of each
-`SetApproved` and `RescueItem` log in `shop.collection_event_tx`, written
-with the event. A rewind removes the row with its event through a foreign key.
+does not name the curator, so `shop.collection_event_tx` keeps a row for
+each Polygon `SetApproved` and `RescueItem` event: its transaction's hash
+and index in the block, whether it is resolved, the curator and the read
+attempts. A rewind removes the row with its event through a foreign key.
 
-The gate then reads each unresolved transaction (`eth_getTransactionByHash`,
-at most 200 per attempt, in batches) and stores the curator by the
-subgraph's rule:
+The curator follows the subgraph's rule:
 - the transaction's input must start with a committee call: `forwardMetaTx`,
   `sponsoredCallV2`, `manageCollection` or `executeMetaTransaction`;
 - `manageCollection` names its sender (`from`);
@@ -3923,32 +3922,58 @@ subgraph's rule:
 
 Another call gives no curator (NULL), so the event is no curation.
 
-Events walked before the table existed get their rows from the gate's
-backfill. For at most 200 such events per attempt, at or below the finalized
-block, one `eth_getLogs` per block over the event's collections and the two
-topics returns the log at the same position and its transaction hash. A log
-the chain answers there for another emitter or topic is left out and logged.
-The partial `collection_event_curation_idx` serves that scan.
+**Where the rows come from.**
+- The walk writes the row with the event, carrying the log's transaction
+  hash. It writes only where the stored event at that position is the one
+  it walked (kind, collection, item, flag, content hash, metadata): an event
+  kept from another write keeps its own row.
+- For events walked before the table existed, the gate's backfill writes
+  the rows without a hash, in SQL alone. It works from its position
+  (`shop.worker_progress`, worker `collection_curation_txs`, scope 137, the
+  last block done), up to 1,000 blocks per attempt, at or below the
+  finalized block. A finished backfill covers only the blocks finalized
+  since. The partial `collection_event_curation_idx` serves its scan.
+
+**Resolution.** The gate then reads the unresolved rows, up to 200 per
+attempt, the least tried first, then the oldest:
+- A row without the transaction's index or hash gets them from its block's
+  `eth_getLogs`: the log at the event's index, from its collection, of its
+  kind, and with the walk's hash or, for a row without one, the same decoded
+  event. A row without a hash is read only at or below the finalized block.
+- The transaction is read by its position, with
+  `eth_getTransactionByBlockNumberAndIndex`. An endpoint answers that from
+  the block's own data; a pruned node keeps the hash lookup only for recent
+  blocks and answers an old hash with `null`. The answer counts only when
+  its hash is the row's: a hash names one transaction, so its sender and
+  input are the same on any branch.
+- The save requires the event at that position to still be the one the
+  evidence matched, and its hash, if it had one, to be the same. A rewind or
+  a replacement between the read and the save leaves the event unresolved.
+  The other rows of a read transaction that the walk gave its hash resolve
+  with it.
+- A row without a usable answer has its `attempts` raised, so the others go
+  first. The gate warns at its 1st, 2nd, 4th, 8th... attempt.
+- Rows are read and saved 10 at a time, and no batch of 10 starts after
+  15 seconds, so the walk waits at most that and one batch.
 
 `catalyst_chain_index::curations::latest_curations` derives the curations
 at read time, at or below the published fold, as the subgraph does:
 - a `SetApproved` before the rescue start block (20,841,775 on Polygon,
   5,706,678 on Amoy), approved or rejected as the event sets it;
-- from that block on, a `RescueItem` that changes the content hash its item
-  last had (from its previous `AddItem` or `RescueItem`), of an item that
-  exists;
+- from that block on, a `RescueItem` of an item an earlier `AddItem`
+  created (a rescue alone creates none) that changes the content hash the
+  item last had (from its previous `AddItem` or `RescueItem`);
 - every `RescueItem` at the start block itself.
 
-Its id is `collection-txHash-logIndex`, and a collection's newest is the
-latest block time, then the greatest id byte by byte, as the subgraph
-orders them. The read answers nothing while any `SetApproved` or
-`RescueItem` of its collections at or below the fold has no resolved
-transaction: an unknown curator could be the newest.
+Its id is `collection-txHash-logIndex`. A collection's newest is the latest
+block time, then the greatest id byte by byte, as the subgraph orders them.
 
-One parity difference remains. The subgraph takes an `AddItem`'s content
-hash from the contract's state at the end of its block, and the index from
-the event. The two differ only when a `RescueItem` of the same item follows
-in that block.
+The read answers nothing while any event of its collections, at or below the
+fold, that can be a curation by these rules has no resolved transaction:
+an unknown curator could be the newest. A `SetApproved` past the start
+block, or a `RescueItem` that changes nothing, never waits. An unreadable
+candidate keeps only its own collection unknown. The readiness and the rows
+come from one statement, so they see one snapshot.
 
 `catalyst schema migrate`'s object pass creates the table and builds
 `collection_event_curation_idx` in the migrate transaction, over the whole
