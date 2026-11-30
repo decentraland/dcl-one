@@ -1142,12 +1142,12 @@ async fn a_small_video_on_a_slow_link_finishes_while_the_node_has_places() {
 #[tokio::test]
 async fn an_upload_whose_budget_checks_wait_still_has_its_idle_bound_for_its_first_bytes() {
     let Some(node) =
-        isolated_node(|state| state.videos.idle_timeout = Duration::from_secs(4)).await
+        writable_node(|state| state.videos.idle_timeout = Duration::from_secs(4)).await
     else {
         return;
     };
     let video = mp4("checked slowly");
-    let (collection, item) = smart_wearable(&node, &video).await;
+    let (_collection, item) = smart_wearable(&node, &video).await;
     let mut lock = node.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE builder.uploaded_contents IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock)
@@ -1179,7 +1179,6 @@ async fn an_upload_whose_budget_checks_wait_still_has_its_idle_bound_for_its_fir
         .unwrap();
     assert_eq!(answered, (200, json!({ "ok": true })));
     assert_eq!(records(&node.pool, &hash(&video)).await.len(), 1);
-    cleanup(&node.pool, &[collection], &[hash(&video)]).await;
 }
 
 #[tokio::test]
@@ -2445,7 +2444,7 @@ async fn a_newcomer_that_sends_one_byte_and_stalls_cuts_no_running_upload() {
         !held.uploading.is_finished(),
         "the creator's upload was cut"
     );
-    let (node, collection, video, (status, answer, _)) = held.finish().await;
+    let (node, (status, answer, _)) = held.finish().await;
     assert_eq!(status, 200, "{answer}");
     tokio::time::pause();
     tokio::time::advance(crate::items::places::IDLE_TIMEOUT).await;
@@ -2463,7 +2462,6 @@ async fn a_newcomer_that_sends_one_byte_and_stalls_cuts_no_running_upload() {
         )
     );
     until("every place back", || node.state.videos.idle()).await;
-    cleanup(&node.pool, &[collection, other], &[hash(&video)]).await;
 }
 
 /// An upload behind the pace the largest video needs gives its place to a
@@ -2562,7 +2560,7 @@ async fn an_upload_on_track_to_finish_in_the_time_its_size_needs_keeps_its_place
         return;
     };
     let video = mp4_of(3_000_000);
-    let (collection, item) = smart_wearable(&node, &video).await;
+    let (_collection, item) = smart_wearable(&node, &video).await;
     let form = video_form(&video);
     let (uploading, tx, sent) = declared_paced(
         &node,
@@ -2574,7 +2572,7 @@ async fn an_upload_on_track_to_finish_in_the_time_its_size_needs_keeps_its_place
         &[(10, 1)],
     )
     .await;
-    let (status, error, retry, other) =
+    let (status, error, retry, _other) =
         another_upload_of(&node, WALLET_KEYS[0], "198.51.100.50", &mp4_of(EARNS_A_CUT)).await;
     assert_eq!(
         (status, error.as_deref(), retry.as_deref()),
@@ -2592,7 +2590,6 @@ async fn an_upload_on_track_to_finish_in_the_time_its_size_needs_keeps_its_place
         .unwrap();
     assert_eq!(status, 200, "{answer}");
     until("every place back", || node.state.videos.idle()).await;
-    cleanup(&node.pool, &[collection, other], &[hash(&video)]).await;
 }
 
 /// A file upload that declares a tiny length and trickles it, ahead of a
@@ -2657,7 +2654,6 @@ async fn a_tiny_declared_trickle_gives_its_place_to_a_creator_that_earns_it() {
         node.state.file_uploads.in_flight() == 0
     })
     .await;
-    cleanup(&node.pool, &[trickler, creator], &[hash(&large)]).await;
 }
 
 /// A file upload that declares its length, sends all its file but a few
@@ -2722,7 +2718,6 @@ async fn an_upload_that_sends_its_body_up_front_then_stops_gives_its_place_to_a_
         node.state.file_uploads.in_flight() == 0
     })
     .await;
-    cleanup(&node.pool, &[quiet, creator], &[hash(&large)]).await;
 }
 
 /// An upload keeping the pace its route needs keeps its place, whatever its

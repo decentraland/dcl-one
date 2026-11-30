@@ -39,8 +39,10 @@ async fn app() -> Option<App> {
             temp_storage().await,
             Arc::default(),
             dcl_http::Outbound::for_tests(),
+            dcl_http::Outbound::for_tests(),
             Some(registry_index(&FakeCommittee::with(&[]), &registry).await),
             None,
+            Arc::default(),
             crate::Settings {
                 writes_enabled: true,
                 ..crate::Settings::default()

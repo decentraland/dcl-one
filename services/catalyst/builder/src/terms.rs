@@ -125,15 +125,17 @@ pub async fn accept(
         chain_state::for_decision(&mut tx, &state.items.clock, state.settings.network.chain_id)
             .await?;
     access::confirm_collection_manage(&mut tx, &view, manage).await?;
-    if let Some(hashes) = &acceptance.hashes {
-        let items: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM builder.items WHERE collection_id = $1")
-                .bind(manage.id())
-                .fetch_one(&mut *tx)
-                .await?;
-        if i64::try_from(hashes.len()).unwrap_or(i64::MAX) > items {
-            return Err(invalid_body());
-        }
+    let items: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM builder.items WHERE collection_id = $1")
+            .bind(manage.id())
+            .fetch_one(&mut *tx)
+            .await?;
+    if acceptance
+        .hashes
+        .as_ref()
+        .is_some_and(|hashes| i64::try_from(hashes.len()).unwrap_or(i64::MAX) > items)
+    {
+        return Err(invalid_body());
     }
     sqlx::query(
         "DELETE FROM builder.terms_acceptances \

@@ -577,7 +577,10 @@ impl State {
     /// its [`Storage::item_files`] tree, which the content routes never read.
     /// `guarded` is the client that follows no redirect ([`guarded_client`]),
     /// `content_sync` the content sync's status.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "every client and store the builder owns is taken at construction"
+    )]
     pub fn new(
         pool: PgPool,
         blobs: Arc<Storage>,
