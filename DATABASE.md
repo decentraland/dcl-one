@@ -2212,7 +2212,8 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
   counts toward, the other's item.
 - **Related:** `/v3/catalog/related` reads its anchor on `network` (`ETHEREUM`
   or `MATIC`) when the request names one, and otherwise Polygon's item first.
-  It leaves out only the anchor's own network's item.
+  It leaves out only the anchor's own network's item, under its canonical
+  item ID (`00` is item `0`).
 - **Suggested:** the personal rows of `/v3/catalog/suggested` keep each profile
   entry's network.
   - Held items carry theirs, and so do `collections-v2` URNs in `equipped`,
@@ -2222,6 +2223,12 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
   - Neighbours, the held-item exclusion and the rows' hydration are keyed by
     network.
   - A bare `exclude` id leaves out both networks' items.
+  - The profile is seeded by the wallet's 200 most recent holdings, but no
+    item the wallet holds is recommended. The neighbour query leaves out all
+    of the wallet's holdings, on the same snapshot and before its limit
+    (`neighbours::weighted_neighbours_of`).
+  - Equal scores keep the order of the `contract-itemId` ids, then the
+    network.
 
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their

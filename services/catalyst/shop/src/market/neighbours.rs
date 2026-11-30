@@ -715,17 +715,22 @@ pub async fn neighbours_of(
         .cloned()
         .map(|(n, c, i)| (n, c, i, 1.0))
         .collect();
-    weighted_neighbours_of(pool, &weighted, exclude, limit).await
+    weighted_neighbours_of(pool, &weighted, exclude, None, limit).await
 }
 
 /// [`neighbours_of`] with a weight per seed (how much that signal is worth:
 /// what the avatar wears outranks a holding): a neighbour scores the sum of
 /// its similarities times its seeds' weights, and its seed is the one that
 /// contributed most.
+///
+/// With an `owner`, every item that wallet holds is left out too, read in
+/// the same statement (so on the caller's snapshot) before the limit: all
+/// its holdings, not only those its seeds were drawn from.
 pub async fn weighted_neighbours_of<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     seeds: &[(String, String, String, f64)],
     exclude: &[String],
+    owner: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Scored>, sqlx::Error> {
     if seeds.is_empty() {
@@ -741,8 +746,9 @@ pub async fn weighted_neighbours_of<'e>(
         items.push(i.clone());
         weights.push(*w);
     }
-    let rows = sqlx::query(
-        "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)) \
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)), \
+              held AS (SELECT DISTINCT network, contract_address, item_id FROM ({held}) h) \
          SELECT nb.neighbor_network AS network, nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text AS id, \
                 sum(nb.sim * s.weight)::float8 AS score, \
                 (array_agg(nb.network ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed_network, \
@@ -751,14 +757,18 @@ pub async fn weighted_neighbours_of<'e>(
            ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
          WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
            AND NOT (nb.neighbor_network || ':' || nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+           AND NOT EXISTS (SELECT 1 FROM held WHERE (held.network, held.contract_address, held.item_id) = \
+                (nb.neighbor_network, nb.neighbor_contract_address, nb.neighbor_item_id)) \
          GROUP BY 1, 2 ORDER BY 3 DESC, 2, 1 LIMIT $5",
-    )
+        held = held_rows("$7"),
+    )))
     .bind(&nets)
     .bind(&contracts)
     .bind(&items)
     .bind(exclude)
     .bind(limit)
     .bind(&weights)
+    .bind(owner.map(str::to_ascii_lowercase))
     .fetch_all(executor)
     .await?;
     Ok(rows
@@ -773,6 +783,22 @@ pub async fn weighted_neighbours_of<'e>(
         .collect())
 }
 
+/// The items the wallet in parameter `owner` (a bind like `$1`) holds, one
+/// row per held token: a Polygon v2 token names its item ID, and an Ethereum
+/// v1 token names its item through its collection's URN and wearable ID.
+/// Columns: `network`, `contract_address`, `item_id`, `transferred_at`.
+fn held_rows(owner: &str) -> String {
+    format!(
+        "SELECT n.network, n.contract_address, n.item_id, n.transferred_at FROM shop.nft n \
+         WHERE n.owner = {owner} AND n.network = 'matic' AND n.item_id IS NOT NULL \
+         UNION ALL \
+         SELECT i.network, i.contract_address, i.item_id, n.transferred_at FROM shop.nft n \
+         JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address \
+         JOIN shop.items i ON i.urn = c.urn || ':' || n.wearable_id \
+         WHERE n.owner = {owner} AND n.network = 'ethereum' AND n.wearable_id IS NOT NULL"
+    )
+}
+
 /// A wallet's held items (the seeds its holdings give), most recently
 /// received first, at most `limit`.
 pub async fn held_items<'e>(
@@ -780,19 +806,14 @@ pub async fn held_items<'e>(
     wallet: &str,
     limit: i64,
 ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT network, contract_address, item_id FROM ( \
              SELECT DISTINCT ON (network, contract_address, item_id) network, contract_address, item_id::text AS item_id, transferred_at FROM ( \
-                 SELECT n.network, n.contract_address, n.item_id, n.transferred_at FROM shop.nft n \
-                 WHERE n.owner = $1 AND n.network = 'matic' AND n.item_id IS NOT NULL \
-               UNION ALL \
-                 SELECT i.network, i.contract_address, i.item_id, n.transferred_at FROM shop.nft n \
-                 JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address \
-                 JOIN shop.items i ON i.urn = c.urn || ':' || n.wearable_id \
-                 WHERE n.owner = $1 AND n.network = 'ethereum' AND n.wearable_id IS NOT NULL \
+                 {held} \
              ) h ORDER BY network, contract_address, item_id, transferred_at DESC \
          ) d ORDER BY transferred_at DESC LIMIT $2",
-    )
+        held = held_rows("$1"),
+    )))
     .bind(wallet.to_ascii_lowercase())
     .bind(limit)
     .fetch_all(executor)

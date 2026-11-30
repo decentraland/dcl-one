@@ -1096,7 +1096,8 @@ async fn the_unified_feed_keeps_each_networks_item() {
 /// The related rail's anchor is one network's item ([`shared_address`]).
 /// With Ethereum's named, Polygon's item at the same contract and item ID is
 /// another item, so the rail shows it (it is the newest); with no network
-/// named, the anchor is Polygon's, which the rail leaves out.
+/// named, the anchor is Polygon's, which the rail leaves out, also when the
+/// item ID is spelled `00`.
 #[tokio::test]
 async fn the_related_rail_reads_its_anchor_on_its_network() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -1125,23 +1126,22 @@ async fn the_related_rail_reads_its_anchor_on_its_network() {
     assert_eq!(status, 200, "{default}");
     assert!(!default["data"].as_array().unwrap().is_empty(), "{default}");
     assert!(!shows_polygons(&default), "{default}");
+    // Another spelling of the same item ID names the same anchor.
+    let padded = related.replace("itemId=0&", "itemId=00&");
+    let (status, padded) = route(&state, &padded).await;
+    assert_eq!(status, 200, "{padded}");
+    assert!(!shows_polygons(&padded), "{padded}");
     drop(state);
     pool.close().await;
 }
 
-/// A suggested profile keeps its items' networks. A wallet holds only
-/// Ethereum's item at the shared address ([`shared_address`]). Its personal
-/// rows are that item's neighbours, each naming it, and not the neighbours
-/// of Polygon's item at the same contract and item ID; and Polygon's item,
-/// one of those neighbours, stays recommendable though the wallet holds its
-/// Ethereum twin.
-#[tokio::test]
-async fn a_suggested_profile_keeps_its_items_network() {
-    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
-        return;
-    };
-    let (contract, _, _) = shared_address(&pool).await;
-    let wallet = "0x00000000000000000000000000000000000000d0";
+/// The suggested market over [`shared_address`]: `WALLET` holds Ethereum's
+/// item 0 (token 123, received at time 1). Ethereum's item 0 has four
+/// Polygon neighbours, then Polygon's item 0; Polygon's item 0 has four
+/// others. Returns the address and Ethereum's item's four neighbours.
+async fn suggested_market(pool: &PgPool) -> (String, Vec<FixtureSale>) {
+    let (contract, _, _) = shared_address(pool).await;
+    let wallet = WALLET;
     sqlx::query(
         "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at, \
              transferred_block, transferred_log, transferred_at) \
@@ -1150,7 +1150,7 @@ async fn a_suggested_profile_keeps_its_items_network() {
     .bind(&contract)
     .bind(wallet)
     .bind(wearable_id("0"))
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     let mut others: Vec<FixtureSale> = Vec::new();
@@ -1170,7 +1170,7 @@ async fn a_suggested_profile_keeps_its_items_network() {
         "INSERT INTO shop.item_neighbors_meta (id, built_at, algorithm, wallets, items, rows_written) \
          VALUES (1, now(), 'test', 10, 10, 9)",
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     let neighbour = |seed: &'static str, net: &'static str, c: String, item: String, sim: f32| {
@@ -1201,6 +1201,25 @@ async fn a_suggested_profile_keeps_its_items_network() {
     for s in polygons {
         neighbour("matic", "matic", s.contract.clone(), s.item.clone(), 0.9).await;
     }
+    (contract, ethereums.to_vec())
+}
+
+/// The wallet of [`suggested_market`].
+const WALLET: &str = "0x00000000000000000000000000000000000000d0";
+
+/// A suggested profile keeps its items' networks. A wallet holds only
+/// Ethereum's item at the shared address ([`shared_address`]). Its personal
+/// rows are that item's neighbours, each naming it, and not the neighbours
+/// of Polygon's item at the same contract and item ID; and Polygon's item,
+/// one of those neighbours, stays recommendable though the wallet holds its
+/// Ethereum twin.
+#[tokio::test]
+async fn a_suggested_profile_keeps_its_items_network() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, ethereums) = suggested_market(&pool).await;
+    let wallet = WALLET;
     let state = serving(&pool, 2).await;
     let (status, body) = route(
         &state,
@@ -1246,6 +1265,68 @@ async fn a_suggested_profile_keeps_its_items_network() {
         .collect();
     expected.sort();
     assert_eq!(rows, expected, "{body}");
+    drop(state);
+    pool.close().await;
+}
+
+/// A suggested rail never recommends an item the wallet holds, whichever of
+/// its holdings seed the profile. [`suggested_market`]'s wallet also holds
+/// 199 newer items and, oldest of all, Polygon's item 0. So its 200 newest
+/// holdings, the profile's seeds, hold Ethereum's item 0 but not Polygon's.
+/// Polygon's item, a neighbour of Ethereum's, is still left out: the rows
+/// are Ethereum's item's four other neighbours.
+#[tokio::test]
+async fn a_suggested_rail_never_recommends_a_held_item() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, ethereums) = suggested_market(&pool).await;
+    sqlx::query(
+        "UPDATE shop.nft SET transferred_at = 1000 WHERE network = 'ethereum' AND owner = $1",
+    )
+    .bind(WALLET)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, minted_block, minted_at, \
+             transferred_block, transferred_log, transferred_at) \
+         SELECT 'matic', '0x00000000000000000000000000000000000000e0', g, $1, g, 1, 1, 1, 0, 500 \
+         FROM generate_series(1, 199) g \
+         UNION ALL SELECT 'matic', $2, 7, $1, 0, 1, 1, 1, 0, 1",
+    )
+    .bind(WALLET)
+    .bind(&contract)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = serving(&pool, 2).await;
+    let (status, body) = route(
+        &state,
+        &format!("/v3/catalog/suggested?address={WALLET}&first=5"),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let mut personal: Vec<String> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["reason"]["kind"] != "trending")
+        .map(|r| {
+            format!(
+                "{}-{}",
+                r["contractAddress"].as_str().unwrap(),
+                r["itemId"].as_str().unwrap()
+            )
+        })
+        .collect();
+    personal.sort();
+    let mut expected: Vec<String> = ethereums
+        .iter()
+        .map(|s| format!("{}-{}", s.contract, s.item))
+        .collect();
+    expected.sort();
+    assert_eq!(personal, expected, "{body}");
     drop(state);
     pool.close().await;
 }

@@ -234,10 +234,14 @@ pub(super) fn rerank_for_diversity(
     wearable_ratio: f64,
 ) -> Vec<RailCandidate> {
     let mut ordered = candidates;
+    // A tie is broken by the wire `contract-itemId`, then the network, so
+    // the order is the one the ids alone gave, whatever order they came in.
+    let wire = |id: &str| id.split_once(':').map_or(id, |(_, wire)| wire).to_string();
     ordered.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| wire(&a.id).cmp(&wire(&b.id)))
             .then_with(|| a.id.cmp(&b.id))
     });
     let ratio = if wearable_ratio.is_finite() && wearable_ratio > 0.0 {
@@ -483,10 +487,13 @@ pub(super) async fn personal_rows(
     // profile's, pinned, only its own network's.
     let mut skip: Vec<String> = exclude;
     skip.extend(profile.iter().map(|(key, _)| key.clone()));
+    // Every item the wallet holds stays out, not only the holdings its
+    // seeds were drawn from.
     let scored = super::super::neighbours::weighted_neighbours_of(
         &mut *read.tx,
         &seeds,
         &skip,
+        profile_for,
         crate::market::casts::len_i64(limit * 3),
     )
     .await?;

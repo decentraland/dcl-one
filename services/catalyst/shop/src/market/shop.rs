@@ -1179,15 +1179,16 @@ pub async fn items_by_keys(
 
 /// The related rail's anchor: the item at `contract_address` and `item_id`
 /// on `network`, or, with no network named, Polygon's before Ethereum's (the
-/// two networks' contracts can share an address), with its network.
+/// two networks' contracts can share an address), with its network and its
+/// canonical item ID (`00` names item `0`).
 async fn reference_item(
     conn: &mut sqlx::PgConnection,
     network: Option<Network>,
     contract_address: &str,
     item_id: &str,
-) -> Result<Option<(Network, ReferenceItem)>, ApiError> {
-    let row: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT network, rarity, item_type, category FROM shop.items \
+) -> Result<Option<(Network, String, ReferenceItem)>, ApiError> {
+    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT network, item_id::text, rarity, item_type, category FROM shop.items \
          WHERE contract_address = $1 AND item_id = $2::numeric AND ($3::text IS NULL OR network = $3) \
          ORDER BY network DESC LIMIT 1",
     )
@@ -1196,16 +1197,19 @@ async fn reference_item(
     .bind(network.map(Network::db_name))
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(row.and_then(|(network, rarity, item_type, category)| {
-        Some((
-            Network::parse(&network)?,
-            ReferenceItem {
-                category: top_level_category(Some(&item_type)),
-                wearable_category: Some(category),
-                rarity: Some(rarity),
-            },
-        ))
-    }))
+    Ok(
+        row.and_then(|(network, item_id, rarity, item_type, category)| {
+            Some((
+                Network::parse(&network)?,
+                item_id,
+                ReferenceItem {
+                    category: top_level_category(Some(&item_type)),
+                    wearable_category: Some(category),
+                    rarity: Some(rarity),
+                },
+            ))
+        }),
+    )
 }
 
 #[allow(
@@ -1222,17 +1226,18 @@ pub async fn related_items(
     rail: &RelatedItemsFilters,
     rate: ManaUsdRate,
 ) -> Result<Vec<UnifiedItem>, ApiError> {
-    let Some((network, reference)) =
+    let Some((network, item_id, reference)) =
         reference_item(&mut read.tx, network, contract_address, item_id).await?
     else {
         return Ok(Vec::new());
     };
+    // The anchor leaves the rail under its canonical item ID.
     let rows = fetch(
         &mut read.tx,
         build_related_items_sql(
             network,
             contract_address,
-            item_id,
+            &item_id,
             reference.category,
             reference.wearable_category.as_deref(),
             reference.rarity.as_deref(),
@@ -2059,6 +2064,36 @@ mod tests {
             trigger: Some(trigger.into()),
             score,
         }
+    }
+
+    /// Equal scores keep the order the wire ids give, whatever order the
+    /// candidates came in; only the same wire id on two networks falls to
+    /// the network.
+    #[test]
+    fn a_tie_is_broken_by_the_wire_id_then_the_network() {
+        let tied = |id: &str, collection: &str| {
+            candidate(id, collection, collection, "hat", true, collection, 1.0)
+        };
+        let candidates = vec![
+            tied("matic:0x111-0", "a"),
+            tied("ethereum:0x999-0", "b"),
+            tied("matic:0xaaa-0", "c"),
+            tied("ethereum:0xaaa-0", "d"),
+        ];
+        let order = |input: Vec<RailCandidate>| {
+            rerank_for_diversity(input, 4, 1.0)
+                .into_iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            "matic:0x111-0",
+            "ethereum:0x999-0",
+            "ethereum:0xaaa-0",
+            "matic:0xaaa-0",
+        ];
+        assert_eq!(order(candidates.clone()), expected);
+        assert_eq!(order(candidates.into_iter().rev().collect()), expected);
     }
 
     #[test]
