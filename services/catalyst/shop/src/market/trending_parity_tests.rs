@@ -892,3 +892,86 @@ async fn the_creators_ranking_counts_each_networks_collection() {
     drop(state);
     pool.close().await;
 }
+
+/// The window bounds the read, not the subgraph's 1,000. Over the fixtures'
+/// catalogue, one Polygon item sold 1,000 times in the last hour and another
+/// three times two days before: the 1,000 newest sales are all the first
+/// item's. `/v3/catalog/trending` and `/v1/trendings` rank both, the older
+/// item with its three sales.
+#[tokio::test]
+async fn a_window_past_a_thousand_sales_ranks_its_older_items() {
+    use super::sale_fold::test_support::{Sale, insert};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    seed_catalogue(&pool).await;
+    let polygon: Vec<FixtureSale> = fixture_sales()
+        .into_iter()
+        .filter(|s| s.net == ChainNet::Matic)
+        .collect();
+    let busy = &polygon[0];
+    let older = polygon
+        .iter()
+        .find(|s| s.contract != busy.contract)
+        .unwrap();
+    let now = chrono::Utc::now().timestamp() - 3600;
+    let sale = |block: i64, time: i64, s: &FixtureSale| Sale {
+        net: ChainNet::Matic,
+        block,
+        log: 0,
+        ordinal: 0,
+        time,
+        execution: "store",
+        kind: "mint",
+        contract: s.contract.clone(),
+        item_id: Some(s.item.clone()),
+        token_id: Some(block.to_string()),
+        price: "1000000000000000000".into(),
+        currency: None,
+        buyer: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        seller: None,
+    };
+    for i in 0..3 {
+        insert(&pool, &sale(2 + i, now - 2 * 86_400 + i, older)).await;
+    }
+    for i in 0..1000 {
+        insert(&pool, &sale(10 + i, now + i, busy)).await;
+    }
+    let state = serving(&pool, 1009).await;
+    let ranked = |body: &Value| -> Vec<(String, String, Option<i64>)> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["contractAddress"].as_str().unwrap().to_string(),
+                    r["itemId"].as_str().unwrap().to_string(),
+                    r["trendingSales"].as_i64(),
+                )
+            })
+            .collect()
+    };
+    let (status, body) = route(&state, "/v3/catalog/trending?days=7&first=50").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        ranked(&body),
+        [
+            (busy.contract.clone(), busy.item.clone(), Some(1000)),
+            (older.contract.clone(), older.item.clone(), Some(3)),
+        ]
+    );
+    let (status, body) = route(&state, "/v1/trendings").await;
+    assert_eq!(status, 200, "{body}");
+    let mut items: Vec<(String, String)> =
+        ranked(&body).into_iter().map(|(c, i, _)| (c, i)).collect();
+    items.sort();
+    let mut expected = vec![
+        (busy.contract.clone(), busy.item.clone()),
+        (older.contract.clone(), older.item.clone()),
+    ];
+    expected.sort();
+    assert_eq!(items, expected, "{body}");
+    drop(state);
+    pool.close().await;
+}
