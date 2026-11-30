@@ -306,7 +306,7 @@ impl Admission {
     fn timed_out(&self) -> ApiError {
         if self.progress.waiting.load(Ordering::SeqCst) {
             self.progress.cut.store(true, Ordering::SeqCst);
-            return ApiError::http(429, full(self.what));
+            return ApiError::too_many(full(self.what));
         }
         timed_out()
     }
