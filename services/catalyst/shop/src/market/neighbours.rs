@@ -725,7 +725,14 @@ pub async fn neighbours_of(
 ///
 /// With an `owner`, every item that wallet holds is left out too, read in
 /// the same statement (so on the caller's snapshot) before the limit: all
-/// its holdings, not only those its seeds were drawn from.
+/// its holdings, not only those its seeds were drawn from. The held items
+/// are distinct catalogue keys, at most the catalogue's size, and the test
+/// is a `NOT IN` the planner hashes once. It runs on the scored candidates
+/// (each neighbour once, after grouping, which a `MATERIALIZED` CTE keeps
+/// from being pushed down to every edge), so a wallet of thousands costs a
+/// hash probe per candidate, not a scan of its holdings. Every key column
+/// is non-null (a Polygon token's `item_id IS NOT NULL`, an Ethereum
+/// token's catalogue item), as `NOT IN` needs.
 pub async fn weighted_neighbours_of<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     seeds: &[(String, String, String, f64)],
@@ -748,18 +755,20 @@ pub async fn weighted_neighbours_of<'e>(
     }
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)), \
-              held AS (SELECT DISTINCT network, contract_address, item_id FROM ({held}) h) \
-         SELECT nb.neighbor_network AS network, nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text AS id, \
-                sum(nb.sim * s.weight)::float8 AS score, \
-                (array_agg(nb.network ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed_network, \
-                (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed \
-         FROM seed s JOIN shop.item_neighbors nb \
-           ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
-         WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
-           AND NOT (nb.neighbor_network || ':' || nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
-           AND NOT EXISTS (SELECT 1 FROM held WHERE (held.network, held.contract_address, held.item_id) = \
-                (nb.neighbor_network, nb.neighbor_contract_address, nb.neighbor_item_id)) \
-         GROUP BY 1, 2 ORDER BY 3 DESC, 2, 1 LIMIT $5",
+              held AS (SELECT DISTINCT network, contract_address, item_id FROM ({held}) h), \
+              scored AS MATERIALIZED ( \
+                SELECT nb.neighbor_network AS network, nb.neighbor_contract_address AS contract_address, nb.neighbor_item_id AS item_id, \
+                       sum(nb.sim * s.weight)::float8 AS score, \
+                       (array_agg(nb.network ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed_network, \
+                       (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed \
+                FROM seed s JOIN shop.item_neighbors nb \
+                  ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
+                WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+                  AND NOT (nb.neighbor_network || ':' || nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+                GROUP BY 1, 2, 3) \
+         SELECT network, contract_address || '-' || item_id::text AS id, score, seed_network, seed FROM scored \
+         WHERE (network, contract_address, item_id) NOT IN (SELECT network, contract_address, item_id FROM held) \
+         ORDER BY score DESC, id, network LIMIT $5",
         held = held_rows("$7"),
     )))
     .bind(&nets)
