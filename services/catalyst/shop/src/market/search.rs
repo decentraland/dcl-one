@@ -637,7 +637,7 @@ async fn collection_sales(
 /// [`collection_sales`] for the sales after `from` (unix seconds), read on
 /// `read`'s own snapshot every time. Nothing is memoized, so the counts are
 /// exactly what that snapshot's sales publications and catalogue hold: the
-/// read of both networks' 90 days, trades included, costs 8 to 10 ms on a
+/// read of both networks' 90 days, trades included, costs 8 to 11 ms on a
 /// production-shaped year, and the suggest runs it only when it shows a
 /// collection. The sales publications are checked first, so a withdrawn or
 /// stale publication drops the tiebreak, and the same `from` bounds the
