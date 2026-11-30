@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { headers as callbackHeaders } from "./auth.callback";
-import { headers, mobileBffFor } from "./auth.mobile";
+vi.mock("@/data/lib/auth/sign-in-flags.server", () => ({ signInLayoutVariant: async () => null }));
+
+import { headers as callbackHeaders, loader as callbackLoader } from "./auth.callback";
+import { headers, loader, mobileBffFor } from "./auth.mobile";
 
 describe("/auth/mobile's document", () => {
   it("is never cached and never framed: it signs a session for an app", () => {
@@ -34,6 +36,23 @@ describe("mobileBffFor", () => {
   it("has none on any other host without configuration, so staging never reaches production's", () => {
     for (const host of ["dcl.dev", "staging.example.org", "localhost:5173", "notdecentraland.org"]) {
       expect(mobileBffFor(host, undefined)).toBeNull();
+    }
+  });
+});
+
+describe("where a mobile sign-in posts its session", () => {
+  it("is the relay on the site's own origin, for the app's page and its social return, in every environment", async () => {
+    vi.stubEnv("AUTH_API_URL", "");
+    try {
+      for (const host of ["decentraland.org", "decentraland.zone", "dcl.dev"]) {
+        const page = new Request(`https://${host}/auth/mobile?authRequestId=123e4567-e89b-42d3-a456-426614174000`);
+        const back = new Request(`https://${host}/auth/callback?state=x`);
+        const args = (request: Request) => ({ request, params: {}, context: {} }) as never;
+        expect((await loader(args(page))).authApiUrl, host).toBe("/auth-api");
+        expect(callbackLoader(args(back)).authApiUrl, host).toBe("/auth-api");
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

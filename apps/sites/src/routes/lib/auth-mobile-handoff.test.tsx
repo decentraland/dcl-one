@@ -59,6 +59,32 @@ afterEach(() => {
 });
 
 describe("handing the mobile sign-in to the app", () => {
+  it("opens the app on the environment of the site it's served from, with the app's request", async () => {
+    const opened: Record<string, string> = {};
+    for (const host of ["decentraland.org", "decentraland.zone"]) {
+      vi.stubGlobal("location", { host, origin: `https://${host}`, href: `https://${host}/auth/mobile` });
+      try {
+        await act(async () => {
+          show();
+        });
+        await confirm();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3_000);
+        });
+        opened[host] = launch.mock.lastCall?.[0] as string;
+        expect(post).toHaveBeenLastCalledWith(IDENTITY, "/auth-api", expect.objectContaining({ authRequestId: REQUEST }));
+      } finally {
+        cleanup();
+        vi.unstubAllGlobals();
+      }
+    }
+    // Production carries no environment; zone names its own, so the app picks the session up there.
+    expect(opened).toEqual({
+      "decentraland.org": `decentraland://open?signin=${IDENTITY_ID}&authRequestId=${REQUEST}`,
+      "decentraland.zone": `decentraland://open?signin=${IDENTITY_ID}&dclenv=zone&authRequestId=${REQUEST}`,
+    });
+  });
+
   it("posts nothing until the player confirms the account, and can start over instead", async () => {
     let onStartOver = vi.fn();
     await act(async () => {
