@@ -298,9 +298,6 @@ pub async fn comment(
     Ok(event.redacted())
 }
 
-/// `POST /v1/collections/:id/curation/appeal`: a role holder asks a curator
-/// to look again at a rejected collection: the appeal goes on the timeline
-/// and a new pending review opens.
 /// The type of `collection`'s newest timeline event but a comment, as
 /// upstream's `findLatestByCollectionId` reads it: what the appeal route
 /// asks to tell a repeated appeal from a new one. It is no test of where
@@ -341,6 +338,9 @@ async fn appeal_waiting(conn: &mut PgConnection, collection: Uuid) -> Result<boo
     .await?)
 }
 
+/// `POST /v1/collections/:id/curation/appeal`: a role holder asks a curator
+/// to look again at a rejected collection: the appeal goes on the timeline
+/// and a new pending review opens.
 pub async fn appeal(
     state: &SharedState,
     curator: Curator,
