@@ -3922,45 +3922,39 @@ The curator follows the subgraph's rule:
 
 Another call gives no curator (NULL), so the event is no curation.
 
-**Where the rows come from.**
-- The walk writes the row with the event, carrying the log's transaction
-  hash. It writes only where the stored event at that position is the one
-  it walked (kind, collection, item, flag, content hash, metadata): an event
-  kept from another write keeps its own row.
-- For events walked before the table existed, or by a writer that predates
-  it, the gate's backfill writes the rows without a hash, in SQL alone, up to
-  5,000 per attempt, at or below the finalized block. Rows exist only for
-  those events, so the attempt first compares two index-only counts at or
-  below the finalized block, and does nothing when they are equal. It keeps
-  no position, so an event an older writer adds below what it covered is
-  still found. The partial `collection_event_curation_idx` serves its count
-  and its scan.
+**Where the rows come from.** Only the walk writes them, with the events it
+inserts, each carrying the hash of the log it read the event from: the walked
+branch's own evidence. Nothing else supplies a hash:
+- An event stored before the table existed has no row.
+- So does an event a walk found already stored at its position (another
+  write's), or a log without a hash.
+
+The native curation read answers None for collections with pre-upgrade
+curations until the collections walk is replayed: a walk that reads those
+events again writes their rows, with the hash of their own logs. Nothing
+reads curations yet. How to replay without withdrawing the published
+catalogue is settled before the Builder's curation queue reads them (#2806).
 
 **Resolution.** The gate then reads the unresolved rows, up to 200 per
 attempt, the least tried first, then the oldest:
-- A row without the transaction's index or hash gets them from its block's
+- A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
-  kind, and with the walk's hash or, for a row without one, the same decoded
-  event. A row without a hash is read only at or below the finalized block.
+  kind, and with its hash.
 - The transaction is read by its position, with
   `eth_getTransactionByBlockNumberAndIndex`. An endpoint answers that from
   the block's own data; a pruned node keeps the hash lookup only for recent
   blocks and answers an old hash with `null`. The answer counts only when
   its hash is the row's: a hash names one transaction, so its sender and
-  input are the same on any branch.
-- The save requires the row to be the version read (`xmin`), the event at
-  that position to still be the one the evidence matched, and its hash, if
-  it had one, to be the same. A rewind, a replacement or a requeue between
-  the read and the save leaves the event unresolved, even one with the same
-  decoded fields.
-  The other rows of a read transaction that the walk gave its hash resolve
-  with it.
+  input are the curator's evidence.
+- The save requires the row to be the version read (`xmin`) and its hash
+  unchanged: a rewind or a replacement between the read and the save leaves
+  the event unresolved, to be read again. The read transaction's other
+  unresolved rows in its block, outside the batch, resolve with it.
 - A row without a usable answer has its `attempts` raised, so the others go
-  first. The gate warns at its 1st, 2nd, 4th, 8th... attempt.
+  first. The gate warns at its 1st, 2nd, 4th, 8th... attempt. A request that
+  fails (a transport error) fails only the rows that needed it.
 - Rows are read and saved 10 at a time, and no batch of 10 starts after
-  15 seconds, so the walk waits at most that and one batch. A batch whose
-  reads fail whole (a transport error) counts as unread, and the next one
-  runs.
+  15 seconds, so the walk waits at most that and one batch.
 
 `catalyst_chain_index::curations::latest_curations` derives the curations
 at read time, at or below the published fold, as the subgraph does:
@@ -3980,18 +3974,6 @@ an unknown curator could be the newest. A `SetApproved` past the start
 block, or a `RescueItem` that changes nothing, never waits. An unreadable
 candidate keeps only its own collection unknown. The readiness and the rows
 come from one statement, so they see one snapshot.
-
-`catalyst schema migrate`'s object pass creates the table and builds
-`collection_event_curation_idx` in the migrate transaction, over the whole
-event log (about 5.3 million rows), so the walk's writes wait for it. To
-build the index outside that window, run beforehand, with the same
-definition as `schemas/30_shop.sql`:
-
-```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_curation_idx
-    ON shop.collection_event (network, block_number, log_index)
-    WHERE kind IN ('set_approved', 'rescue_item');
-```
 
 **Factory list reads ahead of the walk.** The gate reads the lists at the
 finalized block, usually past the walk's cursor, where a reorg is invisible

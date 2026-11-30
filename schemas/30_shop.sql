@@ -17952,31 +17952,25 @@ CREATE INDEX collection_event_creatorship_position_idx
 CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, contract_address, block_number, log_index)
     WHERE kind <> 'issue';
 
--- The events that can be a committee curation, in chain order: the gate's
--- backfill of their rows (its count and its scan).
-CREATE INDEX collection_event_curation_idx ON shop.collection_event (network, block_number, log_index)
-    WHERE kind IN ('set_approved', 'rescue_item');
-
 -- The transaction behind each Polygon event that can be a committee curation
 -- (`set_approved`, `rescue_item`), as the collections subgraph reads it, and
 -- the curator the gate resolves from it (`tx.from` for a direct
 -- `manageCollection`, else the meta-transaction's signer; NULL when the input
--- is no committee call). The walk writes the row with the event and the log's
--- hash; the gate's backfill writes it, without one, for an event that predates
--- the table. The gate finds a missing hash and the transaction's index in its
--- block (`tx_index`) in the block's logs, then reads the transaction by that
--- position, which needs no transaction-hash index on the endpoint, and checks
--- its hash. A write that attaches a transaction requires the row to be the
--- version read and the event at the position to still be the one its
--- evidence matched. `attempts` counts the
--- reads that gave no usable answer: the gate reads the least tried first, so
--- an unreadable transaction never holds the others. A rewind removes a row
--- with its event.
+-- is no committee call). The walk writes the row with the event, carrying the
+-- hash of the log it read the event from: a row has no other source, so an
+-- event stored before the table, or by a write that kept another event at its
+-- position, has none until the collections walk reads it again. The gate finds
+-- the transaction's index in its block (`tx_index`) in the block's logs, reads
+-- the transaction by that position, which needs no transaction-hash index on
+-- the endpoint, and checks its hash; its save requires the row to be the
+-- version it read. `attempts` counts the reads that gave no usable answer: the
+-- gate reads the least tried first, so an unreadable transaction never holds
+-- the others. A rewind removes a row with its event.
 CREATE TABLE shop.collection_event_tx (
     network text NOT NULL,
     block_number bigint NOT NULL,
     log_index integer NOT NULL,
-    tx_hash text,
+    tx_hash text NOT NULL,
     tx_index integer,
     resolved boolean NOT NULL DEFAULT false,
     curator varchar(42),
@@ -17987,7 +17981,7 @@ CREATE TABLE shop.collection_event_tx (
     CONSTRAINT collection_event_tx_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT collection_event_tx_index CHECK (tx_index >= 0),
     CONSTRAINT collection_event_tx_attempts CHECK (attempts >= 0),
-    CONSTRAINT collection_event_tx_resolved CHECK (NOT resolved OR (tx_hash IS NOT NULL AND tx_index IS NOT NULL)),
+    CONSTRAINT collection_event_tx_resolved CHECK (NOT resolved OR tx_index IS NOT NULL),
     CONSTRAINT collection_event_tx_curator CHECK (curator IS NULL OR (resolved AND curator ~ '^0x[0-9a-f]{40}$'))
 );
 CREATE INDEX collection_event_tx_unresolved_idx

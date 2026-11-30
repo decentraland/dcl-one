@@ -394,7 +394,7 @@ pub async fn insert_events(
         let col = |f: fn(&CollectionEvent) -> Option<String>| -> Vec<Option<String>> {
             chunk.iter().map(f).collect()
         };
-        written += sqlx::query(
+        let inserted: Vec<(i64, i32)> = sqlx::query_as(
             "INSERT INTO shop.collection_event \
                  (network, block_number, log_index, block_time, kind, contract_address, item_id, account, \
                   previous_account, flag, amount, max_supply, rarity, beneficiary, metadata, content_hash) \
@@ -403,7 +403,8 @@ pub async fn insert_events(
                          $9::text[], $10::bool[], $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], \
                          $16::text[]) \
                   AS u(b, l, t, k, c, i, a, pa, f, am, ms, r, bn, m, h) \
-             ON CONFLICT (network, block_number, log_index) DO NOTHING",
+             ON CONFLICT (network, block_number, log_index) DO NOTHING \
+             RETURNING block_number, log_index",
         )
         .bind(net.db_name())
         .bind(chunk.iter().map(|r| r.block_number).collect::<Vec<_>>())
@@ -421,66 +422,51 @@ pub async fn insert_events(
         .bind(col(|r| r.beneficiary.clone()))
         .bind(col(|r| r.metadata.clone()))
         .bind(col(|r| r.content_hash.clone()))
-        .execute(&mut *conn)
-        .await?
-        .rows_usize();
-        insert_txs(conn, net, chunk).await?;
+        .fetch_all(&mut *conn)
+        .await?;
+        written += inserted.len();
+        insert_txs(conn, net, chunk, &inserted.into_iter().collect()).await?;
     }
     Ok(written)
 }
 
-/// The event columns that identify a curation candidate on its branch: a
-/// write that attaches a transaction to an event requires the event at that
-/// position to still be the one the evidence came from (`e`, the stored
-/// event; `u`, the evidence's).
-const SAME_EVENT: &str = "e.kind = u.k AND e.contract_address = u.c \
-     AND e.item_id IS NOT DISTINCT FROM u.i::numeric AND e.flag IS NOT DISTINCT FROM u.f \
-     AND e.content_hash IS NOT DISTINCT FROM u.ch AND e.metadata IS NOT DISTINCT FROM u.m";
-
-/// The rows of `rows` that can make a committee curation, unresolved for
-/// the gate ([`resolve_curators`]), each with the log's transaction hash, or
-/// none when the log carried no well-formed one (the gate then finds it).
-/// Polygon only: the subgraph's curations are Polygon's. A row is written
-/// only for an event this insert's own data still matches ([`SAME_EVENT`]):
-/// an event kept from another write at the same position keeps its own.
+/// The rows of the curation-kind events this insert wrote (`inserted`, the
+/// positions its event insert returned), unresolved for the gate
+/// ([`resolve_curators`]), each with its log's transaction hash: the walked
+/// branch's own evidence, the only one a row ever takes. An event the insert
+/// found already stored (another write's) gets no row here, nor does a log
+/// without a well-formed hash; its collection's curations stay unknown until
+/// the collections walk reads it again. Polygon only: the subgraph's curations
+/// are Polygon's.
 async fn insert_txs(
     conn: &mut PgConnection,
     net: ChainNet,
     rows: &[CollectionEvent],
+    inserted: &HashSet<(i64, i32)>,
 ) -> anyhow::Result<()> {
     if net != ChainNet::Matic {
         return Ok(());
     }
-    let txs: Vec<&CollectionEvent> = rows
+    let txs: Vec<(&CollectionEvent, &str)> = rows
         .iter()
-        .filter(|r| curations::TX_KINDS.contains(&r.kind))
+        .filter(|r| {
+            curations::TX_KINDS.contains(&r.kind)
+                && inserted.contains(&(r.block_number, r.log_index))
+        })
+        .filter_map(|r| Some((r, r.tx_hash.as_deref().filter(|h| is_tx_hash(h))?)))
         .collect();
     if txs.is_empty() {
         return Ok(());
     }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query(
         "INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash) \
-         SELECT $1, u.b, u.l, u.h \
-         FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bool[], \
-                     $9::text[], $10::text[]) AS u(b, l, h, k, c, i, f, ch, m) \
-         WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                       WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND {SAME_EVENT}) \
-         ON CONFLICT (network, block_number, log_index) DO NOTHING"
-    )))
-    .bind(net.db_name())
-    .bind(txs.iter().map(|r| r.block_number).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.log_index).collect::<Vec<_>>())
-    .bind(
-        txs.iter()
-            .map(|r| r.tx_hash.as_deref().filter(|h| is_tx_hash(h)))
-            .collect::<Vec<_>>(),
+         SELECT $1, b, l, h FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, h) \
+         ON CONFLICT (network, block_number, log_index) DO NOTHING",
     )
-    .bind(txs.iter().map(|r| r.kind).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.contract_address.as_str()).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.item_id.as_deref()).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.flag).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.content_hash.as_deref()).collect::<Vec<_>>())
-    .bind(txs.iter().map(|r| r.metadata.as_deref()).collect::<Vec<_>>())
+    .bind(net.db_name())
+    .bind(txs.iter().map(|(r, _)| r.block_number).collect::<Vec<_>>())
+    .bind(txs.iter().map(|(r, _)| r.log_index).collect::<Vec<_>>())
+    .bind(txs.iter().map(|(_, h)| *h).collect::<Vec<_>>())
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -819,6 +805,24 @@ pub async fn rpc_envelopes(
     rpc: &Rpc<'_>,
     requests: &[(&str, Value)],
 ) -> anyhow::Result<Vec<Value>> {
+    envelopes(rpc, requests, false).await
+}
+
+/// [`rpc_envelopes`], where a plain request that fails answers its own slot
+/// with an error envelope instead of failing the read: the others keep
+/// their answers.
+async fn rpc_envelopes_each(rpc: &Rpc<'_>, requests: &[(&str, Value)]) -> Vec<Value> {
+    match envelopes(rpc, requests, true).await {
+        Ok(envelopes) => envelopes,
+        Err(e) => vec![json!({ "error": { "message": format!("{e:#}") } }); requests.len()],
+    }
+}
+
+async fn envelopes(
+    rpc: &Rpc<'_>,
+    requests: &[(&str, Value)],
+    each: bool,
+) -> anyhow::Result<Vec<Value>> {
     let mut out: Vec<Value> = vec![Value::Null; requests.len()];
     let mut todo: Vec<(usize, usize)> = (0..requests.len())
         .step_by(CALLS_PER_BATCH)
@@ -828,9 +832,11 @@ pub async fn rpc_envelopes(
     let single = |i: usize| {
         let (method, params) = &requests[i];
         async move {
-            rpc.call(method, params.clone())
-                .await
-                .map_err(|e| anyhow::anyhow!("{method}: {e}"))
+            match rpc.call(method, params.clone()).await {
+                Ok(answer) => Ok(answer),
+                Err(e) if each => Ok(json!({ "error": { "message": format!("{method}: {e}") } })),
+                Err(e) => Err(anyhow::anyhow!("{method}: {e}")),
+            }
         }
     };
     while let Some((start, len)) = todo.pop() {
@@ -1581,18 +1587,7 @@ pub async fn gate(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Option<String>
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
-    match backfill_txs(pool, finalized.number).await {
-        Ok(0) => {}
-        Ok(found) => tracing::info!(
-            found,
-            "collections matic: curation events queued for their transactions"
-        ),
-        Err(e) => tracing::warn!(
-            error = %format!("{e:#}"),
-            "collections matic: queueing curation events failed; the next attempt retries"
-        ),
-    }
-    match resolve_curators(pool, rpc, finalized.number).await {
+    match resolve_curators(pool, rpc).await {
         Ok(0) => {}
         Ok(resolved) => tracing::info!(resolved, "collections matic: curation transactions read"),
         Err(e) => tracing::warn!(
@@ -1614,9 +1609,6 @@ const TXS_PER_CHUNK: usize = 10;
 /// past it, so the walk is never held for more than this and one chunk.
 const CURATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Rows the backfill writes per gate attempt, at most.
-const BACKFILL_ROWS_PER_GATE: i64 = 5000;
-
 /// The topic of each kind whose transaction is kept ([`curations::TX_KINDS`]).
 fn tx_kind_topic(kind: &str) -> Option<String> {
     match kind {
@@ -1631,160 +1623,73 @@ fn hex_field(v: &Value, key: &str) -> Option<i64> {
     i64::from_str_radix(s.strip_prefix("0x")?, 16).ok()
 }
 
-/// Gives each `SetApproved` and `RescueItem` event at or below the
-/// finalized block `finalized` that has no row (walked before
-/// `shop.collection_event_tx` existed, or by a writer that predates it) its
-/// row, unresolved and without a transaction, which the resolution then
-/// finds ([`resolve_curators`]). SQL only, [`BACKFILL_ROWS_PER_GATE`] rows
-/// at most, oldest first. Rows exist only for those events, so equal counts
-/// of the two at or below `finalized` (two index-only counts) mean none is
-/// missing, and the attempt writes nothing; it keeps no position an event
-/// written later below it could slip behind.
-pub async fn backfill_txs(pool: &PgPool, finalized: u64) -> anyhow::Result<usize> {
-    backfill_txs_up_to(pool, finalized, BACKFILL_ROWS_PER_GATE).await
-}
-
-async fn backfill_txs_up_to(pool: &PgPool, finalized: u64, limit: i64) -> anyhow::Result<usize> {
-    let finalized = i64::try_from(finalized).context("finalized block")?;
-    let net = ChainNet::Matic.db_name();
-    let missing: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM shop.collection_event e \
-                 WHERE e.network = $1 AND e.kind IN ('set_approved', 'rescue_item') AND e.block_number <= $2) \
-              - (SELECT count(*) FROM shop.collection_event_tx x \
-                 WHERE x.network = $1 AND x.block_number <= $2)",
-    )
-    .bind(net)
-    .bind(finalized)
-    .fetch_one(pool)
-    .await?;
-    if missing <= 0 {
-        return Ok(0);
-    }
-    let written = sqlx::query(
-        "INSERT INTO shop.collection_event_tx (network, block_number, log_index) \
-         SELECT e.network, e.block_number, e.log_index FROM shop.collection_event e \
-         WHERE e.network = $1 AND e.kind IN ('set_approved', 'rescue_item') AND e.block_number <= $2 \
-           AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x WHERE x.network = e.network \
-                           AND x.block_number = e.block_number AND x.log_index = e.log_index) \
-         ORDER BY e.block_number, e.log_index LIMIT $3 \
-         ON CONFLICT (network, block_number, log_index) DO NOTHING",
-    )
-    .bind(net)
-    .bind(finalized)
-    .bind(limit)
-    .execute(pool)
-    .await?
-    .rows_usize();
-    Ok(written)
-}
-
-/// One `eth_getLogs` per block of `blocks`, over its collections and the
-/// curation topics, in order: each block's logs, or `None` where the
-/// endpoint gave no list.
-async fn curation_logs(
-    rpc: &Rpc<'_>,
-    blocks: &BTreeMap<i64, BTreeSet<String>>,
-) -> anyhow::Result<Vec<Option<Vec<Value>>>> {
-    let topics: Vec<String> = curations::TX_KINDS
-        .iter()
-        .filter_map(|k| tx_kind_topic(k))
-        .collect();
-    let requests: Vec<(&str, Value)> = blocks
-        .iter()
-        .map(|(block, addresses)| {
-            let at = format!("0x{block:x}");
-            (
-                "eth_getLogs",
-                json!([{ "fromBlock": at, "toBlock": at, "address": addresses, "topics": [topics] }]),
-            )
-        })
-        .collect();
-    let envelopes = rpc_envelopes(rpc, &requests).await?;
-    Ok(envelopes
-        .iter()
-        .map(|e| e.get("result").and_then(Value::as_array).cloned())
-        .collect())
-}
-
-/// An unresolved event and what its row knows, with the row's version
-/// (`xmin`): a row written again since the read (its event removed and
-/// walked or queued anew) is another row.
+/// An unresolved event: its position, collection and kind, the hash its
+/// own log carried, the transaction's index in the block when known, and
+/// the row's version (`xmin`): a row written again since the read (its
+/// event removed and walked anew) is another row.
 struct Pending {
-    event: CollectionEvent,
-    tx_hash: Option<String>,
+    block: i64,
+    log_index: i32,
+    collection: String,
+    kind: &'static str,
+    tx_hash: String,
     tx_index: Option<i32>,
     version: String,
 }
 
-/// A transaction read for a pending event: its hash, its index in the block
-/// and the curator ([`curations::curator_of`]).
-type Read = (String, i32, Option<String>);
+/// A transaction read for a pending event: its index in the block and the
+/// curator ([`curations::curator_of`]).
+type Read = (i32, Option<String>);
 
 /// Reads the transactions not resolved yet, [`TXS_PER_GATE`] events at
 /// most, the least tried first, then the oldest: each one's curator by the
 /// subgraph's rule ([`curations::curator_of`]), NULL when it calls no
-/// committee function. An event the walk kept no hash for is read only at
-/// or below the finalized block `finalized`.
+/// committee function.
 ///
+/// - **The hash** is always the one the walk read with the event, from the
+///   same log ([`insert_txs`]): the walked branch's own evidence. Nothing
+///   here supplies a missing one.
 /// - **The position.** A transaction is read by its index in its block
 ///   (`eth_getTransactionByBlockNumberAndIndex`), which an endpoint answers
 ///   from the block's data, without the transaction-hash index a pruned
-///   node keeps only for recent blocks. The index, and a missing hash, come
-///   from the block's `eth_getLogs`: the log at the event's index, from its
-///   collection, of its kind, and with the walk's hash or, without one, the
-///   same decoded event.
+///   node keeps only for recent blocks. The index comes from the block's
+///   `eth_getLogs`: the log at the event's index, from its collection, of
+///   its kind, with its hash.
 /// - **The answer** counts only when its hash is the event's: a hash names
-///   one transaction, so its sender and input are the curator's evidence on
-///   any branch.
-/// - **The write** requires the row to be the version read, the event at
-///   that position to still be the one the evidence matched ([`SAME_EVENT`]),
-///   and its hash, if it had one, to be the same: a rewind, a replacement or
-///   a requeue since the read leaves the event unresolved, even one with the
-///   same decoded fields. Other events of a read transaction resolve with it.
+///   one transaction, so its sender and input are the curator's evidence.
+/// - **The write** requires the row to be the version read and its hash
+///   unchanged: a rewind or a replacement since the read leaves the event
+///   unresolved, to be read again. The read transaction's other unresolved
+///   events in its block, outside the chunk, resolve with it.
 /// - **Fairness.** An event without a usable answer has its `attempts`
 ///   raised, so the others go first, and is warned about at its 1st, 2nd,
-///   4th, 8th... attempt.
+///   4th, 8th... attempt. A request that fails (a transport error) fails
+///   only its own events: the others of its chunk are read and saved.
 /// - **Time.** Events are read and saved [`TXS_PER_CHUNK`] at a time, and no
-///   chunk starts past [`CURATION_BUDGET`]. A chunk whose reads fail whole
-///   counts as unread, and the next one runs.
-pub async fn resolve_curators(
-    pool: &PgPool,
-    rpc: &Rpc<'_>,
-    finalized: u64,
-) -> anyhow::Result<usize> {
-    resolve_curators_within(
-        pool,
-        rpc,
-        finalized,
-        TXS_PER_GATE,
-        TXS_PER_CHUNK,
-        CURATION_BUDGET,
-    )
-    .await
+///   chunk starts past [`CURATION_BUDGET`].
+pub async fn resolve_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
+    resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, CURATION_BUDGET).await
 }
 
 async fn resolve_curators_within(
     pool: &PgPool,
     rpc: &Rpc<'_>,
-    finalized: u64,
     page: i64,
     chunk: usize,
     budget: std::time::Duration,
 ) -> anyhow::Result<usize> {
     let started = std::time::Instant::now();
-    let finalized = i64::try_from(finalized).context("finalized block")?;
     let rows = sqlx::query(
-        "SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, e.block_time, e.kind, e.contract_address, \
-                e.item_id::text AS item_id, e.flag, e.content_hash, e.metadata \
+        "SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
+                e.kind, e.contract_address \
          FROM shop.collection_event_tx x \
          JOIN shop.collection_event e \
            ON e.network = x.network AND e.block_number = x.block_number AND e.log_index = x.log_index \
-         WHERE x.network = $1 AND NOT x.resolved AND (x.tx_hash IS NOT NULL OR x.block_number <= $3) \
+         WHERE x.network = $1 AND NOT x.resolved \
          ORDER BY x.attempts, x.block_number, x.log_index LIMIT $2",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
-    .bind(finalized)
     .fetch_all(pool)
     .await?;
     let mut pending = Vec::with_capacity(rows.len());
@@ -1795,18 +1700,10 @@ async fn resolve_curators_within(
             continue;
         };
         pending.push(Pending {
-            event: CollectionEvent {
-                block_number: row.try_get("block_number")?,
-                log_index: row.try_get("log_index")?,
-                block_time: row.try_get("block_time")?,
-                kind,
-                contract_address: row.try_get("contract_address")?,
-                item_id: row.try_get("item_id")?,
-                flag: row.try_get("flag")?,
-                content_hash: row.try_get("content_hash")?,
-                metadata: row.try_get("metadata")?,
-                ..Default::default()
-            },
+            block: row.try_get("block_number")?,
+            log_index: row.try_get("log_index")?,
+            collection: row.try_get("contract_address")?,
+            kind,
             tx_hash: row.try_get("tx_hash")?,
             tx_index: row.try_get("tx_index")?,
             version: row.try_get("version")?,
@@ -1817,89 +1714,74 @@ async fn resolve_curators_within(
         if started.elapsed() >= budget {
             break;
         }
-        // A chunk whose reads fail whole (a transport error) goes behind
-        // the others like any unread event, and the next chunk still runs.
-        let reads = match read_chunk(rpc, rows).await {
-            Ok(reads) => reads,
-            Err(e) => {
-                tracing::warn!(
-                    error = %format!("{e:#}"),
-                    events = rows.len(),
-                    "collections matic: reading a chunk of curation transactions failed"
-                );
-                vec![None; rows.len()]
-            }
-        };
+        let reads = read_chunk(rpc, rows).await?;
         resolved += save_chunk(pool, rows, &reads).await?;
     }
     Ok(resolved)
 }
 
-/// Whether `log`, the chain's log at `p`'s position, is `p`'s event: its
-/// collection and kind, and the walk's hash or, without one, the same
-/// decoded event.
-fn is_pending_log(p: &Pending, log: &Value) -> Option<(String, i32)> {
-    let e = &p.event;
-    if hex_field(log, "logIndex")? != i64::from(e.log_index) {
+/// The index in its block of `p`'s transaction, from `log` if it is the
+/// chain's log at `p`'s position: its collection, its kind and its hash.
+fn index_in(p: &Pending, log: &Value) -> Option<i32> {
+    let same = hex_field(log, "logIndex")? == i64::from(p.log_index)
+        && log
+            .get("address")?
+            .as_str()?
+            .eq_ignore_ascii_case(&p.collection)
+        && Some(log.get("topics")?.get(0)?.as_str()?.to_ascii_lowercase()) == tx_kind_topic(p.kind)
+        && log
+            .get("transactionHash")?
+            .as_str()?
+            .eq_ignore_ascii_case(&p.tx_hash);
+    if !same {
         return None;
     }
-    let emitter = log.get("address")?.as_str()?.to_ascii_lowercase();
-    let topic = log.get("topics")?.get(0)?.as_str()?.to_ascii_lowercase();
-    let hash = log.get("transactionHash")?.as_str()?.to_ascii_lowercase();
-    let index = i32::try_from(hex_field(log, "transactionIndex")?).ok()?;
-    if emitter != e.contract_address || Some(topic) != tx_kind_topic(e.kind) || !is_tx_hash(&hash) {
-        return None;
-    }
-    let same = match &p.tx_hash {
-        Some(kept) => *kept == hash,
-        None => {
-            let parsed: RpcLog = serde_json::from_value(log.clone()).ok()?;
-            let d = decode_log(&parsed, e.block_time).ok()??;
-            d.kind == e.kind
-                && d.contract_address == e.contract_address
-                && d.item_id == e.item_id
-                && d.flag == e.flag
-                && d.content_hash == e.content_hash
-                && d.metadata == e.metadata
-        }
-    };
-    same.then_some((hash, index))
+    i32::try_from(hex_field(log, "transactionIndex")?).ok()
 }
 
-/// The transactions of `rows`, each `None` where no usable answer came.
+/// The transactions of `rows`, each `None` where no usable answer came. A
+/// request that fails fails only the events that needed it.
 async fn read_chunk(rpc: &Rpc<'_>, rows: &[Pending]) -> anyhow::Result<Vec<Option<Read>>> {
-    let mut unplaced: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for p in rows
+    let topics: Vec<String> = curations::TX_KINDS
         .iter()
-        .filter(|p| p.tx_index.is_none() || p.tx_hash.is_none())
-    {
-        unplaced
-            .entry(p.event.block_number)
-            .or_default()
-            .insert(p.event.contract_address.clone());
-    }
-    let logs: HashMap<i64, Option<Vec<Value>>> = unplaced
-        .keys()
-        .copied()
-        .zip(curation_logs(rpc, &unplaced).await?)
+        .filter_map(|k| tx_kind_topic(k))
         .collect();
-    let placed: Vec<Option<(String, i32)>> = rows
+    let mut unplaced: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for p in rows.iter().filter(|p| p.tx_index.is_none()) {
+        unplaced
+            .entry(p.block)
+            .or_default()
+            .insert(p.collection.clone());
+    }
+    let requests: Vec<(&str, Value)> = unplaced
         .iter()
-        .map(|p| match (&p.tx_hash, p.tx_index) {
-            (Some(hash), Some(index)) => Some((hash.clone(), index)),
-            _ => logs
-                .get(&p.event.block_number)?
-                .as_ref()?
-                .iter()
-                .find_map(|log| is_pending_log(p, log)),
+        .map(|(block, addresses)| {
+            let at = format!("0x{block:x}");
+            (
+                "eth_getLogs",
+                json!([{ "fromBlock": at, "toBlock": at, "address": addresses, "topics": [topics] }]),
+            )
         })
         .collect();
-    let mut positions: BTreeMap<(i64, i32), String> = BTreeMap::new();
-    for (p, place) in rows.iter().zip(&placed) {
-        if let Some((hash, index)) = place {
+    let logs: HashMap<i64, Vec<Value>> = unplaced
+        .keys()
+        .copied()
+        .zip(rpc_envelopes_each(rpc, &requests).await)
+        .filter_map(|(block, e)| Some((block, e.get("result")?.as_array()?.clone())))
+        .collect();
+    let placed: Vec<Option<i32>> = rows
+        .iter()
+        .map(|p| {
+            p.tx_index
+                .or_else(|| logs.get(&p.block)?.iter().find_map(|log| index_in(p, log)))
+        })
+        .collect();
+    let mut positions: BTreeMap<(i64, i32), &str> = BTreeMap::new();
+    for (p, index) in rows.iter().zip(&placed) {
+        if let Some(index) = index {
             positions
-                .entry((p.event.block_number, *index))
-                .or_insert_with(|| hash.clone());
+                .entry((p.block, *index))
+                .or_insert(p.tx_hash.as_str());
         }
     }
     let requests: Vec<(&str, Value)> = positions
@@ -1911,8 +1793,8 @@ async fn read_chunk(rpc: &Rpc<'_>, rows: &[Pending]) -> anyhow::Result<Vec<Optio
             )
         })
         .collect();
-    let envelopes = rpc_envelopes(rpc, &requests).await?;
-    let mut curators: HashMap<String, Option<String>> = HashMap::new();
+    let envelopes = rpc_envelopes_each(rpc, &requests).await;
+    let mut curators: HashMap<&str, Option<String>> = HashMap::new();
     for (hash, envelope) in positions.values().zip(&envelopes) {
         let Some(tx) = envelope.get("result").filter(|r| r.is_object()) else {
             continue;
@@ -1925,22 +1807,19 @@ async fn read_chunk(rpc: &Rpc<'_>, rows: &[Pending]) -> anyhow::Result<Vec<Optio
             continue;
         };
         if answered.eq_ignore_ascii_case(hash) {
-            curators.insert(hash.clone(), curations::curator_of(from, input));
+            curators.insert(hash, curations::curator_of(from, input));
         }
     }
-    Ok(placed
-        .into_iter()
-        .map(|place| {
-            let (hash, index) = place?;
-            let curator = curators.get(&hash)?.clone();
-            Some((hash, index, curator))
-        })
+    Ok(rows
+        .iter()
+        .zip(placed)
+        .map(|(p, index)| Some((index?, curators.get(p.tx_hash.as_str())?.clone())))
         .collect())
 }
 
-/// Saves a chunk's reads: each read event resolved, fenced ([`SAME_EVENT`]),
-/// with the other unresolved events of its transaction; each other event's
-/// `attempts` raised. The events resolved.
+/// Saves a chunk's reads: each read event resolved, if its row is still the
+/// version read with the same hash, with the other unresolved events of its
+/// transaction; each other event's `attempts` raised. The events resolved.
 async fn save_chunk(
     pool: &PgPool,
     rows: &[Pending],
@@ -1954,62 +1833,60 @@ async fn save_chunk(
         .collect();
     let mut resolved = 0;
     if !read.is_empty() {
-        resolved += sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE shop.collection_event_tx x SET tx_hash = u.h, tx_index = u.t, resolved = true, curator = u.cur \
-             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
-                         $9::text[], $10::bool[], $11::text[], $12::text[], $13::text[]) \
-                  AS u(b, l, h, t, cur, k, c, i, f, ch, m, v) \
+        resolved += sqlx::query(
+            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[]) \
+                  AS u(b, l, h, t, c, v) \
              WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l AND NOT x.resolved \
-               AND x.xmin::text = u.v AND (x.tx_hash IS NULL OR x.tx_hash = u.h) \
-               AND EXISTS (SELECT 1 FROM shop.collection_event e \
-                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND {SAME_EVENT})"
-        )))
+               AND x.tx_hash = u.h AND x.xmin::text = u.v",
+        )
         .bind(net)
-        .bind(read.iter().map(|(p, _)| p.event.block_number).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.log_index).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, r)| r.0.as_str()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, r)| r.1).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, r)| r.2.as_deref()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.kind).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.contract_address.as_str()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.item_id.as_deref()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.flag).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.content_hash.as_deref()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(p, _)| p.event.metadata.as_deref()).collect::<Vec<_>>())
+        .bind(read.iter().map(|(p, _)| p.block).collect::<Vec<_>>())
+        .bind(read.iter().map(|(p, _)| p.log_index).collect::<Vec<_>>())
+        .bind(read.iter().map(|(p, _)| p.tx_hash.as_str()).collect::<Vec<_>>())
+        .bind(read.iter().map(|(_, r)| r.0).collect::<Vec<_>>())
+        .bind(read.iter().map(|(_, r)| r.1.as_deref()).collect::<Vec<_>>())
         .bind(read.iter().map(|(p, _)| p.version.as_str()).collect::<Vec<_>>())
         .execute(pool)
         .await?
         .rows_usize();
-        // The walk kept these events' hashes from their own logs.
+        // The transaction's other events, walked with its hash from their
+        // own logs in its block; the chunk's own events only through the
+        // fenced save above.
         resolved += sqlx::query(
-            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.cur \
-             FROM UNNEST($2::text[], $3::int[], $4::text[]) AS u(h, t, cur) \
-             WHERE x.network = $1 AND NOT x.resolved AND x.tx_hash = u.h",
+            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c \
+             FROM UNNEST($2::text[], $3::bigint[], $4::int[], $5::text[]) AS u(h, b, t, c) \
+             WHERE x.network = $1 AND NOT x.resolved AND x.tx_hash = u.h AND x.block_number = u.b \
+               AND (x.block_number, x.log_index) NOT IN \
+                   (SELECT * FROM UNNEST($6::bigint[], $7::int[]))",
         )
         .bind(net)
-        .bind(read.iter().map(|(_, r)| r.0.as_str()).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, r)| r.1).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, r)| r.2.as_deref()).collect::<Vec<_>>())
+        .bind(
+            read.iter()
+                .map(|(p, _)| p.tx_hash.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .bind(read.iter().map(|(p, _)| p.block).collect::<Vec<_>>())
+        .bind(read.iter().map(|(_, r)| r.0).collect::<Vec<_>>())
+        .bind(read.iter().map(|(_, r)| r.1.as_deref()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|p| p.block).collect::<Vec<_>>())
+        .bind(rows.iter().map(|p| p.log_index).collect::<Vec<_>>())
         .execute(pool)
         .await?
         .rows_usize();
     }
-    let tried: Vec<(i32, i64, i32, Option<String>)> = sqlx::query_as(
+    let tried: Vec<(i32, i64, i32, String)> = sqlx::query_as(
         "UPDATE shop.collection_event_tx x SET attempts = x.attempts + 1 \
          FROM UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
          WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l AND NOT x.resolved \
          RETURNING x.attempts, x.block_number, x.log_index, x.tx_hash",
     )
     .bind(net)
-    .bind(
-        rows.iter()
-            .map(|p| p.event.block_number)
-            .collect::<Vec<_>>(),
-    )
-    .bind(rows.iter().map(|p| p.event.log_index).collect::<Vec<_>>())
+    .bind(rows.iter().map(|p| p.block).collect::<Vec<_>>())
+    .bind(rows.iter().map(|p| p.log_index).collect::<Vec<_>>())
     .fetch_all(pool)
     .await?;
-    let noted: Vec<&(i32, i64, i32, Option<String>)> = tried
+    let noted: Vec<&(i32, i64, i32, String)> = tried
         .iter()
         .filter(|(attempts, ..)| attempts.count_ones() == 1)
         .collect();
@@ -2019,8 +1896,8 @@ async fn save_chunk(
             attempts,
             block,
             log_index,
-            tx = hash.as_deref().unwrap_or("unknown"),
-            "collections matic: curation transactions unread (no matching log, no answer, another hash, or the event changed); they go behind the others"
+            tx = %hash,
+            "collections matic: curation transactions unread (no matching log, no answer, another hash, a failed request, or the row changed); they go behind the others"
         );
     }
     Ok(resolved)
@@ -4666,9 +4543,6 @@ mod tests {
             .collect()
     }
 
-    /// The fold height the curation tests read at: past every fixture log.
-    const CURATED_THROUGH: u64 = 97_895_000;
-
     async fn latest_at(
         pool: &PgPool,
         collection: &str,
@@ -4748,7 +4622,7 @@ mod tests {
         let (url, _) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         let http = crate::http::Outbound::for_tests();
-        let resolved = resolve_curators(&pool, &Rpc::at(&http, &url), CURATED_THROUGH)
+        let resolved = resolve_curators(&pool, &Rpc::at(&http, &url))
             .await
             .unwrap();
         assert_eq!(resolved, 5, "every curation kind's transaction");
@@ -4787,12 +4661,135 @@ mod tests {
         assert_eq!(latest_at(&pool, OLDER, 97_895_000).await, Some(None));
     }
 
-    /// The backfill gives each event walked before the table its row, from
-    /// SQL alone and only at or below the finalized block; once done, it
-    /// covers nothing again. The gate then finds each transaction in its
-    /// block's logs, the same the walk kept.
+    /// An event stored before the table, or kept when a walk met it again,
+    /// has no row: nothing reads the chain for it, and its collection's
+    /// curations stay unknown. A rebuild walks it again, with its own log's
+    /// hash, and the gate then resolves it.
     #[tokio::test]
-    async fn the_backfill_queues_old_events_and_the_gate_finds_their_transactions() {
+    async fn an_event_stored_before_the_table_waits_for_a_rebuild() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let rows = curation_rows(&fixture);
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &rows)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM shop.collection_event_tx")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            None,
+            "an event without a row holds the read"
+        );
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
+        assert!(chain.asked.lock().unwrap().is_empty(), "nothing read");
+
+        // A walk that meets the stored events again keeps them, and its
+        // logs give them no row: they are another write's.
+        assert_eq!(
+            insert_events(&mut conn, ChainNet::Matic, &rows)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(tx_rows(&pool).await.is_empty());
+
+        // A rebuild: the walk rewinds past them and walks them again.
+        CollectionsIndex::default()
+            .rewind(&mut conn, 97_000_000)
+            .await
+            .unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &rows)
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(tx_rows(&pool).await.len(), 5);
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 5);
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            Some(Some(subgraph_curation(&fixture, "-8")))
+        );
+    }
+
+    /// Another branch's log at an event's position, with the same payload
+    /// but another block, transaction and committee sender, is not the
+    /// event's: a hashless event takes no transaction from it (it has no
+    /// row), and an event walked with its hash keeps waiting for its own.
+    /// Either way only that collection's read waits.
+    #[tokio::test]
+    async fn another_branchs_log_at_the_position_is_not_taken() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut logs = curation_logs_of(&fixture);
+        let mut txs = fixture["transactions"].clone();
+        let foreign = format!("0x{:064x}", 12_345);
+        for l in &mut logs {
+            if hex_field(l, "blockNumber") == Some(97_780_435)
+                && hex_field(l, "logIndex") == Some(8)
+            {
+                l["blockHash"] = json!(format!("0x{:064x}", 88_888));
+                l["transactionHash"] = json!(foreign);
+            }
+        }
+        txs[&foreign] = json!({
+            "from": format!("0x{:040x}", 67_890),
+            "input": format!("0x81c9308e{}", "00".repeat(32)),
+        });
+        let (url, _) = curation_rpc(txs, logs).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+
+        let hashless: Vec<CollectionEvent> = curation_rows(&fixture)
+            .into_iter()
+            .map(|r| CollectionEvent { tx_hash: None, ..r })
+            .collect();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &hashless)
+            .await
+            .unwrap();
+        assert!(tx_rows(&pool).await.is_empty(), "no hash, no row");
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 0);
+        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+
+        CollectionsIndex::default()
+            .rewind(&mut conn, 97_000_000)
+            .await
+            .unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 4);
+        let left: Vec<(i64, bool, i32)> = tx_rows(&pool)
+            .await
+            .into_iter()
+            .filter(|r| !r.3)
+            .map(|(b, _, _, r, a)| (b, r, a))
+            .collect();
+        assert_eq!(left, [(97_780_435, false, 1)]);
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_780_000).await,
+            Some(Some(subgraph_curation(&fixture, "-9")))
+        );
+        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+        assert_eq!(latest_at(&pool, OLDER, 97_895_000).await, Some(None));
+    }
+
+    /// A row written again between the gate's read and its save (its event
+    /// removed and walked anew, with the same fields and hash) is another
+    /// row: that save leaves it, and the next attempt reads it.
+    #[tokio::test]
+    async fn a_row_written_again_during_the_read_is_read_again() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -4802,210 +4799,69 @@ mod tests {
             .await
             .unwrap();
         drop(conn);
-        let kept: Vec<(i64, i32, Option<String>)> = tx_rows(&pool)
-            .await
-            .into_iter()
-            .map(|(b, l, h, ..)| (b, l, h))
-            .collect();
-        assert_eq!(kept.len(), 5);
-        sqlx::query("DELETE FROM shop.collection_event_tx")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            latest_at(&pool, CREATED, 97_895_000).await,
-            None,
-            "an event without a row holds the read"
-        );
-
-        assert_eq!(backfill_txs(&pool, 97_732_800).await.unwrap(), 3);
-        assert_eq!(backfill_txs(&pool, 97_895_000).await.unwrap(), 2);
-        assert_eq!(backfill_txs(&pool, 97_895_000).await.unwrap(), 0);
-        assert_eq!(backfill_txs(&pool, 97_900_000).await.unwrap(), 0);
-        // A writer that predates the table walks an event below what the
-        // backfill already covered: the next attempt still queues it.
-        sqlx::query(
-            "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address, flag) \
-             VALUES ('matic', 97500000, 0, 97500000, 'set_approved', $1, true)",
-        )
-        .bind(CREATED)
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(backfill_txs(&pool, 97_900_000).await.unwrap(), 1);
-        assert_eq!(backfill_txs(&pool, 97_900_000).await.unwrap(), 0);
-        sqlx::query("DELETE FROM shop.collection_event WHERE block_number = 97500000")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            tx_rows(&pool).await.iter().all(|r| r.2.is_none() && !r.3),
-            "queued without a transaction"
-        );
-
-        let (url, _) =
+        let (url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
-        let http = crate::http::Outbound::for_tests();
-        let rpc = Rpc::at(&http, &url);
-        assert_eq!(
-            resolve_curators(&pool, &rpc, CURATED_THROUGH)
-                .await
-                .unwrap(),
-            5
-        );
-        let found: Vec<(i64, i32, Option<String>)> = tx_rows(&pool)
-            .await
-            .into_iter()
-            .map(|(b, l, h, ..)| (b, l, h))
-            .collect();
-        assert_eq!(found, kept);
-        assert_eq!(
-            latest_at(&pool, CREATED, 97_895_000).await,
-            Some(Some(subgraph_curation(&fixture, "-8")))
-        );
-    }
-
-    /// A transaction attaches only to the event its log still matches:
-    /// - an event without a kept hash, read above the finalized block, waits;
-    /// - another branch's log at the event's position, from the same
-    ///   collection and of the same kind but with another rescue's content,
-    ///   is not taken;
-    /// - an event that changes between the gate's read and its save keeps
-    ///   no transaction, nor does one removed and walked again with the same
-    ///   decoded fields;
-    /// - a walk that finds another event at a position keeps that event's
-    ///   row as it was.
-    /// The others resolve, and each unmatched event holds only its own
-    /// collection's read, and only if it can be a curation.
-    #[tokio::test]
-    async fn a_transaction_attaches_only_to_the_event_its_log_matches() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        let fixture = curation_fixture();
-        let hashless: Vec<CollectionEvent> = curation_rows(&fixture)
-            .into_iter()
-            .map(|r| CollectionEvent { tx_hash: None, ..r })
-            .collect();
-        let mut conn = pool.acquire().await.unwrap();
-        insert_events(&mut conn, ChainNet::Matic, &hashless)
-            .await
-            .unwrap();
-        drop(conn);
-        assert_eq!(tx_rows(&pool).await.len(), 5, "queued by the walk itself");
-
-        let mut logs = curation_logs_of(&fixture);
-        let forked = logs
-            .iter_mut()
-            .find(|l| hex_field(l, "blockNumber") == Some(97_780_435))
-            .unwrap();
-        let rpc_log: RpcLog = serde_json::from_value(forked.clone()).unwrap();
-        let content = decode_log(&rpc_log, 0)
-            .unwrap()
-            .unwrap()
-            .content_hash
-            .unwrap();
-        let mut other = content.clone();
-        other.pop();
-        other.push(if content.ends_with('a') { 'b' } else { 'a' });
-        let data = forked["data"].as_str().unwrap().replace(
-            &hex::encode(content.as_bytes()),
-            &hex::encode(other.as_bytes()),
-        );
-        assert_ne!(data, forked["data"].as_str().unwrap());
-        forked["data"] = json!(data);
-        let fork = format!("0x{:064x}", 7);
-        forked["transactionHash"] = json!(fork);
-        // The fork's transaction is a committee call too: only the content
-        // tells the two apart.
-        let mut txs = fixture["transactions"].clone();
-        txs[&fork] = json!({
-            "from": format!("0x{:040x}", 0xc0),
-            "input": format!("0x81c9308e{}", "00".repeat(32)),
-        });
-        let (url, chain) = curation_rpc(txs, logs).await;
-        let http = crate::http::Outbound::for_tests();
-        let rpc = Rpc::at(&http, &url);
-
-        // Between the attempt's read of the logs and its save, OLDER's rescue
-        // is removed and walked again with the same decoded fields, and
-        // queued anew: the read was of another row.
         *chain.meanwhile.lock().unwrap() = Some((
             pool.clone(),
             vec![
                 "CREATE TABLE replaced AS SELECT * FROM shop.collection_event WHERE block_number = 97163148".into(),
+                "CREATE TABLE replaced_tx AS SELECT * FROM shop.collection_event_tx WHERE block_number = 97163148".into(),
                 "DELETE FROM shop.collection_event WHERE block_number = 97163148".into(),
                 "INSERT INTO shop.collection_event SELECT * FROM replaced".into(),
-                "INSERT INTO shop.collection_event_tx (network, block_number, log_index) \
-                 SELECT network, block_number, log_index FROM replaced"
-                    .into(),
+                "INSERT INTO shop.collection_event_tx SELECT * FROM replaced_tx".into(),
             ],
         ));
-        assert_eq!(
-            resolve_curators(&pool, &rpc, 97_732_000).await.unwrap(),
-            0,
-            "the row read is gone"
-        );
-        assert_eq!(
-            resolve_curators(&pool, &rpc, 97_732_000).await.unwrap(),
-            1,
-            "OLDER's, at or below the finalized block, read again"
-        );
-        // Between the next attempt's read of the logs and its save, the
-        // SetApproved at 97732808 changes.
-        *chain.meanwhile.lock().unwrap() = Some((
-            pool.clone(),
-            vec![
-                "UPDATE shop.collection_event SET flag = NOT flag WHERE block_number = 97732808"
-                    .into(),
-            ],
-        ));
-        assert_eq!(
-            resolve_curators(&pool, &rpc, CURATED_THROUGH)
-                .await
-                .unwrap(),
-            2,
-            "the rescues of 97732792; the changed event and the fork stay"
-        );
-        let left: Vec<(i64, Option<String>, i32)> = tx_rows(&pool)
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 4);
+        let left: Vec<(i64, i32)> = tx_rows(&pool)
             .await
             .into_iter()
             .filter(|r| !r.3)
-            .map(|(b, _, h, _, a)| (b, h, a))
+            .map(|(b, _, _, _, a)| (b, a))
             .collect();
-        assert_eq!(left, [(97_732_808, None, 1), (97_780_435, None, 1)]);
-        assert_eq!(
-            latest_at(&pool, CREATED, 97_780_000).await,
-            Some(Some(subgraph_curation(&fixture, "-9"))),
-            "a SetApproved past the start never holds the read"
-        );
-        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+        assert_eq!(left, [(97_163_148, 1)], "the row read is gone");
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 1);
+    }
 
-        // The walk meets another event at a kept position: no row for it.
-        sqlx::query("DELETE FROM shop.collection_event_tx WHERE block_number = 97780435")
-            .execute(&pool)
+    /// At the gate's own page and chunk sizes, a block whose `eth_getLogs`
+    /// keeps failing the whole HTTP request leaves only its own event
+    /// unread: the events read with it in the same chunk resolve, and the
+    /// other collection's read is answered.
+    #[tokio::test]
+    async fn a_failing_block_leaves_its_chunk_mates_readable() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
             .await
             .unwrap();
-        let theirs = curation_rows(&fixture)
-            .into_iter()
-            .find(|r| r.block_number == 97_780_435)
-            .unwrap();
-        let mut conn = pool.acquire().await.unwrap();
-        insert_events(
-            &mut conn,
-            ChainNet::Matic,
-            &[CollectionEvent {
-                content_hash: Some(other),
-                ..theirs
-            }],
-        )
-        .await
-        .unwrap();
         drop(conn);
-        assert!(
-            tx_rows(&pool).await.iter().all(|r| r.0 != 97_780_435),
-            "the kept event is not the walked one"
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain.poison.lock().unwrap().insert(97_163_148);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let mut passes = Vec::new();
+        for _ in 0..3 {
+            passes.push(resolve_curators(&pool, &rpc).await.unwrap());
+        }
+        assert_eq!(passes, [4, 0, 0]);
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            Some(Some(subgraph_curation(&fixture, "-8")))
         );
+        let left: Vec<(i64, i32)> = tx_rows(&pool)
+            .await
+            .into_iter()
+            .filter(|r| !r.3)
+            .map(|(b, _, _, _, a)| (b, a))
+            .collect();
+        assert_eq!(left, [(97_163_148, 3)]);
+        chain.poison.lock().unwrap().clear();
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 1);
     }
 
     /// A position answered with another transaction's hash (a block
@@ -5031,7 +4887,7 @@ mod tests {
             .insert(hash.clone(), format!("0x{:064x}", 7));
         let http = crate::http::Outbound::for_tests();
         assert_eq!(
-            resolve_curators(&pool, &Rpc::at(&http, &url), CURATED_THROUGH)
+            resolve_curators(&pool, &Rpc::at(&http, &url))
                 .await
                 .unwrap(),
             4
@@ -5075,7 +4931,7 @@ mod tests {
         let mut passes = Vec::new();
         for _ in 0..5 {
             passes.push(
-                resolve_curators_within(&pool, &rpc, CURATED_THROUGH, 1, 10, long)
+                resolve_curators_within(&pool, &rpc, 1, 10, long)
                     .await
                     .unwrap(),
             );
@@ -5109,12 +4965,7 @@ mod tests {
         assert_eq!(latest_at(&pool, OLDER, 97_895_000).await, Some(None));
         chain.failing.lock().unwrap().clear();
         chain.poison.lock().unwrap().clear();
-        assert_eq!(
-            resolve_curators(&pool, &rpc, CURATED_THROUGH)
-                .await
-                .unwrap(),
-            2
-        );
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 2);
         assert_eq!(
             latest_at(&pool, CREATED, 97_895_000).await,
             Some(Some(subgraph_curation(&fixture, "-8")))
@@ -5170,7 +5021,7 @@ mod tests {
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 12 && passes.len() < 12 {
             passes.push(
-                resolve_curators_within(&pool, &rpc, 1 << 40, 200, 2, budget)
+                resolve_curators_within(&pool, &rpc, 200, 2, budget)
                     .await
                     .unwrap(),
             );
@@ -5276,7 +5127,7 @@ mod tests {
         }
         let (url, _) = curation_rpc(Value::Object(txs), logs_of(&rows)).await;
         let http = crate::http::Outbound::for_tests();
-        resolve_curators(&pool, &Rpc::at(&http, &url), 1 << 40)
+        resolve_curators(&pool, &Rpc::at(&http, &url))
             .await
             .unwrap();
         let curation = |block: i64, log: i32, n: u8, approved: bool| curations::Curation {
