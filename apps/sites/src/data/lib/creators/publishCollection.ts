@@ -204,11 +204,15 @@ export function buildUseCreditsCall(
   }
 }
 
+/** The node's answer while it cannot issue a credit at all: the fee is paid in MANA instead. */
+const CREDITS_UNAVAILABLE_STATUS = 503
+
 export type PublishFailureReason =
   | 'missing_salt'
   | 'unsynced'
   | 'locked'
   | 'insufficient_credits'
+  | 'credits_unavailable'
   | 'fee_mismatch'
   | 'tos_failed'
   | 'rejected'
@@ -234,6 +238,9 @@ export function toPublishError(error: unknown): PublishCollectionError {
   if (error instanceof PublicationFeeMismatchError) return new PublishCollectionError('fee_mismatch', error.message)
   if (error instanceof CreditsServerError && error.code === 'insufficient_credits') {
     return new PublishCollectionError('insufficient_credits', error.message)
+  }
+  if (error instanceof CreditsServerError && error.status === CREDITS_UNAVAILABLE_STATUS) {
+    return new PublishCollectionError('credits_unavailable', error.message)
   }
   if (error instanceof BuilderServerError && error.status === COLLECTION_LOCKED_STATUS) {
     return new PublishCollectionError('locked', error.message)

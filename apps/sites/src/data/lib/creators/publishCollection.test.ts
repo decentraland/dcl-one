@@ -679,6 +679,26 @@ describe('publishCollection', () => {
     const deps = makeDeps({ authorizePublication: async () => Promise.reject(new CreditsServerError('no', 402)) })
     await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'insufficient_credits' })
   })
+
+  describe("when the node cannot authorize a credit for the fee, and the terms are already recorded", () => {
+    let deps: ReturnType<typeof makeDeps>
+
+    beforeEach(() => {
+      deps = makeDeps({
+        authorizePublication: async () =>
+          Promise.reject(new CreditsServerError('credit authorization is unavailable', 503))
+      })
+    })
+
+    it('should name the failure as credits being unavailable, so the creator is offered MANA', async () => {
+      await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'credits_unavailable' })
+    })
+
+    it('should have recorded the terms before asking, so the retry keeps them', async () => {
+      await expect(publishCollection(params, deps)).rejects.toThrow()
+      expect(deps.calls).toContain('saveTOS')
+    })
+  })
 })
 
 describe('syncPublishedItems', () => {

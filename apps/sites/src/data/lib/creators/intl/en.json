@@ -437,6 +437,7 @@
     "error": {
       "title": "We couldn't publish your collection",
       "description_generic": "Something went wrong while publishing your collection. Don't worry, your Credits are safe and will automatically return to your balance within 5–10 minutes.",
+      "description_credits_unavailable": "Credits can't be used for the publication fee right now. Nothing was charged \u2014 try again and pay with MANA.",
       "description_insufficient_credits": "You don't have enough Credits to cover the publication fee. Get more Credits and try again.",
       "description_locked": "This collection is already being published. Give it a few minutes and refresh the page.",
       "description_unsynced": "The items in this collection changed while you were publishing. Close this dialog and start again.",

@@ -56,6 +56,8 @@ type Props = {
   session: Session
   paymentMethod: PaymentMethod | null
   onPaymentMethodChange: (method: PaymentMethod) => void
+  /** Whether the node already refused to issue a credit for this fee, which leaves MANA. */
+  creditsUnavailable: boolean
   /** The contact email confirmed in step 1, recorded with the ToS acceptance. */
   email: string
   accepted: boolean
@@ -73,6 +75,7 @@ export function PaymentStep({
   session,
   paymentMethod,
   onPaymentMethodChange,
+  creditsUnavailable,
   email,
   accepted,
   onAcceptedChange,
@@ -92,8 +95,8 @@ export function PaymentStep({
 
   const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
   const methods = useMemo(
-    () => getAvailablePaymentMethods(mana.data, creditsFlag.enabled),
-    [mana.data, creditsFlag.enabled]
+    () => getAvailablePaymentMethods(mana.data, creditsFlag.enabled && !creditsUnavailable),
+    [mana.data, creditsFlag.enabled, creditsUnavailable]
   )
   const approve = useApproveMana(session)
   const publish = usePublishCollection(session)

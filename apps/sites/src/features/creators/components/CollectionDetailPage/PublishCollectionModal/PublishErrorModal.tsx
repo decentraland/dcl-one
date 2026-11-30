@@ -12,6 +12,7 @@ type Props = {
 // Reasons with dedicated copy; the rest share the generic message.
 const DESCRIBED_REASONS: PublishFailureReason[] = [
   'insufficient_credits',
+  'credits_unavailable',
   'locked',
   'unsynced',
   'fee_mismatch',
