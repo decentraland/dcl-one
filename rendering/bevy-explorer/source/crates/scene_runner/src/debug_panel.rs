@@ -865,6 +865,7 @@ mod tests {
         let mut app = scene_state_app();
         app.init_resource::<CurrentSceneLoading>()
             .init_resource::<SceneWaits>()
+            .init_resource::<FirstRingTiming>()
             .add_console_command::<LoadingState, _>(loading_state);
         app
     }
@@ -948,7 +949,12 @@ mod tests {
         assert_eq!(report["state"], "starting");
         assert_eq!(report["isReady"], false);
         assert_eq!(report["blockedBy"], json!([]));
-        assert_eq!(report["unavailable"], json!({}));
+        // no arrival has reached the world in this app
+        assert_eq!(report["firstRing"], Value::Null);
+        assert_eq!(
+            report["unavailable"],
+            json!({"firstRing": "No arrival has had its first ring ready yet."})
+        );
         // the counts every caller already reads are still there
         assert_eq!(report["running"], 1);
         assert_eq!(report["settleWaits"], 0);
