@@ -602,10 +602,12 @@ async fn the_creator_plane_end_to_end_against_a_running_node() {
         )
         .await;
     assert_eq!(curation.status, 200, "{}", curation.body);
+    let collections = &curation.body["data"]["collections"];
     assert!(
         curation.body["data"]["committee"].is_array()
-            && curation.body["data"]["collections"].is_array(),
-        "empty lists without a collections subgraph"
+            && (collections.is_array() || collections.is_null()),
+        "the committee, and the queue or null where the node reads no collections subgraph: {}",
+        curation.body
     );
 
     // ── the prepared publication is the old vector ──────────────────────────

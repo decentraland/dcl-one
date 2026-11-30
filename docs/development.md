@@ -94,7 +94,7 @@ again with a fresh generation, without limit. A stack started before this policy
 dcl-one still reads these Decentraland-operated services. Each row is temporary until its exit criteria are met. Hosts are `*.decentraland.org` unless a row says otherwise, and the repo records no upstream owner for any of them.
 
 How the host is chosen:
-- **Catalyst:** `NODE_POSTURE=mirror` expands every row of `services/catalyst/config/src/posture.rs` (`ROWS`) to its Decentraland host. `island` and `journey` leave them empty. The repo does not record which posture each deployment runs, so a "mirror" row is production traffic only where a deployment runs that posture. The `mirror` dev profile sets the same values through `tooling/dev.py` (`runtime_env()`). The `offline` profile (used by CI's `dev-smoke.sh`) sets none.
+- **Catalyst:** `NODE_POSTURE=mirror` expands every row of `services/catalyst/config/src/posture.rs` (`ROWS`) to its Decentraland host. `island` and `journey` leave them empty. The repo does not record which posture each deployment runs, so a "mirror" row is production traffic only where a deployment runs that posture. The `mirror` dev profile sets its own values through `tooling/dev.py` (`runtime_env()`). On mainnet it keeps the collections mirrors and all three subgraph URLs on, unlike the posture's defaults. The `offline` profile (used by CI's `dev-smoke.sh`) sets none.
 - **Sites and ui3:** they reach the node through `CATALYST_URL` or the page origin, and the gateway serves the node's prefixes (`infra/gateway/routes.nix`, `root-aliases.nix`). Only the rows below leave that path.
 
 Status values:

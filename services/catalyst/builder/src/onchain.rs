@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::chain_index::ChainIndex;
-use crate::chain_index::graph::{THE_GRAPH_PAGE_SIZE, any_collections_reader, graph_query};
+use crate::chain_index::graph::{THE_GRAPH_PAGE_SIZE, graph_query};
 
 use super::http::ApiError;
 
@@ -209,8 +209,12 @@ const READERS: [Reader; 2] = [
     },
 ];
 
+/// Whether `market` reads both collections subgraphs. The routes merge both
+/// networks' rows (a wallet's collections and items, the curation queue), so
+/// a node with one reader, such as a mirror for a single handed-back network,
+/// would answer the other network's rows as missing: it answers 503 instead.
 pub fn configured(market: Option<&ChainIndex>) -> bool {
-    market.is_some_and(any_collections_reader)
+    market.is_some_and(|m| READERS.iter().all(|r| (r.url_of)(m).is_some()))
 }
 
 fn upstream(e: String) -> ApiError {
@@ -960,6 +964,23 @@ mod tests {
         );
         assert!(!configured(Some(&market)));
         assert!(!configured(None));
+        for (eth, matic) in [(true, false), (false, true)] {
+            let one = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
+                eth_collections_subgraph_url: eth.then(|| "https://eth.invalid".to_string()),
+                matic_collections_subgraph_url: matic.then(|| "https://matic.invalid".to_string()),
+                ..crate::chain_index::IndexSettings::for_tests()
+            });
+            assert!(
+                !configured(Some(&one)),
+                "one reader of two: eth {eth}, matic {matic}"
+            );
+        }
+        let both = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
+            eth_collections_subgraph_url: Some("https://eth.invalid".to_string()),
+            matic_collections_subgraph_url: Some("https://matic.invalid".to_string()),
+            ..crate::chain_index::IndexSettings::for_tests()
+        });
+        assert!(configured(Some(&both)));
         assert!(
             collections_for_address(&market, "0x797066a17f83425c1b4c7a8cca52d19095520a52")
                 .await

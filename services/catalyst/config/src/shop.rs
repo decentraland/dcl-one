@@ -10,8 +10,9 @@ use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQ
 #[derive(Args, Clone, Debug)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
-    /// L1 collections subgraph; unset answers owned wearables/emotes unfiltered.
-    /// `NODE_POSTURE=mirror` sets it off mainnet, and on mainnet only while
+    /// L1 collections subgraph, read by the collections mirror and the
+    /// Builder's on-chain routes. `NODE_POSTURE=mirror` sets it off mainnet,
+    /// and on mainnet only while
     /// the collections index leaves Ethereum to the mirror or on the creator
     /// plane (`CREATE_WRITES_ENABLED=true`, for the Builder's on-chain routes).
     #[arg(long, env = "ETH_COLLECTIONS_SUBGRAPH_URL")]

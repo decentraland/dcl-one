@@ -4357,11 +4357,16 @@ On mainnet the posture derives the rest from the effective ownership list:
 - A network the index owns gets no collections subgraph URL.
 - `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks.
 - A network left to the mirror gets its subgraph URL, with the mirrors on.
-- The creator plane (`CREATE_WRITES_ENABLED=true`) keeps both URLs for the
-  Builder's on-chain routes (`builder/src/onchain.rs`), with the mirrors
-  still off. On any other node those routes (`/v1/{address}/collections`,
-  `/v1/{address}/items` and the curation queue) answer 503 "marketplace data
-  unavailable", never empty data.
+- The creator plane (`CREATE_WRITES_ENABLED=true`, set in the environment)
+  keeps both URLs for the Builder's on-chain routes (`builder/src/onchain.rs`),
+  with the mirrors still off. Those routes merge both networks, so a node
+  without both URLs (any other node, including one mirroring a single
+  handed-back network) answers 503 "marketplace data unavailable" on
+  `/v1/{address}/collections` and `/v1/{address}/items`. The curation route
+  still answers its committee there, which Sites reads for the Creator Hub
+  curator seat, with `collections: null` instead of the queue. It never
+  answers partial or empty data. A creator plane enabled only on the command
+  line, without both URLs, is refused at startup.
 - `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
   LAND and DCL NAMEs from its own indexes.
 
@@ -4400,7 +4405,11 @@ mirror needs that proof, including an empty copy. Priced reads also
 need a fresh items pass. Once ownership commits, catalogue reads that
 need that network follow the native publication. A brand-new mainnet
 database with the default settings has no mirror copy, so it serves the
-catalogue only after the collections index's first publication.
+catalogue only after the collections index's first publication. An existing
+database upgraded to the default settings before its index publishes stops
+its mirrors and serves their last complete passes until then: descriptive
+reads at any age, priced reads only while the items pass is fresh. Warm the
+index first, as the runbook below describes.
 
 The lambdas catalogue can read a configured collections subgraph when
 the local mirror gate refuses and the snapshot has no owned networks

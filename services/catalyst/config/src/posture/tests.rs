@@ -307,7 +307,95 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     ] {
         assert!(inherited.contains(named), "{inherited}");
     }
+    // A read-only node: Ethereum handed back, its mirror off here.
+    let reader = line(&[
+        ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic"),
+        ("MARKETPLACE_MIRRORS_ENABLED", "false"),
+    ])
+    .unwrap();
+    assert!(
+        reader.contains(
+            "ETH_COLLECTIONS_SUBGRAPH_URL (the collections index leaves the ethereum catalogue to a \
+             mirror, which is off on this node (MARKETPLACE_MIRRORS_ENABLED=false))"
+        ),
+        "{reader}"
+    );
+    assert!(!reader.contains("the collections mirror fills"), "{reader}");
+    let registry = line(&[(
+        "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
+        "https://subgraph.decentraland.org/tpr-matic-mainnet",
+    )])
+    .unwrap();
+    assert!(
+        registry.contains("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set in the environment)"),
+        "{registry}"
+    );
     assert!(line(&[("ETH_NETWORK", "sepolia")]).is_none());
+}
+
+/// An explicit `MARKETPLACE_MIRRORS_ENABLED=true` on a mainnet node whose
+/// index owns both networks wins over the posture and starts: the mirrors
+/// skip the owned networks, and the startup line names the switch.
+#[test]
+fn explicit_mirrors_on_both_networks_owned_still_start() {
+    let pairs = [
+        (ENV, "mirror"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+        ("MARKETPLACE_MIRRORS_ENABLED", "true"),
+    ];
+    let config = parsed(&pairs);
+    assert!(config.marketplace.marketplace_mirrors_enabled);
+    assert_eq!(
+        config.marketplace.marketplace_collections_index_owns,
+        "matic,ethereum"
+    );
+    check(&config, &lookup(&env(&pairs))).unwrap();
+    let line = subgraph_fallbacks_line(&config).unwrap();
+    assert!(
+        line.contains("MARKETPLACE_MIRRORS_ENABLED (set in the environment"),
+        "{line}"
+    );
+}
+
+/// The posture keeps both collections subgraphs on the creator plane, but it
+/// expands from the environment alone. A creator plane enabled only on the
+/// command line would leave the Builder's on-chain routes no reader on the
+/// owned networks: refused, naming the way out. The switch in the
+/// environment keeps both, as does passing both URLs with the flag.
+#[test]
+fn a_cli_creator_plane_without_its_readers_is_refused() {
+    let env_pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
+    let config = parsed_with_flags(&env_pairs, &["--create-writes-enabled=true"]);
+    assert!(config.create.create_writes_enabled);
+    let error = check(&config, &lookup(&env(&env_pairs)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Set CREATE_WRITES_ENABLED=true in the environment"),
+        "{error}"
+    );
+    let config = parsed_with_flags(
+        &env_pairs,
+        &[
+            "--create-writes-enabled=true",
+            "--eth-collections-subgraph-url=https://subgraph.decentraland.org/collections-ethereum-mainnet",
+            "--matic-collections-subgraph-url=https://subgraph.decentraland.org/collections-matic-mainnet",
+        ],
+    );
+    check(&config, &lookup(&env(&env_pairs))).unwrap();
+    let pairs = [
+        (ENV, "mirror"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+        ("CREATE_WRITES_ENABLED", "true"),
+    ];
+    let config = parsed(&pairs);
+    for url in [
+        &config.market_upstreams.eth_collections_subgraph_url,
+        &config.market_upstreams.matic_collections_subgraph_url,
+    ] {
+        assert!(Config::non_empty(url).is_some());
+    }
+    check(&config, &lookup(&env(&pairs))).unwrap();
 }
 
 /// Island and journey refuse the mirrors switched on, although the mirror

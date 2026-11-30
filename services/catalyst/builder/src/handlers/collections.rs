@@ -441,28 +441,17 @@ mod tests {
         )
     }
 
-    /// A collections subgraph with nothing under review.
-    async fn empty_review_queue() -> Arc<crate::chain_index::ChainIndex> {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let graph = axum::Router::new().route(
-            "/",
-            axum::routing::post(|| async {
-                Json(serde_json::json!({ "data": { "collections": [], "curations": [] } }))
-            }),
-        );
-        tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
-        let market = crate::chain_index::ChainIndex::new(
-            dcl_http::Outbound::for_tests(),
-            crate::chain_index::IndexSettings {
-                matic_collections_subgraph_url: Some(url),
-                ..crate::chain_index::IndexSettings::for_tests()
-            },
-        );
-        market.allow_loopback_for_tests();
-        Arc::new(market)
+    /// Both collections subgraphs with nothing under review, and the queries
+    /// each one got.
+    async fn empty_review_queue() -> (
+        Arc<crate::chain_index::ChainIndex>,
+        [Arc<std::sync::atomic::AtomicUsize>; 2],
+    ) {
+        use crate::tests::support::{empty_collections_graph, market_reading};
+        let hits = [Arc::default(), Arc::default()];
+        let eth = empty_collections_graph(Arc::clone(&hits[0])).await;
+        let matic = empty_collections_graph(Arc::clone(&hits[1])).await;
+        (market_reading(Some(eth), Some(matic)), hits)
     }
 
     async fn get(app: &Router, path: &str, key: Option<&str>) -> (StatusCode, Value) {
@@ -860,7 +849,11 @@ mod tests {
             return;
         };
         let admin = address_of(OWNER_KEY);
-        let graph = empty_review_queue().await;
+        let (graph, hits) = empty_review_queue().await;
+        let read = |hits: &[Arc<std::sync::atomic::AtomicUsize>; 2]| {
+            hits.each_ref()
+                .map(|h| h.load(std::sync::atomic::Ordering::SeqCst))
+        };
         let state = state_reading(
             pool.clone(),
             crate::Settings {
@@ -883,12 +876,38 @@ mod tests {
             )
             .await,
         );
-        // Without a collections subgraph the queue cannot be listed: 503,
-        // never an empty queue.
+        // Without both collections subgraphs the queue cannot be listed: the
+        // committee answers with `collections: null`, never an empty queue,
+        // and no subgraph is read.
         let no_reader = crate::router(state_on(pool.clone(), &admin).await);
         let (status, body) = get(&no_reader, "/v1/collections/curation", Some(OWNER_KEY)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-        assert_eq!(body["message"], crate::onchain::MARKETPLACE_DOWN, "{body}");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["data"]["committee"].is_array(), "{body}");
+        assert!(body["data"]["collections"].is_null(), "{body}");
+        for (eth, matic) in [(true, false), (false, true)] {
+            let one = crate::tests::support::market_reading(
+                eth.then(|| "http://127.0.0.1:9/".to_string()),
+                matic.then(|| "http://127.0.0.1:9/".to_string()),
+            );
+            let one_reader = crate::router(
+                state_reading(
+                    pool.clone(),
+                    crate::Settings {
+                        admin_addresses: vec![admin.clone()],
+                        ..Default::default()
+                    },
+                    Some(one),
+                )
+                .await,
+            );
+            let (status, body) =
+                get(&one_reader, "/v1/collections/curation", Some(OWNER_KEY)).await;
+            assert_eq!(status, StatusCode::OK, "eth {eth}, matic {matic}: {body}");
+            assert!(
+                body["data"]["collections"].is_null(),
+                "one reader of two: {body}"
+            );
+        }
         let (removed, member) = (
             "0x00000000000000000000000000000000000000aa",
             "0x00000000000000000000000000000000000000bb",
@@ -946,6 +965,12 @@ mod tests {
         let (status, body) = get(&app, "/v1/collections/curation", Some(OWNER_KEY)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(committee(&body), vec![member.to_string()], "{body}");
+        assert_eq!(body["data"]["collections"], serde_json::json!([]), "{body}");
+        let [eth, matic] = read(&hits);
+        assert!(
+            eth > 0 && matic > 0,
+            "both networks' queues read: {eth}, {matic}"
+        );
         // A current publication another process maintains is listed by a
         // node that does not walk the index too.
         let (status, body) = get(&index_off, "/v1/collections/curation", Some(OWNER_KEY)).await;

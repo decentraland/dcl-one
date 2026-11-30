@@ -921,13 +921,19 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
         if Config::non_empty(url).is_none() {
             continue;
         }
-        let why = if !owned(network) {
+        let why = if !owned(network) && market.marketplace_mirrors_enabled {
             format!(
                 "the collections mirror fills the {} catalogue",
                 network.names[0]
             )
         } else if config.create.create_writes_enabled {
             BUILDER_READS_COLLECTIONS.to_string()
+        } else if !owned(network) {
+            format!(
+                "the collections index leaves the {} catalogue to a mirror, which is off on this \
+                 node (MARKETPLACE_MIRRORS_ENABLED=false)",
+                network.names[0]
+            )
         } else {
             "set in the environment".to_string()
         };
@@ -1161,6 +1167,26 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
                  MARKETPLACE_MIRRORS_ENABLED=false on a node whose catalogue another node fills"
             );
         }
+    }
+    // The creator plane keeps both collections subgraphs for the Builder's
+    // on-chain routes, but the posture only sees the environment: a creator
+    // plane enabled on the command line alone would leave the routes no
+    // reader on an owned network.
+    let creator_from_args = config.create.create_writes_enabled && !builder_reads_collections(env);
+    let readers_missing = [
+        &upstreams.eth_collections_subgraph_url,
+        &upstreams.matic_collections_subgraph_url,
+    ]
+    .into_iter()
+    .any(|url| Config::non_empty(url).is_none());
+    if creator_from_args && readers_missing {
+        anyhow::bail!(
+            "{ENV}=mirror expanded from an environment without CREATE_WRITES_ENABLED, so it left \
+             the collections subgraph URLs of the networks the index owns unset, but the arguments \
+             enable the creator plane: the Builder's on-chain routes would have no reader. Set \
+             CREATE_WRITES_ENABLED=true in the environment instead, or also pass \
+             ETH_COLLECTIONS_SUBGRAPH_URL and MATIC_COLLECTIONS_SUBGRAPH_URL"
+        );
     }
     // The list a mirror derives from its own endpoints, or the explicit
     // one; a `_FILE` is read after this check, and
