@@ -36,13 +36,11 @@ under, and the network of the collection and item URNs the builder answers
 and stores. Startup refuses any other `ETH_NETWORK`.
 
 A collection save's contract address is computed from the `initialize` data
-the client sends, its base URI included. `/create` names its environment's
-base URI on a Decentraland host, and elsewhere the token metadata route of
-the node serving the page, `/lambdas/collections/standard/erc721/`, which
-the node's content server answers. It saves a collection again before each
-publication, so the address matches what it deploys; while an earlier
-publication holds the collection's lock, it refuses a publication whose
-base URI would deploy elsewhere.
+the client sends, its base URI included. `/create` names the base URI its
+environment configures (`ERC721_COLLECTION_BASE_URI`). It saves a collection
+again before each publication, so the address matches what it deploys; while
+an earlier publication holds the collection's lock, it refuses a publication
+whose base URI would deploy elsewhere.
 
 The node keeps a save only when that base URI is one of two: its chain's
 default (`https://peer.decentraland.org/lambdas/collections/standard/erc721/`
