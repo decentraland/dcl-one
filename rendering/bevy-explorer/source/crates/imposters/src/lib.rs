@@ -74,11 +74,8 @@ fn set_impost_distance(
             .collect::<Vec<_>>();
         input.reply_ok(format!("imposter distances set to {distances:?}"));
         config.scene_imposter_distances = distances;
-        scene_distance.load_imposter = config.imposter_range();
-        // an empty list turns far LODs off, and the ring radius with them. The settings panel
-        // reads the config again when it changes, so the Imposter Ring shows inactive for a
-        // list it did not write
-        scene_distance.ring = SceneLoadDistance::ring_for(scene_distance.load, &config);
+        // an empty list turns far LODs off, and the ring radius with them
+        scene_distance.set_setting_ranges(&config);
     }
 }
 
