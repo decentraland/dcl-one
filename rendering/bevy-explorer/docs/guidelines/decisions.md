@@ -761,8 +761,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
-  looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (G,
-  Unity's K) closes photo mode and opens the gallery, where Unity's K only closes it.
+  looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
+  as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor
@@ -970,6 +970,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   received popups play unity-explorer's gift sound; its sound for the gift toast is not ported.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
+- **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
+  rail's Shop panel show the account's Credits in full (`1250`); the Shop's header shows the same
+  balance shortened (`1.25K`). The balance is read
+  signed as the account, which only the Sites `/play` web shell can do, so the Explorer's own HUD
+  shows none. unity-explorer shows the balance to a guest too and answers a press with its
+  upgrade-account prompt; here a guest has no balance to read, and the amount is left out.
 - **Media reopens on the web.** The web backend keeps unity-explorer's counts and delays: a
   failed URL source is reopened up to 5 times, 2, 4, 8, 16 and 32 s after each failure, the count
   restarts when the scene changes the source, and a source that gave up stays failed until the
