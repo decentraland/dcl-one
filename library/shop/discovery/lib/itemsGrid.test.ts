@@ -1,8 +1,35 @@
 import { describe, expect, it } from "vitest";
 
-import { itemsFilterDefaults, itemsGrid } from "./itemsGrid";
+import { itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "./itemsGrid";
+import { readUrlFilters } from "./urlFilters";
 
 describe("itemsGrid", () => {
+  it("keeps the first page cache key and starts later pages at an exact offset", () => {
+    const key = ["shop-items", { sortBy: "newest" }];
+    expect(itemsPageRequest(key, itemsPageIndex(new URLSearchParams("page=1")))).toEqual({ key, skip: 0 });
+    expect(itemsPageRequest(key, itemsPageIndex(new URLSearchParams("page=3")))).toEqual({ key: [...key, 96], skip: 96 });
+  });
+
+  it("defaults invalid or unsafe page numbers to the first page", () => {
+    for (const value of ["0", "-1", "1.2", "1e2", "abc", "9007199254740992"]) {
+      expect(itemsPageIndex(new URLSearchParams({ page: value })), value).toBe(0);
+    }
+  });
+
+  it("restores a search from a shared URL with empty list entries and an unknown sort", () => {
+    const params = new URLSearchParams("q=+Hat+&rarities=rare,,epic,&smart=1&sort=unknown&from=shared");
+    const { rawQuery, q } = itemsQuery(params);
+    expect(rawQuery).toBe("Hat");
+    const defaults = itemsFilterDefaults(q, false);
+    const filters = readUrlFilters(params, defaults);
+    expect(filters.rarities).toEqual(["rare", "epic"]);
+    expect(filters).not.toHaveProperty("from");
+    expect(itemsGrid(filters, q, false).key).toEqual(["catalog-items", expect.objectContaining({
+      search: "hat", rarities: ["rare", "epic"], isWearableSmart: undefined, sortBy: "relevance",
+    })]);
+    expect(defaults.rarities).toEqual([]);
+  });
+
   it("keeps the price range on every status that has prices, not only on the on-sale grid", () => {
     for (const status of ["on_sale", "all"]) {
       const { key } = itemsGrid({ ...itemsFilterDefaults("", false), status, priceMin: "5", priceMax: "20" }, "", false);

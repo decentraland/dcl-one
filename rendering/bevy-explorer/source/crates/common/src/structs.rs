@@ -868,7 +868,8 @@ impl AppConfig {
 
     /// How many loading scenes may draw a near LOD (their own models) at once, in view and
     /// behind the camera together: the nearest in view start first, and with none free one
-    /// behind the camera makes way for one in view. A near LOD's colliders take no place. The
+    /// behind the camera makes way for one in view, then one in view at least two rings farther
+    /// than the newcomer, the farthest first. A near LOD's colliders take no place. The
     /// near ring gives it, so a wider ring draws more: 6, 12 and 20 at rings 2, 3 and 4, and
     /// never more than 40.
     pub fn near_lods_cap(&self) -> usize {
@@ -1121,7 +1122,7 @@ impl AppConfig {
     /// gen 6: new defaults for the player speeds and jump heights, which now measure a jump
     /// released at once. A value still on its old default moves to the new default.
     /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
-    /// the live ring that covers it, and both distances go back to their defaults.
+    /// the nearest live ring, and both distances go back to their defaults.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -1155,9 +1156,9 @@ impl AppConfig {
             }
         }
         if self.settings_generation < 7 {
-            // the load distance settings are gone: a raised one becomes the live ring that
-            // covers it
-            let covering = (self.scene_load_distance / 16.0).ceil() as u16;
+            // the load distance settings are gone: a raised one becomes the nearest live ring,
+            // so one just past the default does not start a ring of scenes more
+            let covering = (self.scene_load_distance / 16.0).round() as u16;
             let mut ring = self.live_scene_ring;
             if self.scene_load_distance > default.scene_load_distance {
                 ring = ring.max(covering);
@@ -1818,7 +1819,17 @@ impl SceneLoadDistance {
     /// Distant Scene Rendering call it when they change.
     pub fn set_setting_ranges(&mut self, config: &AppConfig) {
         self.load_imposter = config.imposter_range();
-        self.ring = config.ring_range(true);
+        self.ring = Self::ring_for(self.load, config);
+    }
+
+    /// The ring radius of an app with stand-ins: what the rings need, or 0 while a negative
+    /// load distance (`--distance -1`, `/scene_distance -1`) turns loading by position off.
+    pub fn ring_for(load: f32, config: &AppConfig) -> f32 {
+        if load < 0.0 {
+            0.0
+        } else {
+            config.ring_range(true)
+        }
     }
 }
 
@@ -3727,8 +3738,9 @@ mod tests {
         // the default distance, and one below it, keep the ring
         assert_eq!(migrated(10.0, 1), (10.0, 1));
         assert_eq!(migrated(0.0, 0), (10.0, 0));
-        // 48 m is 3 parcels; 150 m is past the widest ring
+        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m is nearest to ring 1
         assert_eq!(migrated(48.0, 1), (10.0, 3));
+        assert_eq!(migrated(17.0, 1), (10.0, 1));
         assert_eq!(migrated(150.0, 1), (10.0, 4));
         // a ring already wider stays
         assert_eq!(migrated(20.0, 3), (10.0, 3));

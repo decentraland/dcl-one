@@ -2106,8 +2106,8 @@ pub fn process_scene_lifecycle(
 
     // the scenes with a parcel within a ring of the player's parcel. Those of the live ring go
     // live whatever the load distance: a larger load distance widens the live area, a smaller one
-    // does not shrink it below the ring. An app that resolves nothing by ring (a headless worker
-    // fed scenes by its control channel) has no ring
+    // does not shrink it below the ring. An app that resolves nothing by ring has no ring: a
+    // headless worker fed scenes by its control channel, or a negative load distance
     let focus_parcel = vec3_to_parcel(focus.translation());
     let ring_on = range.ring > 0.0;
     let ring_scenes = |ring: i32| {

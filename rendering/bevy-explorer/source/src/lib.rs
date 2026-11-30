@@ -538,7 +538,13 @@ impl DecentralandApp {
                 } else {
                     decentraland_app_config.app_config.imposter_range()
                 },
-                ring: decentraland_app_config.app_config.ring_range(true),
+                ring: SceneLoadDistance::ring_for(
+                    decentraland_app_config
+                        .arguments
+                        .scene_load_distance
+                        .unwrap_or(0.0),
+                    &decentraland_app_config.app_config,
+                ),
             })
             // the host page's analytics session (web), else one per engine run
             .insert_resource(SegmentConfig::new(
