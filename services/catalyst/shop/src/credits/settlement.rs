@@ -91,6 +91,17 @@ pub const SHARED_MANAGERS: [&str; 4] = [
     "0x037566bc90f85e76587e1b07f9184585f09c1420",
 ];
 
+/// Why `CREDITS_MANAGER_CONTRACT` issues nothing when it names a manager
+/// this node does not own; `None` when it names one it does.
+pub fn shared_manager(manager: Address) -> Option<String> {
+    let lower = format!("{manager:#x}");
+    SHARED_MANAGERS.contains(&lower.as_str()).then(|| {
+        format!(
+            "CREDITS_MANAGER_CONTRACT {lower} is a shared upstream manager (docs/shop/CONTRACTS.md)"
+        )
+    })
+}
+
 /// The pass-through NAME executors (CORAL/Squid and Across), whose
 /// `execute` selector is [`EXECUTOR_EXECUTE_SELECTOR`]: a manager that
 /// allowlists one lets a custom call
@@ -215,11 +226,8 @@ impl ChainGate {
     }
 
     async fn evaluate(&self, manager: Address, signer: Address) -> Result<(), String> {
-        let lower = format!("{manager:#x}");
-        if SHARED_MANAGERS.contains(&lower.as_str()) {
-            return Err(format!(
-                "CREDITS_MANAGER_CONTRACT {lower} is a shared upstream manager (docs/shop/CONTRACTS.md)"
-            ));
+        if let Some(refusal) = shared_manager(manager) {
+            return Err(refusal);
         }
         let chain =
             self.chain.get_chain_id().await.map_err(|e| {

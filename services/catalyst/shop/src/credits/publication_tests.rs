@@ -53,6 +53,9 @@ fn collection_of(data: &[u8]) -> EvmAddress {
     EvmAddress::parse(&format!("0x{}", hex::encode(&digest[12..]))).unwrap()
 }
 
+/// The shared upstream manager the mainnet mirror posture defaults to.
+const SHARED_MANAGER: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
+
 fn manager() -> String {
     format!("{DCL_ONE_POLYGON_MANAGER:#x}")
 }
@@ -123,6 +126,9 @@ struct Without {
     builder: bool,
     writes: bool,
     publication_grants: bool,
+    /// `CREDITS_MANAGER_CONTRACT` left on the shared upstream manager the
+    /// mainnet mirror posture defaults to, which issues nothing of ours.
+    own_manager: bool,
 }
 
 async fn lane(without: Without) -> Option<Lane> {
@@ -135,7 +141,11 @@ async fn lane(without: Without) -> Option<Lane> {
         credits_onchain_authorize_enabled: true,
         credits_signer_key: Some(signer_key),
         credits_external_call_signer_key: (!without.co_signer).then_some(co_signer_key),
-        credits_manager_contract: Some(manager()),
+        credits_manager_contract: Some(if without.own_manager {
+            SHARED_MANAGER.to_string()
+        } else {
+            manager()
+        }),
         mana_price_max_staleness_secs: 3600,
         ..RawSettings::default()
     })
@@ -630,6 +640,14 @@ async fn a_node_that_cannot_co_sign_or_settle_a_publication_answers_unavailable(
             "a manager without the publication grants",
             Without {
                 publication_grants: true,
+                ..Without::default()
+            },
+            Some("CREDITS_MANAGER_CONTRACT"),
+        ),
+        (
+            "the shared upstream manager, which the mirror posture defaults to",
+            Without {
+                own_manager: true,
                 ..Without::default()
             },
             Some("CREDITS_MANAGER_CONTRACT"),

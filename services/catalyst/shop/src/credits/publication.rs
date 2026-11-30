@@ -284,6 +284,13 @@ pub async fn authorize(
         ApiError::Internal("CREDITS_MANAGER_CONTRACT is not an address".to_string())
     })?;
 
+    if let Some(why) = super::settlement::shared_manager(manager.address()) {
+        return Err(AuthorizeError::Unavailable {
+            source: super::settlement::GATE_SOURCE,
+            configure: super::settlement::GATE_CONFIGURE,
+            message: format!("credit issuance is refused: {why}"),
+        });
+    }
     if request.chain_id != chain_id.0 {
         return Err(bad_request("Unsupported chain"));
     }
