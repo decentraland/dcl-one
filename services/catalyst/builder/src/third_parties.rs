@@ -113,7 +113,10 @@ impl Source {
                     third_party_index::providers(pool, None, None, false)
                         .await
                         .map_err(|error| error.to_string())?
-                        .ok_or("the registry index has no current publication")?
+                        .ok_or(
+                            "the third-party registry index has no current publication; \
+                             run it on this database (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)",
+                        )?
                         .into_iter()
                         .map(Provider::from)
                         .collect();

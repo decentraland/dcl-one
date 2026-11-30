@@ -640,7 +640,11 @@ impl State {
     }
 
     /// Whether the node reads the third-party registry from the shop's
-    /// published index: on Polygon, the only chain it indexes.
+    /// published index: on Polygon, the only chain it indexes. The index is
+    /// the shop's `third_party_registry` cursor on `matic`, which runs only
+    /// where `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` is on, as the
+    /// shop's own provider routes need it; until it has published, every
+    /// third-party decision answers 503.
     pub fn registry_indexed(&self) -> bool {
         self.settings.network == network::POLYGON
     }
@@ -648,10 +652,15 @@ impl State {
     /// What `serve` logs at startup.
     pub fn sources_label(&self) -> String {
         format!(
-            "polygon_chain={} polygon_rpc={} collections_reader={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
+            "polygon_chain={} polygon_rpc={} collections_reader={} registry_reader={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
             self.settings.network.chain_id,
             self.settings.polygon_rpc_url.is_some(),
             onchain::configured(self.market.as_deref()),
+            if self.registry_indexed() {
+                "index"
+            } else {
+                "subgraph"
+            },
             self.settings.admin_addresses.len(),
             self.settings.newsletter.is_some(),
             self.settings.warehouse.is_some(),
