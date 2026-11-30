@@ -15,6 +15,7 @@ import {
   useSetBlocked,
 } from "../friends/hooks";
 
+import { ProfileFriendsAction } from "./ProfileFriendsList";
 import { profileHref } from "./tabs";
 
 /** What the page says after each friendship write, for sighted and screen reader users alike. */
@@ -84,7 +85,11 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
       blockingFailed={blockingFailed}
       blockListReady={blocking.data !== undefined}
       retrying={retrying}
-      mutual={mutual}
+      mutualFriends={
+        identity && blocking.data && !blocked && !blockedBy && mutual !== undefined && mutual > 0
+          ? <ProfileFriendsAction identity={identity} count={mutual} mutualOf={address} />
+          : undefined
+      }
       pendingAction={change.isPending ? change.variables : undefined}
       blockingPending={block.isPending}
       shareUrl={profileShareUrl(address)}

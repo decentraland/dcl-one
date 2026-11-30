@@ -13,6 +13,7 @@ type FriendLink = ComponentType<{
 }>
 
 export function ProfileFriendsDialog({
+  mutual = false,
   friends,
   pending,
   failed,
@@ -24,6 +25,7 @@ export function ProfileFriendsDialog({
   onMore,
   linkComponent: Link
 }: {
+  mutual?: boolean
   friends?: readonly Friend[]
   pending: boolean
   failed: boolean
@@ -36,17 +38,23 @@ export function ProfileFriendsDialog({
   linkComponent: FriendLink
 }) {
   return (
-    <Modal title="Friends" onClose={close}>
-      {pending ? <Spinner label="Loading friends" /> : null}
+    <Modal title={mutual ? 'Mutual friends' : 'Friends'} onClose={close}>
+      {pending ? <Spinner label={mutual ? 'Loading mutual friends' : 'Loading friends'} /> : null}
       {failed ? (
         <div role="status">
-          <p>Friends are unavailable right now.</p>
+          <p>
+            {mutual
+              ? 'Mutual friends are unavailable right now.'
+              : 'Friends are unavailable right now.'}
+          </p>
           <Button variant="outline" size="sm" onClick={onRetry}>
             Try again
           </Button>
         </div>
       ) : null}
-      {friends?.length === 0 ? <p>You don't have any friends yet.</p> : null}
+      {friends?.length === 0 ? (
+        <p>{mutual ? 'You have no mutual friends.' : "You don't have any friends yet."}</p>
+      ) : null}
       {friends?.length ? (
         <ul className={styles.friends}>
           {friends.map((friend) => (
@@ -71,15 +79,25 @@ export function ProfileFriendsDialog({
   )
 }
 
-export function ProfileFriendsButton({ count, onOpen }: { count: number; onOpen: () => void }) {
+export function ProfileFriendsButton({
+  count,
+  mutual = false,
+  onOpen
+}: {
+  count: number
+  mutual?: boolean
+  onOpen: () => void
+}) {
+  const label = mutual ? `${count} Mutual` : `${count} ${count === 1 ? 'Friend' : 'Friends'}`
   return (
     <Button
-      variant="outline"
+      variant={mutual ? 'text' : 'outline'}
       size="md"
+      aria-haspopup="dialog"
       leadingIcon={<GeneralPlayers size={18} aria-hidden="true" />}
       onClick={onOpen}
     >
-      {count === 1 ? '1 Friend' : `${count} Friends`}
+      {label}
     </Button>
   )
 }
