@@ -54,8 +54,9 @@ because the collection's tokens would read their metadata from a host
 neither the node nor the network answers for. The node's own address is
 `PUBLIC_URL` without its trailing slash, so a node that serves `/create`
 off Decentraland's hosts must set `PUBLIC_URL` to the origin browsers reach
-it at. Without `PUBLIC_URL` the node's address is `http://<bind address>`,
-which matches no page origin but a local one.
+it at. Without `PUBLIC_URL` the node names no address of its own, so only
+the network's base is accepted; the loopback address it binds to is not an
+origin a collection's tokens could be read from.
 
 Every chain source the builder reads must serve that chain:
 
