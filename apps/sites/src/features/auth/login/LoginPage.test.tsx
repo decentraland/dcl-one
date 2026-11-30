@@ -729,7 +729,7 @@ describe("the mobile app's sign-in (handoff)", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     expect(auth.verifyEmailSignIn).toHaveBeenCalledWith("jane.doe@example.com", "123456", { expirationMs: NINETY_DAYS, rethrow: true });
-    expect(onSignedIn).toHaveBeenCalledWith(identity);
+    expect(onSignedIn).toHaveBeenCalledWith(identity, { type: "web2", method: "email" });
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -759,11 +759,12 @@ describe("the mobile app's sign-in (handoff)", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     expect(auth.verifyEmailSignIn).not.toHaveBeenCalled();
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    // Besides the analytics session lookup (features/auth/telemetry.ts), only the BFF is asked.
+    expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => url !== "/internal/session")).toEqual([
       "https://bff.example/test-auth/send-code",
       "https://bff.example/test-auth/verify-code",
     ]);
-    expect(onSignedIn).toHaveBeenCalledWith(expect.objectContaining({ signer: SIGNER }));
+    expect(onSignedIn).toHaveBeenCalledWith(expect.objectContaining({ signer: SIGNER }), { type: "web2", method: "email" });
   });
 
   it("carries the mobile sign-in through Magic when the app named a social provider", async () => {
