@@ -517,7 +517,7 @@
   display: grid;
   gap: var(--s-3);
 }
-.shop-land-form label {
+.shop-land-form > label {
   display: grid;
   gap: 6px;
   font-size: var(--fs-13);
@@ -532,6 +532,9 @@
 }
 .shop-land-form small[role="alert"] {
   color: var(--error);
+}
+.shop-land-dialog .shop-land-form small[role="alert"] {
+  color: var(--dcl-feedback-error-subtle);
 }
 .shop-land-dialog {
   --shop-land-dialog-width: 440px;
