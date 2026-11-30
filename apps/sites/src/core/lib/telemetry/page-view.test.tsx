@@ -136,9 +136,10 @@ describe("usePageView", () => {
     await act(() => router.navigate("/AUTH/requests/123"));
     await act(() => router.navigate("/create"));
     await waitFor(() => expect(page).toHaveBeenCalledTimes(3));
+    // The auth source sends the anonymous id only, even for a signed-in visitor.
     expect(page.mock.calls).toEqual([
-      ["/auth/login", {}, { sid: "sid-1", source: "auth", userId: "0xabc" }],
-      ["/AUTH/requests/123", {}, { sid: "sid-1", source: "auth", userId: "0xabc" }],
+      ["/auth/login", {}, { sid: "sid-1", source: "auth" }],
+      ["/AUTH/requests/123", {}, { sid: "sid-1", source: "auth" }],
       ["/create", {}, { sid: "sid-1", userId: "0xabc" }],
     ]);
   });

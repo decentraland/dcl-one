@@ -108,7 +108,8 @@ function useSendPageView(
     page(current.name, current.properties ?? {}, {
       sid,
       ...(source !== "sites" ? { source } : {}),
-      ...(user ? { userId: user } : {}),
+      // The auth source sends the anonymous id only (track.ts identity).
+      ...(user && source !== "auth" ? { userId: user } : {}),
     });
   }, [key, sid, userId, source]);
 }

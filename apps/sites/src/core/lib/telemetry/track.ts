@@ -275,7 +275,12 @@ export type SegmentPayload<B extends SegmentBody = SegmentBody> = B & {
 
 export type SegmentTrackPayload = SegmentPayload<SegmentTrackBody>;
 
+/**
+ * The message's identity. The auth source sends the anonymous id only: whether sign-in analytics may name the wallet is
+ * not decided, so no auth-source message carries it, whatever the caller passed.
+ */
 function identity(ctx: TrackContext): SegmentIdentity {
+  if (ctx.source === "auth") return { anonymousId: ctx.sid };
   return { anonymousId: ctx.sid, ...(ctx.userId ? { userId: ctx.userId.toLowerCase() } : {}) };
 }
 
@@ -320,46 +325,63 @@ function timezone(): string | undefined {
 
 /** The browser's page, as analytics.js reports it in `context.page` and a page call's properties. */
 /**
- * The sign-in pages' ids, as placeholders: a pairing session and an approval request are short-lived capabilities, and
- * grouping by page needs the route, not the id.
+ * The sign-in pages, by route: the only page names and paths the auth source sends. A pairing session and an approval
+ * request are short-lived capabilities, so their ids never leave; any other sign-in path is `/auth/*`.
  */
-const AUTH_PATH_IDS: Array<[RegExp, string]> = [
-  [/^(\/auth\/pair\/)[^/?#]+/i, "$1:session"],
-  [/^(\/auth\/requests\/)[^/?#]+/i, "$1:id"],
+const AUTH_ROUTES: Array<[RegExp, string]> = [
+  [/^\/auth\/?$/i, "/auth"],
+  [/^\/auth\/login\/?$/i, "/auth/login"],
+  [/^\/auth\/callback\/?$/i, "/auth/callback"],
+  [/^\/auth\/mobile\/?$/i, "/auth/mobile"],
+  [/^\/auth\/native\/?$/i, "/auth/native"],
+  [/^\/auth\/pair\/[^/]+\/?$/i, "/auth/pair/:session"],
+  [/^\/auth\/requests\/[^/]+\/?$/i, "/auth/requests/:id"],
 ];
 
-/** A sign-in page's path with its ids as placeholders. */
+/** A sign-in page's route: its name, path and URL path on the auth source. */
 export function authPagePath(path: string): string {
-  let out = withoutSensitivePath(path);
-  for (const [pattern, replacement] of AUTH_PATH_IDS) out = out.replace(pattern, replacement);
-  return out;
+  const pathname = path.split(/[?#]/, 1)[0] ?? "";
+  return AUTH_ROUTES.find(([pattern]) => pattern.test(pathname))?.[1] ?? "/auth/*";
 }
 
-/** `origin` plus the placeholder path of `url`, nothing else: no query, no fragment. Empty when it isn't a URL. */
-function originAndAuthPath(url: string): string {
+/** The origin alone, from a URL the visitor's browser reports; empty when it isn't an http(s) URL. */
+function originOf(url: string): string {
   try {
     const parsed = new URL(url);
-    return `${parsed.origin}${authPagePath(parsed.pathname)}`;
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.origin : "";
   } catch {
     return "";
   }
 }
 
 /**
- * The page as the auth source records it: the path alone. Sign-in URLs carry short-lived capabilities in their
- * queries (a desktop sign-in's `id` and ephemeral key, an approval's `authRequestId`, a nested `redirectTo` that may
- * hold the previous page's credentials), and none of them is needed to count a sign-in, so the query and the fragment
- * never leave, here or in the referrer. The campaign is read separately, from the `utm_*` parameters alone.
+ * The page as the auth source records it, from an allowlist: the route, the site's origin, the referring site's origin,
+ * and nothing the visitor's URL or the referring page carries. Sign-in URLs and the pages that link to them hold
+ * personal data and short-lived capabilities (an invite's wallet in the path or the query, an e-mail, a desktop sign-in's
+ * id and ephemeral key, a nested `redirectTo`), and counting a sign-in needs none of it.
  */
 function authPage(): SegmentPage {
   const path = authPagePath(window.location.pathname);
   return {
-    url: originAndAuthPath(window.location.href),
+    url: `${originOf(window.location.href)}${path}`,
     path,
-    referrer: typeof document !== "undefined" && document.referrer ? originAndAuthPath(document.referrer) : "",
+    referrer: typeof document !== "undefined" ? originOf(document.referrer) : "",
     search: "",
-    title: typeof document !== "undefined" ? document.title : "",
+    title: "",
   };
+}
+
+/** A campaign value worth keeping: short plain words, never an e-mail or a wallet. */
+const SAFE_CAMPAIGN_VALUE = /^[A-Za-z0-9 ._+-]{1,100}$/;
+const ADDRESS_LIKE = /0x[0-9a-f]{40}/i;
+
+function safeCampaign(utm: SegmentCampaign | undefined): SegmentCampaign | undefined {
+  if (!utm) return undefined;
+  const out: SegmentCampaign = {};
+  for (const [field, value] of Object.entries(utm) as Array<[keyof SegmentCampaign, string]>) {
+    if (SAFE_CAMPAIGN_VALUE.test(value) && !ADDRESS_LIKE.test(value)) out[field] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function currentPage(): SegmentPage {
@@ -410,7 +432,7 @@ function context(source: TelemetrySource = "sites"): SegmentContext {
   if (!isBrowser()) return { library: LIBRARY };
   const tz = timezone();
   const page = source === "auth" ? authPage() : currentPage();
-  const utm = campaign(source === "auth" ? withoutSensitiveParams(window.location.search ?? "") : page.search);
+  const utm = source === "auth" ? safeCampaign(campaign(window.location.search ?? "")) : campaign(page.search);
   const uaData = userAgentData();
   return {
     direct: true,
@@ -666,11 +688,8 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
         type: "page",
         name: ctx.source === "auth" ? authPagePath(name) : withoutSensitivePath(name),
         ...identity(ctx),
-        // The auth source's page fields are its own (authPage): a caller can't bring a query back into them.
-        properties:
-          ctx.source === "auth"
-            ? { ...sanitizedPageProperties(properties), ...authPage() }
-            : sanitizedPageProperties({ ...currentPage(), ...properties }),
+        // The auth source's page fields are its allowlist (authPage) and nothing a caller passes.
+        properties: ctx.source === "auth" ? { ...authPage() } : sanitizedPageProperties({ ...currentPage(), ...properties }),
       },
       ctx,
     );
@@ -685,7 +704,8 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
  */
 export function identify(userId: string, traits: Record<string, unknown>, ctx: TrackContext): void {
   try {
-    if (!isBrowser() || !userId) return;
+    // The auth source names no wallet (see identity).
+    if (!isBrowser() || !userId || ctx.source === "auth") return;
     sendToSegment(
       { type: "identify", anonymousId: ctx.sid, userId: userId.toLowerCase(), traits },
       ctx,
