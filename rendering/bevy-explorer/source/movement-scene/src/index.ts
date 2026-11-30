@@ -229,7 +229,7 @@ function selectAnimation(): MovementAnimation {
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
-  }, tickTime);
+  }, tickTime, activeAnimationState, stepTime);
 
   if (jumpingOrFalling) {
     maxUngroundedY = Math.max(maxUngroundedY, playerPosition.y);
@@ -258,8 +258,9 @@ function selectAnimation(): MovementAnimation {
   return animation;
 }
 
-// The clip and speed come from the animation parameters, so the ground and the jump states classify the gait alike.
-function locomotionAnimation({ src, speed }: LocomotionClip): MovementAnimation {
+// The clip, its speed and its start come from the animation parameters, so the ground and the jump states classify the
+// gait alike.
+function locomotionAnimation({ src, speed, playbackTime }: LocomotionClip): MovementAnimation {
   const steps = FOOTSTEPS[src];
   return {
     src,
@@ -267,18 +268,19 @@ function locomotionAnimation({ src, speed }: LocomotionClip): MovementAnimation 
     loop: true,
     idle: src === LOCOMOTION.idle,
     transitionSeconds: src === LOCOMOTION.idle ? settings.transIdle : src === LOCOMOTION.walk ? settings.transWalk : settings.transRun,
-    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1]) : [],
+    playbackTime,
+    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [],
   };
 }
 
 // Detects a footstep trigger crossing for the currently-playing clip. Returns a
 // single-frame sounds list (or empty) so remote clients see each step as an
-// independent transition.
-function footstepsFor(src: string, triggers: number[], pool: string[]): string[] {
+// independent transition. A clip that starts part way, at `start` s, counts its steps from there.
+function footstepsFor(src: string, triggers: number[], pool: string[], start = 0): string[] {
   const s = activeAnimationState;
   if (s === undefined || s.src !== src) {
     prevSoundTrackedSrc = src;
-    prevSoundTrackedTime = 0;
+    prevSoundTrackedTime = start;
     return [];
   }
   const cur = s.playbackTime;

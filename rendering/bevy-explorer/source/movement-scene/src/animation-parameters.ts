@@ -38,7 +38,11 @@ export type AnimationTick = {
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
 };
 
-export type LocomotionClip = { src: string; speed: number };
+// playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another gait's clip.
+export type LocomotionClip = { src: string; speed: number; playbackTime?: number };
+
+// The clip the engine plays, as it last reported it (AvatarMovementInfo.activeAnimationState).
+export type PlayedClip = { src: string; speed: number; playbackTime: number; duration: number };
 
 export class AnimationParameters {
   // Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
@@ -50,11 +54,14 @@ export class AnimationParameters {
   // The glider prop last tick: the glide starts when the prop starts opening.
   private prevGlideProp = GlideProp.CLOSED;
   private prevJumpStartHeight: number | undefined = undefined;
+  // The locomotion clip of the last tick.
+  private prevLocomotion: string | undefined = undefined;
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
-  // The parameters of this tick of `dt` s.
-  update(m: ModelState, dt: number): AnimationTick {
+  // The parameters of this tick of `dt` s. `played`: the engine's last report, which this frame advances by
+  // `stepTime` s.
+  update(m: ModelState, dt: number, played?: PlayedClip, stepTime = dt): AnimationTick {
     const jumpingOrFalling = m.jumpStartHeight !== undefined || !m.grounded;
     const newJump = m.jumpStartHeight !== undefined && this.prevJumpStartHeight === undefined;
     this.prevJumpStartHeight = m.jumpStartHeight;
@@ -81,6 +88,8 @@ export class AnimationParameters {
     };
     const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
     const locomotion = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    locomotion.playbackTime = gaitClipSeek(locomotion.src, this.prevLocomotion, played, stepTime);
+    this.prevLocomotion = locomotion.src;
     return { params, jumpingOrFalling, newJump, locomotion };
   }
 
@@ -123,6 +132,21 @@ export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, h
   const treeRate = CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR);
   const raised = gait === 'idle' ? 1 : Math.max(1, horizontalSpeed / gaitClipSpeed(gait));
   return { src: clip, speed: treeRate * raised };
+}
+
+const GAIT_CLIPS: string[] = [LOCOMOTION.walk, LOCOMOTION.jog, LOCOMOTION.run];
+
+// Where a gait's clip (walk, jog, run) starts when it takes over from another gait's: at the normalized time the engine
+// plays the clip it replaces, this frame's step included, as the tree's children share their normalized time. The three
+// clips put each foot down at nearly the same normalized time (the right at 0.03 to 0.10, the left at 0.53 to 0.60), so
+// no clip has an offset. The engine's report counts only while it is of the replaced clip: a report of another clip
+// (the landing the Movement state started from) has another clip's time. Undefined for a switch from or to Idle, which
+// starts the clip at its first frame; the tick the Movement state starts takes its transition's start (index.ts).
+function gaitClipSeek(src: string, prev: string | undefined, played: PlayedClip | undefined, stepTime: number): number | undefined {
+  if (src === prev || !GAIT_CLIPS.includes(src) || prev === undefined || !GAIT_CLIPS.includes(prev)) return undefined;
+  if (played === undefined || played.src !== prev || !(played.duration > 0)) return undefined;
+  const phase = ((played.playbackTime + stepTime * played.speed) / played.duration) % 1;
+  return phase * CHARACTER_ANIMATOR.clips[src].length;
 }
 
 // A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air

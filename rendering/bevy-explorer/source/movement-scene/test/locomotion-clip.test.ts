@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState } from '../src/animation-parameters'
+import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
@@ -67,6 +67,39 @@ test('a gait a scene makes faster plays its clip faster by its speed over the de
   assert.deepEqual(held('walk', 7.5), ['Walk', 5])
   assert.deepEqual(held('walk', 4), ['Walk', +(4 / 1.5).toFixed(6)])
   assert.deepEqual(held('run', 12), ['Run', 1.2])
+})
+
+// Gaits held in turn, each [gait, ground speed, ticks], as the scene updates the parameters with the engine's report of
+// the clip of the last tick: played at its rate, from where the scene started it. Each change of clip as
+// [clip replaced, its normalized time at the end of the tick, new clip, the normalized time it starts at].
+function clipChanges(...legs: [ModelState['gait'], number, number][]): [string?, number?, string?, number?][] {
+  const p = new AnimationParameters()
+  let played: PlayedClip | undefined
+  const changes: [string?, number?, string?, number?][] = []
+  for (const [gait, horizontalSpeed, ticks] of legs) {
+    for (let i = 0; i < ticks; i++) {
+      const { src, speed, playbackTime } = p.update(model({ gait, horizontalSpeed }), DT, played, DT).locomotion
+      const length = CHARACTER_ANIMATOR.clips[src].length
+      const at = played && (played.playbackTime + DT * played.speed) / played.duration % 1
+      if (played && src !== played.src) {
+        changes.push([name(played.src), +at!.toFixed(6), name(src), playbackTime === undefined ? undefined : +(playbackTime / length).toFixed(6)])
+      }
+      const time = played && src === played.src ? at! * length : playbackTime ?? 0
+      played = { src, speed, playbackTime: time, duration: length }
+    }
+  }
+  return changes
+}
+
+test('a gait\'s clip that takes over from another gait\'s starts at the normalized time the engine plays', () => {
+  const changes = clipChanges(['idle', 0, 10], ['walk', 1.5, 100], ['jog', 8, 70], ['run', 10, 70], ['idle', 0, 60])
+  assert.deepEqual(changes.map(([from, , to]) => `${from} -> ${to}`),
+    ['Idle -> Walk', 'Walk -> Jog', 'Jog -> Run', 'Run -> Jog', 'Jog -> Walk', 'Walk -> Idle'])
+  for (const [from, at, to, start] of changes) {
+    // a start from Idle and a stop to it start the clip at its start
+    const expected = from === 'Idle' || to === 'Idle' ? undefined : at
+    assert.equal(start, expected, `${from} -> ${to}`)
+  }
 })
 
 test('a stop eases through the slower gaits\' clips as the movement blend falls', () => {

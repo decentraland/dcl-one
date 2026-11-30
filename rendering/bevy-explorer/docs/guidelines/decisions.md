@@ -1377,15 +1377,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Locomotion plays one clip instead of blending the Movement tree: the tree's dominant child
     at the movement blend, the same pick that gives the jump states their tier, at the rate the
     tree plays. A gait change or a stop switches between the clips (a stop from jog passes
-    through walk to idle) where Unity fades their weights. An avatar moving under its keys plays
-    at least the walk: below a blend of 0.5, where Idle has the largest weight, a slow walk (a
-    scene's walk speed of 0.6 m/s settles at 0.4) and the first 0.1 s of every start play Walk at
-    the tree's rate, where Unity mixes up to half walk into Idle. Above a gait's default speed,
-    where the blend stays at the gait's index, the clip plays faster by the ground speed over
-    that default: a scene's walk of 7.5 m/s plays Walk 5 times as fast. Unity keeps the tree's
-    rate there, so its feet slide. The glide loop likewise plays one of its poses, picked by
-    horizontal speed. The trees still time the transitions. Weighted blending needs the engine
-    (#2698).
+    through walk to idle) where Unity fades their weights. A switch between Walk, Jog and Run
+    starts the new clip at the normalized time the engine reports for the clip it replaces, as
+    the tree's children share one normalized time: the three clips put each foot down at nearly
+    the same normalized time (the right at 0.03 to 0.10, the left at 0.53 to 0.60), so no clip
+    has an offset. A switch from or to Idle starts the clip at its first frame. An avatar moving
+    under its keys plays at least the walk: below a blend of 0.5, where Idle has the largest
+    weight, a slow walk (a scene's walk speed of 0.6 m/s settles at 0.4) and the first 0.1 s of
+    every start play Walk at the tree's rate, where Unity mixes up to half walk into Idle. Above
+    a gait's default speed, where the blend stays at the gait's index, the clip plays faster by
+    the ground speed over that default: a scene's walk of 7.5 m/s plays Walk 5 times as fast.
+    Unity keeps the tree's rate there, so its feet slide. The glide loop likewise plays one of
+    its poses, picked by horizontal speed. The trees still time the transitions. Weighted
+    blending needs the engine (#2698).
   - No jump or double jump starts while the glider is open, opening included: the glider is
     part of the glide clips, and a jump clip would hide it.
   - When the glide's end and its loop are both due on one update, the end plays; in Unity the
