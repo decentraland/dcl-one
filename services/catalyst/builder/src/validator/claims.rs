@@ -312,7 +312,9 @@ fn another_collection(data: Value) -> ApiError {
 /// so the request can be claimed again. With the review flow on, the
 /// verdict also acts on the review in the same transaction
 /// ([`crate::review::on_verdict`]). 400 for a verdict about another
-/// collection than `path_id` or an item its request didn't name.
+/// collection than `path_id` or an item its request didn't name. Everything
+/// the answer needs is read before the commit, so a verdict is either taken
+/// whole, with its curator notices, or not taken at all.
 pub async fn settle(
     state: &State,
     path_id: &str,
@@ -446,17 +448,19 @@ pub async fn settle(
     } else {
         Vec::new()
     };
-    tx.commit().await?;
-    if !notices.is_empty() {
-        let name: String = sqlx::query_scalar("SELECT name FROM builder.collections WHERE id = $1")
+    let name: String = if notices.is_empty() {
+        String::new()
+    } else {
+        sqlx::query_scalar("SELECT name FROM builder.collections WHERE id = $1")
             .bind(collection)
-            .fetch_one(state.items.pool())
-            .await?;
-        for notice in notices {
-            state
-                .notices
-                .send(&state.guarded, collection, &name, "", notice);
-        }
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    for notice in notices {
+        state
+            .notices
+            .send(&state.guarded, collection, &name, "", notice);
     }
     let items: Vec<String> = verdict
         .items
