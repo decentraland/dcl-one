@@ -686,17 +686,23 @@ pub async fn status(pool: &PgPool) -> Value {
     }
 }
 
-/// A scored neighbour of the request's seeds: its wire id, the summed
-/// similarity and the seed that contributed most.
+/// A scored neighbour of the request's seeds: its network and wire id, the
+/// summed similarity and the seed that contributed most (its network and
+/// wire id). The two networks' contracts can share an address, so a
+/// neighbour is its network and wire id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scored {
+    pub network: String,
     pub id: String,
     pub score: f64,
+    pub seed_network: String,
     pub seed: String,
 }
 
 /// The neighbours of `seeds` (wire `contract-itemId` ids on their network),
-/// minus `exclude`, strongest first, at most `limit`. Empty when no build
+/// minus `exclude`, strongest first, at most `limit`. An `exclude` entry is
+/// a `network:contract-itemId` key, leaving out that network's item, or a
+/// bare `contract-itemId`, leaving out both networks'. Empty when no build
 /// exists.
 pub async fn neighbours_of(
     pool: &PgPool,
@@ -737,12 +743,15 @@ pub async fn weighted_neighbours_of<'e>(
     }
     let rows = sqlx::query(
         "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)) \
-         SELECT nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text AS id, sum(nb.sim * s.weight)::float8 AS score, \
-                (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC))[1] AS seed \
+         SELECT nb.neighbor_network AS network, nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text AS id, \
+                sum(nb.sim * s.weight)::float8 AS score, \
+                (array_agg(nb.network ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed_network, \
+                (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed \
          FROM seed s JOIN shop.item_neighbors nb \
            ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
          WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
-         GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT $5",
+           AND NOT (nb.neighbor_network || ':' || nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+         GROUP BY 1, 2 ORDER BY 3 DESC, 2, 1 LIMIT $5",
     )
     .bind(&nets)
     .bind(&contracts)
@@ -755,8 +764,10 @@ pub async fn weighted_neighbours_of<'e>(
     Ok(rows
         .iter()
         .map(|r| Scored {
+            network: r.get("network"),
             id: r.get("id"),
             score: r.get("score"),
+            seed_network: r.get("seed_network"),
             seed: r.get("seed"),
         })
         .collect())
