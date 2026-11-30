@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllEnvs());
 const load = async () => {
   const context = new RouterContextProvider();
   markPublicResponse(context);
-  return loader({ request: new Request("https://example.test/"), params: {}, context } as never);
+  return loader({ request: new Request("http://localhost:5212/"), params: {}, context } as never);
 };
 
 it("hands the page the build revision the image sets", async () => {
@@ -55,7 +55,7 @@ describe("when the root loader reads the node's network", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(["https://example.test/create", "https://decentraland.org/create", "http://localhost:5212/create"])(
+  it.each(["https://decentraland.org/create", "http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
     "should neither ask the node nor hand a network to a page on %s",
     async (url) => {
       expect((await loadFrom(url)).nodeNetworkId).toBeUndefined();
@@ -63,12 +63,14 @@ describe("when the root loader reads the node's network", () => {
     },
   );
 
-  it.each(["https://dcl.dev/create", "https://dcl.live/", "https://create.dcl.dev/"])(
-    "should hand the page the network id of the node's about answer on %s",
-    async (url) => {
-      expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
-    },
-  );
+  it.each([
+    "https://dcl.dev/create",
+    "https://dcl.live/",
+    "https://create.dcl.dev/",
+    "https://creators.example.test/create",
+  ])("should hand the page the network id of the node's about answer on %s", async (url) => {
+    expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
+  });
 });
 
 describe("when the shared locale is read for an Events request", () => {

@@ -35,27 +35,33 @@ export function isProductionHost(host: string): boolean {
   return envOfHost(host) === Env.PRODUCTION
 }
 
-const DEPLOYED_DOMAINS = ['dcl.dev', 'dcl.live']
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]']
 
-/** Whether `host` is a deployed host of this app, `dcl.dev` or `dcl.live`, or one of their subdomains. */
-export function isDeployedHost(host: string): boolean {
-  const name = host.split(':')[0].toLowerCase().replace(/\.$/, '')
-  return DEPLOYED_DOMAINS.some(domain => name === domain || name.endsWith(`.${domain}`))
+/**
+ * Whether the page served at `host` takes its environment from the network its node answers.
+ * @returns false for Decentraland's own hosts, which carry their environment in the domain, for a local host,
+ *   where the services are picked by hand, and for no host at all; true for every other host, which reaches the
+ *   builder, the relay and the marketplace of the node that served it
+ */
+export function followsNodeNetwork(host: string): boolean {
+  const name = host.replace(/:\d+$/, '').toLowerCase().replace(/\.$/, '')
+  if (!name || LOCAL_HOSTS.includes(name) || name.endsWith('.localhost')) return false
+  return !isDecentralandHost(host)
 }
 
 const ENV_BY_NETWORK_ID: Record<number, Env> = { 1: Env.PRODUCTION, 11155111: Env.DEVELOPMENT }
 
-/** Whether the page sits on a deployed host whose node has not told which network it works on. */
+/** Whether the page follows its node's network and the node has not told which one it works on. */
 export function isNodeEnvUnknown(location: Pick<Location, 'host'> | undefined, nodeNetworkId?: number): boolean {
-  return !!location && isDeployedHost(location.host) && !ENV_BY_NETWORK_ID[nodeNetworkId ?? 0]
+  return !!location && followsNodeNetwork(location.host) && !ENV_BY_NETWORK_ID[nodeNetworkId ?? 0]
 }
 
 /**
  * The environment for this page load.
  * @param nodeNetworkId the node's Ethereum network: 1 production, 11155111 development
- * @returns on a deployed host, the node's network's environment, or `fallback` while it is unknown, `?env=`
- *   ignored either way; elsewhere the Decentraland host's, which `?env=` may switch outside production; else
- *   `fallback`
+ * @returns on a host that follows its node, that network's environment, or `fallback` while it is unknown,
+ *   `?env=` ignored either way; elsewhere the Decentraland host's, which `?env=` may switch outside production;
+ *   else `?env=`, then `fallback`
  */
 export function resolveEnv(
   location: Pick<Location, 'host' | 'search'> | undefined,
@@ -63,7 +69,7 @@ export function resolveEnv(
   nodeNetworkId?: number
 ): Env {
   if (!location) return fallback
-  if (isDeployedHost(location.host)) return ENV_BY_NETWORK_ID[nodeNetworkId ?? 0] ?? fallback
+  if (followsNodeNetwork(location.host)) return ENV_BY_NETWORK_ID[nodeNetworkId ?? 0] ?? fallback
   const ofHost = envOfHost(location.host)
   if (ofHost === Env.PRODUCTION) return ofHost
   const requested = new URLSearchParams(location.search).get('env')?.toLowerCase()

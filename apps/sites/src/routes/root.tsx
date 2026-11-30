@@ -47,7 +47,7 @@ import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeNetworkId } from "@/data/lib/catalyst/node-network.server";
-import { isDeployedHost } from "@/data/lib/creators/config/env";
+import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
@@ -93,8 +93,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     docsBase,
     commitHash,
     pulseServer,
-    /** The node's Ethereum network id on a deployed host, which the Creator Hub's environment follows there. */
-    nodeNetworkId: isDeployedHost(requestUrl.host) ? await nodeNetworkId() : undefined,
+    /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
+    nodeNetworkId: followsNodeNetwork(requestUrl.host) ? await nodeNetworkId() : undefined,
     catalystBase,
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
