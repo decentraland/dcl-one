@@ -946,9 +946,10 @@ async fn the_operators_status_patch_decides_the_newest_curation_of_a_submitted_i
     let app = crate::router(state);
     let c = collection(&pool, true).await;
     let (submitted, unsubmitted) = (item(&pool, c).await, item(&pool, c).await);
+    let content = content_hash();
     sqlx::query("UPDATE builder.items SET local_content_hash = $2 WHERE collection_id = $1")
         .bind(c)
-        .bind(content_hash())
+        .bind(&content)
         .execute(&pool)
         .await
         .unwrap();
@@ -971,7 +972,7 @@ async fn the_operators_status_patch_decides_the_newest_curation_of_a_submitted_i
     let (status, body) = admin_patch(
         &app,
         format!("/v1/collections/{c}/items/{unsubmitted}/status"),
-        serde_json::json!({ "status": "approved" }),
+        serde_json::json!({ "status": "approved", "contentHash": content }),
     )
     .await;
     assert_eq!(
@@ -983,7 +984,8 @@ async fn the_operators_status_patch_decides_the_newest_curation_of_a_submitted_i
     let (status, body) = admin_patch(
         &app,
         format!("/v1/collections/{c}/items/status"),
-        serde_json::json!({ "status": "approved", "itemIds": [submitted, unsubmitted] }),
+        serde_json::json!({ "status": "approved", "itemIds": [submitted, unsubmitted],
+            "contentHashes": { submitted.to_string(): content, unsubmitted.to_string(): content } }),
     )
     .await;
     assert_eq!(
@@ -1008,79 +1010,6 @@ async fn the_operators_status_patch_decides_the_newest_curation_of_a_submitted_i
         "an item is decided only through its own collection"
     );
     assert_eq!(statuses(&pool, submitted).await, ["approved", "approved"]);
-}
-
-async fn reviewed_hash(pool: &PgPool, item: Uuid) -> String {
-    sqlx::query_scalar(
-        "SELECT content_hash FROM builder.item_curations WHERE item_id = $1 \
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(item)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-async fn set_item_content(pool: &PgPool, item: Uuid, hash: &str) {
-    sqlx::query("UPDATE builder.items SET local_content_hash = $2 WHERE id = $1")
-        .bind(item)
-        .bind(hash)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn an_operator_approves_only_the_content_the_pending_curation_names() {
-    let Some(pool) = scratch_pool(4).await else {
-        return;
-    };
-    let state = super::support::state_over_with(
-        pool.clone(),
-        None,
-        crate::Settings {
-            writes_enabled: true,
-            admin_token: Some("example-admin-token".into()),
-            ..crate::Settings::default()
-        },
-    )
-    .await;
-    let app = crate::router(state);
-    let c = collection(&pool, true).await;
-    let i = item(&pool, c).await;
-    let reviewed = content_hash();
-    set_item_content(&pool, i, &reviewed).await;
-    curate(&pool, i, "pending", "2025-01-02").await;
-    let edited = content_hash();
-    set_item_content(&pool, i, &edited).await;
-
-    for path in [
-        format!("/v1/collections/{c}/items/{i}/status"),
-        format!("/v1/collections/{c}/items/status"),
-    ] {
-        let body = if path.ends_with("/items/status") {
-            serde_json::json!({ "status": "approved", "itemIds": [i] })
-        } else {
-            serde_json::json!({ "status": "approved" })
-        };
-        let (status, answered) = admin_patch(&app, path.clone(), body).await;
-        assert_eq!(status, 409, "{path}: {answered}");
-        assert_eq!(statuses(&pool, i).await, ["pending"], "{path}");
-        assert_eq!(reviewed_hash(&pool, i).await, reviewed, "{path}");
-    }
-
-    let (status, answered) = admin_patch(
-        &app,
-        format!("/v1/collections/{c}/items/{i}/status"),
-        serde_json::json!({ "status": "rejected" }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a rejection takes the item as it stands now: {answered}"
-    );
-    assert_eq!(statuses(&pool, i).await, ["rejected"]);
-    assert_eq!(reviewed_hash(&pool, i).await, edited);
 }
 
 #[tokio::test]

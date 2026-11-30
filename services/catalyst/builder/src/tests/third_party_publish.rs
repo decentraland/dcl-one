@@ -1487,6 +1487,105 @@ async fn an_edit_after_submission_is_what_the_committee_attests_and_approves() {
     assert_eq!(newest_curation(&w, item).await, ("approved".into(), edited));
 }
 
+const OPERATOR_TOKEN: &str = "example-operator-token-0123456789abcd";
+
+async fn operate(w: &World, path: String, body: Value) -> (u16, Value) {
+    let response = w
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// An operator's item status routes approve only the content they name, as
+/// the committee's write does. A third-party save refreshes the item's
+/// pending curation, so what that curation records is always the item's
+/// newest content and only the hash the operator read tells the two apart.
+#[tokio::test]
+async fn an_operator_approval_records_only_the_content_it_names() {
+    let Some(w) = world_with(crate::Settings {
+        admin_token: Some(OPERATOR_TOKEN.into()),
+        ..crate::Settings::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let (id, item, urn) = submitted(&w).await;
+    let reviewed = newest_curation(&w, item).await.1;
+    let edited = edit(&w, id, item, &urn, "swapped after review").await;
+    assert_ne!(edited, reviewed);
+    assert_eq!(
+        newest_curation(&w, item).await,
+        ("pending".into(), edited.clone()),
+        "the save refreshed the pending curation, so it names the new content"
+    );
+
+    let one = format!("/v1/collections/{id}/items/{item}/status");
+    let bulk = format!("/v1/collections/{id}/items/status");
+    let named = "An item approval names the content hash it approves";
+    for (path, body) in [
+        (one.clone(), json!({ "status": "approved" })),
+        (
+            bulk.clone(),
+            json!({ "status": "approved", "itemIds": [item] }),
+        ),
+    ] {
+        let (status, answer) = operate(&w, path.clone(), body).await;
+        assert_eq!(
+            (status, answer["error"].clone()),
+            (400, json!(named)),
+            "{path}: {answer}"
+        );
+    }
+    for (path, body) in [
+        (
+            one.clone(),
+            json!({ "status": "approved", "contentHash": reviewed }),
+        ),
+        (
+            bulk.clone(),
+            json!({ "status": "approved", "itemIds": [item],
+                    "contentHashes": { item.to_string(): reviewed } }),
+        ),
+    ] {
+        let (status, answer) = operate(&w, path.clone(), body).await;
+        assert_eq!(
+            (status, answer["data"].clone()),
+            (409, json!({ "id": item, "contentHash": edited })),
+            "{path}: the content the operator read is gone: {answer}"
+        );
+    }
+    assert_eq!(
+        newest_curation(&w, item).await,
+        ("pending".into(), edited.clone()),
+        "a refused approval writes nothing"
+    );
+
+    let (status, answer) = operate(
+        &w,
+        one,
+        json!({ "status": "approved", "contentHash": edited }),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(newest_curation(&w, item).await, ("approved".into(), edited));
+}
+
 /// A committee approval names the content it approves: content saved after
 /// the committee read it is refused by name and stays pending, an approval
 /// that names nothing is refused, and the content the item holds is approved.

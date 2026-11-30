@@ -167,7 +167,8 @@ source is down.
   absent, 409 when it isn't published) with the moves the committee has on
   an item's status, asked of the same table as the operator, in one
   transaction that locks the collection and decides again, each move
-  recorded in `ops.admin_audit`.
+  recorded in `ops.admin_audit`. An approval there names the content it
+  approves, as the committee's does.
 
 ## Consequences
 

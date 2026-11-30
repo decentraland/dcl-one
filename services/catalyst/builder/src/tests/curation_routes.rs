@@ -505,9 +505,9 @@ async fn every_cell_of_the_transition_table_answers_and_writes_as_the_table_says
 /// The operator's item status route, signed by an admin address, for every
 /// status from every newest curation: the answer, the rows and the audit row
 /// the table gives the operator, the content hash taken again on a write.
-/// An approval names the content its newest curation reviewed, so these
-/// read the item's hash from there; an item saved since is refused
-/// (`tests::curations`).
+/// An approval names the content it approves, which is the item's own hash
+/// here; one that names other content is refused
+/// (`tests::third_party_publish`).
 #[tokio::test]
 async fn the_operator_sets_an_item_status_only_as_the_table_gives_it_and_every_write_is_audited() {
     let Some(n) = node(Options::default()).await else {
@@ -523,13 +523,8 @@ async fn the_operator_sets_an_item_status_only_as_the_table_gives_it_and_every_w
     ] {
         for to in Status::ALL {
             let (collection, item) = third_party(&n.pool, true).await;
-            let reviewed = if to == Status::Approved {
-                hash(1)
-            } else {
-                hash(9)
-            };
             if let Some(from) = from {
-                item_curation(&n.pool, item, from.as_str(), &reviewed).await;
+                item_curation(&n.pool, item, from.as_str(), &hash(9)).await;
             }
             let label = format!("from {from:?} to {to:?}");
             let request = Asked::Update {
@@ -537,12 +532,16 @@ async fn the_operator_sets_an_item_status_only_as_the_table_gives_it_and_every_w
                 assignee: false,
             };
             let before = statuses(&n.pool, Curation::Item, item).await;
+            let mut patch = json!({ "status": to.as_str() });
+            if to == Status::Approved {
+                patch["contentHash"] = json!(hash(1));
+            }
             let (status, answer) = call(
                 &n.app,
                 Some(ADMIN_KEY),
                 "PATCH",
                 &format!("/v1/collections/{collection}/items/{item}/status"),
-                Some(json!({ "status": to.as_str() })),
+                Some(patch),
             )
             .await;
             let after = statuses(&n.pool, Curation::Item, item).await;
@@ -611,7 +610,7 @@ async fn an_operator_write_waits_for_the_collection_lock_and_decides_the_newest_
             Some(ADMIN_KEY),
             "PATCH",
             &path,
-            Some(json!({ "status": "approved" })),
+            Some(json!({ "status": "approved", "contentHash": hash(1) })),
         )
         .await
     });
@@ -652,7 +651,8 @@ async fn an_operator_bulk_write_on_a_collection_deleted_meanwhile_answers_not_fo
             Some(ADMIN_KEY),
             "PATCH",
             &path,
-            Some(json!({ "status": "approved", "itemIds": [item] })),
+            Some(json!({ "status": "approved", "itemIds": [item],
+                         "contentHashes": { item.to_string(): hash(1) } })),
         )
         .await
     });
@@ -677,11 +677,12 @@ async fn the_operator_cannot_set_the_status_of_an_item_of_an_unpublished_collect
     for (path, body) in [
         (
             format!("/v1/collections/{collection}/items/{item}/status"),
-            json!({ "status": "approved" }),
+            json!({ "status": "approved", "contentHash": hash(1) }),
         ),
         (
             format!("/v1/collections/{collection}/items/status"),
-            json!({ "status": "approved", "itemIds": [item] }),
+            json!({ "status": "approved", "itemIds": [item],
+                    "contentHashes": { item.to_string(): hash(1) } }),
         ),
     ] {
         let (status, answer) = call(&n.app, Some(ADMIN_KEY), "PATCH", &path, Some(body)).await;

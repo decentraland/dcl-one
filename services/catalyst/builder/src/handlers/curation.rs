@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::HeaderMap;
@@ -92,6 +94,8 @@ pub async fn get_curation_collections(
 #[derive(Debug, Deserialize)]
 pub struct ItemStatusBody {
     pub status: String,
+    #[serde(default, rename = "contentHash", alias = "content_hash")]
+    pub content_hash: Option<String>,
 }
 
 pub async fn patch_item_status(
@@ -104,7 +108,11 @@ pub async fn patch_item_status(
     let collection_id = parse_uuid(&id)?;
     let item_id = parse_uuid(&item)?;
     let operator = access::operate(&state, &admin, collection_id).await?;
-    let updated = writes::operate_items(&state, operator, &[item_id], status).await?;
+    let named = match (status, body.content_hash.clone()) {
+        (Status::Approved, None) => return Err(writes::approval_names_content(item_id)),
+        (_, hash) => BTreeMap::from_iter(hash.map(|hash| (item_id, hash))),
+    };
+    let updated = writes::operate_items(&state, operator, &[item_id], status, &named).await?;
 
     if updated == 0 {
         return Err(ApiError::not_found("Not found"));
@@ -123,6 +131,8 @@ pub struct BulkItemStatusBody {
     pub status: String,
     #[serde(rename = "itemIds", alias = "item_ids")]
     pub item_ids: Vec<String>,
+    #[serde(default, rename = "contentHashes", alias = "content_hashes")]
+    pub content_hashes: BTreeMap<String, String>,
 }
 
 pub async fn patch_items_status_bulk(
@@ -144,9 +154,20 @@ pub async fn patch_items_status_bulk(
     for raw in &body.item_ids {
         item_ids.push(parse_uuid(raw)?);
     }
-
     let operator = access::operate(&state, &admin, collection_id).await?;
-    let updated = writes::operate_items(&state, operator, &item_ids, status).await?;
+    let mut named = BTreeMap::new();
+    for (raw, item_id) in body.item_ids.iter().zip(&item_ids) {
+        match body.content_hashes.get(raw) {
+            Some(hash) => {
+                named.insert(*item_id, hash.clone());
+            }
+            None if status == Status::Approved => {
+                return Err(writes::approval_names_content(*item_id));
+            }
+            None => {}
+        }
+    }
+    let updated = writes::operate_items(&state, operator, &item_ids, status, &named).await?;
 
     Ok(Json(ApiData::ok(BulkItemStatusPatchOut {
         collection_id: id,

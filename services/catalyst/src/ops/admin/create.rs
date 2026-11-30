@@ -182,7 +182,11 @@ pub async fn builder_item_status(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let status = json!({ "status": str_field(&body, "status").unwrap_or_default() });
+    let mut status = json!({ "status": str_field(&body, "status").unwrap_or_default() });
+    if let Some(hash) = str_field(&body, "content_hash").or_else(|| str_field(&body, "contentHash"))
+    {
+        status["contentHash"] = json!(hash);
+    }
     let typed = match body_as::<crate::builder::handlers::curation::ItemStatusBody>(status.clone())
     {
         Ok(b) => b,
@@ -246,8 +250,15 @@ pub async fn builder_items_status(
             .collect(),
         _ => Vec::new(),
     };
-    let request =
+    let mut request =
         json!({ "status": str_field(&body, "status").unwrap_or_default(), "itemIds": item_ids });
+    if let Some(hashes) = body
+        .get("contentHashes")
+        .or_else(|| body.get("content_hashes"))
+        .filter(|hashes| hashes.is_object())
+    {
+        request["contentHashes"] = hashes.clone();
+    }
     let typed =
         match body_as::<crate::builder::handlers::curation::BulkItemStatusBody>(request.clone()) {
             Ok(b) => b,

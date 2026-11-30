@@ -223,6 +223,13 @@ async fn admitted(
     }
 }
 
+/// An approval names the content it approves: the committee's write and the
+/// operator's item status routes answer this when it names none.
+pub fn approval_names_content(id: Uuid) -> ApiError {
+    ApiError::bad_request("An item approval names the content hash it approves")
+        .with_data(json!({ "id": id }))
+}
+
 fn subject(curator: &Curator) -> Uuid {
     curator.item().unwrap_or(curator.collection())
 }
@@ -715,10 +722,7 @@ pub async fn update_item(
     }
     let approved = update.status == Some(Status::Approved);
     if approved && update.content_hash.is_none() {
-        return Err(
-            ApiError::bad_request("An item approval names the content hash it approves")
-                .with_data(json!({ "id": item })),
-        );
+        return Err(approval_names_content(item));
     }
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, curator.collection()).await?;
@@ -795,15 +799,16 @@ async fn set_item_curation(
 /// `items` in the operator's collection set to `status`, in one transaction
 /// that locks the collection and decides again, each move asked of the table
 /// as [`Actor::Operator`] and recorded in `ops.admin_audit`. An item with no
-/// curation, or of another collection, is left alone. An approval names the
-/// content its newest curation reviewed, so an item saved since then refuses
-/// the whole request with 409, as the committee's approval does. Answers how
-/// many were set.
+/// curation, or of another collection, is left alone. An approval names in
+/// `named` the content hash it approves, as the committee's does, and an
+/// item holding other content refuses the whole request with 409. Answers
+/// how many were set.
 pub async fn operate_items(
     state: &SharedState,
     operator: Operator,
     items: &[Uuid],
     status: Status,
+    named: &std::collections::BTreeMap<Uuid, String>,
 ) -> Result<u64, ApiError> {
     let request = Request::Update {
         status: Some(status),
@@ -835,7 +840,11 @@ pub async fn operate_items(
         else {
             return Err(refused(Refusal::ItemStatusOnly, item));
         };
-        let reviewed = approves.then_some(previous.content_hash.as_str());
+        let reviewed = match (approves, named.get(&item)) {
+            (true, None) => return Err(approval_names_content(item)),
+            (true, hash) => hash.map(String::as_str),
+            (false, _) => None,
+        };
         let (_, hash) =
             set_item_curation(&mut tx, collection, item, previous.id, decided, reviewed).await?;
         let target = item.to_string();
