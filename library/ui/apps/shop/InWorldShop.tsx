@@ -68,7 +68,8 @@ const SEARCH_DEBOUNCE_MS = 350
 const THUMB_LENGTH = 203
 /** The stage image (assets/stage.jpg) is the design's 1920×1080 frame, its top 70px under the top bar. */
 const STAGE = { width: 1920, height: 1080, top: 70 }
-/** What Names' nametag reads while no NAME is typed, in the design's silver (DCL/Silver, #a09ba8). */
+/** What Names' nametag reads while no NAME is typed, in the design's silver (DCL/Silver, #a09ba8). The engine draws
+ *  the tag, so the colour goes to it as numbers, which a CSS token can't reach. */
 export const NAMETAG_PLACEHOLDER = 'YourName'
 const NAMETAG_PLACEHOLDER_COLOR = { r: 160 / 255, g: 155 / 255, b: 168 / 255 }
 /** How long "1 Item Added to Cart" stays up. */

@@ -10127,7 +10127,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "84fccfb5e916c0537738fa4650685a357c999a115c91a9012e00269520f76a59"
+      "sha256": "3da39ae186e0f3f63ed2e6a70818d1282596b3774ee43ff3bbda8c9debf38601"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/chat.ts",
@@ -10427,7 +10427,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "f466390a780d5b08582890ff628cd961fdb2199f30375f18f581674d4ffc4945"
+      "sha256": "462a6e8ffad93844f10631d5425d5e35af39c3b56e28465c11c353942f933684"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",

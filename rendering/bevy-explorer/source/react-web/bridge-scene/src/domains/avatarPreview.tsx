@@ -153,7 +153,7 @@ let shopStage: Rect | null = null
 // and what the engine was last told for which avatar.
 let shopNametag: PreviewNametag | null = null
 let shopNametagKey = ''
-let toldNametag: { avatar: Entity; tag: string } | null = null
+let toldNametag: ToldNametag | null = null
 // The box the page shows the Backpack's preview in (its modal over the lobby): nothing of it is drawn outside.
 let previewClip: Rect | null = null
 // Bumped for every emote the Shop plays: the engine plays a trigger whose timestamp is new.
@@ -695,6 +695,31 @@ function pollStage(dt: number): void {
   loadOnStandby()
 }
 
+/** What the engine was last told of the Shop's nametag: on which avatar, and the tag (as JSON, '' for none). */
+export type ToldNametag = { avatar: Entity; tag: string }
+
+/** Tells the engine through `send` that `avatar` wears `wanted` (keyed `tag`, '' for none), given what it was last
+ *  `told`, and returns what it has been told now. The avatar before gives its tag back first: one swapped out keeps its
+ *  entity, and would show the tag again when swapped back in (the engine drops the call for an entity that is gone).
+ *  A new avatar has no tag to take away. */
+export function deliverNametag(
+  told: ToldNametag | null,
+  avatar: Entity,
+  wanted: PreviewNametag | null,
+  tag: string,
+  send: NonNullable<typeof BevyApi.setAvatarShapeNametag>
+): ToldNametag {
+  if (told?.avatar === avatar && told.tag === tag) return told
+  if (told != null && told.avatar !== avatar && told.tag !== '') send(told.avatar, null)
+  if (wanted != null) {
+    const { name, claimed, color } = wanted
+    send(avatar, color != null ? { name, claimed, color, scale: SHOP_NAMETAG_SCALE } : { name, claimed, scale: SHOP_NAMETAG_SCALE })
+  } else if (told?.avatar === avatar) {
+    send(avatar, null)
+  }
+  return { avatar, tag }
+}
+
 export function registerAvatarPreview(ctx: Ctx): void {
   // The lobby page under the Backpack keeps reporting its region: its latest report, for when the
   // Backpack closes and the lobby had no stage to set aside (it opened under the Backpack).
@@ -918,17 +943,9 @@ export function registerAvatarPreview(ctx: Ctx): void {
       return
     }
     const shown = shopStage != null && stage === 'backpack'
-    const wanted = shown ? shopNametag : null
-    const tag = shown ? shopNametagKey : ''
-    if (toldNametag?.avatar === avatar && toldNametag.tag === tag) return
-    // a new avatar has no tag to take away
-    if (wanted != null) {
-      const { name, claimed, color } = wanted
-      BevyApi.setAvatarShapeNametag(avatar, color != null ? { name, claimed, color, scale: SHOP_NAMETAG_SCALE } : { name, claimed, scale: SHOP_NAMETAG_SCALE })
-    } else if (toldNametag?.avatar === avatar) {
-      BevyApi.setAvatarShapeNametag(avatar, null)
-    }
-    toldNametag = { avatar, tag }
+    toldNametag = deliverNametag(toldNametag, avatar, shown ? shopNametag : null, shown ? shopNametagKey : '', (entity, nametag) => {
+      BevyApi.setAvatarShapeNametag?.(entity, nametag)
+    })
   })
 
   // Selecting an item in the Backpack previews it on the avatar without persisting (null reverts).

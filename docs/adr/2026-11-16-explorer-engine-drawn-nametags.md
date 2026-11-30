@@ -172,6 +172,8 @@ scene draws none.
 - Nametags no longer depend on the bridge scene loading or running, and a departed player's tag is
   freed in the frame the player despawns.
 - Changing how a tag looks needs an engine build; a scene deploy no longer changes it.
+- An orthographic `TextureCamera` in any scene, not only the HUD's preview, draws players' tags at
+  one size on screen, however far they stand.
 - Tags pass through tonemapping, bloom and anti-aliasing with the rest of the 3D pass. Their
   colours come out darker than specified: sampled from a frame of the web build (Chrome on an
   Apple M1 Pro, 2026-11-16), the `#161518` fill is about `#040506`, the `#43404A` border about

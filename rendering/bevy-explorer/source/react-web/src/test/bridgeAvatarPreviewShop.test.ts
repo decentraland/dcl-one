@@ -177,6 +177,12 @@ describe("the Shop's avatar nametag", () => {
     shop.frame()
     expect(set).toHaveBeenLastCalledWith(avatar, null)
     expect(set).toHaveBeenCalledTimes(5)
+
+    // and the stage coming back puts it on again
+    shop.emit({ kind: 'previewStage', rect: STAGE, framing: 'names' } as PageToScene)
+    shop.frame()
+    expect(set).toHaveBeenLastCalledWith(avatar, { name: 'Ada', claimed: true, scale: SHOP_NAMETAG_SCALE })
+    expect(set).toHaveBeenCalledTimes(6)
   })
 
   it('puts the tag on a new preview avatar again, and asks nothing of the one that went', async () => {
@@ -197,6 +203,80 @@ describe("the Shop's avatar nametag", () => {
     expect(avatar).not.toBe(first)
     expect(tag).toEqual({ name: 'Ada', claimed: true, scale: SHOP_NAMETAG_SCALE })
     expect(set.mock.calls.filter(([entity, sent]) => entity === first && sent === null)).toEqual([])
+  })
+
+  it('takes the tag off an avatar that is replaced while it wears one, and puts it on the new one', async () => {
+    const shop = await openShop('names')
+    const set = vi.fn()
+    api.setAvatarShapeNametag = set
+    shop.emit({ kind: 'previewNametag', nametag: { name: 'Ada', claimed: true } } as PageToScene)
+    shop.frame()
+    const first = set.mock.calls[0][0]
+
+    // the stage rebuilt in one step (another page's region): the avatar changes with no frame between, as a swap
+    // to a standby does, so the one before may still be there to show the tag
+    shop.emit({ kind: 'engineViewport', region: 'signin', rect: WINDOW, dpr: 1 } as PageToScene)
+    shop.frame()
+    const tag = { name: 'Ada', claimed: true, scale: SHOP_NAMETAG_SCALE }
+    expect(set.mock.calls.slice(1)).toEqual([
+      [first, null],
+      [expect.any(Number), tag]
+    ])
+    const second = set.mock.lastCall![0]
+    expect(second).not.toBe(first)
+
+    // rebuilt again, a third avatar: the tag leaves the second for it, and the first is asked nothing more
+    shop.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
+    shop.frame()
+    expect(set.mock.calls.slice(3)).toEqual([
+      [second, null],
+      [expect.any(Number), tag]
+    ])
+    expect(set.mock.calls.filter(([entity]) => entity === first)).toHaveLength(2)
+
+    // an avatar that wore no tag has none to give back
+    shop.emit({ kind: 'previewNametag', nametag: null } as PageToScene)
+    shop.frame()
+    const calls = set.mock.calls.length
+    shop.emit({ kind: 'engineViewport', region: 'signin', rect: WINDOW, dpr: 1 } as PageToScene)
+    shop.frame()
+    expect(set.mock.calls.length).toBe(calls)
+  })
+
+  it('swaps the tag to another avatar that stays, and swapped back as the page clears the name leaves neither tagged', async () => {
+    const { deliverNametag } = await import('../../bridge-scene/src/domains/avatarPreview')
+    type Told = Parameters<typeof deliverNametag>[0]
+    const [a, b] = [700, 701] as Parameters<typeof deliverNametag>[1][]
+    const ada = { name: 'Ada', claimed: true }
+    const worn = new Map<number, unknown>()
+    const sent: [number, unknown][] = []
+    const send = (entity: number, nametag: unknown): void => {
+      sent.push([entity, nametag])
+      if (nametag == null) worn.delete(entity)
+      else worn.set(entity, nametag)
+    }
+    const tagOf = (nametag: typeof ada | null): string => (nametag == null ? '' : JSON.stringify(nametag))
+    let told: Told = null
+    const tell = (avatar: typeof a, nametag: typeof ada | null): void => {
+      told = deliverNametag(told, avatar, nametag, tagOf(nametag), send)
+    }
+    const tag = { ...ada, scale: SHOP_NAMETAG_SCALE }
+
+    tell(a, ada)
+    expect(sent).toEqual([[a, tag]])
+    // the stage swaps to b, Ada still wanted: a gives it back before b gets it
+    tell(b, ada)
+    expect(sent.slice(1)).toEqual([
+      [a, null],
+      [b, tag]
+    ])
+    // swapped back to a in the same tick as the page clears the name: b gives it back, a has none to give
+    tell(a, null)
+    expect(sent.slice(3)).toEqual([[b, null]])
+    expect([...worn.keys()]).toEqual([])
+    // nothing more while nothing changes
+    tell(a, null)
+    expect(sent).toHaveLength(4)
   })
 
   it('asks nothing of a runtime that predates the call', async () => {

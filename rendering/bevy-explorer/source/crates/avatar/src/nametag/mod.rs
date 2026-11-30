@@ -1584,7 +1584,9 @@ fn plate_quads(
 /// Stand each tag on its player's anchor. The player's transform carries it from there, and
 /// the shader turns, sizes and fades it; its bounds cover it at its largest, when farthest.
 /// The shader leaves out a scene's scale of its avatar, which the bounds, the avatar's child,
-/// take: they are sized against it.
+/// take: they are sized against it. The bounds assume the player's perspective camera at the far
+/// end of the range; they still cover a tag under an orthographic `TextureCamera` (a HUD preview),
+/// which keeps one size, because such a view is much shorter than that range.
 fn place_tags(
     camera: Query<&Projection, With<PrimaryCamera>>,
     owners: Query<(&AttachPoints, &GlobalTransform)>,
