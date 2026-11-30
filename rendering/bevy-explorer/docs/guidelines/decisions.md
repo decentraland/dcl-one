@@ -1371,6 +1371,28 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   and clips playing together mix by their normalised weights. Unity's player for legacy clips
   passes `speed` and `weight` through, starts every clip on its first frame, leaves a dropped
   clip as it was and gives each clip a layer of its own. Do not copy those.
+- **The local player's animation states (#2576).** The movement scene's animator table
+  (`movement-scene/src/character-animator.ts`) carries the base layer of Unity's avatar animator
+  with its values. Kept differences:
+  - Locomotion and the glide loop play one clip, the one the scene picks by horizontal speed,
+    instead of blending their trees; the trees still time the transitions. A stop from jog or
+    run therefore reaches idle about 0.1 s after the release, where Unity blends through walk
+    for 0.23-0.32 s. Weighted blending needs the engine (#2698).
+  - No jump or double jump starts while the glider is open, opening included: the glider is
+    part of the glide clips, and a jump clip would hide it.
+  - When the glide's end and its loop are both due on one update, the end plays; in Unity the
+    end interrupts the loop's cross-fade on the next update, so the loop only flashes.
+  - A landing with the glider open plays the tier's landing clip with the glider closing in it
+    (`Gliding_*_Jump_EndRig`). Unity closes its glider prop apart from the animator; here the
+    glider exists only in the clips.
+  - Up keeps the jump's start clip instead of the rise loops, which never lead in Unity either:
+    the next state interrupts the cross-fade into Up on the next update.
+  - No slide while falling (the movement model has no slope sliding), and the double jump
+    clips do not loop: the air jump leaves at 0.778 of its clip.
+  - A requested emote also waits while a jump state is being blended into; Unity reads only the
+    state blended from.
+
+  Jog_Stop is left out, as in Unity, where its transition is muted.
 
 ## Deliberate choices that look like mistakes
 
