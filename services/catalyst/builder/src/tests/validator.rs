@@ -1331,6 +1331,38 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
 }
 
 #[tokio::test]
+async fn a_signed_call_the_node_refused_may_be_made_again() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Refused", 1).await;
+    let path = format!("/v1/collections/{id}/validation-result");
+    let body = json!({ "nothing": true }).to_string();
+    let refused = validator_request("POST", &path, &body, &Signing::default());
+    let headers = refused.headers().clone();
+    let again = || {
+        let mut repeat = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .body(Body::from(body.clone()))
+            .unwrap();
+        *repeat.headers_mut() = headers.clone();
+        repeat
+    };
+    assert_eq!(send(&node.app, refused).await.0, 400);
+    assert_eq!(
+        send(&node.app, again()).await.0,
+        400,
+        "a refusal spends no signature"
+    );
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM builder.validator_seen_signatures")
+        .fetch_one(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(seen, 0);
+}
+
+#[tokio::test]
 async fn an_unsupported_verdict_settles_the_request_though_it_calls_itself_retryable() {
     let Some(node) = node().await else {
         return;

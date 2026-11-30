@@ -10,6 +10,10 @@
 //! refusal among the last three is the same 401 `Unauthorized`, and none of
 //! them reads the database before the signature verifies. Then the body is
 //! parsed.
+//!
+//! A call that answers an error changed nothing, so its signature is given
+//! back and the validator may make the same signed call again; only a call
+//! that answered is spent.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, OriginalUri, Path, State};
@@ -75,8 +79,40 @@ fn unauthorized() -> ApiError {
 
 /// A validator call whose signature verified, fresh and never seen before:
 /// made only here, the proof `access::validator_verdict` takes.
-#[derive(Debug)]
-pub struct Verified(());
+pub struct Verified(String);
+
+impl std::fmt::Debug for Verified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Verified")
+    }
+}
+
+impl Verified {
+    /// Gives back the signature a refused call spent, so the validator may
+    /// make the same signed call again: a call that answered an error
+    /// changed nothing.
+    async fn release(self, state: &SharedState) {
+        if let Err(error) =
+            sqlx::query("DELETE FROM builder.validator_seen_signatures WHERE signature = $1")
+                .bind(&self.0)
+                .execute(state.items.pool())
+                .await
+        {
+            tracing::warn!(%error, "builder validation: a refused call kept its signature");
+        }
+    }
+}
+
+async fn answered<T>(
+    state: &SharedState,
+    verified: Verified,
+    answer: Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    if answer.is_err() {
+        verified.release(state).await;
+    }
+    answer
+}
 
 async fn authenticate(
     state: &SharedState,
@@ -121,7 +157,7 @@ async fn authenticate(
         tracing::info!(path = %called.path.request, "builder validation: a signature seen before is refused");
         return Err(unauthorized());
     }
-    Ok(Verified(()))
+    Ok(Verified(mac))
 }
 
 fn invalid_body() -> ApiError {
@@ -145,12 +181,16 @@ pub async fn claim(
     called: Called,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    authenticate(&state, &called, &body).await?;
-    serde_json::from_slice::<ClaimBody>(&body).map_err(|_| invalid_body())?;
-    Ok(match claims::claim(&state).await? {
-        Some(claimed) => Json(ApiData::ok(claimed)).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+    let verified = authenticate(&state, &called, &body).await?;
+    let answer = async {
+        serde_json::from_slice::<ClaimBody>(&body).map_err(|_| invalid_body())?;
+        Ok(match claims::claim(&state).await? {
+            Some(claimed) => Json(ApiData::ok(claimed)).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        })
+    }
+    .await;
+    answered(&state, verified, answer).await
 }
 
 /// `POST /v1/validator/claims/:validationId/lease` (body `{"claimId"}`):
@@ -161,16 +201,20 @@ pub async fn lease(
     Path(validation): Path<String>,
     body: Bytes,
 ) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
-    authenticate(&state, &called, &body).await?;
-    let LeaseBody { claim_id } = serde_json::from_slice(&body).map_err(|_| invalid_body())?;
-    let until = match Uuid::parse_str(&validation) {
-        Ok(validation) => claims::extend(&state, validation, claim_id).await?,
-        Err(_) => None,
-    };
-    match until {
-        Some(until) => Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) })))),
-        None => Err(ApiError::conflict("The claim is not current")),
+    let verified = authenticate(&state, &called, &body).await?;
+    let answer = async {
+        let LeaseBody { claim_id } = serde_json::from_slice(&body).map_err(|_| invalid_body())?;
+        let until = match Uuid::parse_str(&validation) {
+            Ok(validation) => claims::extend(&state, validation, claim_id).await?,
+            Err(_) => None,
+        };
+        match until {
+            Some(until) => Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) })))),
+            None => Err(ApiError::conflict("The claim is not current")),
+        }
     }
+    .await;
+    answered(&state, verified, answer).await
 }
 
 /// `POST /v1/collections/:id/validation-result`: 204 once the verdict is
@@ -182,6 +226,11 @@ pub async fn verdict(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let verified = authenticate(&state, &called, &body).await?;
-    claims::settle(&state, &id, claims::Verdict::parse(&body)?, &verified).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let answer = match claims::Verdict::parse(&body) {
+        Err(refusal) => Err(refusal),
+        Ok(parsed) => claims::settle(&state, &id, parsed, &verified)
+            .await
+            .map(|()| StatusCode::NO_CONTENT),
+    };
+    answered(&state, verified, answer).await
 }

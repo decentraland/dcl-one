@@ -2412,7 +2412,8 @@ Writers and readers:
   window has passed (`validator_seen_signatures_expires_idx`).
 - Each validator call whose signature verifies inserts its signature
   (`ON CONFLICT DO NOTHING` on the primary key); a call that inserts nothing
-  is a replay.
+  is a replay. A call the node answers with an error deletes its own
+  signature by primary key, so the same signed call may be made again.
 
 A changes submission also reads `shop.items.content_hash` for the
 collection's contract on `matic`, by the copy's `(network,

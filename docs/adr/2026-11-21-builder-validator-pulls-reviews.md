@@ -49,7 +49,9 @@ to their channel.
   `WEARABLE_VALIDATOR_CALLBACK_SECRET`: an HMAC-SHA256 over the timestamp,
   the method, the path it requested and the raw body, within five minutes of
   the builder's clock, compared in constant time. A signature seen within its
-  window is refused (`builder.validator_seen_signatures`). Each source gets
+  window is refused (`builder.validator_seen_signatures`); a call the node
+  answers with an error changed nothing, so it gives its signature back and
+  the same signed call may be made again. Each source gets
   60 calls a minute across the three routes, and each route caps its body.
   Nothing is read from the database before the signature verifies.
 - **Files are already public.** The validator reads item files from the
