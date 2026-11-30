@@ -13,11 +13,6 @@ export const settings = {
   dampTimeGround: HORIZONTAL_DAMP_TIME_GROUND,
 
   // --- Animation phasing ---
-  // Horizontal speed (m/s) above which the run clip is used instead of walk.
-  walkRunThreshold: 2.6,
-  // Horizontal speed (m/s) above which we leave idle and play walk/run.
-  moveGate: 0.1,
-  sprintThreshold: 9.5,          // h-speed boundary: jog clip below, run clip above
   // Cross-fade time (s) into each locomotion clip (smooth gait changes).
   transWalk: 0.2,
   transRun: 0.2,

@@ -1,7 +1,7 @@
 import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
-import { gait, movementAxis, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
+import { gait, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
 import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
@@ -11,7 +11,7 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
-import { AnimationParameters, emoteWaits, JOG_CLIP_SPEED, RUN_CLIP_SPEED, WALK_CLIP_SPEED } from './animation-parameters';
+import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -57,6 +57,11 @@ function pickRandom(pool: string[]): string {
 // a footstep. Native config: walk.(0.41, 0.91), run.(0.21, 0.54).
 const WALK_STEP_TIMES = [0.41, 0.91];
 const RUN_STEP_TIMES = [0.21, 0.54];
+const FOOTSTEPS: Record<string, [number[], string[]]> = {
+  [LOCOMOTION.walk]: [WALK_STEP_TIMES, WALK_STEP_SOUNDS],
+  [LOCOMOTION.jog]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
+  [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
+};
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
 // clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
@@ -219,7 +224,7 @@ function stepTriggered(prev: number, cur: number, duration: number, triggers: nu
 
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-  const { params, jumpingOrFalling, newJump } = animationParameters.update({
+  const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
     gait, horizontalSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
@@ -236,7 +241,7 @@ function selectAnimation(): MovementAnimation {
   if (justLanded) maxUngroundedY = -Infinity;
 
   const pose = animator.update(params, tickTime);
-  const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(horizontalSpeed)
+  const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
   if (pose.entered) {
@@ -253,57 +258,16 @@ function selectAnimation(): MovementAnimation {
   return animation;
 }
 
-function locomotionAnimation(horizontalSpeed: number): MovementAnimation {
-  // Locomotion clips play at the speed's magnitude, not its projection on the facing, so a clip never plays backwards
-  // while the avatar turns. No floor: below moveGate the avatar idles, and above it a slower clip keeps the feet planted.
-
-  // Locomotion tiers only while there's actual movement input. With no keys
-  // held, the residual decelerating velocity (jog -> 0 passes through walk
-  // speeds for a few frames) would otherwise flash the walk clip — the
-  // "residual walking" shuffle — instead of going straight to idle.
-  const hasMoveInput = Vector3.lengthSquared(movementAxis) > 0;
-  if (horizontalSpeed > settings.moveGate && hasMoveInput) {
-    // Tier 1: walk
-    if (horizontalSpeed <= settings.walkRunThreshold) {
-      return {
-        src: LOCOMOTION.walk,
-        speed: horizontalSpeed / WALK_CLIP_SPEED,
-        loop: true,
-        idle: false,
-        transitionSeconds: settings.transWalk,
-        sounds: footstepsFor(LOCOMOTION.walk, WALK_STEP_TIMES, WALK_STEP_SOUNDS),
-      };
-    }
-    // Tier 2: jog (the default movement speed)
-    if (horizontalSpeed <= settings.sprintThreshold) {
-      return {
-        src: LOCOMOTION.jog,
-        speed: horizontalSpeed / JOG_CLIP_SPEED,
-        loop: true,
-        idle: false,
-        transitionSeconds: settings.transRun,
-        sounds: footstepsFor(LOCOMOTION.jog, RUN_STEP_TIMES, RUN_STEP_SOUNDS),
-      };
-    }
-    // Tier 3: run (sprint)
-    return {
-      src: LOCOMOTION.run,
-      speed: horizontalSpeed / RUN_CLIP_SPEED,
-      loop: true,
-      idle: false,
-      transitionSeconds: settings.transRun,
-      sounds: footstepsFor(LOCOMOTION.run, RUN_STEP_TIMES, RUN_STEP_SOUNDS),
-    };
-  }
-
-  // A stop settles straight into idle: there is no stop clip.
+// The clip and speed come from the animation parameters, so the ground and the jump states classify the gait alike.
+function locomotionAnimation({ src, speed }: LocomotionClip): MovementAnimation {
+  const steps = FOOTSTEPS[src];
   return {
-    src: LOCOMOTION.idle,
-    speed: 1.0,
+    src,
+    speed,
     loop: true,
-    idle: true,
-    transitionSeconds: settings.transIdle,
-    sounds: [],
+    idle: src === LOCOMOTION.idle,
+    transitionSeconds: src === LOCOMOTION.idle ? settings.transIdle : src === LOCOMOTION.walk ? settings.transWalk : settings.transRun,
+    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1]) : [],
   };
 }
 

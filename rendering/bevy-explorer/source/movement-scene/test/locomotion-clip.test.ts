@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { AnimationParameters, ModelState } from '../src/animation-parameters'
+import { Animator } from '../src/animator'
+import { CHARACTER_ANIMATOR } from '../src/character-animator'
+import { GlideProp } from '../src/glide-prop'
+
+const DT = 1 / 60
+const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')
+
+const model = (o: Partial<ModelState> = {}): ModelState => ({
+  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
+})
+
+// Holds a gait at a ground speed for 2 s, as the scene updates the parameters and the base layer, then jumps. Returns
+// the locomotion clip before the jump and the clip the jump takes off on.
+function groundAndTakeOff(gait: ModelState['gait'], horizontalSpeed: number): [string?, string?] {
+  const parameters = new AnimationParameters()
+  const animator = new Animator(CHARACTER_ANIMATOR)
+  let ground = ''
+  for (let i = 0; i < 120; i++) {
+    const tick = parameters.update(model({ gait, horizontalSpeed }), DT)
+    animator.update(tick.params, DT)
+    ground = tick.locomotion.src
+  }
+  const jump = parameters.update(model({ gait, horizontalSpeed, jumpCount: 1, jumpStartHeight: 0 }), DT)
+  const pose = animator.update(jump.params, DT)
+  assert.equal(pose.state, 'Jump')
+  return [name(ground), name(pose.clip)]
+}
+
+test('the ground clip and the jump\'s take-off come from one gait classification', () => {
+  // the run key while the speed is still below the run's: the movement blend is 2.7
+  assert.deepEqual(groundAndTakeOff('run', 9), ['Run', 'Run_Jump_Start'])
+  // a scene's walk speed above the default walk's: the movement blend stays at the walk's 1
+  assert.deepEqual(groundAndTakeOff('walk', 4), ['Walk', 'Jump_Start'])
+  // each gait at its default speed plays its own clip and tier
+  assert.deepEqual(groundAndTakeOff('idle', 0), ['Idle', 'Jump_Start'])
+  assert.deepEqual(groundAndTakeOff('walk', 1.5), ['Walk', 'Jump_Start'])
+  assert.deepEqual(groundAndTakeOff('jog', 8), ['Jog', 'Jog_Jump_Start'])
+  assert.deepEqual(groundAndTakeOff('run', 10), ['Run', 'Run_Jump_Start'])
+})
+
+test('the locomotion clip plays at the rate of its tree, whatever the ground speed', () => {
+  const at = (gait: ModelState['gait'], horizontalSpeed: number) => {
+    const p = new AnimationParameters()
+    let tick = p.update(model({ gait, horizontalSpeed }), DT)
+    for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed }), DT)
+    return [name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6)]
+  }
+  assert.deepEqual(at('walk', 1.5), ['Walk', 1])
+  assert.deepEqual(at('walk', 4), ['Walk', 1])
+  assert.deepEqual(at('jog', 8), ['Jog', 1])
+  // between children the tree's cycle is their lengths weighted by the blend: Walk (1 s) and Jog (2/3 s) at 1.25
+  assert.deepEqual(at('jog', 5), ['Walk', +(1 / (0.75 * 1 + 0.25 * 2 / 3)).toFixed(6)])
+})
+
+test('a stop eases through the slower gaits\' clips as the movement blend falls', () => {
+  const p = new AnimationParameters()
+  for (let i = 0; i < 120; i++) p.update(model({ gait: 'jog', horizontalSpeed: 8 }), DT)
+  const clips: string[] = []
+  for (let i = 0; i < 30; i++) {
+    const clip = name(p.update(model(), DT).locomotion.src)!
+    if (clips[clips.length - 1] !== clip) clips.push(clip)
+  }
+  assert.deepEqual(clips, ['Jog', 'Walk', 'Idle'])
+})

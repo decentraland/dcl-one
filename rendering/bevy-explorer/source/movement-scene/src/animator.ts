@@ -203,7 +203,7 @@ function nearest(values: number[], x: number): number {
   return i;
 }
 
-function dominant(t: Tree, p: Params): Child {
+export function dominant(t: Tree, p: Params): Child {
   const axis = (k: 0 | 1) => [...new Set(t.children.map((c) => (typeof c.at === 'number' ? [c.at, 0] : c.at)[k]))].sort((a, b) => a - b);
   const xs = axis(0), ys = axis(1);
   const x = xs[nearest(xs, Number(p[t.param] ?? 0))];
@@ -212,7 +212,7 @@ function dominant(t: Tree, p: Params): Child {
 }
 
 // Length (s) of a 1D tree at the parameters: its two nearest children's lengths weighted by the blend between them.
-function treeLength(t: Tree, p: Params, c: AnimatorController): number {
+export function treeLength(t: Tree, p: Params, c: AnimatorController): number {
   const ch = t.children as (Child & { at: number })[];
   const x = Number(p[t.param] ?? 0);
   const len = (k: Child) => c.clips[k.clip].length / (k.timeScale ?? 1);

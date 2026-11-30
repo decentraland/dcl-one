@@ -21,6 +21,8 @@ const clip = (tier: string, part: string) => ANIM + (part === 'End' && tier === 
 // The jump states' 1D trees on MovementBlend: Jump_* at 1, Jog_Jump_* at 2, Run_Jump_* at 3.
 const tierTree = (part: string, at = [1, 2, 3]): Tree =>
   ({ param: 'MovementBlend', children: TIERS.map((t, i) => ({ clip: clip(t, part), at: at[i] })) });
+// The locomotion tree on MovementBlend: Idle at 0, Walk at 1, Jog at 2, Run at 3.
+export const MOVEMENT_TREE: Tree = { param: 'MovementBlend', children: Object.values(LOCOMOTION).map((c, i) => ({ clip: c, at: i })) };
 // A landing while the glider is open plays the tier's End with the glider closing embedded: the glider is part of the
 // avatar's clips, so only the landing clip can close it.
 const GLIDER_CLOSING: Record<string, string> = {
@@ -74,14 +76,11 @@ export const CHARACTER_ANIMATOR: AnimatorController = {
     tr('Gliding_Start', [['StartGliding', 'if']], 0.05, true),
   ],
   states: {
-    // The locomotion tree: the scene picks its clip by the horizontal speed (index.ts), and the tree times its
-    // transitions.
+    // The locomotion tree: the scene plays its dominant child as the movement blend changes (animation-parameters.ts),
+    // and the tree times its transitions.
     Movement: {
       tag: 'Movement',
-      motion: {
-        scene: 'locomotion',
-        tree: { param: 'MovementBlend', children: Object.values(LOCOMOTION).map((c, i) => ({ clip: c, at: i })) },
-      },
+      motion: { scene: 'locomotion', tree: MOVEMENT_TREE },
       transitions: [
         tr('Up', [['IsJumping', 'if']], 0.06466603, false),
         tr('Down', [['IsFalling', 'if']], 0.29039198, false, { offset: 0.007114472, interruption: DEST }),

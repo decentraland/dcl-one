@@ -1,13 +1,13 @@
 // The avatar animator's parameters (character-animator.ts) from the movement model, updated once per tick, and the
 // rules that read them. index.ts feeds it the model's state and plays the animator; the tests drive the same wiring.
-import { Animator, Params } from './animator';
-import { CHARACTER_ANIMATOR } from './character-animator';
+import { Animator, dominant, Params, treeLength } from './animator';
+import { CHARACTER_ANIMATOR, MOVEMENT_TREE } from './character-animator';
 import { GlideProp } from './glide-prop';
 
 export type Gait = 'idle' | 'walk' | 'jog' | 'run';
 
-// Ground speed (m/s) at which each locomotion loop plays at 1.0x: the default gait speeds. Fixed per clip, so a scene
-// that changes its gait speeds keeps the clips' stride.
+// Ground speed (m/s) at which the movement blend reaches each gait's index: the default gait speeds. Fixed per gait, so
+// a gait a scene makes faster keeps its index.
 export const WALK_CLIP_SPEED = 1.5;
 export const JOG_CLIP_SPEED = 8;
 export const RUN_CLIP_SPEED = 10;
@@ -35,7 +35,10 @@ export type AnimationTick = {
   params: Params;
   jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
   newJump: boolean; // a jump launched on this tick
+  locomotion: LocomotionClip; // the clip the Movement state plays on this tick
 };
+
+export type LocomotionClip = { src: string; speed: number };
 
 export class AnimationParameters {
   // Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
@@ -76,7 +79,7 @@ export class AnimationParameters {
       StartGliding: startGliding,
       IsGliding: gliderOpen(m.glideProp),
     };
-    return { params, jumpingOrFalling, newJump };
+    return { params, jumpingOrFalling, newJump, locomotion: locomotionClip(this.moveBlend) };
   }
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
@@ -92,6 +95,15 @@ export class AnimationParameters {
 
 function moveTowards(from: number, to: number, maxDelta: number): number {
   return Math.abs(to - from) <= maxDelta ? to : from + Math.sign(to - from) * maxDelta;
+}
+
+// The clip the Movement state plays: the locomotion tree's dominant child at the movement blend, the same pick as the
+// jump states' tiers, at the rate the tree plays it. The tree's children share their normalized time, so one cycle
+// lasts their lengths weighted by the blend, whatever the ground speed.
+export function locomotionClip(moveBlend: number): LocomotionClip {
+  const p = { MovementBlend: moveBlend };
+  const { clip } = dominant(MOVEMENT_TREE, p);
+  return { src: clip, speed: CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR) };
 }
 
 // A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air

@@ -1374,10 +1374,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The local player's animation states (#2576).** The movement scene's animator table
   (`movement-scene/src/character-animator.ts`) carries the base layer of Unity's avatar animator
   with its values. Kept differences:
-  - Locomotion and the glide loop play one clip, the one the scene picks by horizontal speed,
-    instead of blending their trees; the trees still time the transitions. A stop from jog or
-    run therefore reaches idle about 0.1 s after the release, where Unity blends through walk
-    for 0.23-0.32 s. Weighted blending needs the engine (#2698).
+  - Locomotion plays one clip instead of blending the Movement tree: the tree's dominant child
+    at the movement blend, the same pick that gives the jump states their tier, at the rate the
+    tree plays. A gait change or a stop switches between the clips (a stop from jog passes
+    through walk to idle) where Unity fades their weights. The glide loop likewise plays one of
+    its poses, picked by horizontal speed. The trees still time the transitions. Weighted
+    blending needs the engine (#2698).
   - No jump or double jump starts while the glider is open, opening included: the glider is
     part of the glide clips, and a jump clip would hide it.
   - When the glide's end and its loop are both due on one update, the end plays; in Unity the
