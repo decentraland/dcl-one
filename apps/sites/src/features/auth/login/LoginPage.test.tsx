@@ -950,6 +950,84 @@ describe("a device clock the sign-in relay disagrees with", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("does nothing with an email code verified after the page was left", async () => {
+    const health = vi.fn(async () => new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 }));
+    vi.stubGlobal("fetch", health);
+    let verified: (identity: AuthIdentity) => void = () => {};
+    auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((resolve) => (verified = resolve)));
+    const { unmount } = render(
+      <LoginPage redirectTo="/shop" layoutVariant={null} magicApiKey={MAGIC_KEY} authApiUrl="/auth-api" />,
+    );
+    await openCodeModal();
+    await act(async () => {
+      fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
+    });
+    unmount();
+    await act(async () => {
+      verified({ signer: SIGNER } as unknown as AuthIdentity);
+    });
+    expect(assign).not.toHaveBeenCalled();
+    expect(health).not.toHaveBeenCalled();
+  });
+
+  it("hands the app nothing for a test account's code verified after the page was left", async () => {
+    let answer: (res: Response) => void = () => {};
+    const fetchMock = vi.fn((url: string) =>
+      url.endsWith("/send-code")
+        ? Promise.resolve(new Response("{}", { status: 200 }))
+        : url.endsWith("/verify-code")
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : Promise.resolve(new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const onSignedIn = vi.fn();
+    const ephemeral = `0x${"c".repeat(40)}`;
+    const { unmount } = render(
+      <LoginPage
+        redirectTo="/auth/mobile"
+        layoutVariant={null}
+        magicApiKey={MAGIC_KEY}
+        authApiUrl="/auth-api"
+        handoff={{
+          mobile: { authRequestId: null, userId: null, sessionId: null },
+          sessionMs: 90 * 86_400_000,
+          testAuth: { emailDomain: "test.example", bffUrl: "https://bff.example" },
+          onSignedIn,
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText("Enter Your Email"), { target: { value: "qa@test.example" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "NEXT" }));
+    });
+    await act(async () => {
+      fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
+    });
+    unmount();
+    await act(async () => {
+      answer(
+        new Response(
+          JSON.stringify({
+            data: {
+              address: SIGNER,
+              identity: {
+                ephemeralIdentity: { address: ephemeral, privateKey: `0x${"12".repeat(32)}` },
+                expiration: new Date(Date.now() + 86_400_000).toISOString(),
+                authChain: [
+                  { type: "SIGNER", payload: SIGNER, signature: "" },
+                  { type: "ECDSA_EPHEMERAL", payload: `Ephemeral address: ${ephemeral}`, signature: "0xsig" },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith("/health/live"))).toEqual([]);
+  });
+
   it("drops the check's answer once the reader has closed the wait, or picked another way in", async () => {
     for (const inSync of [true, false]) {
       let answer: (res: Response) => void = () => {};
