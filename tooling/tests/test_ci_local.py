@@ -51,8 +51,9 @@ class CiLocalTest(unittest.TestCase):
 
     def test_clippy_runs_from_the_catalyst_folder_and_lints_scene_cli_only_changes(self):
         steps = {s.name: s.command for s in ci.pre_push_steps({'services/catalyst/src/lib.rs'})}
-        self.assertTrue(steps['catalyst clippy'].startswith('cd services/catalyst && cargo clippy --locked --workspace '))
-        self.assertEqual(steps['catalyst clippy (ts)'], 'cd services/catalyst && cargo clippy --locked '
+        prefix = f'cd services/catalyst && {ci.CATALYST_V8} && cargo clippy --locked '
+        self.assertTrue(steps['catalyst clippy'].startswith(prefix + '--workspace '))
+        self.assertEqual(steps['catalyst clippy (ts)'], prefix +
                          '--workspace --all-targets --features catalyst/ts -- -D warnings')
         self.assertNotIn('scene cli clippy', steps)
         names = list(steps)

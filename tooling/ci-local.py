@@ -215,9 +215,9 @@ def pre_push_steps(changed):
     if development:
         steps.append(Step('dev stack smoke', 'bash tooling/dev-smoke.sh', tools=('nix',)))
         steps += web_steps()
-        steps.append(Step('catalyst clippy', 'cd services/catalyst && cargo clippy --locked '
+        steps.append(Step('catalyst clippy', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
                           '--workspace --all-targets -- -D warnings', tools=('cargo',)))
-        steps.append(Step('catalyst clippy (ts)', 'cd services/catalyst && cargo clippy --locked '
+        steps.append(Step('catalyst clippy (ts)', f'cd services/catalyst && {CATALYST_V8} && cargo clippy --locked '
                           '--workspace --all-targets --features catalyst/ts -- -D warnings', tools=('cargo',)))
         steps.append(Step('unused dependencies', MACHETE, tools=('nix',)))
         steps.append(Step('rust and sites e2e suites', 'bash tooling/dev-test.sh', tools=('nix',)))
