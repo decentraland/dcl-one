@@ -389,6 +389,7 @@ impl DecentralandArguments {
                 hot_reload: None,
                 hash: None,
                 failed: false,
+                flagged: false,
             })
             .collect()
     }
@@ -587,6 +588,7 @@ impl DecentralandApp {
                     hot_reload: None,
                     hash: None,
                     failed: false,
+                    flagged: false,
                 },
             );
         } else {
@@ -620,11 +622,14 @@ impl DecentralandApp {
         }
 
         // the global portables the flag lists join a session that names no portables of its own,
-        // outside the editor and a preview, so no quest runs while building a scene
+        // outside the editor and a preview, so no quest runs while building a scene, and outside
+        // tests and the autopilot, so their runs don't change with the flag
         let arguments = &decentraland_app_config.arguments;
         if arguments.launch.portables.is_none()
             && !arguments.client.editor
             && !arguments.launch.preview
+            && !arguments.test_mode()
+            && !arguments.client.autopilot
         {
             app.add_systems(
                 Update,

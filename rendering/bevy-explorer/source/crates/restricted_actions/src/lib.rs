@@ -2720,14 +2720,14 @@ fn handle_entity_definition(
 }
 
 /// The flag that lists the global portable experiences (the quests' among them) to run at startup.
-pub const GLOBAL_PORTABLES_FLAG: &str = "alfa-global-portable-experiences";
+const GLOBAL_PORTABLES_FLAG: &str = "alfa-global-portable-experiences";
 /// The flag's variant whose csv payload lists them: its first row, world names.
 const GLOBAL_PORTABLES_VARIANT: &str = "csv-variant";
 
 /// The worlds the global portables flag lists, when it is on: its csv payload's first row. Only
 /// world names (`name.dcl.eth`, `name.eth`) are kept, so the flag can't point a startup scene at
 /// a url.
-pub fn flagged_portables(flags: &FeatureFlags) -> Vec<String> {
+fn flagged_portables(flags: &FeatureFlags) -> Vec<String> {
     if !flags.is_on(GLOBAL_PORTABLES_FLAG) {
         return Vec::new();
     }
@@ -2757,8 +2757,8 @@ fn portable_names(csv: &str) -> Vec<String> {
 }
 
 /// Once the session's flags settle, adds the worlds the global portables flag lists to the startup
-/// scenes. Only a session that names no portables of its own runs it, outside the editor and a
-/// preview (`src/lib.rs`).
+/// scenes. Only a session that names no portables of its own runs it, outside the editor, a
+/// preview, tests and the autopilot (`src/lib.rs`).
 pub fn add_flagged_portables(
     flags: Res<FeatureFlags>,
     startup_scenes: Option<ResMut<StartupScenes>>,
@@ -2787,6 +2787,7 @@ pub fn add_flagged_portables(
             hot_reload: None,
             hash: None,
             failed: false,
+            flagged: true,
         });
     }
 }

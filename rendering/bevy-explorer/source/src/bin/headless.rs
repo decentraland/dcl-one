@@ -452,6 +452,7 @@ fn main() -> AppExit {
                         hot_reload: None,
                         hash: None,
                         failed: false,
+                        flagged: false,
                     })
                     .collect(),
             })
