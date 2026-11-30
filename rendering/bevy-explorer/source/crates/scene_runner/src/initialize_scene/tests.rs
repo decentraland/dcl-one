@@ -1480,6 +1480,30 @@ fn a_city_without_the_active_scene_list_resolves_parcels_by_range() {
     }
 }
 
+// A wider radius with the player standing still (a ring setting raised, with no imposters reaching
+// further) lists the parcels again: the new outer parcels resolve without a parcel change.
+#[test]
+fn a_wider_radius_resolves_the_new_parcels_with_the_player_standing_still() {
+    let (content, _) = stub_content_server(
+        Err("404 Not Found"),
+        the_scene_entity(),
+        ListGate::open(),
+        ListGate::open(),
+    );
+    let mut app = city_realm_app(content);
+    run_until(&mut app, |app| pointer(app, IVec2::X).is_some());
+    let outer = IVec2::new(4, 0);
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.update();
+    }
+    assert_eq!(pointer(&app, outer), None);
+
+    app.world_mut().resource_mut::<SceneLoadDistance>().ring = 100.0;
+    run_until(&mut app, |app| pointer(app, outer).is_some());
+    assert_eq!(pointer(&app, outer), Some(PointerResult::Nothing));
+}
+
 /// Puts the player at the centre of `parcel`.
 fn move_player_to(app: &mut App, parcel: IVec2) {
     let player = app

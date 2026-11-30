@@ -921,6 +921,9 @@ impl AppConfig {
         let clamp =
             |value: u16, range: RangeInclusive<u16>| value.clamp(*range.start(), *range.end());
         let imposter_was = self.imposter_ring;
+        // a list given by hand or by `--impost`, not one a setting wrote, is left as it is
+        let from_settings = self.scene_imposter_distances
+            == Self::imposters_within(self.imposter_level(), imposter_was);
         match ring {
             SceneRing::Live => self.live_scene_ring = value,
             SceneRing::Near => self.near_lod_ring = value,
@@ -953,7 +956,7 @@ impl AppConfig {
             self.imposter_ring = self.imposter_ring.max(self.far_lod_ring);
         }
 
-        if self.imposter_ring != imposter_was {
+        if self.imposter_ring != imposter_was && from_settings {
             self.set_imposters(self.imposter_level());
         }
     }
@@ -971,24 +974,26 @@ impl AppConfig {
     /// none for off), ended at the imposter ring. The first distance is kept whatever the ring,
     /// since it tells Normal from Ultra.
     pub fn set_imposters(&mut self, base: &[f32]) {
-        let ring = self
-            .imposter_ring
-            .clamp(*IMPOSTER_RINGS.start(), *IMPOSTER_RINGS.end());
-        self.scene_imposter_distances = if ring == *IMPOSTER_RINGS.end() {
-            base.to_vec()
-        } else {
-            let edge = f32::from(ring) * 16.0;
-            let mut distances: Vec<f32> = base
-                .iter()
-                .enumerate()
-                .filter(|(ix, distance)| *ix == 0 || **distance < edge)
-                .map(|(_, distance)| *distance)
-                .collect();
-            if distances.last().is_some_and(|last| *last < edge) {
-                distances.push(edge);
-            }
-            distances
-        };
+        self.scene_imposter_distances = Self::imposters_within(base, self.imposter_ring);
+    }
+
+    /// `base` ended at the imposter ring `ring`.
+    fn imposters_within(base: &[f32], ring: u16) -> Vec<f32> {
+        let ring = ring.clamp(*IMPOSTER_RINGS.start(), *IMPOSTER_RINGS.end());
+        if ring == *IMPOSTER_RINGS.end() {
+            return base.to_vec();
+        }
+        let edge = f32::from(ring) * 16.0;
+        let mut distances: Vec<f32> = base
+            .iter()
+            .enumerate()
+            .filter(|(ix, distance)| *ix == 0 || **distance < edge)
+            .map(|(_, distance)| *distance)
+            .collect();
+        if distances.last().is_some_and(|last| *last < edge) {
+            distances.push(edge);
+        }
+        distances
     }
 
     /// How far the rings need scenes resolved, in metres: to the far corner of the outermost
@@ -3594,6 +3599,15 @@ mod tests {
         config.set_imposters(&[]);
         assert!(config.distant_scenes_off());
         assert_eq!(config.imposter_range(), 0.0);
+
+        // a list no setting wrote is kept when a ring moves the imposter ring
+        let mut config = AppConfig {
+            scene_imposter_distances: vec![150.0, 300.0, 5000.0],
+            ..Default::default()
+        };
+        config.set_scene_ring(SceneRing::Imposter, 40);
+        assert_eq!(config.imposter_ring, 40);
+        assert_eq!(config.scene_imposter_distances, [150.0, 300.0, 5000.0]);
     }
 
     #[test]

@@ -1485,6 +1485,25 @@ fn city_loader_urn(id: &str, scene_server: &str) -> String {
     format!("urn:decentraland:entity:{id}?=&baseUrl={scene_server}/contents/")
 }
 
+/// The parcels still to resolve, farthest first, and what they were listed for: listed again
+/// when the focus parcel or the radius changes.
+#[derive(Default)]
+struct ListedParcels {
+    focus: IVec2,
+    radius: f32,
+    parcels: Vec<(f32, IVec2)>,
+}
+
+impl ListedParcels {
+    /// Nothing listed, for no focus: the next pass lists the parcels again.
+    fn none() -> Self {
+        Self {
+            focus: IVec2::MAX,
+            ..Default::default()
+        }
+    }
+}
+
 fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
@@ -1496,8 +1515,7 @@ fn load_active_entities(
     mut consecutive_fetch_fail_count: Local<usize>,
     mut commands: Commands,
     mut fetch_count: Local<usize>,
-    // the focus parcel and the radius the parcels were listed for, and the parcels
-    mut stored_parcels: Local<(IVec2, Vec<(f32, IVec2)>, f32)>,
+    mut stored_parcels: Local<ListedParcels>,
     mut teleport_target: ResMut<RealmInitialLocation>,
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
@@ -1520,7 +1538,7 @@ fn load_active_entities(
         *pointer_request = None;
         *city_scenes = SceneList::default();
         // clear stored parcels
-        *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
+        *stored_parcels = ListedParcels::none();
 
         // set current realm and clear
         // take map bounds
@@ -1717,7 +1735,7 @@ fn load_active_entities(
                     }
                     pointers.set_all_scenes_known();
                     // every parcel is known now: drop the range queue
-                    *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
+                    *stored_parcels = ListedParcels::none();
                 }
                 Some(result) => {
                     let reason = result
@@ -1729,7 +1747,7 @@ fn load_active_entities(
                         took: asked_at.elapsed(),
                     };
                     // widen the queue from the player's parcel to the range
-                    *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
+                    *stored_parcels = ListedParcels::none();
                 }
             },
             SceneList::Placed { .. } | SceneList::FellBack { .. } => (),
@@ -1755,7 +1773,7 @@ fn load_active_entities(
 
         // listed again when the radius changes too: a ring setting or the imposters turned off,
         // with the player standing still
-        if focus_parcel != stored_parcels.0 || radius != stored_parcels.2 {
+        if focus_parcel != stored_parcels.focus || radius != stored_parcels.radius {
             let mut required_parcels: Vec<_> =
                 parcels_in_range(focus, radius, pointers.min(), pointers.max())
                     .into_iter()
@@ -1764,13 +1782,17 @@ fn load_active_entities(
                     })
                     .collect();
             required_parcels.sort_by_key(|(distance, _)| FloatOrd(-distance));
-            *stored_parcels = (focus_parcel, required_parcels, radius);
+            *stored_parcels = ListedParcels {
+                focus: focus_parcel,
+                radius,
+                parcels: required_parcels,
+            };
         }
 
         // limit per request
-        let stored_len = stored_parcels.1.len();
+        let stored_len = stored_parcels.parcels.len();
         let required_parcels = stored_parcels
-            .1
+            .parcels
             .split_off(stored_len.saturating_sub(*fetch_count))
             .into_iter()
             .map(|(_, parcel)| parcel)
@@ -1867,7 +1889,7 @@ fn load_active_entities(
                 // re-append the failed batch to the fetch end of the stored list so it is
                 // retried with the reduced fetch_count
                 stored_parcels
-                    .1
+                    .parcels
                     .extend(requested_parcels.into_iter().map(|parcel| (0.0, parcel)));
                 *fetch_count = (*fetch_count / 2).max(100);
                 if *fetch_count == 100 {
