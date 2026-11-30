@@ -271,8 +271,9 @@ async fn snapshot(
 /// tells when it holds the collection and an item at every place; else the
 /// Polygon RPC's item count at the stored address does. 409 `The
 /// collection is not published.` while neither holds it and 503 while the
-/// RPC can't tell (the client retries both), 409 for a place at or past the
-/// chain's count. A collection whose items all hold their ids answers as it is.
+/// RPC can't tell or none is set (the client retries both), 409 for a place
+/// at or past the chain's count. A collection whose items all hold their ids
+/// answers as it is.
 /// Its items are answered as their listing answers `listing`'s reader, after
 /// the ids are kept and the notices sent.
 pub async fn publish(
@@ -301,8 +302,10 @@ pub async fn publish(
     let chain_count = if (missing && !copy_tells) || (before.copy.is_none() && !before.published) {
         match state.deployments.of(state, &contract).await {
             Onchain::Deployed(items) => Some(items),
-            Onchain::Unknown => return Err(ApiError::service_unavailable(CHAIN_UNKNOWN)),
-            Onchain::Absent | Onchain::Unconfigured => return Err(not_published(id)),
+            Onchain::Unknown | Onchain::Unconfigured => {
+                return Err(ApiError::service_unavailable(CHAIN_UNKNOWN));
+            }
+            Onchain::Absent => return Err(not_published(id)),
         }
     } else {
         None

@@ -748,7 +748,7 @@
       ]
     },
     "not-published-conflict": {
-      "text": "POST /v1/collections/:id/publish of a standard collection the chain does not hold yet (no contract address, a publication the node is still sending, no contract at the address), and GET /v1/collections/:id/approvalData of a third-party collection with no submitted items: upstream answers 401 The collection is not published.; the node answers 409 with the same error and data. While the Polygon RPC can't tell whether the address holds the collection, the publish answers 503. The /create client retries the publish on both.",
+      "text": "POST /v1/collections/:id/publish of a standard collection the chain does not hold yet (no contract address, a publication the node is still sending, no contract at the address), and GET /v1/collections/:id/approvalData of a third-party collection with no submitted items: upstream answers 401 The collection is not published.; the node answers 409 with the same error and data. While the Polygon RPC can't tell whether the address holds the collection, or none is set, the publish answers 503. The /create client retries the publish on both.",
       "captures": [
         "source/279-collection-publish-draft-owner.json",
         "source/468-collection-approval-data-unsubmitted.json"

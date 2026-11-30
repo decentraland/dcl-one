@@ -116,7 +116,8 @@ the curation committee from the Polygon collections subgraph.
   chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
   rarities' prices and checks a collection's contract before a save that
   changes its address, a delete and a publish. Unset, the publication and
-  rarities routes answer 503 and the contract check is skipped.
+  rarities routes answer 503, and so does every route whose contract check
+  can no longer tell.
 - The third-party registry. On Polygon it's the shop's registry index:
   `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on, with a Polygon
   JSON-RPC for its walk, caught up and publishing. While the index is off,

@@ -1419,12 +1419,16 @@ async fn publish_answers_not_published_until_the_chain_holds_the_collection() {
     let path = format!("/v1/collections/{id}/publish");
     let not_published =
         json!({ "ok": false, "data": { "id": id }, "error": "The collection is not published." });
-    for node in [&with_rpc, &without_rpc] {
-        assert_eq!(
-            call(&node.app, Some(OWNER_KEY), "POST", &path, None).await,
-            (409, not_published.clone())
-        );
-    }
+    let chain_unknown = json!({ "ok": false, "data": {}, "error": "The collection's chain state is not available. Try again later." });
+    assert_eq!(
+        call(&with_rpc.app, Some(OWNER_KEY), "POST", &path, None).await,
+        (409, not_published.clone())
+    );
+    assert_eq!(
+        call(&without_rpc.app, Some(OWNER_KEY), "POST", &path, None).await,
+        (503, chain_unknown.clone()),
+        "with no RPC set the node can't tell either, as its other deployment checks answer"
+    );
     let (unknown, _, _) = draft(&with_rpc, 1).await;
     oracle.deploy(&contract_of(&pool, unknown).await, 1);
     oracle.set_down(true);
@@ -1437,10 +1441,7 @@ async fn publish_answers_not_published_until_the_chain_holds_the_collection() {
             None
         )
         .await,
-        (
-            503,
-            json!({ "ok": false, "data": {}, "error": "The collection's chain state is not available. Try again later." })
-        ),
+        (503, chain_unknown),
         "an RPC that can't tell keeps the client retrying"
     );
     assert_eq!(chain_ids(&pool, unknown).await, vec![None]);
@@ -1512,8 +1513,8 @@ async fn publish_waits_for_the_items_copy_to_catch_up_with_the_collections_copy(
         )
         .await,
         (
-            409,
-            json!({ "ok": false, "data": { "id": waiting }, "error": "The collection is not published." })
+            503,
+            json!({ "ok": false, "data": {}, "error": "The collection's chain state is not available. Try again later." })
         ),
         "neither the copy nor a chain read can tell yet"
     );
