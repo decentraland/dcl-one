@@ -20,6 +20,9 @@
 //   picked when the state starts. A motion the caller picks ({ scene }) is played as the caller decides; its length is
 //   the tree's at the current parameters (children share their normalized time).
 // - During a cross-fade the current state, as the animator reports it (tag), is the source until the cross-fade ends.
+// - A table is refused when a state could not be timed: a clip it may play missing or of no length, a time scale or a
+//   state speed that is not positive, a caller's motion without a tree left by a duration or an exit time that needs
+//   its length, or a transition to no state or of no duration.
 // Self-contained: no scene state, so it can serve any avatar.
 
 export type Params = Record<string, number | boolean | undefined>;
@@ -86,6 +89,7 @@ export class Animator {
   private pose: Pose;
 
   constructor(private readonly c: AnimatorController) {
+    check(c);
     this.current = c.entry;
     const { clip, scene, timeScale } = this.pick(c.states[c.entry].motion as Exclude<Motion, 'previous'>, {});
     if (clip !== undefined) this.length = this.clipLength(clip, timeScale);
@@ -125,7 +129,7 @@ export class Animator {
     for (const [tr, owner, timed] of candidates) {
       if (tr.noSelf && tr.to === this.state) continue;
       if (!(tr.when ?? []).every((c) => holds(c, p))) continue;
-      if (tr.exitTime !== undefined && (!timed || !this.exitCrossed(tr, exitFrom, t))) continue;
+      if (tr.exitTime !== undefined && (!timed || !this.exitCrossed(tr, exitFrom, t, this.stateLength(p)))) continue;
       const ownerLength = owner === this.state ? this.stateLength(p) : this.fromLength;
       this.enter(tr, tr.fixed ? tr.duration : tr.duration * ownerLength, p);
       return this.pose;
@@ -134,10 +138,10 @@ export class Animator {
     return this.pose;
   }
 
-  private exitCrossed(tr: Transition, before: number, t: number): boolean {
+  private exitCrossed(tr: Transition, before: number, t: number, length: number): boolean {
     const exit = tr.exitTime!;
-    const a = this.offset + before / this.length - exit;
-    const b = this.offset + t / this.length - exit;
+    const a = this.offset + before / length - exit;
+    const b = this.offset + t / length - exit;
     return exit < 1 ? b >= 0 && Math.floor(b) > Math.floor(a) : a < 0 && b >= 0;
   }
 
@@ -183,6 +187,41 @@ export class Animator {
     const m = this.c.states[this.state].motion;
     if (typeof m === 'object' && 'scene' in m && m.tree) return treeLength(m.tree, p, this.c) / (this.c.states[this.state].speed ?? 1);
     return this.length;
+  }
+}
+
+const positive = (x: number | undefined) => x === undefined || (Number.isFinite(x) && x > 0);
+
+// The clips a state may play, with the time scale of each: its clip, its tree's children, its variants.
+function clipsOf(st: State): [string, number][] {
+  const m = st.motion;
+  if (m === 'previous') return [];
+  const tree = 'clip' in m ? undefined : 'scene' in m ? m.tree : m;
+  const own: [string, number][] = 'clip' in m ? [[m.clip, 1]] : tree ? tree.children.map((c): [string, number] => [c.clip, c.timeScale ?? 1]) : [];
+  const variants = st.variant?.clips ?? {};
+  return [...own, ...own.filter(([clip]) => clip in variants).map(([clip, ts]): [string, number] => [variants[clip], ts])];
+}
+
+function check(c: AnimatorController) {
+  const fail = (msg: string) => { throw new Error(`animator table: ${msg}`); };
+  const leads = (from: string, tr: Transition) => {
+    if (!(tr.to in c.states)) fail(`${from} -> ${tr.to}: no such state`);
+    if (!(Number.isFinite(tr.duration) && tr.duration >= 0)) fail(`${from} -> ${tr.to}: duration ${tr.duration}`);
+  };
+  if (!(c.entry in c.states)) fail(`entry ${c.entry}: no such state`);
+  for (const tr of c.any) leads('Any State', tr);
+  for (const [name, st] of Object.entries(c.states)) {
+    if (!positive(st.speed)) fail(`${name}: speed ${st.speed}`);
+    for (const [clip, timeScale] of clipsOf(st)) {
+      if (!(clip in c.clips)) fail(`${name}: ${clip} is not in the table's clips`);
+      if (!positive(c.clips[clip].length)) fail(`${name}: ${clip} is ${c.clips[clip].length} s long`);
+      if (!positive(timeScale)) fail(`${name}: ${clip} at a time scale of ${timeScale}`);
+    }
+    const untimed = typeof st.motion === 'object' && 'scene' in st.motion && !st.motion.tree;
+    for (const tr of st.transitions) {
+      leads(name, tr);
+      if (untimed && (!tr.fixed || tr.exitTime !== undefined)) fail(`${name} -> ${tr.to} needs a length ${name} does not have`);
+    }
   }
 }
 
