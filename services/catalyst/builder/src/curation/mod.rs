@@ -4,11 +4,12 @@
 //! A row's state is the row itself: an item's curation status is its newest
 //! item curation's, read where it is needed, never copied onto the item.
 //!
-//! Every insert of a curation goes through [`record_item_curation`] or
-//! [`record_collection_curation`]: each locks the collection until the
-//! caller's transaction ends and stamps the row after the newest one, so the
-//! newest row by `created_at` is always the last written and no two rows of
-//! one item or collection share an instant.
+//! Every insert of a curation goes through [`record_item_curation`],
+//! [`record_item_curations`] (a third-party publication's items, in one
+//! statement) or [`record_collection_curation`]: each locks the collection
+//! until the caller's transaction ends and stamps the row after the newest
+//! one, so the newest row by `created_at` is always the last written and no
+//! two rows of one item or collection share an instant.
 
 use sqlx::PgConnection;
 use uuid::Uuid;

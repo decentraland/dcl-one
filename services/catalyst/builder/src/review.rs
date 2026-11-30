@@ -284,6 +284,16 @@ pub async fn comment(
         Some(now(state)),
     )
     .await?;
+    if curator.committee() {
+        let target = id.to_string();
+        audit::record(
+            &mut *tx,
+            &audit::Entry::new(curator.signer(), "create", "builder.review.comment")
+                .target(Some(&target))
+                .detail(json!({ "itemId": item, "event": event.id })),
+        )
+        .await?;
+    }
     tx.commit().await?;
     if curator.committee() {
         return Ok(event);

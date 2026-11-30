@@ -2234,8 +2234,9 @@ Tables and what they hold:
   `status`, `content_hash` (the keccak-256 digest of the reviewed item, 64
   lowercase hex digits, not a blob key) and `is_mapping_complete`.
   `(item_id, created_at)` is unique. Every insert goes through
-  `curation::record_item_curation`, which stamps the row after the item's
-  newest one, so the newest row is the last written.
+  `curation::record_item_curation`, or `curation::record_item_curations` for
+  the items of one third-party publication, which stamp the row after the
+  item's newest one, so the newest row is the last written.
 - `builder.collection_events`: append-only, one row per review step:
   `type` (twelve values), `actor` (`creator`, `curator`, `validator`,
   `system`), `actor_address`, `payload` (a JSON object). Read newest first
@@ -2315,11 +2316,13 @@ collection's `synced=true` page in 120 ms and its pending `status` page in
 
 Invariants code upholds:
 
-- Every insert of a curation goes through `curation::record_item_curation`
-  or `curation::record_collection_curation` (which takes a
-  `CurationGrant`): each locks the collection row until the transaction
-  ends and stamps the row 1 µs after the newest of its item or collection
-  when that is later than now. A writer that changes a row sets
+- Every insert of a curation goes through `curation::record_item_curation`,
+  `curation::record_item_curations` (the items of one third-party
+  publication, in one statement) or
+  `curation::record_collection_curation`, each taking a `CurationGrant`:
+  all lock the collection row until the transaction ends and stamp the row
+  1 µs after the newest of its item or collection when that is later than
+  now. A writer that changes a row sets
   `updated_at` to `GREATEST(updated_at, now)`.
 - A writer of events stamps `created_at` after the collection's newest
   event, under the collection lock.

@@ -56,6 +56,9 @@ bounded by the request it answers.
   decision, and when nothing changed since the last verdict. An appeal opens
   a pending review of its own, and a retry is refused while it waits, so the
   validator never answers an appeal a curator has not read.
+- **A curator's comment is audited.** A committee member's comment on a
+  review records an `ops.admin_audit` row, as its every other write does; a
+  creator's records none.
 - **Creator text is bounded.** A comment and an appeal note are at most 2,000
   characters. A comment's bound is read after trimming and an appeal note's
   before it, as upstream's own schema and handler read them. A collection takes at most 200 comments and five
