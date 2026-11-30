@@ -3927,12 +3927,14 @@ Another call gives no curator (NULL), so the event is no curation.
   hash. It writes only where the stored event at that position is the one
   it walked (kind, collection, item, flag, content hash, metadata): an event
   kept from another write keeps its own row.
-- For events walked before the table existed, the gate's backfill writes
-  the rows without a hash, in SQL alone. It works from its position
-  (`shop.worker_progress`, worker `collection_curation_txs`, scope 137, the
-  last block done), up to 1,000 blocks per attempt, at or below the
-  finalized block. A finished backfill covers only the blocks finalized
-  since. The partial `collection_event_curation_idx` serves its scan.
+- For events walked before the table existed, or by a writer that predates
+  it, the gate's backfill writes the rows without a hash, in SQL alone, up to
+  5,000 per attempt, at or below the finalized block. Rows exist only for
+  those events, so the attempt first compares two index-only counts at or
+  below the finalized block, and does nothing when they are equal. It keeps
+  no position, so an event an older writer adds below what it covered is
+  still found. The partial `collection_event_curation_idx` serves its count
+  and its scan.
 
 **Resolution.** The gate then reads the unresolved rows, up to 200 per
 attempt, the least tried first, then the oldest:
@@ -3946,15 +3948,19 @@ attempt, the least tried first, then the oldest:
   blocks and answers an old hash with `null`. The answer counts only when
   its hash is the row's: a hash names one transaction, so its sender and
   input are the same on any branch.
-- The save requires the event at that position to still be the one the
-  evidence matched, and its hash, if it had one, to be the same. A rewind or
-  a replacement between the read and the save leaves the event unresolved.
+- The save requires the row to be the version read (`xmin`), the event at
+  that position to still be the one the evidence matched, and its hash, if
+  it had one, to be the same. A rewind, a replacement or a requeue between
+  the read and the save leaves the event unresolved, even one with the same
+  decoded fields.
   The other rows of a read transaction that the walk gave its hash resolve
   with it.
 - A row without a usable answer has its `attempts` raised, so the others go
   first. The gate warns at its 1st, 2nd, 4th, 8th... attempt.
 - Rows are read and saved 10 at a time, and no batch of 10 starts after
-  15 seconds, so the walk waits at most that and one batch.
+  15 seconds, so the walk waits at most that and one batch. A batch whose
+  reads fail whole (a transport error) counts as unread, and the next one
+  runs.
 
 `catalyst_chain_index::curations::latest_curations` derives the curations
 at read time, at or below the published fold, as the subgraph does:

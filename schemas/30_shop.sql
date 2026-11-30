@@ -17953,8 +17953,7 @@ CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, cont
     WHERE kind <> 'issue';
 
 -- The events that can be a committee curation, in chain order: the gate's
--- backfill of their rows, from its position (`shop.worker_progress`, worker
--- `collection_curation_txs`).
+-- backfill of their rows (its count and its scan).
 CREATE INDEX collection_event_curation_idx ON shop.collection_event (network, block_number, log_index)
     WHERE kind IN ('set_approved', 'rescue_item');
 
@@ -17967,8 +17966,9 @@ CREATE INDEX collection_event_curation_idx ON shop.collection_event (network, bl
 -- the table. The gate finds a missing hash and the transaction's index in its
 -- block (`tx_index`) in the block's logs, then reads the transaction by that
 -- position, which needs no transaction-hash index on the endpoint, and checks
--- its hash. A write that attaches a transaction requires the event at the
--- position to still be the one its evidence matched. `attempts` counts the
+-- its hash. A write that attaches a transaction requires the row to be the
+-- version read and the event at the position to still be the one its
+-- evidence matched. `attempts` counts the
 -- reads that gave no usable answer: the gate reads the least tried first, so
 -- an unreadable transaction never holds the others. A rewind removes a row
 -- with its event.
