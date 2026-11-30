@@ -1,6 +1,5 @@
 import { profileFaceUrl } from "@/data/lib/auth/profile-face-url";
-import { siteUrl } from "@/data/lib/catalyst/bases";
-import { catalystBase } from "@/data/lib/catalyst/client";
+import { siteBase, siteUrl } from "@/data/lib/catalyst/bases";
 import type { CommunityInfo, JoinRequest } from "@/data/lib/catalyst/social/community-detail";
 
 export const COMMUNITY_PATH = "/social/communities";
@@ -58,7 +57,7 @@ const FACE_PATH = /^\/(profile-images\/entities|content\/contents)\//;
 /** The origin the profile reads prefix their faces with (`profileFaceUrl`), http on a local node. */
 function profileBaseOrigin(): string | undefined {
   try {
-    return new URL(catalystBase()).origin;
+    return new URL(siteBase()).origin;
   } catch {
     return undefined;
   }

@@ -242,10 +242,10 @@ describe("faceUrl", () => {
     });
   });
 
-  describe("when the node's own origin is http", () => {
-    // The creator profile read prefixes faces with the node's origin, which is http on a local node.
+  describe("when the site's public origin is http", () => {
+    // The profile reads prefix faces with the site's public origin, which is http on a local node.
     beforeEach(() => {
-      vi.stubEnv("CATALYST_URL", "http://localhost:5414");
+      vi.stubEnv("PUBLIC_CATALYST_URL", "http://localhost:5414");
     });
 
     afterEach(() => {
@@ -253,8 +253,8 @@ describe("faceUrl", () => {
     });
 
     describe("and the face is prefixed with that origin", () => {
-      it("should accept it as its path", () => {
-        expect(faceUrl(`http://localhost:5414/profile-images/entities/${entity}/face.png`)).toBe(`/profile-images/entities/${entity}/face.png`);
+      it("should accept it as its path under that origin", () => {
+        expect(faceUrl(`http://localhost:5414/profile-images/entities/${entity}/face.png`)).toBe(`http://localhost:5414/profile-images/entities/${entity}/face.png`);
       });
     });
 
@@ -267,6 +267,29 @@ describe("faceUrl", () => {
     describe("and the face is on another port", () => {
       it("should reject it", () => {
         expect(faceUrl(`http://localhost:5415/profile-images/entities/${entity}/face.png`)).toBeUndefined();
+      });
+    });
+  });
+
+  describe("when the server reads the catalyst at an http address the browser cannot reach", () => {
+    beforeEach(() => {
+      vi.stubEnv("CATALYST_URL", "http://catalyst.internal:5210");
+      vi.stubEnv("PUBLIC_CATALYST_URL", "");
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    describe("and the face is prefixed with that address", () => {
+      it("should reject it, as that address is not this site", () => {
+        expect(faceUrl(`http://catalyst.internal:5210/profile-images/entities/${entity}/face.png`)).toBeUndefined();
+      });
+    });
+
+    describe("and the face is a path on this site", () => {
+      it("should keep it as that path", () => {
+        expect(faceUrl(`/profile-images/entities/${entity}/face.png`)).toBe(`/profile-images/entities/${entity}/face.png`);
       });
     });
   });
