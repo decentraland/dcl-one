@@ -10357,7 +10357,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/package.json",
-      "sha256": "e20fa6c94cf5eb15dbfb018b5a6bbb65fe019e8a5e3df856715d846f907c2f2f"
+      "sha256": "cbea6e9ebebd093af93aeea49d4d68cecf44c1e096a07fe6703206ab41147ad6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/pnpm-lock.yaml",

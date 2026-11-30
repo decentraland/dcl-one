@@ -73,6 +73,9 @@ function startupScene() {
   }
 }
 
+// These standard globals may be absent in older Chromium versions.
+const modernEcmaGlobals = ['AsyncDisposableStack', 'DisposableStack', 'Float16Array', 'Iterator', 'SuppressedError', 'Temporal']
+
 // The sandbox bundled as build-web.py does, so it loads under its own policy, with the
 // transport observer first for isolated fetch checks. The startup fixture keeps the
 // real INIT handler and stubs the wasm runtime and relay exports.
@@ -90,12 +93,13 @@ async function bundleSandbox(startup = false) {
       export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
       const reply = self.postMessage.bind(self)
       const workerNavigator = self.navigator
+      const modernGlobals = ${JSON.stringify(modernEcmaGlobals)}.filter(name => Object.hasOwn(self, name))
       export const op_report_surface = (_, names, fetchOwners, scopeChecks) => {
         const navigatorNames = new Set()
         for (let owner = workerNavigator; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
           for (const name of Reflect.ownKeys(owner)) navigatorNames.add(String(name))
         }
-        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], scopeChecks } })
+        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], modernGlobals, scopeChecks } })
       }
       export const is_super = () => false
       export const builtin_module = () => ''
@@ -291,6 +295,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       }
     })
     assert.deepEqual(capabilities.names, [
+      ...capabilities.modernGlobals,
       'AbortController', 'AbortSignal', 'AggregateError', 'Array', 'ArrayBuffer', 'Atomics',
       'BigInt', 'BigInt64Array', 'BigUint64Array', 'Blob', 'Boolean', 'DOMException',
       'DataView', 'Date', 'Error', 'EvalError', 'Event', 'EventTarget',
@@ -307,7 +312,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       'fetch', 'globalThis', 'isFinite', 'isNaN', 'parseFloat', 'parseInt',
       'performance', 'queueMicrotask', 'removeEventListener', 'self', 'setInterval', 'setTimeout',
       'structuredClone', 'undefined', 'unescape',
-    ])
+    ].sort())
     assert.deepEqual(capabilities.fetchOwners, ['worker'])
     assert.deepEqual(capabilities.navigatorNames, [])
     assert.deepEqual(capabilities.scopeChecks, {

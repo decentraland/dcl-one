@@ -13,7 +13,8 @@ production sandbox scripts. Two client scenes and two hosted scenes each fetch 4
 URLs. The test checks that each worker dispatches five at a time in FIFO order,
 that a blocked scene leaves its neighbour free to finish, and that queued and
 active calls respect caller abort signals. The startup case uses the normal
-initialization message under the service worker's CSP. It compares the scene's
+initialization message under the service worker's CSP with stubbed wasm interfaces.
+It compares the scene's
 worker globals with the declared list and checks that the scene fetch is the only
 fetch binding. Scene requests omit cookies, bypass the HTTP cache and drop X-IPFS.
 The service worker case checks that the sandbox blocks module loads while wasm,
