@@ -2402,9 +2402,12 @@ Writers and readers:
   held and whose collection's lock doesn't hold
   (`validation_requests_open_created_idx` joined to the collection's primary
   key, `FOR UPDATE OF r SKIP LOCKED`, `LIMIT 1`), reads its items, and writes
-  its claim, lease and `content_hashes` in one transaction.
+  its claim, lease and `content_hashes` in the call's transaction.
 - A lease extension and a verdict update one request by primary key, with
-  its `claim_id` in the predicate.
+  its `claim_id` in the predicate. The verdict reads that row `FOR UPDATE`
+  first, `claims` and `content_hashes` among its columns: the hashes the
+  claim handed over decide which items the verdict judged, and the count
+  how long a retryable error holds the request back.
 - The leased `builder-validation-requests` job, every 10 minutes while
   creator writes are on: abandons and expires open requests (both over
   `validation_requests_open_key`), deletes requests settled more than 30
