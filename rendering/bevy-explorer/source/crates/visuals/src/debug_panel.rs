@@ -19,10 +19,10 @@ use serde_json::json;
 use crate::{
     grass::ParcelGrass,
     landscape_textures::{self, LandscapeTextures},
+    landscape_trees::{Tree, TreeWind},
     lens_flare::{LensFlareSettings, DAY_FLARE},
     sky_envmap::{SkyAmbient, SkyEnvmapSettings},
     terrain::Ground,
-    trees::Tree,
     upscale::{Compositor, SceneTarget},
     CloudCover, FogDensity, ShadowBiasOverride, SUN_SHADOW_BIAS,
 };
@@ -170,6 +170,7 @@ impl Plugin for VisualsDebugPanelPlugin {
             inputs: &[
                 toggle("Ground", "ground", "/landscape ground {value}"),
                 toggle("Trees", "trees", "/landscape trees {value}"),
+                toggle("Tree wind", "treeWind", "/tree_wind {value}"),
                 toggle("Parcel grass", "grass", "/landscape grass {value}"),
             ],
         })
@@ -378,10 +379,9 @@ fn landscape_command(
     mut cmd: ConsoleCommand<LandscapeCommand>,
     preview: Option<Res<common::structs::PreviewMode>>,
     mut layers: ResMut<LandscapeLayers>,
-    load: Res<SceneLoadDistance>,
-    landscape: Res<LandscapeDistance>,
+    (load, landscape): (Res<SceneLoadDistance>, Res<LandscapeDistance>),
     textures: Res<LandscapeTextures>,
-    trees: Query<(), With<Tree>>,
+    (trees, wind): (Query<(), With<Tree>>, Res<TreeWind>),
     grass: Query<&ParcelGrass>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
@@ -399,7 +399,7 @@ fn landscape_command(
     let ground_textures = landscape_textures::load_state(&textures);
     cmd.reply_ok(json!({"ground":layers.ground, "trees":layers.trees, "grass":layers.grass,
         "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "grassTufts":grass.iter().map(|grass| grass.tufts).sum::<u32>(),
-        "loadDistance":load.load, "landscapeDistance":landscape.0, "groundTextures":ground_textures}).to_string());
+        "loadDistance":load.load, "landscapeDistance":landscape.0, "treeWind":wind.0, "groundTextures":ground_textures}).to_string());
 }
 
 type LandscapeObjects = Or<(With<Ground>, With<Tree>, With<ParcelGrass>)>;

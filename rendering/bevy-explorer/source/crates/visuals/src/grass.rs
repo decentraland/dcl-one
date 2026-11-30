@@ -35,11 +35,11 @@ use scene_runner::{
 
 use crate::{
     landscape_textures::{ground_shader_defs, rebind_on_replace, LandscapeTextures, ScatterGround},
+    landscape_trees::TreeWind,
     terrain::{
         ground_surface, TerrainParams, TerrainSet, TerrainSurface, GROUND_MAX_Y, GROUND_MIN_Y,
         GROUND_Y, TERRAIN_TEXTURE,
     },
-    trees::TreeWind,
 };
 use geometry::{blade_mesh, cattail_mesh, flower_mesh, Shape};
 use mask::BLADE_MASK;

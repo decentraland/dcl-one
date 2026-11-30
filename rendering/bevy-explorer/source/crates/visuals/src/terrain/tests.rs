@@ -462,9 +462,10 @@ fn terrain_vertex_compiles() {
 }
 
 /// The softened sun shadow overrides compile on this machine's adapter, in a renderer with no
-/// window: a rock (`soft_shadows.wgsl`), the ground (`terrain_flat.wgsl`), a cliff
-/// (`coast_cliff.wgsl`) and the ocean (`coast_water.wgsl`) in front of a camera with the
-/// prepasses and a shadowing light. The grass's override is compiled by `grass_wind_compiles`.
+/// window: the ground (`terrain_flat.wgsl`), a cliff (`coast_cliff.wgsl`) and the ocean
+/// (`coast_water.wgsl`) in front of a camera with the prepasses and a shadowing light. The
+/// grass's override is compiled by `grass_wind_compiles`, the landscape trees' and stones' by
+/// `landscape_tree_shader_compiles`.
 /// Needs a GPU, so `#[ignore]`d; CI runs it in its GPU step, and locally:
 ///
 /// ```text
@@ -473,33 +474,20 @@ fn terrain_vertex_compiles() {
 #[test]
 #[ignore = "needs a GPU; run with --ignored"]
 fn soft_shadow_pipelines_compile() {
-    use std::path::Path;
-
-    use bevy::{asset::io::embedded::EmbeddedAssetRegistry, pbr::NotShadowCaster};
+    use bevy::pbr::NotShadowCaster;
 
     use pipeline_test::{compile_pipelines, fragment_pipelines, spawn_prepass_cameras};
 
     use crate::{
         coast::{self, cliff_material, CliffMaterial, WaterExtension, WaterMaterial},
         landscape_textures::{LandscapeTextures, LandscapeTexturesPlugin},
-        trees::{SoftShadowMaterial, SoftShadows},
     };
 
     let mut app = pipeline_test::web_limited_app();
     app.add_plugins(LandscapeTexturesPlugin);
     embed_shaders(&mut app);
     coast::embed_shaders(&mut app);
-    // as `TreesPlugin` embeds it; that plugin needs the scene runner
-    let path = Path::new("visuals").join("soft_shadows.wgsl");
-    app.world()
-        .resource::<EmbeddedAssetRegistry>()
-        .insert_asset(
-            path.clone(),
-            &path,
-            include_str!("../soft_shadows.wgsl").as_bytes(),
-        );
     app.add_plugins((
-        MaterialPlugin::<SoftShadowMaterial>::default(),
         MaterialPlugin::<TerrainFlatMaterial>::default(),
         MaterialPlugin::<CliffMaterial>::default(),
         MaterialPlugin::<WaterMaterial>::default(),
@@ -513,14 +501,8 @@ fn soft_shadow_pipelines_compile() {
     images.insert(TERRAIN_TEXTURE.id(), TerrainSurface::default().image());
     let ripples = images.add(Image::default());
     let mut meshes = world.resource_mut::<Assets<Mesh>>();
-    let rock_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let cliff_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let plane_mesh = meshes.add(Plane3d::default().mesh().size(4.0, 4.0));
-    let rock = world
-        .resource_mut::<Assets<SoftShadowMaterial>>()
-        .add(SoftShadowMaterial {
-            base: StandardMaterial::default(),
-            extension: SoftShadows {},
-        });
     let ground = world
         .resource_mut::<Assets<TerrainFlatMaterial>>()
         .add(TerrainFlatMaterial {
@@ -546,17 +528,12 @@ fn soft_shadow_pipelines_compile() {
             },
         });
     world.spawn((
-        Mesh3d(rock_mesh.clone()),
-        MeshMaterial3d(rock),
-        Transform::from_xyz(1.0, 0.5, 0.0),
-    ));
-    world.spawn((
         Mesh3d(plane_mesh.clone()),
         MeshMaterial3d(ground),
         Transform::from_xyz(-1.0, 0.0, 0.0),
     ));
     world.spawn((
-        Mesh3d(rock_mesh),
+        Mesh3d(cliff_mesh),
         MeshMaterial3d(cliff),
         Transform::from_xyz(-1.0, 0.5, 1.0),
     ));
@@ -569,12 +546,7 @@ fn soft_shadow_pipelines_compile() {
 
     spawn_prepass_cameras(&mut app, Vec3::new(0.0, 2.0, 6.0), Vec3::ZERO);
     compile_pipelines(&mut app);
-    for shader in [
-        "soft_shadows.wgsl",
-        "terrain_flat.wgsl",
-        "coast_cliff.wgsl",
-        "coast_water.wgsl",
-    ] {
+    for shader in ["terrain_flat.wgsl", "coast_cliff.wgsl", "coast_water.wgsl"] {
         let path = format!("embedded://visuals/{shader}");
         assert!(
             fragment_pipelines(&app, &path) >= 1,
@@ -583,9 +555,10 @@ fn soft_shadow_pipelines_compile() {
     }
 }
 
-/// The landscape's systems (terrain, grass, trees, props, coast) fit the explorer's PostUpdate
-/// ordering: the transform and collider sets, which run before the realm's scene lifecycle, and
-/// the realm lifecycle itself. A cycle among them would panic the client at start-up.
+/// The landscape's systems (terrain, grass, trees and their solids, coast) fit the explorer's
+/// PostUpdate ordering: the transform and collider sets, which run before the realm's scene
+/// lifecycle, and the realm lifecycle itself, which the grass and the trees follow. A cycle among
+/// them would panic the client at start-up.
 #[test]
 fn landscape_schedule_is_acyclic() {
     use bevy::ecs::schedule::ScheduleLabel;
@@ -609,8 +582,8 @@ fn landscape_schedule_is_acyclic() {
     app.add_systems(PostUpdate, process_scene_lifecycle.in_set(RealmLifecycle));
     TerrainPlugin.build(&mut app);
     crate::grass::GrassPlugin.build(&mut app);
-    crate::trees::TreesPlugin.build(&mut app);
-    crate::props::PropsPlugin.build(&mut app);
+    crate::landscape_trees::LandscapeTreesPlugin.build(&mut app);
+    crate::solids::SolidsPlugin.build(&mut app);
     crate::coast::CoastPlugin.build(&mut app);
     let label = PostUpdate.intern();
     app.world_mut()
