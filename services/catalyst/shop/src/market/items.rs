@@ -1088,14 +1088,14 @@ fn volume_of(item: &Item, sales_count: i64) -> u128 {
 /// The old selection: 60% of the slots to the most sold, 40% to the biggest
 /// current-price volume among the rest, only items still on sale, then the
 /// V8-compatible deterministic shuffle.
-pub fn select_trending(
-    order: &[(String, String)],
-    counts: &HashMap<(String, String), i64>,
-    mut fetched: HashMap<(String, String), Item>,
+pub fn select_trending<K: std::hash::Hash + Eq + Clone>(
+    order: &[K],
+    counts: &HashMap<K, i64>,
+    mut fetched: HashMap<K, Item>,
     size: i64,
 ) -> Vec<Item> {
     let mut owned: Vec<Item> = Vec::new();
-    let mut index: HashMap<(String, String), usize> = HashMap::new();
+    let mut index: HashMap<K, usize> = HashMap::new();
     for key in order {
         if let Some(it) = fetched.remove(key) {
             index.insert(key.clone(), owned.len());
@@ -1218,13 +1218,15 @@ pub async fn get_trendings(
             }
         }
     };
-    let mut counts: HashMap<(String, String), i64> = HashMap::new();
-    let mut order: Vec<(String, String)> = Vec::new();
+    let mut counts: HashMap<super::trending_sales::ItemKey, i64> = HashMap::new();
+    let mut order: Vec<super::trending_sales::ItemKey> = Vec::new();
     for sale in sales {
         if sale.contract_address.is_empty() || sale.item_id.is_empty() {
             continue;
         }
-        let key = (sale.contract_address, sale.item_id);
+        // Each item on its own network: the two networks' contracts can
+        // share an address.
+        let key = sale.item();
         if !counts.contains_key(&key) {
             order.push(key.clone());
         }
@@ -1236,9 +1238,13 @@ pub async fn get_trendings(
         }
         return (cache_control, Json(json!({ "data": [] }))).into_response();
     }
+    // The catalogue's ids name no network, so an id can match an item on
+    // each; the selection takes the one whose own network sold it.
+    let ids: std::collections::BTreeSet<String> =
+        order.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
     let filters = ItemFilters {
-        ids: order.iter().map(|(c, i)| format!("{c}-{i}")).collect(),
-        first: Some(crate::market::casts::len_i64(order.len())),
+        first: Some(crate::market::casts::len_i64(2 * ids.len())),
+        ids: ids.into_iter().collect(),
         include_social_emotes,
         ..Default::default()
     };
@@ -1246,9 +1252,16 @@ pub async fn get_trendings(
         Ok((items, _)) => items,
         Err(e) => return readers::index_api_error(e),
     };
-    let fetched: HashMap<(String, String), Item> = got
+    let fetched: HashMap<super::trending_sales::ItemKey, Item> = got
         .into_iter()
-        .map(|it| ((it.contract_address.clone(), it.item_id.clone()), it))
+        .map(|it| {
+            let key = (
+                it.network.db_name().to_string(),
+                it.contract_address.clone(),
+                it.item_id.clone(),
+            );
+            (key, it)
+        })
         .collect();
     let data = select_trending(&order, &counts, fetched, size);
     let _ = int_of;

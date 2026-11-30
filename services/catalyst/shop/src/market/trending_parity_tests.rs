@@ -443,17 +443,24 @@ async fn fixtures_run(
         super::sale_fold::test_support::insert(&pool, &sale).await;
         top = top.max(sale.block);
     }
+    let got = answers(&serving(&pool, top).await).await;
+    pool.close().await;
+    Some(got)
+}
+
+/// A node over `pool`'s sales and catalogue, both published through `top`,
+/// with every subgraph URL unset: the collections index serves both
+/// networks' catalogue, the same rows, published.
+async fn serving(pool: &PgPool, top: i64) -> Arc<MarketplaceState> {
     for net in ChainNet::ALL {
         assert_eq!(
-            super::sale_fold::test_support::publish(&pool, net, top).await,
+            super::sale_fold::test_support::publish(pool, net, top).await,
             top
         );
     }
-    super::trade_events::tests::publish_cursors(&pool).await;
-    // With no subgraph, the collections index serves both networks'
-    // catalogue: the same rows, published.
+    super::trade_events::tests::publish_cursors(pool).await;
     for net in ChainNet::ALL {
-        super::catalogue::owning::own(&pool, net.db_name(), net.chain_id(), top, 0).await;
+        super::catalogue::owning::own(pool, net.db_name(), net.chain_id(), top, 0).await;
     }
     let mut settings = Settings::for_tests();
     settings.data_writes_enabled = true;
@@ -463,7 +470,180 @@ async fn fixtures_run(
     assert!(settings.eth_collections_subgraph_url.is_none());
     assert!(settings.matic_collections_subgraph_url.is_none());
     assert!(settings.marketplace_subgraph_url.is_none());
-    let got = answers(&state_with(&pool, settings)).await;
+    state_with(pool, settings)
+}
+
+/// `uri`'s status and body.
+async fn route(state: &Arc<MarketplaceState>, uri: &str) -> (u16, Value) {
+    let response = market_router(state.clone())
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// A sale counts only for its own network's item. Both networks have a
+/// collection at one address, with the same name and an item 0 each:
+/// Polygon's is on sale, Ethereum's (v1) is not. Its one sale is an
+/// Ethereum v1 trade, whose token's Issue names Ethereum's item; another
+/// Polygon item has one sale; and an Ethereum sale names a third Polygon
+/// item's contract and item ID, which Ethereum's catalogue lacks.
+/// - `/v3/catalog/trending` and `/v1/trendings` rank that other item alone:
+///   neither the Polygon row of the shared address nor the third item;
+/// - the suggest keeps the two networks' collections apart, and its
+///   tiebreak counts the sale for Ethereum's alone.
+#[tokio::test]
+async fn a_sale_counts_only_for_its_own_networks_item() {
+    use super::sale_fold::test_support::{Sale, insert};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    seed_catalogue(&pool).await;
+    let polygon: Vec<FixtureSale> = fixture_sales()
+        .into_iter()
+        .filter(|s| s.net == ChainNet::Matic)
+        .collect();
+    let shared = &polygon[0];
+    let other = polygon
+        .iter()
+        .find(|s| s.contract != shared.contract)
+        .unwrap();
+    let third = polygon
+        .iter()
+        .find(|s| s.contract != shared.contract && s.contract != other.contract)
+        .unwrap();
+    let contract = shared.contract.as_str();
+    sqlx::query(
+        "INSERT INTO shop.collections SELECT (jsonb_populate_record(c, jsonb_build_object( \
+             'network', 'ethereum', 'chain_id', 1, 'urn', $2::text))).* \
+         FROM shop.collections c WHERE c.network = 'matic' AND c.contract_address = $1",
+    )
+    .bind(contract)
+    .bind(collection_urn(ChainNet::Ethereum, contract))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.items SELECT (jsonb_populate_record(i, jsonb_build_object( \
+             'network', 'ethereum', 'chain_id', 1, 'item_type', 'wearable_v1', 'urn', $3::text, \
+             'available', 0))).* \
+         FROM shop.items i WHERE i.network = 'matic' AND i.contract_address = $1 \
+           AND i.item_id = $2::text::numeric",
+    )
+    .bind(contract)
+    .bind(&shared.item)
+    .bind(item_urn(ChainNet::Ethereum, contract, &shared.item))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, amount, detail) \
+         VALUES ('ethereum', 1, 0, 1, 'issue_v1', $1, $1, 123, 123, $2)",
+    )
+    .bind(contract)
+    .bind(wearable_id(&shared.item))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let now = chrono::Utc::now().timestamp() - 60;
+    let sale = |net, contract: &str, item: Option<&str>, token: &str, execution, kind| Sale {
+        net,
+        block: 2,
+        log: 0,
+        ordinal: 0,
+        time: now,
+        execution,
+        kind,
+        contract: contract.to_string(),
+        item_id: item.map(str::to_string),
+        token_id: Some(token.to_string()),
+        price: "1000000000000000000".into(),
+        currency: None,
+        buyer: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        seller: Some("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+    };
+    insert(
+        &pool,
+        &sale(ChainNet::Ethereum, contract, None, "123", "trade", "order"),
+    )
+    .await;
+    insert(
+        &pool,
+        &sale(
+            ChainNet::Matic,
+            &other.contract,
+            Some(&other.item),
+            "7",
+            "store",
+            "mint",
+        ),
+    )
+    .await;
+    let mut elsewhere = sale(
+        ChainNet::Ethereum,
+        &third.contract,
+        Some(&third.item),
+        "8",
+        "order",
+        "order",
+    );
+    elsewhere.log = 1;
+    insert(&pool, &elsewhere).await;
+    let state = serving(&pool, 2).await;
+
+    let shared_polygon_row =
+        |r: &Value| r["network"] == "MATIC" && r["contractAddress"] == json!(contract);
+    for uri in ["/v3/catalog/trending?days=1", "/v1/trendings"] {
+        let (status, body) = route(&state, uri).await;
+        assert_eq!(status, 200, "{uri}: {body}");
+        let rows = body["data"].as_array().unwrap();
+        assert!(!rows.iter().any(shared_polygon_row), "{uri}: {body}");
+        let ranked: Vec<(&Value, &Value)> = rows
+            .iter()
+            .map(|r| (&r["contractAddress"], &r["itemId"]))
+            .collect();
+        assert_eq!(
+            ranked,
+            [(&json!(other.contract), &json!(other.item))],
+            "{uri}: {body}"
+        );
+    }
+    let trending = route(&state, "/v3/catalog/trending?days=1").await.1;
+    assert_eq!(trending["data"][0]["trendingSales"], 1);
+
+    let polygon_items: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.items WHERE network = 'matic' AND contract_address = $1 \
+           AND search_is_collection_approved",
+    )
+    .bind(contract)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let search = format!(
+        "/v3/catalog/suggest?search=Fixture%20{}&collections=10",
+        &contract[2..8]
+    );
+    let (status, body) = route(&state, &search).await;
+    assert_eq!(status, 200, "{body}");
+    let mut hits: Vec<(i64, i64)> = body["collections"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["contractAddress"] == json!(contract))
+        .map(|c| (c["items"].as_i64().unwrap(), c["sales"].as_i64().unwrap()))
+        .collect();
+    hits.sort_unstable();
+    let mut expected = vec![(polygon_items, 0), (1, 1)];
+    expected.sort_unstable();
+    assert_eq!(
+        hits, expected,
+        "Polygon's collection, then Ethereum's: {body}"
+    );
+    drop(state);
     pool.close().await;
-    Some(got)
 }

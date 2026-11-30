@@ -1,18 +1,16 @@
 //! Shop recommendations implementation.
 
 use super::*;
-use crate::market::trending_sales::SignalSale;
+use crate::market::trending_sales::{ItemKey, SignalSale};
 
-/// Windowed sale count and settled volume per `<contract>-<itemId>`.
-pub fn aggregate_sales(sales: &[SignalSale]) -> HashMap<String, SaleSignal> {
-    let mut out: HashMap<String, SaleSignal> = HashMap::new();
+/// Windowed sale count and settled volume per item, on its own network.
+pub fn aggregate_sales(sales: &[SignalSale]) -> HashMap<ItemKey, SaleSignal> {
+    let mut out: HashMap<ItemKey, SaleSignal> = HashMap::new();
     for sale in sales {
         if sale.contract_address.is_empty() || sale.item_id.is_empty() {
             continue;
         }
-        let entry = out
-            .entry(format!("{}-{}", sale.contract_address, sale.item_id))
-            .or_default();
+        let entry = out.entry(sale.item()).or_default();
         entry.sales += 1;
         entry.volume = entry.volume.saturating_add(sale.wei());
     }
@@ -20,19 +18,22 @@ pub fn aggregate_sales(sales: &[SignalSale]) -> HashMap<String, SaleSignal> {
 }
 
 /// The old two-pass ranking over the hydrated rows: the first 60% of the
-/// slots by sale count, the rest by volume among what that pass left.
+/// slots by sale count, the rest by volume among what that pass left. Only
+/// rows the signal holds rank: a row of the other network at the same
+/// contract and item ID has no sales of its own.
 pub fn rank_trending(
     mut items: Vec<UnifiedItem>,
-    signals: &HashMap<String, SaleSignal>,
+    signals: &HashMap<ItemKey, SaleSignal>,
     first: i64,
 ) -> Vec<TrendingItem> {
     let key = |i: &UnifiedItem| {
-        format!(
-            "{}-{}",
-            i.contract_address,
-            i.item_id.clone().unwrap_or_default()
+        (
+            i.network.db_name().to_string(),
+            i.contract_address.clone(),
+            i.item_id.clone().unwrap_or_default(),
         )
     };
+    items.retain(|i| signals.contains_key(&key(i)));
     let signal = |i: &UnifiedItem| signals.get(&key(i)).cloned().unwrap_or_default();
     let first_f = f64::from(crate::market::casts::clamp_i32(first));
     #[allow(

@@ -8856,9 +8856,10 @@ async fn a_trending_answer_refuses_once_its_publication_expires() {
 /// the published sales history; elsewhere (the index off, or a testnet) they
 /// keep the collections subgraphs' `sales`, which need both readers, as
 /// before. The history holds two sales of the item, a store sale and a
-/// trade's primary sale, which no subgraph indexed; each subgraph reader
-/// (both on one fake) answers three, six in all, so `trendingSales` says
-/// which signal answered.
+/// trade's primary sale, which no subgraph indexed. Both subgraph readers
+/// (on one fake) answer the same three sales; the Ethereum reader's count
+/// for its own network's item at that address, not the Polygon one, so the
+/// Polygon item has three, and `trendingSales` says which signal answered.
 #[tokio::test]
 async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
     let up = FakeGraph::new();
@@ -8934,7 +8935,7 @@ async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
     }
     let (_, body) = get(market_router(off.clone()), routes[1]).await;
-    assert_eq!(trending_sales(&body), Some(6), "{body}");
+    assert_eq!(trending_sales(&body), Some(3), "{body}");
     let (_, body) = get(market_router(off.clone()), routes[0]).await;
     assert_eq!(body["data"][0]["id"], format!("{polygon}-0"), "{body}");
     assert!(sales_asked() > 0);
@@ -9114,20 +9115,27 @@ async fn an_older_snapshot_counts_exactly_what_its_sql_sees() {
     let sql = new_pub.sales_since(&mut newer.tx, from).await.unwrap();
     assert_eq!((count(&sql, &polygon), count(&sql, vintage)), (2, 1));
     let counted = super::search::collection_sales_since(&state, &mut newer, from).await;
-    assert_eq!(counted.get(&polygon).copied(), Some(count(&sql, &polygon)));
-    assert_eq!(counted.get(vintage).copied(), Some(count(&sql, vintage)));
+    let on = |network: &str, contract: &str| (network.to_string(), contract.to_string());
+    assert_eq!(
+        counted.get(&on("matic", &polygon)).copied(),
+        Some(count(&sql, &polygon))
+    );
+    assert_eq!(
+        counted.get(&on("ethereum", vintage)).copied(),
+        Some(count(&sql, vintage))
+    );
     drop(newer);
 
     let sql = old_pub.sales_since(&mut older.tx, from).await.unwrap();
     assert_eq!((count(&sql, &polygon), count(&sql, vintage)), (1, 0));
     let counted = super::search::collection_sales_since(&state, &mut older, from).await;
     assert_eq!(
-        counted.get(&polygon).copied(),
+        counted.get(&on("matic", &polygon)).copied(),
         Some(count(&sql, &polygon)),
         "the older snapshot counts the sales its own SQL sees"
     );
     assert_eq!(
-        counted.get(vintage),
+        counted.get(&on("ethereum", vintage)),
         None,
         "nor a v1 resale its own catalogue can't attribute"
     );
@@ -9259,14 +9267,15 @@ async fn the_suggest_tiebreak_counts_the_window_it_is_given() {
     publish_sales(&pool, &[aging]).await;
     let mut read = super::items::priced_preflight(&state, None).await.unwrap();
     let before = super::search::collection_sales_since(&state, &mut read, before_midnight).await;
+    let key = ("matic".to_string(), polygon.clone());
     assert_eq!(
-        before.get(&polygon),
+        before.get(&key),
         Some(&2),
         "both sales in the window: {before:?}"
     );
     let after = super::search::collection_sales_since(&state, &mut read, after_midnight).await;
     assert_eq!(
-        after.get(&polygon),
+        after.get(&key),
         Some(&1),
         "the first day's sale aged out: {after:?}"
     );

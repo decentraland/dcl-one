@@ -1018,6 +1018,7 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
             .await
             .unwrap();
         let resale = crate::market::trending_sales::SignalSale {
+            network: "ethereum".into(),
             contract_address: CARL.into(),
             item_id: "9".into(),
             price: "1000".into(),
@@ -1025,7 +1026,7 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         };
         assert!(signal.contains(&resale), "{signal:?}");
         let trending = crate::market::shop::aggregate_sales(&signal);
-        assert_eq!(trending[&format!("{CARL}-9")].sales, 1);
+        assert_eq!(trending[&resale.item()].sales, 1);
         // The creator's other sales in this fixture, and the resale on top.
         let others: Vec<_> = signal.iter().filter(|s| **s != resale).cloned().collect();
         let (wei, sales) = crate::market::shop::creator_tally(&others)
@@ -2800,6 +2801,7 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
         .await
         .unwrap();
     let sale = |item: &str, price: &str| crate::market::trending_sales::SignalSale {
+        network: "matic".into(),
         contract_address: DAVE.into(),
         item_id: item.into(),
         price: price.into(),
@@ -2811,8 +2813,8 @@ async fn folded_marketplace_trades_reach_the_trending_signal() {
         "the accepted bid, the resale and the primary sale, latest first"
     );
     let trending = crate::market::shop::aggregate_sales(&signal);
-    assert_eq!(trending[&format!("{DAVE}-5")].sales, 2);
-    assert_eq!(trending[&format!("{DAVE}-3")].sales, 1);
+    assert_eq!(trending[&sale("5", "200").item()].sales, 2);
+    assert_eq!(trending[&sale("3", "500").item()].sales, 1);
     assert_eq!(crate::market::shop::creator_tally(&signal)[CARL], (1000, 3));
     drop(conn);
     db.drop().await;

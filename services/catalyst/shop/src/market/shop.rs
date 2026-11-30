@@ -1239,7 +1239,14 @@ pub async fn trending_items(
 ) -> Result<Vec<TrendingItem>, Response> {
     let first = trending_clamp_first(first);
     let signals = aggregate_sales(sales);
-    let ids: Vec<String> = signals.keys().cloned().collect();
+    // The catalogue's ids name no network; the ranking keeps each row whose
+    // own network sold it.
+    let ids: Vec<String> = signals
+        .keys()
+        .map(|(_, contract, item)| format!("{contract}-{item}"))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let items = items_by_ids(state, read, &ids, filters, rate)
         .await
         .map_err(readers::index_api_error)?;
@@ -2599,9 +2606,10 @@ mod tests {
     #[test]
     fn trending_takes_the_sales_cut_then_volume() {
         let mk = unified_item;
-        let sales = |c: &str, i: &str, n: usize, price: &str| {
+        let on = |network: &str, c: &str, i: &str, n: usize, price: &str| {
             (0..n)
                 .map(|_| crate::market::trending_sales::SignalSale {
+                    network: network.into(),
                     contract_address: c.into(),
                     item_id: i.into(),
                     price: price.into(),
@@ -2609,17 +2617,29 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let sales = |c: &str, i: &str, n: usize, price: &str| on("matic", c, i, n, price);
         let mut all = sales("0xa", "1", 5, "1");
         all.extend(sales("0xb", "2", 3, "1"));
         all.extend(sales("0xc", "3", 1, "1000"));
         all.extend(sales("0xd", "4", 2, "1"));
+        // Ethereum's item at a Polygon row's contract and item ID.
+        all.extend(on("ethereum", "0xe", "5", 9, "1"));
         let signals = aggregate_sales(&all);
         assert_eq!(
-            signals["0xc-3"],
+            signals[&("matic".into(), "0xc".into(), "3".into())],
             SaleSignal {
                 sales: 1,
                 volume: 1000
             }
+        );
+        let unsold = rank_trending(vec![mk("0xe", "5"), mk("0xa", "1")], &signals, 5);
+        assert_eq!(
+            unsold
+                .iter()
+                .map(|t| t.item.contract_address.as_str())
+                .collect::<Vec<_>>(),
+            ["0xa"],
+            "the Polygon row has no sales of its own"
         );
         let ranked = rank_trending(
             vec![

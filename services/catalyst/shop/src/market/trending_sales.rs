@@ -9,9 +9,13 @@
 //! The fold prices a trade's asset only when it is the trade's single asset
 //! and the other side is MANA, plain or a USD-pegged leg the receipt proves
 //! was converted, so bundles, zero-price trades and unconverted USD legs
-//! stay out. The window starts after midnight UTC `days` ago; each network
-//! gives its newest [`TRENDING_SALES_LIMIT`], latest log first within a
-//! block, Ethereum's before Polygon's.
+//! stay out. The read also leaves out any asset of a trade with several, as
+//! the other published readers (`/v1/sales`) do, so a bundle never counts
+//! even if a later pricing path priced one. The window starts after
+//! midnight UTC `days` ago; each network gives its newest
+//! [`TRENDING_SALES_LIMIT`], latest log first within a block, Ethereum's
+//! before Polygon's. Each sale keeps its network, and every reader keys an
+//! item by it, since the two networks' contracts can share an address.
 //!
 //! Those are the collections subgraphs' `sales`, read their way, plus the
 //! trades, which those subgraphs never indexed.
@@ -46,14 +50,22 @@ pub const TRENDING_SALES_LIMIT: i64 = 1000;
 const NETWORKS: [ChainNet; 2] = [ChainNet::Ethereum, ChainNet::Matic];
 
 /// One sale of the signal: the item, what it sold for in wei of MANA, and
-/// the item's creator in the catalogue.
+/// the item's creator in the catalogue. The network is the sale's, which is
+/// its item's: the two networks' contracts can share an address, so every
+/// reader keys a sale by it ([`SignalSale::item`]).
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct SignalSale {
+    /// `ethereum` or `matic`, as the catalogue spells it.
+    pub network: String,
     pub contract_address: String,
     pub item_id: String,
     pub price: String,
     pub creator: Option<String>,
 }
+
+/// An item across both networks: its network (`ethereum` or `matic`), its
+/// contract and its item ID.
+pub type ItemKey = (String, String, String);
 
 impl SignalSale {
     /// The price in wei; a value past `u128` counts as nothing, as the
@@ -61,9 +73,18 @@ impl SignalSale {
     pub fn wei(&self) -> u128 {
         self.price.parse().unwrap_or(0)
     }
+
+    /// The item this sale counts for, on its own network.
+    pub fn item(&self) -> ItemKey {
+        (
+            self.network.clone(),
+            self.contract_address.clone(),
+            self.item_id.clone(),
+        )
+    }
 }
 
-const RECENT_SALES: &str = "SELECT a.contract_address, coalesce(a.item_id, v1.item_id)::text AS item_id, \
+const RECENT_SALES: &str = "SELECT a.network, a.contract_address, coalesce(a.item_id, v1.item_id)::text AS item_id, \
          a.price::text AS price, coalesce(i.creator, v1.creator) AS creator \
      FROM shop.sale_execution e \
      JOIN shop.sale_asset a USING (network, block_number, log_index) \
@@ -82,6 +103,10 @@ const RECENT_SALES: &str = "SELECT a.contract_address, coalesce(a.item_id, v1.it
        AND v1.chain_id = $5 AND v1.urn = co.urn || ':' || issue.detail \
      WHERE e.network = $1 AND e.block_number <= $2 AND e.block_time > $3 \
        AND e.kind IN ('store', 'order', 'bid', 'trade') \
+       AND (e.kind <> 'trade' OR NOT EXISTS ( \
+           SELECT FROM shop.sale_asset other \
+           WHERE (other.network, other.block_number, other.log_index) = (a.network, a.block_number, a.log_index) \
+             AND other.ordinal <> a.ordinal)) \
        AND coalesce(a.item_id, v1.item_id) IS NOT NULL AND a.price > 0 AND a.currency = $4 \
      ORDER BY e.block_time DESC, e.block_number DESC, e.log_index DESC, a.ordinal DESC \
      LIMIT $6";
@@ -248,6 +273,7 @@ pub async fn subgraph_sales(
         .map_err(|e| readers::upstream_failed("/v1/trendings", &e))?;
         out.extend(readers::rows(&data, "sales").iter().map(|sale| {
             SignalSale {
+                network: network.db_name().to_string(),
                 contract_address: readers::str_of(sale, "searchContractAddress").to_lowercase(),
                 item_id: readers::str_of(sale, "searchItemId"),
                 price: readers::str_of(sale, "price"),
@@ -400,6 +426,7 @@ mod tests {
                         .filter(move |s| s.net == net && s.time > from)
                         .take(1000)
                         .map(|s| SignalSale {
+                            network: s.net.db_name().to_string(),
                             contract_address: s.contract.clone(),
                             item_id: s.item.clone(),
                             price: s.price.clone(),
@@ -427,7 +454,9 @@ mod tests {
     /// under its MANA. Left out: a NAME fee, a zero or non-MANA price, a sale
     /// with no item (LAND), a sale past the published block, one at the
     /// window's start, and the trades the fold leaves unpriced (a zero-price
-    /// trade, a bundle's assets, an unconverted USD leg).
+    /// trade, a bundle's assets, an unconverted USD leg). A bundle stays out
+    /// even with a leg priced, which the fold never writes, as it does from
+    /// `/v1/sales`; a store purchase of two lines counts both.
     #[tokio::test]
     async fn the_signal_takes_priced_catalogue_sales_and_trades() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -440,6 +469,9 @@ mod tests {
             s.kind = kind;
             s
         };
+        // The second line of a store purchase.
+        let mut store_line = sale(ChainNet::Matic, 17, 0, now - 60, "store", "24");
+        store_line.ordinal = 1;
         let counted = [
             sale(ChainNet::Matic, 1, 0, now, "store", "1"),
             sale(ChainNet::Matic, 2, 0, now - 10, "order", "2"),
@@ -449,6 +481,8 @@ mod tests {
             trade(10, now - 30, "mint", "14"),
             trade(11, now - 40, "order", "15"),
             trade(12, now - 50, "bid", "16"),
+            sale(ChainNet::Matic, 17, 0, now - 60, "store", "23"),
+            store_line,
         ];
         // The fold writes these trades with no price: a zero-price primary,
         // a bundle of two items, and a resale paid in an unconverted USD leg.
@@ -460,6 +494,11 @@ mod tests {
             bundled,
             trade(15, now, "order", "20"),
         ];
+        // A bundle with one leg priced anyway: its second leg is unpriced
+        // below.
+        let mut priced_bundle = trade(16, now, "mint", "22");
+        priced_bundle.ordinal = 1;
+        let priced_bundle = [trade(16, now, "mint", "21"), priced_bundle];
         let mut zero = sale(ChainNet::Matic, 6, 0, now, "store", "7");
         zero.price = "0".into();
         let mut foreign = sale(ChainNet::Matic, 7, 0, now, "order", "8");
@@ -477,12 +516,18 @@ mod tests {
             sale(ChainNet::Matic, 9, 0, from, "store", "12"),
             sale(ChainNet::Matic, 101, 0, now, "store", "13"),
         ];
-        for s in counted.iter().chain(&left_out).chain(&unpriced) {
+        for s in counted
+            .iter()
+            .chain(&left_out)
+            .chain(&unpriced)
+            .chain(&priced_bundle)
+        {
             insert(&pool, s).await;
         }
         sqlx::query(
             "UPDATE shop.sale_asset SET price = NULL, currency = NULL \
-             WHERE network = 'matic' AND block_number BETWEEN 13 AND 15",
+             WHERE network = 'matic' \
+               AND (block_number BETWEEN 13 AND 15 OR (block_number = 16 AND ordinal = 1))",
         )
         .execute(&pool)
         .await
@@ -493,7 +538,10 @@ mod tests {
         add_item(&pool, ChainNet::Matic, &counted[0].contract, "1", SELLER).await;
         let got = read(&state(&pool, true), &pool, from).await.unwrap();
         let items: Vec<&str> = got.iter().map(|s| s.item_id.as_str()).collect();
-        assert_eq!(items, ["5", "1", "2", "3", "14", "15", "16", "4"]);
+        assert_eq!(
+            items,
+            ["5", "1", "2", "3", "14", "15", "16", "24", "23", "4"]
+        );
         assert_eq!(
             got[1].creator.as_deref(),
             Some(SELLER),
