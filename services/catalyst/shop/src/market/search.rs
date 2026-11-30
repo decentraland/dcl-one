@@ -53,7 +53,7 @@ const CREATOR_MAX_NAMES: usize = 10;
 pub const COLLECTION_SUGGEST_DEFAULT_LIMIT: i64 = 4;
 pub const COLLECTION_SUGGEST_MAX_LIMIT: i64 = 10;
 /// The window the collections' sales tiebreak counts over.
-const COLLECTION_SALES_WINDOW_DAYS: i64 = 90;
+pub(super) const COLLECTION_SALES_WINDOW_DAYS: i64 = 90;
 pub const SUGGEST_ITEMS_DEFAULT_LIMIT: i64 = 5;
 pub const SUGGEST_SECTION_MAX_LIMIT: i64 = 10;
 const SUGGEST_CACHE: &str = "public,max-age=60,s-maxage=60";
@@ -548,16 +548,13 @@ pub struct SuggestedCollection {
 }
 
 /// Approved collections with at least one approved item whose name holds
-/// every term (the bounded ILIKE pre-filter), ranked in the name tiers,
-/// then by approved items, then by sales in the window, then name and
-/// address.
-pub async fn search_collections(
+/// every term (the bounded ILIKE pre-filter), each with its name tier, not
+/// yet ranked and with no sales ([`rank_collections`] adds them).
+pub async fn collection_hits(
     conn: &mut sqlx::PgConnection,
     search: &str,
-    first: usize,
     directory: &[CreatorEntry],
-    sales: &HashMap<String, i64>,
-) -> Result<Vec<SuggestedCollection>, ApiError> {
+) -> Result<Vec<(u8, SuggestedCollection)>, ApiError> {
     let terms = query_terms(search);
     if terms.is_empty() {
         return Ok(Vec::new());
@@ -578,7 +575,7 @@ pub async fn search_collections(
     .fetch_all(&mut *conn)
     .await?;
     let query = forms(&terms.join(" "));
-    let mut hits: Vec<(u8, SuggestedCollection)> = rows
+    let hits: Vec<(u8, SuggestedCollection)> = rows
         .iter()
         .filter_map(|r| {
             let name: String = r.get("name");
@@ -588,7 +585,7 @@ pub async fn search_collections(
             Some((
                 tier,
                 SuggestedCollection {
-                    sales: sales.get(&contract).copied().unwrap_or(0),
+                    sales: 0,
                     creator_name: directory
                         .iter()
                         .find(|c| c.address == creator)
@@ -601,6 +598,20 @@ pub async fn search_collections(
             ))
         })
         .collect();
+    Ok(hits)
+}
+
+/// The first `first` of `hits` with their `sales` in the window, ranked in
+/// the name tiers, then by approved items, then by sales, then name and
+/// address.
+pub fn rank_collections(
+    mut hits: Vec<(u8, SuggestedCollection)>,
+    first: usize,
+    sales: &HashMap<String, i64>,
+) -> Vec<SuggestedCollection> {
+    for (_, hit) in &mut hits {
+        hit.sales = sales.get(&hit.contract_address).copied().unwrap_or(0);
+    }
     hits.sort_by(|(ta, a), (tb, b)| {
         tb.cmp(ta)
             .then(b.items.cmp(&a.items))
@@ -608,59 +619,124 @@ pub async fn search_collections(
             .then(a.name.cmp(&b.name))
             .then(a.contract_address.cmp(&b.contract_address))
     });
-    Ok(hits.into_iter().take(first).map(|(_, c)| c).collect())
+    hits.into_iter().take(first).map(|(_, c)| c).collect()
 }
 
 /// Sales per collection in the window, from the sales signal on `read`;
-/// an unavailable signal costs the tiebreak, not the answer. The sales
-/// publications are checked on `read` first, and the counts are memoized 10
-/// minutes in the bounded cache under the catalogue copy and those
-/// publications ([`super::trending_sales::Published::key`]), so a search typed key
-/// by key reads the rows once per copy, a withdrawn or stale publication
-/// drops the tiebreak even when counts are memoized, and a failed read is
-/// not filed. It reads under a savepoint, so a failed read leaves the
-/// snapshot usable.
+/// an unavailable signal costs the tiebreak, not the answer. The window
+/// starts at midnight UTC [`COLLECTION_SALES_WINDOW_DAYS`] ago, taken once
+/// for the request ([`collection_sales_since`]).
 async fn collection_sales(
     state: &MarketplaceState,
     read: &mut CatalogueRead,
 ) -> HashMap<String, i64> {
+    let from = super::items::midnight_days_ago(COLLECTION_SALES_WINDOW_DAYS);
+    collection_sales_since(state, read, from).await
+}
+
+/// [`collection_sales`] for the sales after `from` (unix seconds). The sales
+/// publications are checked on `read` first, so a withdrawn or stale
+/// publication drops the tiebreak even when counts are memoized. The counts
+/// are memoized in the bounded ten-minute cache ([`suggest_sales_key`]) under
+/// the sources that serve the catalogue, the sales histories' generations
+/// and `from`, and the same `from` bounds the read. Like the creator
+/// directory, they are a display aggregate that may lag the catalogue and
+/// appended sales by up to ten minutes. An ownership change, a replaced or
+/// corrected sales history, or a window that moves past midnight UTC reads
+/// them again. A failed read is not filed, and a dropped tiebreak is logged
+/// unless the sales history is merely unavailable ([`dropped_tiebreak`]). It
+/// reads under a savepoint, so a failed read leaves the snapshot usable.
+pub(super) async fn collection_sales_since(
+    state: &MarketplaceState,
+    read: &mut CatalogueRead,
+    from: i64,
+) -> HashMap<String, i64> {
     let mut out = HashMap::new();
-    let copy = read.key();
-    let Ok(mut savepoint) = sqlx::Connection::begin(&mut *read.tx).await else {
-        return out;
-    };
-    let published = match super::trending_sales::published(state, &mut savepoint).await {
-        Ok(published) => published,
-        Err(_) => {
-            let _ = savepoint.rollback().await;
+    let sources = read.sources();
+    let mut savepoint = match sqlx::Connection::begin(&mut *read.tx).await {
+        Ok(savepoint) => savepoint,
+        Err(error) => {
+            tracing::warn!(%error, "dropped the suggest's sales tiebreak: no savepoint");
             return out;
         }
     };
-    let key = format!("suggest-collection-sales:{copy}:{}", published.key());
+    let published = match super::trending_sales::published(state, &mut savepoint).await {
+        Ok(published) => published,
+        Err(refusal) => {
+            let _ = savepoint.rollback().await;
+            note_dropped_tiebreak("publications", refusal).await;
+            return out;
+        }
+    };
+    let key = suggest_sales_key(&sources, &published, from);
     if let Some(memo) = state.readers.fresh(Ttl::M10, &key)
         && let Ok(sales) = serde_json::from_value(memo.as_ref().clone())
     {
         let _ = savepoint.rollback().await;
         return sales;
     }
-    match published
-        .sales(&mut savepoint, COLLECTION_SALES_WINDOW_DAYS)
-        .await
-    {
+    match published.sales_since(&mut savepoint, from).await {
         Ok(sales) => {
             for sale in sales {
                 *out.entry(sale.contract_address).or_default() += 1;
             }
             let _ = savepoint.commit().await;
             if let Ok(value) = serde_json::to_value(&out) {
-                state.readers.store(Ttl::M10, &key, Arc::new(value));
+                state.readers.put(Ttl::M10, &key, Arc::new(value));
             }
         }
-        Err(_) => {
+        Err(refusal) => {
             let _ = savepoint.rollback().await;
+            note_dropped_tiebreak("sales", refusal).await;
         }
     }
     out
+}
+
+/// The memo key of [`collection_sales_since`]: which source serves each
+/// catalogue network ([`CatalogueRead::sources`]), the sales histories'
+/// generations ([`super::trending_sales::Published::generations`]) and the
+/// window's start.
+pub(super) fn suggest_sales_key(
+    sources: &str,
+    published: &super::trending_sales::Published,
+    from: i64,
+) -> String {
+    format!(
+        "suggest-collection-sales:{sources}:{}:{from}",
+        published.generations()
+    )
+}
+
+/// Logs a dropped suggest tiebreak at `stage`, unless [`dropped_tiebreak`]
+/// finds the sales history merely unavailable.
+async fn note_dropped_tiebreak(stage: &'static str, refusal: Response) {
+    if let Some((status, source)) = dropped_tiebreak(refusal).await {
+        tracing::warn!(
+            stage,
+            %status,
+            source = source.as_deref().unwrap_or(""),
+            "dropped the suggest's sales tiebreak"
+        );
+    }
+}
+
+/// The status and source of a refusal that dropped the suggest tiebreak and
+/// deserves a log, or `None` for the expected `503 sales-index` (a history
+/// withdrawn, stale or not yet published, which the strict readers report).
+/// A statement timeout, a database fault or any other refusal is `Some`.
+pub(super) async fn dropped_tiebreak(
+    refusal: Response,
+) -> Option<(axum::http::StatusCode, Option<String>)> {
+    let status = refusal.status();
+    let source = axum::body::to_bytes(refusal.into_body(), 64 * 1024)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .and_then(|body| body.get("source")?.as_str().map(str::to_string));
+    let expected = status == axum::http::StatusCode::SERVICE_UNAVAILABLE
+        && source.as_deref() == Some(super::Source::SalesIndex.name());
+    (!expected).then_some((status, source))
 }
 
 /// [`collection_sales`] on a node without the mainnet sales index: from the
@@ -762,17 +838,24 @@ pub async fn get_search_suggest(
         break (directory, read);
     };
     read.note(&state);
-    let sales = match fetched {
-        Some(sales) => sales,
-        None => collection_sales(&state, &mut read).await,
-    };
     let item_pairs = vec![
         ("search".to_string(), search.clone()),
         ("first".to_string(), items_first.to_string()),
     ];
     let items_page = items::catalog_items_page(&state, &mut read, &item_pairs, rate).await;
-    let collections =
-        search_collections(&mut read.tx, &search, collections_first, &directory, &sales).await;
+    // The sales tiebreak only for collections the answer shows: a query
+    // that matches none reads no sales.
+    let collections = match collection_hits(&mut read.tx, &search, &directory).await {
+        Ok(hits) if hits.is_empty() || collections_first == 0 => Ok(Vec::new()),
+        Ok(hits) => {
+            let sales = match fetched {
+                Some(sales) => sales,
+                None => collection_sales(&state, &mut read).await,
+            };
+            Ok(rank_collections(hits, collections_first, &sales))
+        }
+        Err(e) => Err(e),
+    };
     let (item_rows, total) = match items_page {
         Ok(page) => page,
         Err(r) => return r,

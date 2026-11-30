@@ -179,7 +179,7 @@ impl Caches {
 
     /// Files `value` as `key`'s answer under `ttl`, in the bounded map [`Caches::fresh`] reads:
     /// for a reader that fills its memo itself, with no request waiting on it.
-    pub fn store(&self, ttl: Ttl, key: &str, value: Arc<Value>) {
+    pub fn put(&self, ttl: Ttl, key: &str, value: Arc<Value>) {
         self.map(ttl).insert(key.to_string(), value);
     }
 

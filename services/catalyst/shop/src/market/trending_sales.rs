@@ -99,6 +99,18 @@ impl Published {
             .join(",")
     }
 
+    /// The published histories' identities without their heights: each
+    /// network's generation, which an append-only advance keeps and a
+    /// replaced history or a corrected sale rotates. A memo filed under it
+    /// may lag an append, never a replacement.
+    pub fn generations(&self) -> String {
+        self.nets
+            .iter()
+            .map(|(net, p)| format!("{}={}", net.db_name(), p.generation))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     /// `503 sales-index` once a publication this snapshot took has expired:
     /// a route checks it when it answers, after everything it read on the
     /// signal, a memoized answer included.
