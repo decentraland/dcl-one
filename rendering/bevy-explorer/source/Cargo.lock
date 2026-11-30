@@ -3542,6 +3542,7 @@ dependencies = [
  "dcl_component",
  "futures-lite",
  "hex",
+ "image",
  "itertools 0.14.0",
  "pin-project",
  "platform",
@@ -10576,6 +10577,7 @@ version = "0.1.0"
 dependencies = [
  "alloy-core",
  "anyhow",
+ "base64 0.22.1",
  "bevy",
  "bevy_console",
  "bevy_dui",
@@ -10598,6 +10600,7 @@ dependencies = [
  "scene_runner",
  "serde",
  "serde_json",
+ "sha2",
  "system_bridge",
  "tokio",
  "ui_core",
@@ -11011,7 +11014,6 @@ dependencies = [
  "console 0.1.0",
  "dcl_component",
  "dcl_types",
- "image",
  "ipfs",
  "platform",
  "prost 0.11.9",
@@ -11019,6 +11021,8 @@ dependencies = [
  "serde_json",
  "texture_camera",
  "tokio",
+ "tween",
+ "web-time",
 ]
 
 [[package]]
