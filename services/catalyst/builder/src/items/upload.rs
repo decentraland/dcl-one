@@ -165,6 +165,7 @@ impl ItemsComponent {
         let added: Vec<i64> = sqlx::query_scalar(
             "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
              SELECT hash, size, $3 FROM unnest($1::text[], $2::bigint[]) AS u (hash, size) \
+             ORDER BY u.hash \
              ON CONFLICT (hash, uploaded_by) DO NOTHING RETURNING size",
         )
         .bind(&hashes)
