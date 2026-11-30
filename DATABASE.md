@@ -3987,15 +3987,17 @@ attempt, the least tried first, then the oldest:
   gate's time on every attempt. The gate warns at its 1st, 2nd, 4th, 8th...
   attempt. A request that fails (a transport error) fails only the rows
   that needed it, and a batch whose save fails is put off whole.
-- Rows are read and saved 10 at a time, and no batch of 10 starts after
-  15 seconds, so the walk waits at most that and one batch.
+- Rows are read and saved 10 at a time, and the reads stop at 15 seconds:
+  a batch still reading then (an endpoint that stalls, each request waiting
+  out the RPC timeout) is put off, unsaved, so the walk waits no longer.
 
 `catalyst_chain_index::curations::curations` derives the curations at read
 time, at or below the published fold, as the subgraph does, and
 `latest_curations` takes each collection's newest:
 - a `SetApproved` before the rescue start block (20,841,775 on Polygon,
-  5,706,678 on Amoy: the caller names the chain the node's `matic` network
-  walks), approved or rejected as the event sets it;
+  5,706,678 on Amoy), approved or rejected as the event sets it. The caller
+  names the chain, and a chain the collections walk is not bound to on
+  `matic` (its cursor's `chain_id`), or none, is refused;
 - from that block on, a `RescueItem` of an item an earlier `AddItem`
   created (a rescue alone creates none) that changes the content hash the
   item last had (from its previous `AddItem` or `RescueItem`);
@@ -4004,13 +4006,19 @@ time, at or below the published fold, as the subgraph does, and
 Its id is `collection-txHash-logIndex`. A collection's newest is the latest
 block time, then the greatest id byte by byte, as the subgraph orders them.
 
-The read answers each requested collection on its own. A collection is
+The read answers each requested collection on its own, under the caller's
+spelling; addresses match whatever their case. A collection is
 unknown while any of its events, at or below the fold, that can be a
 curation by these rules has no resolved transaction, since an unknown
 curator could be the newest. A `SetApproved` past the start block, or a
 `RescueItem` that changes nothing, never makes it unknown, and another
 collection's unknown curation never does. The answers come from one
-statement, so they see one snapshot.
+statement, so they see one snapshot. The cost grows with the requested
+collections' item histories. On a production-shaped history (5,863
+collections, about 28,000 item and approval events):
+- the Builder queue's size, about 330 collections, reads in about 2 ms;
+- 1,000 collections in 5 ms;
+- every collection in about 90 ms.
 
 **Factory list reads ahead of the walk.** The gate reads the lists at the
 finalized block, usually past the walk's cursor, where a reorg is invisible

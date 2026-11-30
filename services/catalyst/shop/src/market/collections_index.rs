@@ -1605,8 +1605,8 @@ const TXS_PER_GATE: i64 = 200;
 /// (two batches, or twenty plain requests on an endpoint without batches).
 const TXS_PER_CHUNK: usize = 10;
 
-/// The share of a gate attempt the resolution may take: it starts no chunk
-/// past it, so the walk is never held for more than this and one chunk.
+/// The share of a gate attempt the resolution's reads may take: the walk is
+/// never held longer for them.
 const CURATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The topic of each kind whose transaction is kept ([`curations::TX_KINDS`]).
@@ -1629,16 +1629,16 @@ fn hex_field(v: &Value, key: &str) -> Option<i64> {
 }
 
 /// An unresolved event: its position, collection and kind, the hash its
-/// own log carried, the transaction's index in the block when known, and
-/// the row's version (`xmin`): a row written again since the read (its
-/// event removed and walked anew) is another row.
+/// own log carried, and the row's version (`xmin`): a row written again
+/// since the read (its event removed and walked anew) is another row. Its
+/// transaction's index in the block is found by each read: only a
+/// resolving save records it.
 struct Pending {
     block: i64,
     log_index: i32,
     collection: String,
     kind: &'static str,
     tx_hash: String,
-    tx_index: Option<i32>,
     version: String,
 }
 
@@ -1671,8 +1671,9 @@ type Read = (i32, Option<String>);
 ///   fails (a transport error) fails only its own events: the others of its
 ///   chunk are read and saved. A chunk whose save fails is deferred whole,
 ///   and the next chunk runs.
-/// - **Time.** Events are read and saved [`TXS_PER_CHUNK`] at a time, and no
-///   chunk starts past [`CURATION_BUDGET`].
+/// - **Time.** Events are read and saved [`TXS_PER_CHUNK`] at a time, and the
+///   reads stop at [`CURATION_BUDGET`]: a chunk still reading then is
+///   deferred, unsaved.
 pub async fn resolve_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
     resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, CURATION_BUDGET).await
 }
@@ -1686,7 +1687,7 @@ async fn resolve_curators_within(
 ) -> anyhow::Result<usize> {
     let started = std::time::Instant::now();
     let rows = sqlx::query(
-        "SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
+        "SELECT x.block_number, x.log_index, x.tx_hash, x.xmin::text AS version, \
                 e.kind, e.contract_address \
          FROM shop.collection_event_tx x \
          JOIN shop.collection_event e \
@@ -1712,16 +1713,28 @@ async fn resolve_curators_within(
             collection: row.try_get("contract_address")?,
             kind,
             tx_hash: row.try_get("tx_hash")?,
-            tx_index: row.try_get("tx_index")?,
             version: row.try_get("version")?,
         });
     }
     let mut resolved = 0;
     for rows in pending.chunks(chunk.max(1)) {
-        if started.elapsed() >= budget {
+        let left = budget.saturating_sub(started.elapsed());
+        if left.is_zero() {
             break;
         }
-        let reads = read_chunk(rpc, rows).await?;
+        // The reads stop with the budget: an endpoint that stalls (each
+        // request may wait out the RPC timeout, a refused batch is halved and
+        // sent again) holds the gate no longer, and the chunk goes behind the
+        // others like any unread event.
+        let Ok(reads) = tokio::time::timeout(left, read_chunk(rpc, rows)).await else {
+            tracing::warn!(
+                events = rows.len(),
+                "collections matic: reading a chunk of curation transactions ran out of the gate's budget"
+            );
+            defer(pool, rows).await?;
+            break;
+        };
+        let reads = reads?;
         // A chunk whose save fails goes behind the others like any unread
         // event, and the next chunk still runs.
         match save_chunk(pool, rows, &reads).await {
@@ -1766,7 +1779,7 @@ async fn read_chunk(rpc: &Rpc<'_>, rows: &[Pending]) -> anyhow::Result<Vec<Optio
         .filter_map(|k| tx_kind_topic(k))
         .collect();
     let mut unplaced: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for p in rows.iter().filter(|p| p.tx_index.is_none()) {
+    for p in rows {
         unplaced
             .entry(p.block)
             .or_default()
@@ -1790,10 +1803,7 @@ async fn read_chunk(rpc: &Rpc<'_>, rows: &[Pending]) -> anyhow::Result<Vec<Optio
         .collect();
     let placed: Vec<Option<i32>> = rows
         .iter()
-        .map(|p| {
-            p.tx_index
-                .or_else(|| logs.get(&p.block)?.iter().find_map(|log| index_in(p, log)))
-        })
+        .map(|p| logs.get(&p.block)?.iter().find_map(|log| index_in(p, log)))
         .collect();
     let mut positions: BTreeMap<(i64, i32), &str> = BTreeMap::new();
     for (p, index) in rows.iter().zip(&placed) {
@@ -4578,6 +4588,7 @@ mod tests {
         collection: &str,
         through: i64,
     ) -> Option<Option<curations::Curation>> {
+        bind_collections_cursor(pool, 137).await;
         let mut conn = pool.acquire().await.unwrap();
         let mut by =
             curations::latest_curations(&mut conn, 137, &[collection.to_string()], through)
@@ -4588,6 +4599,20 @@ mod tests {
             curations::Newest::Uncurated => Some(None),
             curations::Newest::Curated(c) => Some(Some(c)),
         }
+    }
+
+    /// The collections index's cursor on `matic`, bound to `chain`: the
+    /// chain a curations read names.
+    async fn bind_collections_cursor(pool: &PgPool, chain: i64) {
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, chain_id) \
+             VALUES ('collections', 'matic', 0, 0, true, $1) \
+             ON CONFLICT (indexer, network) DO UPDATE SET chain_id = EXCLUDED.chain_id",
+        )
+        .bind(chain)
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     /// Time passes: every deferred read is due.
@@ -5136,19 +5161,123 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         // Two events a chunk: two logs and two transactions, one request
-        // each, 200 ms at least; the budget lets a second chunk start.
-        let budget = std::time::Duration::from_millis(300);
+        // each, 200 ms at least; the budget cuts a chunk short, which then
+        // waits for its retry (made due between attempts here).
+        let budget = std::time::Duration::from_millis(500);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 12 && passes.len() < 12 {
+            let started = std::time::Instant::now();
             passes.push(
                 resolve_curators_within(&pool, &rpc, 200, 2, budget)
                     .await
                     .unwrap(),
             );
+            assert!(
+                started.elapsed() < budget + std::time::Duration::from_millis(400),
+                "an attempt took {:?}",
+                started.elapsed()
+            );
+            retry_now(&pool).await;
         }
         assert_eq!(passes.iter().sum::<usize>(), 12, "{passes:?}");
-        assert!((2..=4).contains(&passes[0]), "{passes:?}");
-        assert!(passes.iter().all(|n| *n >= 2), "{passes:?}");
+        assert!((2..12).contains(&passes[0]), "{passes:?}");
+    }
+
+    /// An endpoint that stalls (each answer longer than the whole budget)
+    /// holds the gate for the budget only: the chunk it was reading is
+    /// deferred, unsaved, and nothing resolves.
+    #[tokio::test]
+    async fn a_stalling_endpoint_holds_the_gate_for_the_budget_only() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain
+            .delay_ms
+            .store(5_000, std::sync::atomic::Ordering::SeqCst);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let budget = std::time::Duration::from_millis(400);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            resolve_curators_within(&pool, &rpc, 200, 10, budget)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "held the gate for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            tx_rows(&pool).await.iter().all(|r| !r.3 && r.4 == 1),
+            "deferred"
+        );
+    }
+
+    /// A read names the chain the collections index walks on `matic`: any
+    /// other, or none, is refused rather than read with another chain's
+    /// rescue start. A collection is matched whatever its case, and
+    /// answered under the caller's spelling.
+    #[tokio::test]
+    async fn a_read_checks_its_chain_and_takes_any_case() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        let asked = [CREATED.to_string()];
+        match curations::latest_curations(&mut conn, 137, &asked, 97_895_000).await {
+            Err(curations::CurationsError::Chain {
+                asked: 137,
+                walked: None,
+            }) => {}
+            other => panic!("no cursor: {other:?}"),
+        }
+        bind_collections_cursor(&pool, 80_002).await;
+        match curations::latest_curations(&mut conn, 137, &asked, 97_895_000).await {
+            Err(curations::CurationsError::Chain {
+                asked: 137,
+                walked: Some(80_002),
+            }) => {}
+            other => panic!("another chain: {other:?}"),
+        }
+        bind_collections_cursor(&pool, 137).await;
+        drop(conn);
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            5
+        );
+        let checksummed = "0x5F255679f7192BAe8440746311757C4a5F752107".to_string();
+        assert_eq!(checksummed.to_ascii_lowercase(), CREATED);
+        let mut conn = pool.acquire().await.unwrap();
+        let read = curations::latest_curations(
+            &mut conn,
+            137,
+            &[checksummed.clone(), CREATED.to_string()],
+            97_895_000,
+        )
+        .await
+        .unwrap();
+        let newest = curations::Newest::Curated(subgraph_curation(&fixture, "-8"));
+        assert_eq!(read[&checksummed], newest);
+        assert_eq!(read[CREATED], newest);
     }
 
     /// A rewind takes the transactions with their events.
