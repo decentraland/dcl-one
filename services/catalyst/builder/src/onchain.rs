@@ -106,6 +106,8 @@ pub struct ReviewRowOut {
 const MAX_REVIEW_ROWS: usize = 1000;
 /// Collections per `collection_in` chunk of the latest-curation lookup.
 const CURATION_CHUNK: usize = 100;
+/// The largest `skip` The Graph serves, which bounds every paged read here.
+const MAX_SKIP: usize = 5_000;
 pub const MARKETPLACE_DOWN: &str = "marketplace data unavailable";
 
 /// The two collections subgraphs, with the squid's `Network` spelling the
@@ -227,7 +229,9 @@ impl From<&crate::committee::Member> for CommitteeMemberOut {
 /// The completed, unapproved collections, newest first and at most
 /// [`MAX_REVIEW_ROWS`] of them, each with its latest curation. Both reads
 /// page the subgraph: the collections until that bound, each chunk's
-/// curations until every collection of the chunk has one.
+/// curations until every collection of the chunk has one. Neither asks past
+/// [`MAX_SKIP`], so a collection whose latest curation lies beyond its
+/// chunk's first [`MAX_SKIP`] curations reads as never reviewed.
 pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewRowOut>, ApiError> {
     let mut rows: Vec<DbReviewRow> = Vec::new();
     for reader in &READERS {
@@ -236,7 +240,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
         };
         let mut collections: Vec<DbCollection> = Vec::new();
         let mut read = 0;
-        while read < MAX_REVIEW_ROWS {
+        while read < MAX_REVIEW_ROWS.min(MAX_SKIP) {
             let data = graph_query(
                 market,
                 url,
@@ -262,7 +266,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
         for chunk in ids.chunks(CURATION_CHUNK) {
             let mut skip = 0;
             let mut named: BTreeSet<&str> = BTreeSet::new();
-            while named.len() < chunk.len() {
+            while named.len() < chunk.len() && skip < MAX_SKIP {
                 let data = graph_query(
                     market,
                     url,
@@ -489,7 +493,10 @@ mod tests {
     /// A Polygon collections subgraph with `collections` collections under
     /// review, where the first collection of every `collection_in` chunk
     /// carries a full page of curations and each of the others one older.
-    async fn under_review_subgraph(collections: usize) -> std::sync::Arc<ChainIndex> {
+    async fn under_review_subgraph(
+        collections: usize,
+        curations_honour_skip: bool,
+    ) -> std::sync::Arc<ChainIndex> {
         let answer = move |axum::Json(body): axum::Json<Value>| async move {
             let first = body["variables"]["first"].as_u64().unwrap_or(0) as usize;
             let skip = body["variables"]["skip"].as_u64().unwrap_or(0) as usize;
@@ -533,7 +540,8 @@ mod tests {
                     }));
                 }
             }
-            let page: Vec<Value> = rows.into_iter().skip(skip).take(first).collect();
+            let from = if curations_honour_skip { skip } else { 0 };
+            let page: Vec<Value> = rows.into_iter().skip(from).take(first).collect();
             axum::Json(json!({ "data": { "curations": page } }))
         };
         let app = axum::Router::new().route("/subgraph", axum::routing::post(answer));
@@ -550,7 +558,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_queue_names_the_latest_curation_of_a_collection_past_the_first_page() {
-        let market = under_review_subgraph(150).await;
+        let market = under_review_subgraph(150, true).await;
         let rows = collections_under_review(&market).await.unwrap();
         assert_eq!(rows.len(), 150);
         let without: Vec<&str> = rows
@@ -562,6 +570,20 @@ mod tests {
             without.is_empty(),
             "collections read as unreviewed: {without:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_queue_stops_paging_a_subgraph_that_answers_one_page_forever() {
+        let market = under_review_subgraph(150, false).await;
+        let rows = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            collections_under_review(&market),
+        )
+        .await
+        .expect("the paged reads are bounded")
+        .unwrap();
+        assert_eq!(rows.len(), 150);
+        assert!(rows.iter().any(|row| row.curation.is_some()));
     }
 
     #[tokio::test]
