@@ -8,7 +8,8 @@ import {
 } from './constants';
 import { horizontalResync, playerRotation, prevActualVelocity, prevExternalVelocity, tickTime, velocity } from '.';
 import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from './ground';
-import { disableOrientation, glidingSpeed, jogSpeed, sprintSpeed, walkSpeed } from './parameters';
+import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
+import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
 import { getWalkAxis } from './walk';
 import { oneStep, stepsFor, tickAdvance } from './clock';
@@ -16,8 +17,8 @@ import { settings } from './settings';
 import { turnToward } from './turn';
 
 export var orientation = 0;
-// Gait the keys ask for (the animation's movement blend).
-export var gait: 'idle' | 'walk' | 'jog' | 'run' = 'idle';
+// Gait the keys ask for once the input modifier has had its say (the animation's movement blend).
+export var gait: Gait = 'idle';
 // World-space unit direction of the movement input (zero when there is none).
 export var movementAxis = Vector3.Zero();
 var horizontalVelocity = Vector3.Zero();
@@ -62,13 +63,13 @@ function readInput() {
     input.x = Math.sign(input.x);
     input.z = Math.sign(input.z);
   }
-  const keys = inputSystem.isPressed(InputAction.IA_MODIFIER) ? 'run'
+  const key: GaitKey = inputSystem.isPressed(InputAction.IA_MODIFIER) ? 'run'
     : inputSystem.isPressed(InputAction.IA_WALK) ? 'walk'
-    : 'jog';
-  input.limit = isGliding ? glidingSpeed : keys === 'run' ? sprintSpeed : keys === 'walk' ? walkSpeed : jogSpeed;
+    : 'none';
+  input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed : jogSpeed;
   input.grounded = grounded;
   if (!isGliding) input.limit *= slopeSpeedFactor();
-  gait = input.x === 0 && input.z === 0 ? 'idle' : keys;
+  gait = input.x === 0 && input.z === 0 ? 'idle' : keyGait(key);
 }
 
 // The slope comes from the capsule's walkable contact (on a step edge, the edge), else from the ground under the centre.

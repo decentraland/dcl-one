@@ -4,6 +4,8 @@ import { AnimationParameters, ModelState } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
+import { GaitKey, initParameters, jogSpeed, keyGait, sprintSpeed, walkSpeed } from '../src/parameters'
+import { PBInputModifier_StandardInput } from '@dcl/sdk/ecs'
 
 const DT = 1 / 60
 const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')
@@ -81,4 +83,32 @@ test('an avatar that moves under its keys plays at least the walk, however slow'
   assert.equal(hold('jog', 0.4, 1)[0], 'Walk')
   // keys held against a wall: no ground speed, no walk
   assert.equal(hold('walk', 0, 120)[0], 'Idle')
+})
+
+test('a gait the input modifier disables gives way to another, whose clip and tier play at its speed', () => {
+  // the key's gait and speed with the modifier, then that gait held at that speed: the ground clip, its rate and the
+  // jump's take-off
+  const moving = (standard: PBInputModifier_StandardInput, key: GaitKey) => {
+    initParameters(undefined, { mode: { $case: 'standard', standard } })
+    const gait = keyGait(key)
+    const speed = key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed : jogSpeed
+    const p = new AnimationParameters()
+    let tick = p.update(model({ gait, horizontalSpeed: speed }), DT)
+    for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed: speed }), DT)
+    return [gait, speed, name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6), groundAndTakeOff(gait, speed)[1]]
+  }
+  // jog disabled: no key walks
+  assert.deepEqual(moving({ disableJog: true }, 'none'), ['walk', 1.5, 'Walk', 1, 'Jump_Start'])
+  // walk disabled: the walk key jogs
+  assert.deepEqual(moving({ disableWalk: true }, 'walk'), ['jog', 8, 'Jog', 1, 'Jog_Jump_Start'])
+  assert.deepEqual(moving({ disableWalk: true, disableRun: true }, 'walk'), ['jog', 8, 'Jog', 1, 'Jog_Jump_Start'])
+  // run only: every key runs
+  assert.deepEqual(moving({ disableJog: true, disableWalk: true }, 'none'), ['run', 10, 'Run', 1, 'Run_Jump_Start'])
+  assert.deepEqual(moving({ disableJog: true, disableWalk: true }, 'walk'), ['run', 10, 'Run', 1, 'Run_Jump_Start'])
+  // run disabled: the run key jogs, or walks when jog is disabled too
+  assert.deepEqual(moving({ disableRun: true }, 'run'), ['jog', 8, 'Jog', 1, 'Jog_Jump_Start'])
+  assert.deepEqual(moving({ disableJog: true, disableRun: true }, 'run'), ['walk', 1.5, 'Walk', 1, 'Jump_Start'])
+  // every gait disabled: no move
+  assert.deepEqual(moving({ disableAll: true }, 'none'), ['idle', 0, 'Idle', 1, 'Jump_Start'])
+  initParameters(undefined, undefined)
 })
