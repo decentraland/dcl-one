@@ -214,12 +214,15 @@ async fn a_call_that_is_not_the_drafts_own_publication_is_refused() {
     another_factory.factory = Address::repeat_byte(0x11);
     let mut another_forwarder = own.clone();
     another_forwarder.forwarder = Address::repeat_byte(0x12);
+    let mut too_many = own.clone();
+    too_many.items = std::iter::repeat_n(own.items[0].clone(), 51).collect();
     let mut trailing = arguments(&own);
     trailing.extend([0u8; 32]);
     let statuses = [
         ("another name", arguments(&renamed), 404),
         ("another item", arguments(&another_item), 404),
         ("no items", arguments(&fewer_items), 400),
+        ("fifty-one items", arguments(&too_many), 400),
         ("another salt", arguments(&another_salt), 404),
         ("another factory", arguments(&another_factory), 400),
         ("another forwarder", arguments(&another_forwarder), 400),
@@ -304,6 +307,45 @@ async fn a_published_or_deployed_collection_is_refused_and_a_locked_one_is_not()
             .await
             .is_ok(),
         "a first transaction may have reverted, so its owner retries under the lock"
+    );
+}
+
+#[tokio::test]
+async fn a_collection_the_node_is_publishing_or_a_linked_one_is_refused() {
+    let Some(node) = node().await else { return };
+    let owner = address(OWNER_KEY);
+
+    let publishing = Publication::of(&owner, &["common"]);
+    draft(&node, &publishing).await;
+    sqlx::query("UPDATE builder.collections SET publication_pending = true WHERE id = $1")
+        .bind(publishing.id)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publishing.data()).await,
+        (
+            423,
+            "The collection is locked. It can't be published.".to_string()
+        ),
+        "the node is already publishing it"
+    );
+
+    let linked = Publication::of(&owner, &["common"]);
+    draft(&node, &linked).await;
+    sqlx::query(
+        "UPDATE builder.collections SET third_party_id = $2, urn_suffix = $3 WHERE id = $1",
+    )
+    .bind(linked.id)
+    .bind("urn:decentraland:matic:collections-thirdparty:fee")
+    .bind("urn:decentraland:matic:collections-thirdparty:fee:one")
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &linked.data()).await.0,
+        401,
+        "a linked collection has no publication to pay for"
     );
 }
 
