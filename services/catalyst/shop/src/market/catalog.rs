@@ -1447,11 +1447,16 @@ const CATALOG_PRICE_PREFIX_LIMIT: i64 = 2_049;
 fn build_catalog_price_prefix(f: &CatalogFilters, scope: &CatalogScope, now_ms: i64) -> Builder {
     let mut b = Builder::new();
     let now = b.bind_i64(now_ms);
+    let network = if scope.nets == [ChainNet::Matic] {
+        " AND network = 'matic'"
+    } else {
+        ""
+    };
     b.push(&format!(
         "WITH legacy_price_prefix AS MATERIALIZED (
             SELECT network, contract_address, token_id, seller, price, created_at, status, expires_at
             FROM shop.legacy_order
-            WHERE status = 'open' AND expires_at > {now}
+            WHERE status = 'open' AND expires_at > {now}{network}
             ORDER BY price LIMIT {CATALOG_PRICE_PREFIX_LIMIT}
         ), price_bound AS MATERIALIZED (
             SELECT count(*) < {CATALOG_PRICE_PREFIX_LIMIT} AS exhaustive, max(price) AS frontier
@@ -1789,7 +1794,8 @@ async fn rank_catalog_page(
     let Some(scope) = books.filter(|scope| {
         !is_v2
             && scope.reads_book
-            && scope.nets.len() == ChainNet::ALL.len()
+            && (scope.nets.len() == ChainNet::ALL.len()
+                || (f.network == Some(Network::Matic) && scope.nets == [ChainNet::Matic]))
             && f.uses_price_prefix()
     }) else {
         return Ok(None);
@@ -1812,17 +1818,29 @@ async fn fetch_page(
     is_v2: bool,
     books: Option<&CatalogScope>,
 ) -> Result<(Vec<CatalogItem>, i64), Response> {
+    fetch_page_answering(state, read, f, is_v2, books, catalog_page_error).await
+}
+
+/// [`fetch_page`], a failed page statement answered by `page_error`.
+async fn fetch_page_answering(
+    state: &MarketplaceState,
+    read: &mut CatalogueRead,
+    f: &CatalogFilters,
+    is_v2: bool,
+    books: Option<&CatalogScope>,
+    page_error: fn(sqlx::Error) -> Response,
+) -> Result<(Vec<CatalogItem>, i64), Response> {
     // The read's clock: the trades check decided on the same instant.
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
     let ranked = rank_catalog_page(read, f, is_v2, books)
         .await
-        .map_err(catalog_page_error)?;
+        .map_err(page_error)?;
     let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *read.tx)
         .await
-        .map_err(catalog_page_error)?;
+        .map_err(page_error)?;
     let total: i64 = match rows.first() {
         Some(r) => r.get("total"),
         None if clamp_skip(f.skip) > 0 => {
@@ -2000,6 +2018,86 @@ async fn read_book_copy(
     .bind(with_expiry)
     .fetch_all(&mut *read.tx)
     .await
+}
+
+/// The item a first-wear notice names, when it can be bought now: the row
+/// `/v2/catalog?urn=<urn>&network=<its network>&isOnSale=true` answers.
+/// "On sale" is the catalogue's own rule: the item mints (store-minted with
+/// stock, or a v3 mint), or an open legacy order or v3 resale of one of its
+/// tokens stands, each attributed to its item as the catalogue attributes
+/// it (an Ethereum v1 token by its wearable id). Only collection items
+/// (`collections-v1`, `collections-v2`) on the two networks are looked up.
+/// `Ok(None)` covers four cases: anything else, an unknown or unnamed item,
+/// nothing to buy, and a node that does not walk the nft index (it cannot
+/// read the listings). A catalogue, book or trades copy that cannot answer
+/// now, or a failed statement, is the route's envelope (503 or 500).
+pub async fn on_sale_item(
+    state: &MarketplaceState,
+    urn: &str,
+) -> Result<Option<CatalogItem>, Response> {
+    let segments: Vec<&str> = urn.split(':').collect();
+    let (Some(&network), Some(&kind)) = (segments.get(2), segments.get(3)) else {
+        return Ok(None);
+    };
+    if !matches!(kind, "collections-v1" | "collections-v2") {
+        return Ok(None);
+    }
+    let network = match network {
+        "ethereum" | "mainnet" => Network::Ethereum,
+        "matic" | "polygon" => Network::Matic,
+        _ => return Ok(None),
+    };
+    if !super::owned_items::walks_here(state) {
+        return Ok(None);
+    }
+    // The catalogue spells a Polygon item's network `matic`.
+    let mut canonical = segments.clone();
+    if network == Network::Matic {
+        canonical[2] = "matic";
+    }
+    let pairs = [
+        ("urn", canonical.join(":")),
+        ("network", network.wire().to_string()),
+        ("isOnSale", "true".to_string()),
+        ("first", "1".to_string()),
+    ]
+    .map(|(key, value)| (key.to_string(), value));
+    let filters = parse_catalog_filters(&pairs).map_err(IntoResponse::into_response)?;
+    let mut read = catalogue::preflight(
+        state,
+        Purpose::Priced,
+        &[Mirror::Items],
+        Some(network.graph()),
+    )
+    .await?;
+    let scope = catalog_scope(state, &mut read, &filters, true).await?;
+    let networks: Vec<_> = scope
+        .nets
+        .iter()
+        .copied()
+        .filter(|net| scope.v3_mints.contains(net) || scope.v3_resales.contains(net))
+        .collect();
+    if !networks.is_empty() {
+        let now = read.now;
+        super::trades::ready_checked_for_networks_on(state, &mut read.tx, &networks, now)
+            .await
+            .map_err(|error| error.into_response(super::readers::index_read_error))?;
+    }
+    // The filters are fixed, so a failed statement is the database's fault,
+    // never the request's: answered as an index read (503 or 500), not 400.
+    let (items, _) = fetch_page_answering(
+        state,
+        &mut read,
+        &filters,
+        true,
+        Some(&scope),
+        super::readers::index_read_error,
+    )
+    .await?;
+    Ok(items
+        .into_iter()
+        .next()
+        .filter(|item| !item.name.trim().is_empty()))
 }
 
 async fn catalog_inner(
@@ -2203,7 +2301,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn price_prefix_proves_both_network_pages_before_hydrating() {
+    async fn price_prefix_proves_catalog_pages_before_hydrating() {
         let Some(db) = super::super::tests::support::OwnDb::create("catalog_prefix").await else {
             return;
         };
@@ -2315,8 +2413,62 @@ mod tests {
             }
         }
 
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.legacy_order
+                (network,marketplace_address,order_id,contract_address,token_id,seller,price,expires_at,
+                 status,created_block,created_log,created_at,updated_block,updated_log,updated_at)
+             SELECT 'ethereum','{contract}','extra-eth-'||g,'{unrelated}',g,'{owner}',2,5000,'open',
+                    1,0,1,1,0,1
+             FROM generate_series(1,{CATALOG_PRICE_PREFIX_LIMIT}) g;
+             UPDATE shop.legacy_order SET price=8
+             WHERE network='matic' AND contract_address='{unrelated}';"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
         let mut read = catalogue::begin_unchecked(&state).await;
         read.now = chrono::DateTime::from_timestamp_millis(2000).unwrap();
+        let polygon = CatalogScope {
+            reads_book: true,
+            ..CatalogScope::new(Catalogue::Mainnet, vec![ChainNet::Matic])
+        };
+        for (skip, expected_price) in [(0, Some("90")), (1, None)] {
+            let filters = parse_catalog_filters(&pairs(&[
+                ("network", "MATIC"),
+                ("first", "1"),
+                ("skip", &skip.to_string()),
+            ]))
+            .unwrap();
+            // The cheaper Ethereum orders must stay out of the raw prefix.
+            let ranked = rank_catalog_page(&mut read, &filters, false, Some(&polygon))
+                .await
+                .unwrap()
+                .expect("the scoped Polygon prefix proves the page");
+            assert_eq!(ranked.total, 2);
+            let (sql, args) = build_catalog_page_query(
+                &filters,
+                false,
+                read.now.naive_utc(),
+                None,
+                false,
+                Some(&polygon),
+                None,
+            );
+            let expected = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                .fetch_all(&mut *read.tx)
+                .await
+                .unwrap();
+            let (page, total) = fetch_page(&state, &mut read, &filters, false, Some(&polygon))
+                .await
+                .unwrap();
+            assert_eq!(total, 2);
+            assert_eq!(page[0].network, Network::Matic);
+            assert_eq!(page[0].max_listing_price.as_deref(), expected_price);
+            assert_eq!(
+                serde_json::to_value(&page).unwrap(),
+                serde_json::to_value(expected.iter().map(row_to_item).collect::<Vec<_>>()).unwrap()
+            );
+        }
         for targeted in [
             CatalogFilters {
                 contract_addresses: vec![contract.to_owned()],
