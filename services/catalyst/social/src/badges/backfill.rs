@@ -22,9 +22,10 @@
 //! tiers and the completion. Unlike upstream, the merge reads the progress
 //! under the lock, earned tiers and completion are never taken back, a
 //! reached tier or target the merger left unstamped is stamped now, and a
-//! wallet listed twice is merged twice in order. The gateway caps request
-//! bodies at 1 MB, so callers send their registries in batches.
+//! wallet listed twice is merged twice in order. The body is capped at
+//! [`super::MAX_BACKFILL_BODY_BYTES`] here and at the gateway.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use axum::Json;
@@ -173,7 +174,7 @@ fn int(v: &Value) -> Option<i64> {
         Value::Number(n) => n.as_i64().or_else(|| {
             n.as_f64()
                 .filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15)
-                .map(|f| f as i64)
+                .map(crate::casts::f64_to_i64)
         }),
         _ => None,
     }
@@ -311,16 +312,20 @@ fn truthy(v: Option<i64>) -> Option<i64> {
     v.filter(|t| *t != 0)
 }
 
-/// `getUniqueSortedItems`: the last instant given per id, in first-seen
-/// order, then stably sorted by instant.
-fn unique_sorted(items: impl IntoIterator<Item = (String, i64)>) -> Vec<(String, i64)> {
+/// `getUniqueSortedItems`: the last instant given per id (compared by
+/// `key`, as the evaluators compare it), in first-seen order, then stably
+/// sorted by instant.
+fn unique_sorted(
+    items: impl IntoIterator<Item = (String, i64)>,
+    key: fn(&str) -> String,
+) -> Vec<(String, i64)> {
     let mut out: Vec<(String, i64)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for (id, ts) in items {
-        match index.get(&id) {
-            Some(&i) => out[i].1 = ts,
-            None => {
-                index.insert(id.clone(), out.len());
+        match index.entry(key(&id)) {
+            Entry::Occupied(i) => out[*i.get()].1 = ts,
+            Entry::Vacant(slot) => {
+                slot.insert(out.len());
                 out.push((id, ts));
             }
         }
@@ -392,8 +397,12 @@ pub fn merge(
         ) => {
             let (_, key, id_key, ts_key) = item_keys(kind).ok_or("no item keys")?;
             let stored = stored_pairs(&user.doc, key, id_key, ts_key);
-            let sorted = unique_sorted(stored.into_iter().chain(items.iter().cloned()));
-            user.steps = sorted.len() as i64;
+            let same_id = match kind {
+                Kind::EmoteCreator | Kind::WearableDesigner => super::evaluators::item_key,
+                _ => str::to_ascii_lowercase,
+            };
+            let sorted = unique_sorted(stored.into_iter().chain(items.iter().cloned()), same_id);
+            user.steps = crate::casts::len_i64(sorted.len());
             let list = sorted
                 .iter()
                 .map(|(id, ts)| json!({ id_key: id, ts_key: ts }))
@@ -404,8 +413,9 @@ pub fn merge(
                 .iter()
                 .filter(|(_, steps)| *steps <= user.steps)
                 .map(|(tier_id, steps)| {
-                    let item = sorted
-                        .get((*steps - 1) as usize)
+                    let item = usize::try_from(*steps - 1)
+                        .ok()
+                        .and_then(|i| sorted.get(i))
                         .ok_or_else(|| format!("Could not find publication for tier {tier_id}"))?;
                     let had = truthy(stamp_of(&user.tiers, tier_id)).unwrap_or(now);
                     Ok((tier_id.clone(), had.min(item.1)))
@@ -416,9 +426,12 @@ pub fn merge(
             }
             if !user.tiers.is_empty() && user.tiers.len() == def.tiers.len() {
                 let (last_id, last_steps) = def.tiers.last().ok_or("no tiers")?;
-                let item = sorted.get((*last_steps - 1) as usize).ok_or_else(|| {
-                    format!("Could not find the item related to the last tier {last_id}")
-                })?;
+                let item = usize::try_from(*last_steps - 1)
+                    .ok()
+                    .and_then(|i| sorted.get(i))
+                    .ok_or_else(|| {
+                        format!("Could not find the item related to the last tier {last_id}")
+                    })?;
                 let completed = [user.completed_at, Some(item.1), Some(now)]
                     .into_iter()
                     .flatten()
@@ -449,7 +462,7 @@ pub fn merge(
                     unique.push(id);
                 }
             }
-            user.steps = unique.len() as i64;
+            user.steps = crate::casts::len_i64(unique.len());
             user.doc = Map::from_iter([(
                 "events_ids_visited".to_string(),
                 Value::Array(unique.into_iter().map(Value::String).collect()),
@@ -462,7 +475,7 @@ pub fn merge(
                 .filter(|(_, steps)| *steps <= user.steps)
                 .map(|(tier_id, steps)| {
                     let had = stamp_of(&user.tiers, tier_id);
-                    let at = match sorted.get((*steps - 1) as usize) {
+                    let at = match usize::try_from(*steps - 1).ok().and_then(|i| sorted.get(i)) {
                         Some((_, visit)) => match had {
                             Some(h) if h < *visit => h,
                             _ => *visit,
@@ -477,7 +490,10 @@ pub fn merge(
             }
             if !user.tiers.is_empty() && user.tiers.len() == def.tiers.len() {
                 let (_, last_steps) = def.tiers.last().ok_or("no tiers")?;
-                match sorted.get((*last_steps - 1) as usize) {
+                match usize::try_from(*last_steps - 1)
+                    .ok()
+                    .and_then(|i| sorted.get(i))
+                {
                     Some((_, visit)) if truthy(user.completed_at).is_none_or(|c| *visit < c) => {
                         user.completed_at = Some(*visit)
                     }
@@ -530,7 +546,7 @@ pub fn merge(
                 }
             }
             first.sort_by_key(|(_, at)| *at);
-            user.steps = first.len() as i64;
+            user.steps = crate::casts::len_i64(first.len());
             user.doc = Map::from_iter([(
                 "profiles_visited".to_string(),
                 Value::Array(
@@ -545,8 +561,9 @@ pub fn merge(
                 .iter()
                 .filter(|(_, steps)| *steps <= user.steps)
                 .map(|(tier_id, steps)| {
-                    let at = first
-                        .get((*steps - 1) as usize)
+                    let at = usize::try_from(*steps - 1)
+                        .ok()
+                        .and_then(|i| first.get(i))
                         .and_then(|(_, at)| truthy(Some(*at)))
                         .unwrap_or(now);
                     let at = stamp_of(&user.tiers, tier_id).map_or(at, |had| had.min(at));
@@ -558,10 +575,15 @@ pub fn merge(
             }
             if !user.tiers.is_empty() && user.tiers.len() == def.tiers.len() {
                 let (_, last_steps) = def.tiers.last().ok_or("no tiers")?;
-                user.completed_at = Some(match first.get((*last_steps - 1) as usize) {
-                    Some((_, at)) => truthy(user.completed_at).map_or(*at, |c| c.min(*at)),
-                    None => now,
-                });
+                user.completed_at = Some(
+                    match usize::try_from(*last_steps - 1)
+                        .ok()
+                        .and_then(|i| first.get(i))
+                    {
+                        Some((_, at)) => truthy(user.completed_at).map_or(*at, |c| c.min(*at)),
+                        None => now,
+                    },
+                );
             }
         }
         (Kind::LandArchitect, Input::LandArchitect(at)) => {
@@ -614,7 +636,7 @@ pub fn merge(
                     _ => None,
                 }
                 .filter(|f| f.is_finite())
-                .map(|f| f as i64)
+                .map(crate::casts::f64_to_i64)
             };
             let earlier: Vec<i64> = user
                 .completed_at
@@ -1101,6 +1123,30 @@ mod tests {
         assert!(validate(&merged, &def).is_empty());
         let again = merge(Kind::Emotionista, &def, Some(merged.clone()), &data, NOW).unwrap();
         assert_eq!(again, merged, "a re-run changes nothing");
+    }
+
+    #[test]
+    fn creator_items_count_once_in_either_id_form() {
+        let def = tiered(&[1, 3]);
+        let current = UserState {
+            steps: 1,
+            doc: Map::from_iter([(
+                "published_emotes".into(),
+                json!([{ "itemId": "urn:decentraland:matic:collections-v2:0xAB:1", "createdAt": 10 }]),
+            )]),
+            tiers: vec![("t0".into(), 10)],
+            completed_at: None,
+        };
+        let data = input(
+            Kind::EmoteCreator,
+            &def,
+            json!({ "emotesPublished": [
+                { "itemId": "0xab-1", "createdAt": 10 },
+                { "itemId": "0xab-2", "createdAt": 20 }
+            ] }),
+        );
+        let merged = merge(Kind::EmoteCreator, &def, Some(current), &data, NOW).unwrap();
+        assert_eq!(merged.steps, 2);
     }
 
     #[test]
