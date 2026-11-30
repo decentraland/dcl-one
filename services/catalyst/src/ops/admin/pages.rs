@@ -1093,7 +1093,7 @@ fn create_cards(n: &mut usize) -> String {
                 extras: &[Extra(
                     "Set for listed items",
                     "/admin/api/builder/items-status",
-                    "collection_id,item_ids,status",
+                    "collection_id,item_ids,status,content_hashes",
                     "Set the status of every listed item?",
                 )],
                 ..form(
@@ -1107,6 +1107,16 @@ fn create_cards(n: &mut usize) -> String {
                             "status",
                             "Status",
                             Input::Select(&["approved", "rejected", "pending"]),
+                        ),
+                        Field(
+                            "content_hash",
+                            "Content hash (approval)",
+                            Input::Text("the item's content hash"),
+                        ),
+                        Field(
+                            "content_hashes",
+                            "Content hashes (bulk approval)",
+                            Input::Area("{\"<item id>\": \"<content hash>\"}"),
                         ),
                     ],
                 )

@@ -1037,6 +1037,48 @@ async fn create_domains(pool: &PgPool, writes: bool, token: Option<&str>) -> Dom
 }
 
 #[tokio::test]
+async fn a_console_item_approval_names_the_content_hash_it_approves() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let (app, actor, cookie) =
+        console(&pool, true, create_domains(&pool, true, Some(TOKEN)).await).await;
+    let (status, _, page) = send(&app, "GET", "/admin/create", &[("cookie", &cookie)], None).await;
+    let page = page.as_str().unwrap_or_default().to_string();
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("name=\"content_hash\"") && page.contains("name=\"content_hashes\""),
+        "the item status form takes the hash an approval names"
+    );
+    assert!(
+        page.contains("data-fields=\"collection_id,item_ids,status,content_hashes\""),
+        "and the bulk button sends the hashes with it"
+    );
+
+    let (status, body) = post(
+        &app,
+        &cookie,
+        "/admin/api/builder/items-status",
+        json!({ "collection_id": uuid::Uuid::new_v4().to_string(), "item_ids": "not-a-uuid",
+                "status": "approved", "content_hashes": "{" }),
+    )
+    .await;
+    assert_eq!(
+        (status, body["body"]["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid-body")),
+        "a textarea that is not JSON is refused before the builder is called: {body}"
+    );
+    assert!(
+        body["body"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("contentHashes is not JSON"),
+        "{body}"
+    );
+    cleanup(&pool, &actor).await;
+}
+
+#[tokio::test]
 async fn creator_calls_follow_the_create_gate() {
     let Some(pool) = crate::db::scratch::pool(4).await else {
         return;

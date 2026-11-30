@@ -221,8 +221,10 @@ pub async fn builder_item_status(
     .await
 }
 
-/// `POST /admin/api/builder/items-status` `{collection_id, status, itemIds}`
-/// (`itemIds` an array, or `item_ids` a comma-separated string).
+/// `POST /admin/api/builder/items-status` `{collection_id, status, itemIds,
+/// contentHashes?}` (`itemIds` an array, or `item_ids` a comma-separated
+/// string; `contentHashes` an object, or a JSON string of one from a console
+/// textarea).
 pub async fn builder_items_status(
     session: AdminSession,
     State(state): State<SharedState>,
@@ -252,12 +254,20 @@ pub async fn builder_items_status(
     };
     let mut request =
         json!({ "status": str_field(&body, "status").unwrap_or_default(), "itemIds": item_ids });
-    if let Some(hashes) = body
+    let named = body
         .get("contentHashes")
-        .or_else(|| body.get("content_hashes"))
-        .filter(|hashes| hashes.is_object())
-    {
-        request["contentHashes"] = hashes.clone();
+        .or_else(|| body.get("content_hashes"));
+    let hashes = match named.and_then(Value::as_str) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(parsed) => Some(parsed),
+            Err(e) => {
+                return super::console::bad_body(format!("contentHashes is not JSON: {e}"));
+            }
+        },
+        None => named.cloned(),
+    };
+    if let Some(hashes) = hashes.filter(Value::is_object) {
+        request["contentHashes"] = hashes;
     }
     let typed =
         match body_as::<crate::builder::handlers::curation::BulkItemStatusBody>(request.clone()) {
