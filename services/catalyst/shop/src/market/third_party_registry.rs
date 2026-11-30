@@ -470,14 +470,22 @@ impl ChainIndex for ThirdPartyRegistryIndex {
     }
 }
 
-pub(super) fn enabled(state: &MarketplaceState) -> bool {
-    state.settings.market.indexes.third_party_registry_enabled
+pub(super) fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
+    state
+        .settings
+        .market
+        .indexes
+        .third_party_registry_enabled
+        .then_some(())
+        .ok_or(ReadError::Disabled)
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ReadError {
     #[error("The third-party registry index is disabled")]
     Disabled,
+    #[error("The third-party registry index serves Polygon mainnet")]
+    UnsupportedChain,
     #[error("The third-party registry index has no current publication")]
     Unpublished,
     #[error("third-party registry index: {0}")]
@@ -487,11 +495,16 @@ pub(super) enum ReadError {
 impl ReadError {
     pub(super) fn response(self) -> Response {
         let source = Source::ThirdPartyRegistryIndex;
-        if let Self::Query(error) = &self {
-            tracing::error!(%error, "third-party registry index query failed");
-            return unavailable(source, "Cannot read the third-party registry index");
+        match self {
+            Self::UnsupportedChain => {
+                unavailable(Source::ThirdPartyRegistryChain, &self.to_string())
+            }
+            Self::Query(error) => {
+                tracing::error!(%error, "third-party registry index query failed");
+                unavailable(source, "Cannot read the third-party registry index")
+            }
+            _ => unavailable(source, &self.to_string()),
         }
-        unavailable(source, &self.to_string())
     }
 }
 
@@ -560,9 +573,7 @@ async fn details(
     id: Option<&str>,
     manager: Option<&str>,
 ) -> Result<Vec<Value>, Response> {
-    if !enabled(state) {
-        return Err(ReadError::Disabled.response());
-    }
+    configured(state).map_err(ReadError::response)?;
     let providers = read(&state.pool, id, manager, false)
         .await
         .map_err(ReadError::response)?;
@@ -1108,6 +1119,18 @@ mod tests {
             get(&enabled, INTEGRATIONS).await,
             (StatusCode::OK, json!({"data": []}))
         );
+
+        let mut settings = enabled.settings.clone();
+        settings.eth_network = "unknown".into();
+        let unknown = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        let (status, body) = get(&unknown, INTEGRATIONS).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["source"], "third-party-registry-index");
+        assert_eq!(body["configure"], "ETH_NETWORK");
         db.drop().await;
     }
 
@@ -1392,6 +1415,21 @@ mod tests {
         assert_eq!(legacy.name, None);
         assert_eq!(legacy.description, None);
         assert!(legacy.contracts.is_empty());
+
+        // The integrations list uses the reader's chain. The separately
+        // configured holdings route still resolves a known legacy provider.
+        let mut holdings_settings = state.settings.clone();
+        holdings_settings.eth_network = "ethereum-sepolia".into();
+        let holdings = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            holdings_settings,
+        ));
+        let uri = format!("/lambdas/users/{MANAGER:#x}/third-party-wearables/{LEGACY_ID}");
+        let (status, body) = get(&holdings, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["elements"], json!([]));
+
         assert_eq!(
             get(&state, INTEGRATIONS).await.1,
             json!({"data": [{"urn": LEGACY_ID}]})

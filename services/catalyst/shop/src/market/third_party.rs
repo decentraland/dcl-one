@@ -212,27 +212,25 @@ enum ProviderReadError {
     Subgraph(String),
 }
 
-/// Prefer the published Polygon registry on chain 137. A configured subgraph
-/// can serve providers while the native index is unavailable or disabled.
-/// Its cache retains the last successful result during an upstream failure.
+/// Prefer the native registry when the caller can use it. The configured
+/// subgraph retains the last successful result during an upstream failure.
 async fn third_party_providers(
     state: &MarketplaceState,
+    native_registry: Result<(), ReadError>,
 ) -> Result<Vec<ThirdPartyProvider>, ProviderReadError> {
-    let subgraph_url = state.settings.third_party_registry_subgraph_url.as_deref();
-    if third_party_registry::enabled(state)
-        && state.settings.catalogue_chain(ChainNet::Matic) == Some(MATIC_MAINNET)
-    {
-        match third_party_registry::approved_providers(&state.pool).await {
+    let read_error = match native_registry {
+        Ok(()) => match third_party_registry::approved_providers(&state.pool).await {
             Ok(providers) => return Ok(providers),
-            Err(error) if subgraph_url.is_some() => {
-                tracing::debug!(%error, "reading third-party providers from the configured subgraph");
-            }
-            Err(error) => return Err(ProviderReadError::Registry(error)),
-        }
-    }
-    let Some(url) = subgraph_url else {
-        return Err(ProviderReadError::Registry(ReadError::Disabled));
+            Err(error) => error,
+        },
+        Err(error) => error,
     };
+    let Some(url) = state.settings.third_party_registry_subgraph_url.as_deref() else {
+        return Err(ProviderReadError::Registry(read_error));
+    };
+    if matches!(read_error, ReadError::Unpublished | ReadError::Query(_)) {
+        tracing::debug!(error = %read_error, "reading third-party providers from the configured subgraph");
+    }
     let cache = &state.third_party.providers;
     match cache
         .get_or_fetch((), || async {
@@ -1117,7 +1115,10 @@ pub async fn fetch_all_third_party_wearables(
     on_failure: OnFailure,
 ) -> Result<Vec<TpwElement>, FetchFailure> {
     let owner = owner.to_lowercase();
-    let mut providers = match third_party_providers(state).await {
+    let native_registry = third_party_registry::configured(state);
+    let has_registry =
+        native_registry.is_ok() || state.settings.third_party_registry_subgraph_url.is_some();
+    let mut providers = match third_party_providers(state, native_registry).await {
         Ok(providers) => providers,
         Err(ProviderReadError::Registry(ReadError::Disabled)) => Vec::new(),
         Err(ProviderReadError::Registry(error)) => {
@@ -1127,10 +1128,7 @@ pub async fn fetch_all_third_party_wearables(
     };
     if let Some(name) = only_provider {
         providers.retain(|p| collection_provider(&p.id) == Some(name));
-        if providers.is_empty()
-            && (third_party_registry::enabled(state)
-                || state.settings.third_party_registry_subgraph_url.is_some())
-        {
+        if providers.is_empty() && has_registry {
             return Err(FetchFailure::ThirdPartyNotFound(name.to_string()));
         }
     }
@@ -1466,10 +1464,16 @@ fn integration_of(p: &ThirdPartyProvider) -> Value {
 /// `GET /lambdas/third-party-integrations`: `{data: [...]}` over approved
 /// providers. The native Polygon read requires a current publication.
 pub async fn third_party_integrations(State(state): State<SharedState>) -> Response {
-    let providers = match third_party_providers(&state).await {
+    let chain = state.settings.catalogue_chain(ChainNet::Matic);
+    let native_registry = if chain == Some(MATIC_MAINNET) {
+        third_party_registry::configured(&state)
+    } else {
+        Err(ReadError::UnsupportedChain)
+    };
+    let providers = match third_party_providers(&state, native_registry).await {
         Ok(providers) => providers,
-        Err(ProviderReadError::Registry(ReadError::Disabled))
-            if state.settings.catalogue_chain(ChainNet::Matic) == Some(MATIC_AMOY) =>
+        Err(ProviderReadError::Registry(ReadError::UnsupportedChain))
+            if chain == Some(MATIC_AMOY) =>
         {
             Vec::new()
         }
