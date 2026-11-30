@@ -727,7 +727,7 @@ pub(super) async fn provider(State(state): State<SharedState>, Path(id): Path<St
         let mut providers = read(&state.pool, Some(&id), None, false).await?;
         providers
             .pop()
-            .map(Provider::details)
+            .map(details)
             .transpose()
             .map_err(ReadError::Query)
     };
