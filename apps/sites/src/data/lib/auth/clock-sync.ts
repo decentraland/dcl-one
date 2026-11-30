@@ -17,16 +17,28 @@ export function isClockSynchronized(serverTimestamp: number, now: number = Date.
   return drift >= -MAX_CLOCK_BEHIND_MS && drift <= MAX_CLOCK_AHEAD_MS;
 }
 
+/** How long the check may take, the answer's body included, before the sign-in goes on without it. */
+export const CLOCK_CHECK_TIMEOUT_MS = 5_000;
+
 /**
  * Asks the relay for its time (`GET <authApiUrl>/health/live`). True when the clocks agree, and also when the check
- * itself can't be made (a network error, a bad answer): it is best-effort, and must never keep a reader from signing in.
+ * itself can't be made (a network error, a bad answer, no answer within five seconds): it is best-effort, and must
+ * never keep a reader from signing in. The deadline is the page's own timer, so it holds on browsers without
+ * `AbortSignal.timeout` (Safari before 16) and through a body that stops arriving; it also aborts the request.
  */
 export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  try {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      controller?.abort();
+      resolve(true);
+    }, CLOCK_CHECK_TIMEOUT_MS);
+  });
+  const check = (async () => {
     const res = await fetchImpl(`${authApiUrl.replace(/\/+$/, "")}/health/live`, {
       cache: "no-store",
-      // Safari before 16 has no AbortSignal.timeout: the check still runs there, without a deadline.
-      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
+      signal: controller?.signal,
     });
     if (!res.ok) {
       void res.body?.cancel().catch(() => {});
@@ -34,7 +46,10 @@ export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch
     }
     const body = (await res.json().catch(() => null)) as { timestamp?: unknown } | null;
     return typeof body?.timestamp === "number" && Number.isFinite(body.timestamp) ? isClockSynchronized(body.timestamp) : true;
-  } catch {
-    return true;
+  })().catch(() => true);
+  try {
+    return await Promise.race([check, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }

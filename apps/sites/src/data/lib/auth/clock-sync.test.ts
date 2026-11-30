@@ -41,16 +41,65 @@ describe("checkClockSync", () => {
     expect(await checkClockSync("/auth-api", answer(null) as unknown as typeof fetch)).toBe(true);
   });
 
-  it("still checks on a browser without AbortSignal.timeout (Safari before 16), with no deadline", async () => {
+  // A fetch that answers only when its signal aborts, or never, as a stalled connection would.
+  const stalled = () =>
+    vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        }),
+    );
+  // A 200 whose body never finishes arriving.
+  const endlessBody = () =>
+    vi.fn(async () => new Response(new ReadableStream({ start() {} }), { status: 200 }));
+  // The same fetches, deaf to the signal: only the page's own deadline can end the wait.
+  const deaf = () => vi.fn(() => new Promise<Response>(() => {}));
+
+  async function withoutTimeoutHelper<T>(run: () => Promise<T>): Promise<T> {
     const timeout = AbortSignal.timeout;
     Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true, writable: true });
     try {
-      const fetchImpl = answer({ timestamp: Date.now() + 5 * 60_000 });
-      expect(await checkClockSync("/auth-api", fetchImpl as unknown as typeof fetch)).toBe(false);
-      expect(fetchImpl).toHaveBeenCalledWith("/auth-api/health/live", { cache: "no-store", signal: undefined });
+      return await run();
     } finally {
       Object.defineProperty(AbortSignal, "timeout", { value: timeout, configurable: true, writable: true });
     }
+  }
+
+  it("gives up after five seconds, the body included, and lets the sign-in go on, on any browser", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const legacy of [false, true]) {
+        for (const [name, make] of [["no headers", stalled], ["no end to the body", endlessBody], ["a deaf fetch", deaf]] as const) {
+          const fetchImpl = make();
+          const run = () => {
+            let settled: boolean | undefined;
+            const check = checkClockSync("/auth-api", fetchImpl as unknown as typeof fetch).then((inSync) => (settled = inSync));
+            return { check, settled: () => settled };
+          };
+          const { check, settled } = legacy ? await withoutTimeoutHelper(async () => run()) : run();
+          await vi.advanceTimersByTimeAsync(4_999);
+          expect(settled(), `${name}, legacy ${legacy}: still waiting`).toBeUndefined();
+          await vi.advanceTimersByTimeAsync(1);
+          await check;
+          expect(settled(), `${name}, legacy ${legacy}`).toBe(true);
+          const signal = (fetchImpl.mock.calls[0] as unknown[] | undefined)?.[1] as RequestInit | undefined;
+          expect(signal?.signal?.aborted, `${name}, legacy ${legacy}: request aborted`).toBe(true);
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still warns on a prompt answer from a browser without AbortSignal.timeout (Safari before 16)", async () => {
+    await withoutTimeoutHelper(async () => {
+      const fetchImpl = answer({ timestamp: Date.now() + 5 * 60_000 });
+      expect(await checkClockSync("/auth-api", fetchImpl as unknown as typeof fetch)).toBe(false);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        "/auth-api/health/live",
+        expect.objectContaining({ cache: "no-store", signal: expect.any(AbortSignal) }),
+      );
+    });
   });
 
   it("lets go of a failed answer's unread body", async () => {

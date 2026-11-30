@@ -357,14 +357,16 @@ export default function LoginPage({
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
   // since every signed request after this would fail without a word. The check is best-effort (checkClockSync).
   const finish = useCallback(
-    (identity: AuthIdentity | null) => {
+    // `mine`: the attempt this sign-in belongs to, taken before whatever it awaited. A finish for one the reader has
+    // since left (closed the wait, started another way in, left the page) does nothing.
+    (identity: AuthIdentity | null, mine: number = attempt.current) => {
+      if (attempt.current !== mine) return;
       if (!authApiUrl || !identity) {
         goOn(identity);
         return;
       }
       setModal({ state: "validating", detail: null, pairing: null });
       // Closing the wait, or starting another way in, moves the attempt on: this check's answer is then dropped.
-      const mine = attempt.current;
       void checkClockSync(authApiUrl).then((inSync) => {
         if (attempt.current !== mine) return;
         if (inSync) {
@@ -529,19 +531,23 @@ export default function LoginPage({
   const verifyCode = useCallback(
     async (code: string) => {
       if (!otpEmail) return;
+      // Taken before the verification: a page left meanwhile does nothing with its answer.
+      const mine = attempt.current;
       if (testAuthEmail && handoff?.testAuth) {
         // The BFF answers the code with the test account's identity, signed on its side; nothing is kept here.
         const identity = await verifyTestAuthCode(otpEmail, code, handoff.testAuth);
+        if (attempt.current !== mine) return;
         tracker.otpVerified();
         signedIn(identity, "web2", "email");
         setOtpEmail(null);
-        finish(identity);
+        finish(identity, mine);
         return;
       }
       // The failure itself reaches the modal, which words a network drop or a refused code apart.
       let identity: AuthIdentity | null;
       try {
         identity = await auth.verifyEmailSignIn(otpEmail, code, { expirationMs: sessionMs, rethrow: true });
+        if (attempt.current !== mine) return;
         if (!identity) throw new Error(t("email_login_modal.invalid_or_expired"));
       } catch (err) {
         tracker.otpFailed(err);
@@ -551,7 +557,7 @@ export default function LoginPage({
       signedIn(identity, "web2", "email");
       rememberEmail(otpEmail);
       setOtpEmail(null);
-      finish(identity);
+      finish(identity, mine);
     },
     [auth, finish, handoff, otpEmail, sessionMs, signedIn, testAuthEmail, tracker],
   );
