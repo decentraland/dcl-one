@@ -612,32 +612,48 @@ pub async fn search_collections(
 }
 
 /// Sales per collection in the window, from the sales signal on `read`;
-/// an unavailable signal costs the tiebreak, not the answer. Memoized 10
-/// minutes under the catalogue copy, as the subgraph reader's was, so a
-/// search typed key by key reads it once; a failed read is not kept. It
-/// reads under a savepoint, so a failed read leaves the snapshot usable.
+/// an unavailable signal costs the tiebreak, not the answer. The sales
+/// publications are checked on `read` first, and the counts are memoized 10
+/// minutes in the bounded cache under the catalogue copy and those
+/// publications ([`super::trending_sales::Published::key`]), so a search typed key
+/// by key reads the rows once per copy, a withdrawn or stale publication
+/// drops the tiebreak even when counts are memoized, and a failed read is
+/// not filed. It reads under a savepoint, so a failed read leaves the
+/// snapshot usable.
 async fn collection_sales(
     state: &MarketplaceState,
     read: &mut CatalogueRead,
 ) -> HashMap<String, i64> {
-    let key = format!("suggest-collection-sales:{}", read.key());
-    if let Some(kept) = state.readers.fresh(Ttl::M10, &key)
-        && let Ok(sales) = serde_json::from_value(kept.as_ref().clone())
-    {
-        return sales;
-    }
     let mut out = HashMap::new();
+    let copy = read.key();
     let Ok(mut savepoint) = sqlx::Connection::begin(&mut *read.tx).await else {
         return out;
     };
-    match super::trending_sales::recent(state, &mut savepoint, COLLECTION_SALES_WINDOW_DAYS).await {
-        Ok((_, sales)) => {
+    let published = match super::trending_sales::published(state, &mut savepoint).await {
+        Ok(published) => published,
+        Err(_) => {
+            let _ = savepoint.rollback().await;
+            return out;
+        }
+    };
+    let key = format!("suggest-collection-sales:{copy}:{}", published.key());
+    if let Some(memo) = state.readers.fresh(Ttl::M10, &key)
+        && let Ok(sales) = serde_json::from_value(memo.as_ref().clone())
+    {
+        let _ = savepoint.rollback().await;
+        return sales;
+    }
+    match published
+        .sales(&mut savepoint, COLLECTION_SALES_WINDOW_DAYS)
+        .await
+    {
+        Ok(sales) => {
             for sale in sales {
                 *out.entry(sale.contract_address).or_default() += 1;
             }
             let _ = savepoint.commit().await;
             if let Ok(value) = serde_json::to_value(&out) {
-                state.readers.keep(&key, Arc::new(value));
+                state.readers.store(Ttl::M10, &key, Arc::new(value));
             }
         }
         Err(_) => {

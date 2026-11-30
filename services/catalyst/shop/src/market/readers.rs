@@ -177,6 +177,12 @@ impl Caches {
         self.map(ttl).get_fresh(&key.to_string())
     }
 
+    /// Files `value` as `key`'s answer under `ttl`, in the bounded map [`Caches::fresh`] reads:
+    /// for a reader that fills its memo itself, with no request waiting on it.
+    pub fn store(&self, ttl: Ttl, key: &str, value: Arc<Value>) {
+        self.map(ttl).insert(key.to_string(), value);
+    }
+
     /// Keeps `value` as `key`'s last good answer, for [`Caches::kept_within`], aged from the read
     /// that produced it: keeping the very answer already kept (a cache hit handing it out again)
     /// leaves its age alone, and only a new answer starts it over.

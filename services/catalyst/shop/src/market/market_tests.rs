@@ -8831,6 +8831,131 @@ async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
     pool.close().await;
 }
 
+/// The suggest tiebreak's memo key on `state` as a request reading now would
+/// file it: the catalogue copy and the sales publications.
+async fn suggest_sales_key(state: &SharedState) -> String {
+    let mut read = super::items::priced_preflight(state, None).await.unwrap();
+    let published = super::trending_sales::published(state, &mut read.tx)
+        .await
+        .unwrap();
+    format!(
+        "suggest-collection-sales:{}:{}",
+        read.key(),
+        published.key()
+    )
+}
+
+/// The suggest tiebreak is memoized in the bounded ten-minute cache, under
+/// the catalogue copy and the sales publications: a second request on the
+/// same copy reuses the counts without reading the sales rows again; a new
+/// catalogue generation, or a republished sales history, reads them again;
+/// nothing is left in the unbounded last-good map.
+#[tokio::test]
+async fn the_suggest_tiebreak_is_memoized_in_the_bounded_cache() {
+    use super::readers::Ttl;
+    let up = FakeGraph::new();
+    let Some((pool, state, _)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    let uri = "/v3/catalog/suggest?search=item";
+    let sales = |body: &Value| body["collections"]["data"][0]["sales"].clone();
+    let first_key = suggest_sales_key(&state).await;
+    let (status, body) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sales(&body), 1, "{body}");
+    assert!(state.readers.fresh(Ttl::M10, &first_key).is_some());
+
+    // The rows go, the publications stay: the same copy answers from the memo.
+    sqlx::query("DELETE FROM shop.sale_execution WHERE network = 'matic'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(suggest_sales_key(&state).await, first_key);
+    let (status, body) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sales(&body), 1, "a hit, not a reread: {body}");
+
+    // A new catalogue generation is a new copy: the rows are read again.
+    sqlx::query(
+        "UPDATE shop.collection_projection SET generation = generation + 1 WHERE network = 'matic'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let second_key = suggest_sales_key(&state).await;
+    assert_ne!(second_key, first_key);
+    let (status, body) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sales(&body), 0, "{body}");
+    // A republished history on the same copy is read again too.
+    let now_s = chrono::Utc::now().timestamp();
+    let more: Vec<_> = (7..=8)
+        .map(|block| {
+            signal_sale(
+                super::chain_walk::ChainNet::Matic,
+                block,
+                now_s - 30,
+                "store",
+                body["collections"]["data"][0]["contractAddress"]
+                    .as_str()
+                    .unwrap(),
+                "0",
+                "1000000000000000000",
+            )
+        })
+        .collect();
+    publish_sales(&pool, &more).await;
+    let third_key = suggest_sales_key(&state).await;
+    assert_ne!(third_key, second_key);
+    let (status, body) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sales(&body), 2, "{body}");
+    for key in [&first_key, &second_key, &third_key] {
+        assert!(state.readers.fresh(Ttl::M10, key).is_some(), "{key}");
+        assert!(
+            state
+                .readers
+                .kept_within(key, Duration::from_secs(600))
+                .is_none(),
+            "{key} in the last-good map"
+        );
+    }
+    drop(state);
+    pool.close().await;
+}
+
+/// A memoized suggest tiebreak answers only while the sales history is
+/// published: once Polygon's publication is withdrawn, the strict readers
+/// refuse and the suggest drops its tiebreak, still answering.
+#[tokio::test]
+async fn a_withdrawn_sales_history_drops_the_warm_suggest_tiebreak() {
+    let up = FakeGraph::new();
+    let Some((pool, state, _)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    let uri = "/v3/catalog/suggest?search=item";
+    let (status, first) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["collections"]["data"][0]["sales"], 1, "{first}");
+    let withdrawn = sqlx::query("DELETE FROM shop.sale_publication WHERE network = 'matic'")
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(withdrawn, 1);
+    let (status, body) = get(market_router(state.clone()), "/v1/trendings").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "sales-index", "{body}");
+    let (status, warm) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK, "{warm}");
+    assert_eq!(
+        warm["collections"]["data"][0]["sales"], 0,
+        "no counts from an unpublished history: {warm}"
+    );
+    drop(state);
+    pool.close().await;
+}
+
 /// The trending readers never wait on a stalled graph: their signal is the
 /// sales history. An unpublished catalogue still refuses first.
 #[tokio::test]
