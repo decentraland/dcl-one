@@ -59,7 +59,7 @@ pub async fn claim(
             return Ok(None);
         };
         let items = match &contract {
-            Some(_) => saved_items(&mut **tx, collection_id, Some(&item_ids)).await?,
+            Some(_) => saved_items(tx, collection_id, Some(&item_ids)).await?,
             None => Vec::new(),
         };
         let Some(contract) = contract.filter(|_| !items.is_empty()) else {
@@ -448,7 +448,7 @@ pub async fn settle(
         .fetch_one(&mut **tx)
         .await?
         {
-            Some(contract) => saved_items(&mut **tx, collection, Some(&item_ids))
+            Some(contract) => saved_items(tx, collection, Some(&item_ids))
                 .await?
                 .iter()
                 .map(|item| {
@@ -474,9 +474,9 @@ pub async fn settle(
         })
         .map(|item| item.item_id.as_str())
         .collect();
-    let notices = if crate::review::enabled(&mut **tx, state).await? {
+    let notices = if crate::review::enabled(tx, state).await? {
         crate::review::on_verdict(
-            &mut **tx,
+            tx,
             state,
             &crate::access::validator_verdict(verified, collection),
             validation,

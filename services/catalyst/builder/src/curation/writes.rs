@@ -818,7 +818,7 @@ pub async fn operate_items(
         else {
             return Err(refused(Refusal::ItemStatusOnly, item));
         };
-        let reviewed = Some(previous.content_hash.as_str()).filter(|_| approves);
+        let reviewed = approves.then_some(previous.content_hash.as_str());
         let (_, hash) =
             set_item_curation(&mut tx, collection, item, previous.id, decided, reviewed).await?;
         let target = item.to_string();
