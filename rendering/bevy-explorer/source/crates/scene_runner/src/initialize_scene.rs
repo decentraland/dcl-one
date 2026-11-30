@@ -1426,7 +1426,8 @@ fn load_active_entities(
     mut consecutive_fetch_fail_count: Local<usize>,
     mut commands: Commands,
     mut fetch_count: Local<usize>,
-    mut stored_parcels: Local<(IVec2, Vec<(f32, IVec2)>)>,
+    // the focus parcel and the radius the parcels were listed for, and the parcels
+    mut stored_parcels: Local<(IVec2, Vec<(f32, IVec2)>, f32)>,
     mut teleport_target: ResMut<RealmInitialLocation>,
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
@@ -1449,7 +1450,7 @@ fn load_active_entities(
         *pointer_request = None;
         *city_scenes = SceneList::default();
         // clear stored parcels
-        *stored_parcels = (IVec2::MAX, Vec::default());
+        *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
 
         // set current realm and clear
         // take map bounds
@@ -1645,7 +1646,7 @@ fn load_active_entities(
                     }
                     pointers.set_all_scenes_known();
                     // every parcel is known now: drop the range queue
-                    *stored_parcels = (IVec2::MAX, Vec::default());
+                    *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
                 }
                 Some(result) => {
                     let reason = result
@@ -1657,7 +1658,7 @@ fn load_active_entities(
                         took: asked_at.elapsed(),
                     };
                     // widen the queue from the player's parcel to the range
-                    *stored_parcels = (IVec2::MAX, Vec::default());
+                    *stored_parcels = (IVec2::MAX, Vec::default(), 0.0);
                 }
             },
             SceneList::Placed { .. } | SceneList::FellBack { .. } => (),
@@ -1674,29 +1675,32 @@ fn load_active_entities(
             .floor()
             .as_ivec2();
 
-        if focus_parcel != stored_parcels.0 {
-            // the rings the live scenes and the stand-ins read, whatever the imposters reach:
-            // to the corner of the outermost parcel of the widest ring in use. An app that
-            // never loads by player position reads none, and one without stand-ins (the
-            // resource `SceneLodPlugin` registers) reads the live ring alone
-            let rings = Rings::from_config(&config);
-            let ring = if range.load < 0.0 {
-                None
-            } else if stand_ins.is_none() {
-                Some(rings.live_keep)
-            } else if config.far_lods_cap() == 0 {
-                Some(rings.live_keep.max(rings.near_keep))
-            } else {
-                Some(rings.live_keep.max(rings.scan()))
-            };
-            let ring_range = ring.map_or(0.0, |ring| {
-                (f32::from(ring) + 1.0) * 16.0 * std::f32::consts::SQRT_2
-            });
-            let radius = if awaiting_scene_list {
-                0.0
-            } else {
-                range.load.max(range.load_imposter).max(ring_range)
-            };
+        // the rings the live scenes and the stand-ins read, whatever the imposters reach:
+        // to the corner of the outermost parcel of the widest ring in use. An app that
+        // never loads by player position reads none, and one without stand-ins (the
+        // resource `SceneLodPlugin` registers) reads the live ring alone
+        let rings = Rings::from_config(&config);
+        let ring = if range.load < 0.0 {
+            None
+        } else if stand_ins.is_none() {
+            Some(rings.live_keep)
+        } else if config.far_lods_cap() == 0 {
+            Some(rings.live_keep.max(rings.near_keep))
+        } else {
+            Some(rings.live_keep.max(rings.scan()))
+        };
+        let ring_range = ring.map_or(0.0, |ring| {
+            (f32::from(ring) + 1.0) * 16.0 * std::f32::consts::SQRT_2
+        });
+        let radius = if awaiting_scene_list {
+            0.0
+        } else {
+            range.load.max(range.load_imposter).max(ring_range)
+        };
+
+        // listed again when the radius changes too: a ring setting or the imposters turned off,
+        // with the player standing still
+        if focus_parcel != stored_parcels.0 || radius != stored_parcels.2 {
             let mut required_parcels: Vec<_> =
                 parcels_in_range(focus, radius, pointers.min(), pointers.max())
                     .into_iter()
@@ -1705,7 +1709,7 @@ fn load_active_entities(
                     })
                     .collect();
             required_parcels.sort_by_key(|(distance, _)| FloatOrd(-distance));
-            *stored_parcels = (focus_parcel, required_parcels);
+            *stored_parcels = (focus_parcel, required_parcels, radius);
         }
 
         // limit per request
