@@ -500,6 +500,37 @@ describe('publishLinkedItems', () => {
     expect(result.itemCurations).toEqual(publishedResult.itemCurations)
   })
 
+  it('should retry the publish while upstream builder-server does not list this run’s registration yet', async () => {
+    const publish = vi
+      .fn<PublishLinkedDeps['publishLinkedItems']>()
+      .mockRejectedValueOnce(serverError(401, 'Unauthorized'))
+      .mockResolvedValueOnce(publishedResult)
+    const deps = makeDeps({ publishLinkedItems: publish })
+
+    const result = await publishLinkedItems(makeParams(), deps)
+
+    expect(publish).toHaveBeenCalledTimes(2)
+    expect(result.itemCurations).toEqual(publishedResult.itemCurations)
+  })
+
+  it.each([
+    ['403', serverError(403, 'Unauthorized')],
+    ['401', serverError(401, 'Unauthorized')]
+  ])('should stop at a %s when the run registered nothing the registry could be missing', async (_case, refusal) => {
+    const publish = vi.fn<PublishLinkedDeps['publishLinkedItems']>().mockRejectedValue(refusal)
+    const deps = makeDeps({ publishLinkedItems: publish })
+
+    const error = await failure(
+      publishLinkedItems(
+        makeParams({ thirdParty: { ...thirdParty, published: true }, slots: { available: 3, registered: true } }),
+        deps
+      )
+    )
+
+    expect(error.step).toBe('publish')
+    expect(publish).toHaveBeenCalledTimes(1)
+  })
+
   it('counts a pending-review conflict after a server failure as a publish that went through', async () => {
     const publish = vi
       .fn<PublishLinkedDeps['publishLinkedItems']>()
