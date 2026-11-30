@@ -1441,7 +1441,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
   rail's Shop panel show the account's Credits, as the Shop's header does. The balance is read
   signed as the account, which only the Sites `/play` web shell can do, so the Explorer's own HUD
-  shows none. unity-explorer shows the balance to a guest as 0 and answers a press with its
+  shows none. unity-explorer shows the balance to a guest too and answers a press with its
   upgrade-account prompt; here a guest has no balance to read, and the amount is left out.
 - **A control without a function is hidden, not shown disabled.** The HUD renders a button, tab
   or menu row only when it does something. A dead or greyed control promises a function the
