@@ -1,9 +1,53 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useCallback, useState } from 'react'
 import { Sidebar } from '../../features/sidebar/Sidebar'
 import { SkyboxMenu, formatHours } from '../../features/skybox/SkyboxMenu'
-import { enterAsGuest, fakeSession, renderSession } from '../harness'
+import type { EngineSession } from '../../features/session/useEngineSession'
+import { enterAsGuest, fakeSession, renderSession, renderSettled } from '../harness'
+
+// the bar draws the Shop panel where the host runs the in-world Shop
+vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
+// the Map button shows the minimap, which reads the map's layers and the place under the player
+vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
+  ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
+  fetchLiveEvents: vi.fn(async () => []),
+  fetchPoiParcels: vi.fn(async () => []),
+  fetchPeers: vi.fn(async () => []),
+  fetchPlaceAt: vi.fn(async () => null)
+}))
+
+/** The bar and the Skybox menu over one open state, as App draws them beside each other. */
+function BarWithSkybox({ session }: { session: EngineSession }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const toggle = useCallback(() => setOpen((o) => !o), [])
+  const s = { ...session, skybox: { ...session.skybox, open, toggle } }
+  return (
+    <>
+      <Sidebar session={s} />
+      <SkyboxMenu skybox={s.skybox} />
+      <div data-testid="world" />
+    </>
+  )
+}
+
+const barButton = (name: string): HTMLElement => within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name })
+const press = (name: string): Promise<void> => userEvent.click(barButton(name))
+const dialog = (name: string): HTMLElement | null => screen.queryByRole('dialog', { name })
+
+/** The panels the bar opens beside itself, by button, with the name of the dialog each opens. */
+const RAIL_PANELS: [string, string][] = [
+  ['Me', 'Me'],
+  ['Discover', 'Discover'],
+  ['Shop', 'Shop'],
+  ['System', 'System'],
+  ['Volume', 'Volume'],
+  ['Camera', 'Camera'],
+  ['Scene permissions', 'Scene permissions'],
+  ['Nearby Voice', 'Nearby voice'],
+  ['Sidebar settings', 'Sidebar settings']
+]
 
 describe('skybox', () => {
   it('sidebar has Skybox after Scene permissions, before Volume, and it toggles the menu', async () => {
@@ -47,20 +91,70 @@ describe('skybox', () => {
     expect(h.driver.sentOf('watchSkyTime')).toEqual([{ kind: 'watchSkyTime', on: true }, { kind: 'watchSkyTime', on: false }])
   })
 
-  it('closes on a click outside it, but not on itself or the rail', async () => {
-    const skybox = { ...fakeSession().skybox, open: true }
-    render(
-      <>
-        <nav aria-label="Main navigation"><button type="button">Skybox</button></nav>
-        <SkyboxMenu skybox={skybox} />
-        <div data-testid="world" />
-      </>
-    )
-    await userEvent.click(screen.getByRole('switch'))
-    await userEvent.click(screen.getByRole('button', { name: 'Skybox' }))
-    expect(skybox.toggle).not.toHaveBeenCalled()
+  it.each(RAIL_PANELS)('opening %s from the bar closes the Skybox menu', async (button, name) => {
+    await renderSettled(<BarWithSkybox session={fakeSession()} />)
+    await press('Skybox')
+    expect(dialog('Skybox')).not.toBeNull()
+    await press(button)
+    expect(dialog(name)).not.toBeNull()
+    expect(dialog('Skybox')).toBeNull()
+    expect(barButton('Skybox')).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it.each(RAIL_PANELS)('opening the Skybox menu closes %s', async (button, name) => {
+    await renderSettled(<BarWithSkybox session={fakeSession()} />)
+    await press(button)
+    expect(dialog(name)).not.toBeNull()
+    await press('Skybox')
+    expect(dialog(name)).toBeNull()
+    expect(dialog('Skybox')).not.toBeNull()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  })
+
+  it('Map, pressed with the Skybox menu open, closes it and shows the minimap', async () => {
+    await renderSettled(<BarWithSkybox session={fakeSession()} />)
+    await press('Skybox')
+    await press('Map')
+    expect(dialog('Skybox')).toBeNull()
+    expect(barButton('Map')).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it.each(['Notifications', 'Emotes', 'Friends', 'Chat'])('a press on %s closes the Skybox menu', async (button) => {
+    const s = fakeSession()
+    await renderSettled(<BarWithSkybox session={s} />)
+    await press('Skybox')
+    await press(button)
+    expect(dialog('Skybox')).toBeNull()
+  })
+
+  it('the Skybox button opens the menu and a second press closes it, once each', async () => {
+    await renderSettled(<BarWithSkybox session={fakeSession()} />)
+    await press('Skybox')
+    expect(dialog('Skybox')).not.toBeNull()
+    expect(barButton('Skybox')).toHaveAttribute('aria-pressed', 'true')
+    await press('Skybox')
+    expect(dialog('Skybox')).toBeNull()
+    expect(barButton('Skybox')).toHaveAttribute('aria-pressed', 'false')
+    await press('Skybox')
+    expect(dialog('Skybox')).not.toBeNull()
+  })
+
+  it('stays open on a press on its own controls; a press on the world closes it', async () => {
+    await renderSettled(<BarWithSkybox session={fakeSession()} />)
+    await press('Skybox')
+    await userEvent.click(within(dialog('Skybox')!).getByRole('switch'))
+    expect(dialog('Skybox')).not.toBeNull()
     await userEvent.click(screen.getByTestId('world'))
-    expect(skybox.toggle).toHaveBeenCalledTimes(1)
+    expect(dialog('Skybox')).toBeNull()
+  })
+
+  it("the Cancel action closes the open Skybox menu", async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().skybox.toggle())
+    expect(h.session().skybox.open).toBe(true)
+    h.driver.emit({ kind: 'systemAction', action: 'Cancel', pressed: true })
+    expect(h.session().skybox.open).toBe(false)
   })
 
   it('is off, with the reason, where the scene holds the time of day', () => {
