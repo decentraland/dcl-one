@@ -378,6 +378,7 @@
     "third-party-publish-forum-after-commit": {
       "text": "POST /v1/collections/:id/publish: the node opens the collection's forum topic itself once the publish commits, in the background: a standard collection's when the publish gives its items their on-chain ids, a third-party collection's after its submission, which also adds the newly submitted items to a topic it already has. The publish answers without waiting for the forum; a failure, or a forum that takes longer than 45 seconds, is logged, and the manager's client may ask again with POST /v1/collections/:id/post. Upstream opens a standard collection's topic only when its client posts it, and answers a third-party publish HTTP 200 {ok:false} with the forum's error although the submission is stored. A collection whose topic the node opened reads with that topic's forum_id and forum_link, and answers POST /v1/collections/:id/post from them, where upstream's has none until its client posts it.",
       "captures": [
+        "source/276-collection-publish-assigns-ids.json",
         "source/277-collection-publish-again.json",
         "source/290-collection-owner-sync-owner.json",
         "source/471-collection-third-party-published-manager.json"
@@ -3020,7 +3021,12 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/276-collection-publish-assigns-ids.json",
           "scope": "POST /collections/{id}/publish signed by the owner once the chain holds the collection and the item that had no on-chain id.",
-          "replay": []
+          "replay": [
+            "forum.length: baseline=0 candidate=1"
+          ],
+          "explained_by": {
+            "forum.length: baseline=0 candidate=1": "deliberate:third-party-publish-forum-after-commit"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/277-collection-publish-again.json",
@@ -3034,8 +3040,7 @@
             "data.items[].price value",
             "data.items[].rarity value",
             "data.items[].total_supply value",
-            "data.items[].urn value",
-            "forum.length: baseline=0 candidate=1"
+            "data.items[].urn value"
           ],
           "explained_by": {
             "data.collection.forum_id value": "deliberate:third-party-publish-forum-after-commit",
@@ -3046,8 +3051,7 @@
             "data.items[].price value": "deliberate:publish-repeat-items-merged",
             "data.items[].rarity value": "deliberate:publish-repeat-items-merged",
             "data.items[].total_supply value": "deliberate:publish-repeat-items-merged",
-            "data.items[].urn value": "deliberate:publish-repeat-items-merged",
-            "forum.length: baseline=0 candidate=1": "deliberate:third-party-publish-forum-after-commit"
+            "data.items[].urn value": "deliberate:publish-repeat-items-merged"
           }
         },
         {
