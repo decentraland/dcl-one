@@ -341,8 +341,9 @@ describe('PropertiesPanel', () => {
     expect(screen.queryByTestId('properties-panel-campaign-hint')).not.toBeInTheDocument()
   })
 
-  describe("when the creator opens a draft smart wearable's stored video", () => {
+  describe("when a draft smart wearable's panel shows its stored video", () => {
     let smartWithVideo: Item
+    const videoReads = () => builder.fetchContent.mock.calls.filter(([hash]) => hash === 'bafyvideo')
 
     beforeEach(async () => {
       smartWithVideo = {
@@ -351,17 +352,30 @@ describe('PropertiesPanel', () => {
       }
       useWallet.setState({ session: { address: '0xabc' } as unknown as Session, restored: true })
       render(<Harness subject={smartWithVideo} />, { wrapper: Providers })
-      await userEvent.click(await screen.findByTestId('properties-panel-video-preview'))
-      await screen.findByTestId('video-modal')
+      await screen.findByTestId('properties-panel-video-preview')
     })
 
     afterEach(() => {
       useWallet.setState({ session: null, restored: false })
     })
 
-    it('should download it once for both the poster and the player', () => {
-      const videoReads = builder.fetchContent.mock.calls.filter(([hash]) => hash === 'bafyvideo')
-      expect(videoReads).toHaveLength(1)
+    it('should not download it before the creator opens it', () => {
+      expect(videoReads()).toHaveLength(0)
+    })
+
+    it('should offer the video it holds rather than the dropzone of an item without one', () => {
+      expect(screen.queryByTestId('properties-panel-video-dropzone')).not.toBeInTheDocument()
+    })
+
+    describe('and the creator opens it', () => {
+      beforeEach(async () => {
+        await userEvent.click(screen.getByTestId('properties-panel-video-preview'))
+        await screen.findByTestId('video-modal')
+      })
+
+      it('should download it once for both the poster and the player', () => {
+        expect(videoReads()).toHaveLength(1)
+      })
     })
   })
 })

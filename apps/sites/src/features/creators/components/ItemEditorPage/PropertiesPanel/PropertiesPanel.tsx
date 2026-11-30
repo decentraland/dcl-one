@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
-import { useItemFile, useItemFileSrc } from '../../../hooks/useItemFileSrc'
+import { publicItemFileSrc, useItemFile } from '../../../hooks/useItemFileSrc'
 import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
@@ -170,14 +170,15 @@ export function PropertiesPanel({
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
   const draftVideoUrl = useObjectURL(draft.video)
-  const storedVideoUrl = useItemFileSrc(item, videoHash)
-  const videoUrl = draftVideoUrl ?? storedVideoUrl
+  const publicVideoUrl = publicItemFileSrc(item, videoHash)
+  const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
+  const readVideoUrl = useObjectURL(storedVideo.data)
+  const videoUrl = draftVideoUrl ?? publicVideoUrl ?? readVideoUrl
+  const hasVideo = !!draft.video || !!videoHash
   const canEditVideo = editable
   const videoName = draft.video instanceof File ? draft.video.name : VIDEO_PATH
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
-  // A new video must not flash the previous one's duration until its metadata loads.
   useEffect(() => setVideoDuration(null), [videoUrl])
-  const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
   const metrics = item.metrics
   const sizeText = useMemo(() => (size ? formatItemSize(size) : null), [size])
   const sizeExceeded = !!size && isOverSizeLimit(size)
@@ -360,7 +361,7 @@ export function PropertiesPanel({
                 <InfoTooltip content={t('item_editor.details.video_hint')} testId={`${testId}-video-hint`} />
               </span>
             </span>
-            {videoUrl ? (
+            {hasVideo ? (
               <div className={styles.detailsRow}>
                 <button
                   className={styles.thumbButton}
@@ -369,19 +370,20 @@ export function PropertiesPanel({
                   data-testid={`${testId}-video-preview`}
                   onClick={() => setVideoOpen(true)}
                 >
-                  <video
-                    className={styles.videoPoster}
-                    key={videoUrl}
-                    src={videoUrl}
-                    preload="metadata"
-                    muted
-                    playsInline
-                    onLoadedMetadata={event => {
-                      const { duration } = event.currentTarget
-                      setVideoDuration(Number.isFinite(duration) ? duration : null)
-                    }}
-                  />
-                  {/* Storage streams the mp4 without ranges, so the first frame can take a while: mark the wait. */}
+                  {videoUrl && (
+                    <video
+                      className={styles.videoPoster}
+                      key={videoUrl}
+                      src={videoUrl}
+                      preload="metadata"
+                      muted
+                      playsInline
+                      onLoadedMetadata={event => {
+                        const { duration } = event.currentTarget
+                        setVideoDuration(Number.isFinite(duration) ? duration : null)
+                      }}
+                    />
+                  )}
                   {videoDuration === null ? (
                     <span className={styles.posterPlaceholder} aria-hidden data-testid={`${testId}-video-loading`}>
                       <VideoIcon />
