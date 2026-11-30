@@ -72,7 +72,7 @@ fn metadata(row: &TransferRow, parcel: bool) -> serde_json::Value {
     json!({
         "title": "LAND received",
         "description": format!("Your wallet received Genesis {place}."),
-        "link": "/creator-hub/land",
+        "link": "/profile/me/assets",
         "category": if parcel { "parcel" } else { "estate" },
         "tokenId": row.token_id,
         "x": x,
@@ -158,7 +158,7 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
             .execute(&mut *txn)
             .await?;
         txn.commit().await?;
-        if rows.len() < PAGE_SIZE as usize {
+        if rows.len() < crate::casts::page(PAGE_SIZE) {
             break;
         }
     }

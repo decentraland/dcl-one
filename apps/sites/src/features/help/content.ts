@@ -1,7 +1,6 @@
 export type HelpQuestion = { readonly question: string; readonly answer: string };
 
 export const HELP_COPY = {
-  pageTitle: "Decentraland - Help Center",
   title: "Help Center",
   description: "Browse through FAQs and Support Updates or use the contact options below to get help.",
   tabs: {
@@ -33,6 +32,7 @@ export const HELP_COPY = {
     subtitle: "Our support team is here to answer your questions!",
     button: "CHAT NOW",
     contactPrompt: "You can also reach support at",
+    emailButton: "Email support",
     supportEmail: "support@decentraland.org",
   },
 } as const;

@@ -29,10 +29,14 @@ pub enum Service {
     AuthApi,
     /// The sign-in web page the browser is sent to
     AuthPage,
-    /// Asset-bundle generator CDN: Bevy variants and the scenes' near-LOD descriptors
+    /// Asset-bundle generator CDN: Bevy variants, the scenes' near-LOD descriptors and far-LOD
+    /// meshes
     AbgenCdn,
     /// World storage (storage delegation signing)
     Storage,
+    /// Credits server: scene Credits payments, signed with a scene's Credits delegation — headless
+    /// server only
+    Credits,
     /// Ethereum json-rpc websocket
     EthereumRpc,
     /// Social service websocket (friends)
@@ -65,6 +69,8 @@ pub enum Service {
     ArchipelagoStats,
     /// Builder api: the newsletter sign-up a new account opts into — HUD only
     BuilderApi,
+    /// Feature flags: Unleash's `explorer.json`, the rollout switches the engine reads
+    FeatureFlags,
     /// Pulse comms server — an authority, `host[:port]`; the port defaults per platform
     PulseServer,
 }
@@ -97,6 +103,7 @@ impl Service {
             Service::AuthPage => ("https", "", "/auth"),
             Service::AbgenCdn => ("https", "abgen-cdn", ""),
             Service::Storage => ("https", "storage", ""),
+            Service::Credits => ("https", "credits", ""),
             Service::EthereumRpc => ("wss", "rpc", ""),
             Service::SocialRpc => ("wss", "rpc-social-service-ea", ""),
             Service::SocialApi => ("https", "social-api", ""),
@@ -113,6 +120,7 @@ impl Service {
             Service::DclLists => ("https", "dcl-lists", ""),
             Service::ArchipelagoStats => ("https", "archipelago-ea-stats", ""),
             Service::BuilderApi => ("https", "builder-api", ""),
+            Service::FeatureFlags => ("https", "feature-flags", ""),
             Service::PulseServer => ("", "pulse-server", ""),
         }
     }
@@ -131,6 +139,7 @@ impl Service {
             Service::AuthPage => "auth_page",
             Service::AbgenCdn => "abgen_cdn",
             Service::Storage => "storage",
+            Service::Credits => "credits",
             Service::EthereumRpc => "ethereum_rpc",
             Service::SocialRpc => "social_rpc",
             Service::SocialApi => "social_api",
@@ -147,6 +156,7 @@ impl Service {
             Service::DclLists => "dcl_lists",
             Service::ArchipelagoStats => "archipelago_stats",
             Service::BuilderApi => "builder_api",
+            Service::FeatureFlags => "feature_flags",
             Service::PulseServer => "pulse_server",
         }
     }
@@ -160,8 +170,12 @@ impl Service {
     /// Whether the web build can point the service elsewhere. The web page signs in at its own
     /// origin's `/auth` and hands the engine the identity, so the browser sign-in services are
     /// not the wasm's to redirect: they have no web param and no row in the HUD's table.
+    /// The web build never pays scene Credits, so Credits has no web side either.
     pub const fn has_web_param(self) -> bool {
-        !matches!(self, Service::AuthApi | Service::AuthPage)
+        !matches!(
+            self,
+            Service::AuthApi | Service::AuthPage | Service::Credits
+        )
     }
 
     pub fn flag(self) -> String {
@@ -177,6 +191,25 @@ impl Service {
             "" => ServiceValue::Authority,
             "wss" => ServiceValue::Websocket,
             _ => ServiceValue::Http,
+        }
+    }
+
+    /// The path segment under a gateway base url for this service (empty = the base itself), or
+    /// None when the service is not routed through a gateway. An HTTP API takes its host label,
+    /// except under a direct origin: the root for the peer, `comms-gatekeeper` for preview and
+    /// `social-api` for community thumbnails.
+    pub fn gateway_segment(self, virtual_host: bool) -> Option<&'static str> {
+        match self {
+            Service::Catalyst if !virtual_host => Some(""),
+            Service::PreviewGatekeeper if !virtual_host => Some("comms-gatekeeper"),
+            Service::AssetsCdn if !virtual_host => Some("social-api"),
+            // Site links and the storage and Credits delegations: not routed. A delegated request
+            // is signed over the service's own path.
+            Service::AuthPage | Service::Reels | Service::Storage | Service::Credits => None,
+            // abgen's CDN: not routed.
+            Service::AbgenCdn => None,
+            service if service.value() == ServiceValue::Http => Some(service.composition().1),
+            _ => None,
         }
     }
 }
@@ -222,8 +255,8 @@ pub struct ServiceOverrides {
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub auth_page: Option<String>,
 
-    /// Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors); absent =
-    /// `https://abgen-cdn.<base>`
+    /// Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD
+    /// meshes); absent = `https://abgen-cdn.<base>`
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub abgen_cdn: Option<String>,
 
@@ -231,6 +264,12 @@ pub struct ServiceOverrides {
     /// signed for (the delegation claim must not go out in cleartext)
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub storage: Option<String>,
+
+    /// Credits server, which a headless server asks to pay scene Credits; absent =
+    /// `https://credits.<base>`. https only: a request carrying the Credits claim never goes out in
+    /// cleartext
+    #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
+    pub credits: Option<String>,
 
     /// Ethereum json-rpc websocket; absent = `wss://rpc.<base>`
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
@@ -297,6 +336,10 @@ pub struct ServiceOverrides {
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub builder_api: Option<String>,
 
+    /// Feature flags (the engine reads `/explorer.json`); absent = `https://feature-flags.<base>`
+    #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
+    pub feature_flags: Option<String>,
+
     /// Pulse comms server, `host` or `host:port` (no port = the platform's: 7777 ENet on native,
     /// 7743 WebTransport on web); absent = `pulse-server.<base>`
     #[arg(long, value_name = "host[:port]", help_heading = HELP_HEADING)]
@@ -316,6 +359,7 @@ impl ServiceOverrides {
             Service::AuthPage => &self.auth_page,
             Service::AbgenCdn => &self.abgen_cdn,
             Service::Storage => &self.storage,
+            Service::Credits => &self.credits,
             Service::EthereumRpc => &self.ethereum_rpc,
             Service::SocialRpc => &self.social_rpc,
             Service::SocialApi => &self.social_api,
@@ -332,6 +376,7 @@ impl ServiceOverrides {
             Service::DclLists => &self.dcl_lists,
             Service::ArchipelagoStats => &self.archipelago_stats,
             Service::BuilderApi => &self.builder_api,
+            Service::FeatureFlags => &self.feature_flags,
             Service::PulseServer => &self.pulse_server,
         }
         .as_deref()
@@ -359,6 +404,10 @@ pub struct ServiceDef {
     /// Empty = the apex domain
     pub sub: String,
     pub path: String,
+    /// Its segment under a `gateway.` virtual host; null = not through a gateway
+    pub gateway_virtual_host: Option<String>,
+    /// Its segment under a gateway's direct origin; null = not through a gateway
+    pub gateway_direct: Option<String>,
 }
 
 pub fn service_table() -> Vec<ServiceDef> {
@@ -372,6 +421,8 @@ pub fn service_table() -> Vec<ServiceDef> {
                 scheme: scheme.to_owned(),
                 sub: sub.to_owned(),
                 path: path.to_owned(),
+                gateway_virtual_host: service.gateway_segment(true).map(str::to_owned),
+                gateway_direct: service.gateway_segment(false).map(str::to_owned),
             }
         })
         .collect()
@@ -429,6 +480,7 @@ mod tests {
     fn auth_services_have_no_web_side() {
         let table: BTreeSet<_> = service_table().into_iter().map(|d| d.name).collect();
         assert!(!table.contains("authApi") && !table.contains("authPage"));
+        assert!(!table.contains("credits"));
         assert!(table.contains("catalyst"));
     }
 }

@@ -66,11 +66,11 @@ pub struct WebParam {
 
 /// The portable scene set that runs when `--portables` / `?portables=` is absent: the movement
 /// controller, and the quests' global portable experience, whose map pins the map shows.
-pub const DEFAULT_PORTABLES: &str = "basiccontroller.dcl.eth;globalpx.dcl.eth";
+pub const DEFAULT_PORTABLES: &str = "movecontroller.dcl.eth;globalpx.dcl.eth";
 
 /// The default set while building a scene (the editor, a preview): the movement controller only,
 /// so no quest runs or pins the map there.
-pub const BUILDING_PORTABLES: &str = "basiccontroller.dcl.eth";
+pub const BUILDING_PORTABLES: &str = "movecontroller.dcl.eth";
 
 /// The default portable set for a session: [`BUILDING_PORTABLES`] in the editor or a preview,
 /// [`DEFAULT_PORTABLES`] otherwise.
@@ -99,9 +99,12 @@ fn delivery(field: &str) -> Delivery {
         | "log_fps"
         | "gpu_bytes_per_frame"
         | "compute_threads"
-        | "autopilot" => Launch,
+        | "autopilot"
+        | "autopilot_walk_to"
+        | "autopilot_avatars"
+        | "ff" => Launch,
         "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" => Host,
-        "base_domain" => Resolved,
+        "base_domain" | "gateway" => Resolved,
         other => {
             panic!("launch option `{other}` has no web delivery — add it to web_params::delivery")
         }

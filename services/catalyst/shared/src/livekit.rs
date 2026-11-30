@@ -153,7 +153,8 @@ pub fn address_from_identity(identity: &str) -> Option<String> {
 }
 
 fn json_u64(v: &serde_json::Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_f64().map(|f| f as u64))
+    v.as_u64()
+        .or_else(|| v.as_f64().map(crate::casts::f64_to_u64))
 }
 
 fn decode_body_digest(claim: &str) -> Option<Vec<u8>> {
@@ -845,6 +846,13 @@ impl<'a> RoomServiceClient<'a> {
         }
     }
 
+    /// `data` to every participant of `room`, reliably, with no sender.
+    pub async fn send_data(&self, room: &str, data: &[u8]) -> Result<(), RoomServiceError> {
+        let data = base64::engine::general_purpose::STANDARD.encode(data);
+        let body = serde_json::json!({ "room": room, "data": data, "kind": "RELIABLE" });
+        self.call("SendData", room, body).await.map(drop)
+    }
+
     /// Removes a participant and requests a token cutoff (enforced by LiveKit
     /// Cloud only). An absent participant is reported, not folded into
     /// success: the island takeover counts "had already left" apart from
@@ -1050,10 +1058,15 @@ impl<'a> RoomServiceClient<'a> {
 
     pub async fn list_rooms(&self) -> Result<Vec<String>, RoomServiceError> {
         let body = self.call("ListRooms", "", serde_json::json!({})).await?;
-        Ok(room_inventory(&body)?
+        room_inventory(&body)?
             .iter()
-            .map(|room| room["name"].as_str().expect("validated name").to_owned())
-            .collect())
+            .map(|room| {
+                room["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(RoomServiceError::InvalidResponse)
+            })
+            .collect()
     }
 
     pub async fn get_room_info(

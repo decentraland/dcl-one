@@ -2,8 +2,12 @@
 
 pub mod agent_commands;
 pub mod explorer_ui;
+mod home;
+mod item_purchase;
 mod map_pins;
 pub mod portables;
+#[cfg(not(target_arch = "wasm32"))]
+mod scene_credits;
 pub mod smart_wearables;
 pub mod teleport;
 pub mod world_access;
@@ -32,8 +36,8 @@ use common::{
     sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
-        PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser, ReturnedToWorld,
-        SceneMeta, StartupScenes, ZOrder,
+        PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
+        ReturnedToWorld, SceneMeta, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -41,14 +45,15 @@ use comms::{
     global_crdt::{CrdtContexts, ForeignPlayer},
     preview::handle_preview_socket,
     profile::{CurrentUserProfile, ProfileManager, UserProfile},
+    scene_messages::SceneMessageTraffic,
     scene_rooms::SceneRooms,
-    scene_topics::{is_topic_frame, SceneTopicTraffic},
+    scene_topics::is_topic_frame,
     NetworkMessage, NetworkMessageRecipient,
 };
 use console::DoAddConsoleCommand;
 use copypwasmta::{ClipboardContext, ClipboardProvider};
 use dcl_component::proto_components::kernel::comms::rfc4;
-use explorer_ui::{open_explorer_ui, track_explorer_ui, ExplorerUiState};
+use explorer_ui::{open_explorer_ui, recent_user_gesture, track_explorer_ui, ExplorerUiState};
 use http::Uri;
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
@@ -71,7 +76,7 @@ use scene_runner::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use system_bridge::SystemApi;
-use teleport::{handle_out_of_world, teleport_player};
+use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
 use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
@@ -105,8 +110,7 @@ impl Plugin for RestrictedActionsPlugin {
                     event_player_moved_scene,
                     event_scene_ready,
                     send_scene_messages,
-                    teleport_player.after(change_realm),
-                    handle_out_of_world,
+                    teleport::landing_systems(),
                     announce_returned_to_world.after(handle_out_of_world),
                     open_nft_dialog,
                 ),
@@ -126,17 +130,21 @@ impl Plugin for RestrictedActionsPlugin {
             )
                 .in_set(SceneSets::RestrictedActions),
         );
+        app.add_plugins(SceneCreditsPlugin);
         app.init_resource::<PendingPortableCommands>();
         app.init_resource::<ExplorerUiState>();
         // headless has no InputManagerPlugin; open_explorer_ui still needs the (empty) streams
         app.init_resource::<input_manager::SystemActionStreams>();
+        app.add_plugins(teleport::diagnostics::TeleportDiagnosticsPlugin);
         app.add_console_command::<SpawnPortableCommand, _>(spawn_portable_command);
         app.add_console_command::<KillPortableCommand, _>(kill_portable_command);
         app.add_plugins(agent_commands::AgentCommandsPlugin);
         app.add_plugins(smart_wearables::SmartWearablesPlugin);
         app.add_plugins(portables::PortablesPlugin);
         app.add_plugins(world_access::WorldAccessPlugin);
+        app.add_plugins(home::HomePlugin);
         app.add_plugins(map_pins::MapPinsPlugin);
+        app.add_plugins(item_purchase::ItemPurchasePlugin);
     }
 }
 
@@ -679,7 +687,7 @@ fn change_realm(
 
     for (new_realm, response, report) in perms.drain_success(PermissionType::ChangeRealm) {
         debug!("change realm action -> base");
-        *target = RealmInitialLocation::Base;
+        *target = RealmInitialLocation::BASE;
         // answered once the realm is actually set (or failed, keeping the player where they are)
         commands.send_event(ChangeRealmEvent {
             new_realm,
@@ -1287,6 +1295,7 @@ fn list_portables(
 }
 
 fn get_user_data(
+    mut system_events: EventReader<SystemApi>,
     profile: Res<CurrentUserProfile>,
     others: Query<(&ForeignPlayer, &UserProfile)>,
     me: Res<Wallet>,
@@ -1304,10 +1313,30 @@ fn get_user_data(
     mut profile_manager: ProfileManager,
     contexts: Res<CrdtContexts>,
 ) {
-    for (user, scene, response) in events.read().filter_map(|ev| match &ev.call {
-        RpcCall::GetUserData { user, response } => Some((user, ev.origin.scene(), response)),
+    let scene_reads = events.read().filter_map(|event| match &event.call {
+        RpcCall::GetUserData { user, response } => {
+            Some((user.as_ref(), event.origin.scene(), response))
+        }
         _ => None,
-    }) {
+    });
+    let system_reads = system_events.read().filter_map(|event| {
+        let SystemApi::GetUserProfile { address, response } = event else {
+            return None;
+        };
+        if let Some(owner) = me
+            .address()
+            .filter(|owner| address.as_h160() == Some(*owner))
+        {
+            let committed = profile
+                .peer_profile()
+                .filter(|profile| profile.content.eth_address.as_h160() == Some(owner));
+            response.send(committed.map(|profile| profile.content.clone()).ok_or(()));
+            return None;
+        }
+        // The system UI runs on clients, where nearby players share one context.
+        Some((Some(address), None, response))
+    });
+    for (user, scene, response) in scene_reads.chain(system_reads) {
         debug!("process get_user_data for {:?}", scene);
         match user {
             None => match profile.profile.as_ref() {
@@ -1393,6 +1422,37 @@ fn get_user_data(
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+use scene_credits::SceneCreditsPlugin;
+
+/// `~system/SceneCredits` on the web build, which never hosts an authoritative server and so never
+/// pays Credits.
+#[cfg(target_arch = "wasm32")]
+struct SceneCreditsPlugin;
+
+#[cfg(target_arch = "wasm32")]
+impl Plugin for SceneCreditsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            refuse_grant_credits.in_set(SceneSets::RestrictedActions),
+        );
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn refuse_grant_credits(mut events: EventReader<RpcCallEvent>) {
+    for ev in events.read() {
+        if let RpcCall::GrantCredits(request) = &ev.call {
+            request
+                .response
+                .send(common::rpc::GrantCreditsAnswer::refused(
+                    common::rpc::GrantCreditsError::NotAvailable,
+                ));
+        }
+    }
+}
+
 /// Resolves the crdt context (player-presence view) a scene reads. On the client every
 /// scene resolves to the shared context, so every player is visible to every scene; on a
 /// multi-tenant server each scene resolves to its own room's context. An unresolvable
@@ -1410,10 +1470,24 @@ impl ScenePresence<'_, '_> {
             .map(|ctx| self.contexts.for_scene_hash(&ctx.hash))
             .unwrap_or_else(|_| self.contexts.shared())
     }
+
+    /// The foreign players `scene` sees as connected: those in the crdt context it reads. An
+    /// engine request (console) has no scene and reads the shared context. `getConnectedPlayers`
+    /// lists them, and `grantCredits` reports only them as connected.
+    fn connected<'a>(
+        &self,
+        scene: Option<Entity>,
+        players: impl IntoIterator<Item = &'a ForeignPlayer>,
+    ) -> impl Iterator<Item = &'a ForeignPlayer> {
+        let context = scene.map_or_else(|| self.contexts.shared(), |scene| self.context_of(scene));
+        players
+            .into_iter()
+            .filter(move |player| player.context == context)
+    }
 }
 
 fn get_connected_players(
-    me: Res<Wallet>,
+    me: Query<&PlayerAddress, With<PrimaryUser>>,
     others: Query<&ForeignPlayer>,
     mut events: EventReader<RpcCallEvent>,
     presence: ScenePresence,
@@ -1422,19 +1496,13 @@ fn get_connected_players(
         RpcCall::GetConnectedPlayers { response } => Some((ev.origin.scene(), response)),
         _ => None,
     }) {
-        // an engine request (console) has no scene: it resolves to the shared context
-        let scene_context = scene.map_or_else(
-            || presence.contexts.shared(),
-            |scene| presence.context_of(scene),
-        );
-        let others = others
-            .iter()
-            .filter(|f| f.context == scene_context)
+        let others = presence
+            .connected(scene, &others)
             .map(|f| format!("{:#x}", f.address));
         // a headless server has no real local player — don't report its fake player as
         // a connected peer (it would appear as a ghost to every scene)
         let own = (!server_mode())
-            .then(|| me.address().map(|address| format!("{address:#x}")))
+            .then(|| me.single().ok().map(|address| format!("{:#x}", address.0)))
             .flatten();
         let results = others.chain(own).collect();
         response.send(results);
@@ -1442,8 +1510,7 @@ fn get_connected_players(
 }
 
 fn get_players_in_scene(
-    me: Query<Entity, With<PrimaryUser>>,
-    wallet: Res<Wallet>,
+    me: Query<(Entity, &PlayerAddress), With<PrimaryUser>>,
     others: Query<(Entity, &ForeignPlayer)>,
     mut events: EventReader<RpcCallEvent>,
     containing_scene: ContainingScene,
@@ -1458,11 +1525,9 @@ fn get_players_in_scene(
         let mut results = Vec::default();
         // skip the fake local player in server mode (see get_connected_players)
         if !server_mode() {
-            if let Ok(player) = me.single() {
+            if let Ok((player, &PlayerAddress(address))) = me.single() {
                 if containing_scene.get(player).contains(scene) {
-                    if let Some(address) = wallet.address() {
-                        results.push(format!("{address:#x}"));
-                    }
+                    results.push(format!("{address:#x}"));
                 }
             }
         }
@@ -1581,8 +1646,10 @@ fn event_player_moved_scene(
     mut enter_senders: Local<HashMap<Entity, RpcEventSender>>,
     mut leave_senders: Local<HashMap<Entity, RpcEventSender>>,
     mut current_scene: Local<HashMap<Address, Entity>>,
-    players: Query<(Entity, Option<&ForeignPlayer>), Or<(With<PrimaryUser>, With<ForeignPlayer>)>>,
-    me: Res<Wallet>,
+    players: Query<
+        (Entity, &PlayerAddress, Option<&ForeignPlayer>),
+        Or<(With<PrimaryUser>, With<ForeignPlayer>)>,
+    >,
     containing_scene: ContainingScene,
     scenes: Query<(Entity, &RendererSceneContext)>,
     contexts: Res<CrdtContexts>,
@@ -1623,18 +1690,14 @@ fn event_player_moved_scene(
     // ForeignPlayer is the PrimaryUser, which is not a real participant on a server)
     let new_scene: HashMap<_, _> = players
         .iter()
-        .filter(|(_, f)| !(server_mode() && f.is_none()))
-        .flat_map(|(p, f)| {
+        .filter(|(_, _, f)| !(server_mode() && f.is_none()))
+        .flat_map(|(p, address, f)| {
             if let Some(scene) = f.and_then(|f| scene_of_context.get(&f.context)) {
-                return Some((f.unwrap().address, *scene));
+                return Some((address.0, *scene));
             }
-            containing_scene.get_parcel(p).map(|parcel| {
-                (
-                    f.map(|f| f.address)
-                        .unwrap_or(me.address().unwrap_or_default()),
-                    parcel,
-                )
-            })
+            containing_scene
+                .get_parcel(p)
+                .map(|parcel| (address.0, parcel))
         })
         .collect();
 
@@ -1742,7 +1805,8 @@ fn send_scene_messages(
     mut events: EventReader<RpcCallEvent>,
     scene_rooms: SceneRooms,
     scenes: Query<&RendererSceneContext>,
-    mut topic_traffic: ResMut<SceneTopicTraffic>,
+    mut traffic: ResMut<SceneMessageTraffic>,
+    (wallet, realm, admission): (Res<Wallet>, Res<CurrentRealm>, Res<comms::SceneAdmission>),
 ) {
     for ev in events.read() {
         let RpcOrigin::Scene { entity, hash } = &ev.origin else {
@@ -1760,7 +1824,7 @@ fn send_scene_messages(
             }
             RpcCall::PublishSceneTopic { data } => {
                 if !is_topic_frame(data) {
-                    topic_traffic.record_publish(false);
+                    traffic.record_publish(false);
                     continue;
                 }
                 (data, NetworkMessageRecipient::All, true)
@@ -1768,21 +1832,30 @@ fn send_scene_messages(
             _ => continue,
         };
 
-        let sent = scene_rooms.transport(hash).is_some_and(|transport| {
-            let message = rfc4::Packet {
-                message: Some(rfc4::packet::Message::Scene(rfc4::Scene {
-                    scene_id: hash.to_string(),
-                    data: data.clone(),
-                })),
-                protocol_version: 100,
-            };
-            transport
-                .sender
-                .try_send(NetworkMessage::targetted_reliable(&message, recipient))
-                .is_ok()
+        let denied = wallet.address().is_some_and(|address| {
+            admission.is_scene_banned(&realm.about_url, address, hash.as_ref())
+                || scene_rooms
+                    .moderation(hash)
+                    .is_some_and(|state| state.is_banned(address))
+        });
+        let filtered = comms::scene_messages::outbound(data, denied, &mut traffic);
+        let sent = filtered.is_some_and(|filtered| {
+            scene_rooms.transport(hash).is_some_and(|transport| {
+                let message = rfc4::Packet {
+                    message: Some(rfc4::packet::Message::Scene(rfc4::Scene {
+                        scene_id: hash.to_string(),
+                        data: filtered.into_owned(),
+                    })),
+                    protocol_version: 100,
+                };
+                transport
+                    .sender
+                    .try_send(NetworkMessage::targetted_reliable(&message, recipient))
+                    .is_ok()
+            })
         });
         if topic {
-            topic_traffic.record_publish(sent);
+            traffic.record_publish(sent);
         }
     }
 }
@@ -1944,15 +2017,13 @@ pub fn handle_eth_async(
             continue;
         }
 
-        let last_action_time = scenes
-            .get(*scene)
-            .ok()
-            .and_then(|scene| scene.last_action_event)
-            .unwrap_or_default();
-        if last_action_time < time.elapsed_secs_f64() - 1.0 {
+        let context = scenes.get(*scene).ok();
+        if !context.is_some_and(|context| recent_user_gesture(context, &time)) {
             response.send(Err(format!(
                 "no recent user activity (last action {}, time {}).",
-                last_action_time,
+                context
+                    .and_then(|context| context.last_action_event)
+                    .unwrap_or_default(),
                 time.elapsed_secs_f64()
             )));
             continue;
@@ -2031,15 +2102,13 @@ pub fn handle_copy_to_clipboard(
         }
         _ => None,
     }) {
-        let last_action_time = scenes
-            .get(*scene)
-            .ok()
-            .and_then(|scene| scene.last_action_event)
-            .unwrap_or_default();
-        if last_action_time < time.elapsed_secs_f64() - 1.0 {
+        let context = scenes.get(*scene).ok();
+        if !context.is_some_and(|context| recent_user_gesture(context, &time)) {
             response.send(Err(format!(
                 "no recent user activity (last action {}, time {}).",
-                last_action_time,
+                context
+                    .and_then(|context| context.last_action_event)
+                    .unwrap_or_default(),
                 time.elapsed_secs_f64()
             )));
             continue;
@@ -2296,18 +2365,6 @@ struct SignedFetchMeta {
     hash_payload: Option<String>,
 }
 
-fn delegated_signed_fetch_meta(
-    meta: String,
-    body_hash: Option<String>,
-) -> Result<String, serde_json::Error> {
-    let Some(hash) = body_hash else {
-        return Ok(meta);
-    };
-    let mut value: serde_json::Value = serde_json::from_str(&meta)?;
-    value["hashPayload"] = hash.into();
-    Ok(value.to_string())
-}
-
 fn validate_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
@@ -2427,10 +2484,15 @@ fn handle_sign_request(
                 let scope_header = delegation.scope_header.clone();
                 let ephemeral = delegation.wallet.clone();
                 let task = IoTaskPool::get().spawn_compat(async move {
-                    let meta = delegated_signed_fetch_meta(meta, hash_payload)?;
-                    let mut headers = sign_request(&method, &uri, &ephemeral, meta).await?;
-                    headers.push(("x-authoritative-scope".to_owned(), scope_header));
-                    Ok(headers)
+                    wallet::delegation::sign_delegated(
+                        &method,
+                        &uri,
+                        &ephemeral,
+                        &meta,
+                        hash_payload,
+                        &scope_header,
+                    )
+                    .await
                 });
                 tasks.push((response.clone(), task));
                 continue;
@@ -2738,6 +2800,106 @@ pub fn process_startup_scenes(
 }
 
 #[cfg(test)]
+#[test]
+fn system_and_scene_self_reads_during_an_optimistic_edit() {
+    use bevy::asset::io::memory::MemoryAssetReader;
+    use bevy_console::{ConsoleCommandEntered, ConsoleConfiguration};
+    use common::structs::AppConfig;
+    use comms::{global_crdt::ProfileEvent, profile::UserProfilePlugin};
+    use ipfs::IpfsResource;
+
+    let owner = Address::repeat_byte(7);
+    let address = format!("{owner:#x}");
+    let mut wallet = Wallet::default();
+    wallet.finalize_remote(
+        owner,
+        owner,
+        vec![common::structs::ChainLink {
+            ty: "SIGNER".into(),
+            payload: address.clone(),
+            signature: String::new(),
+        }],
+        false,
+    );
+    let mut current = CurrentUserProfile::default();
+    let saved = SerializedProfile {
+        eth_address: address.clone(),
+        name: "Saved".into(),
+        version: 1,
+        ..default()
+    };
+    current.adopt_server_profile(UserProfile {
+        version: 1,
+        content: saved.clone(),
+        ..default()
+    });
+    // Hold the upload so both reads observe the same pending edit.
+    current.deploy_held = true;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), UserProfilePlugin))
+        .insert_resource(wallet)
+        .insert_resource(current)
+        .init_resource::<AppConfig>()
+        .init_resource::<ConsoleConfiguration>()
+        .add_event::<ConsoleCommandEntered>()
+        .add_event::<PrintConsoleLine>()
+        .add_event::<ProfileEvent>()
+        .insert_resource(IpfsResource {
+            inner: Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader { root: default() }),
+                None,
+                default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .add_event::<RpcCallEvent>()
+        .add_event::<SystemApi>()
+        .add_systems(Update, get_user_data);
+    let scene = app.world_mut().spawn_empty().id();
+    let shared = app.world_mut().spawn_empty().id();
+    let mut contexts = CrdtContexts::default();
+    contexts.0.insert(String::new(), shared);
+    app.insert_resource(contexts);
+
+    let (reply, mut save) = RpcResultSender::channel();
+    app.world_mut().send_event(SystemApi::SetAvatar(
+        address.clone(),
+        serde_json::from_value(json!({ "profileExtras": { "description": "Edited" } })).unwrap(),
+        reply,
+    ));
+    app.update();
+    assert!(save.poll_once().unwrap().is_none());
+
+    let (send, mut system) = RpcResultSender::channel();
+    app.world_mut().send_event(SystemApi::GetUserProfile {
+        address: address.clone(),
+        response: send,
+    });
+    let scene_reads = [None, Some(address)].map(|user| {
+        let (response, recv) = RpcResultSender::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: scene,
+                hash: "parcel".into(),
+            },
+            call: RpcCall::GetUserData { user, response },
+        });
+        recv
+    });
+    app.update();
+
+    assert_eq!(system.try_recv().unwrap(), Ok(saved));
+    for mut read in scene_reads {
+        let edited = read.try_recv().unwrap().unwrap();
+        assert_eq!(edited.version, 2);
+        assert_eq!(edited.extra_fields["description"], "Edited");
+    }
+}
+
+#[cfg(test)]
 mod scene_message_tests {
     use super::*;
     use comms::{
@@ -2755,7 +2917,9 @@ mod scene_message_tests {
         app.init_resource::<SceneRoomConnection>()
             .init_resource::<ServerSceneRooms>()
             .init_resource::<common::structs::CurrentRealm>()
-            .init_resource::<SceneTopicTraffic>();
+            .init_resource::<SceneMessageTraffic>()
+            .init_resource::<comms::SceneAdmission>()
+            .init_resource::<Wallet>();
         app.add_systems(Update, send_scene_messages);
         app
     }
@@ -2781,6 +2945,7 @@ mod scene_message_tests {
         app.world_mut().resource_mut::<SceneRoomConnection>().0 = Some((
             SetCurrentScene {
                 realm_name: "realm".to_owned(),
+                realm_about_url: String::new(),
                 scene_id: hash.to_owned(),
             },
             "livekit:test".to_owned(),
@@ -2858,11 +3023,85 @@ mod scene_message_tests {
     }
 
     fn topic_publishes(app: &App) -> (u64, u64) {
-        app.world().resource::<SceneTopicTraffic>().publishes()
+        app.world().resource::<SceneMessageTraffic>().publishes()
     }
 
     fn both() -> [Vec<u8>; 2] {
         [TOPIC_MESSAGE.to_vec(), BUS_MESSAGE.to_vec()]
+    }
+
+    #[test]
+    fn scene_binary_sends_are_filtered_and_bounded_in_the_engine() {
+        let mut app = sending_app();
+        let mut room_rx = client_room(&mut app, "bafyscene");
+        let scene = spawn_scene(&mut app, "bafyscene", false);
+        let mut at_limit = vec![0; dcl_types::MAX_BINARY_MESSAGE_BYTES + 1];
+        at_limit[0] = CommsMessageType::Binary as u8;
+        let mut oversized = at_limit.clone();
+        oversized.push(0);
+        let mut local_only = vec![CommsMessageType::Binary as u8, 1];
+        for word in [
+            24_u32,
+            1,
+            1,
+            dcl_component::SceneComponentId::PHYSICS_COMBINED_FORCE.0,
+            1,
+            0,
+        ] {
+            local_only.extend(word.to_le_bytes());
+        }
+        for data in [at_limit, oversized, local_only, vec![2, 1, 0]] {
+            app.world_mut().send_event(RpcCallEvent {
+                origin: RpcOrigin::Scene {
+                    entity: scene,
+                    hash: "bafyscene".into(),
+                },
+                call: RpcCall::SendMessageBus {
+                    data,
+                    recipient: None,
+                },
+            });
+        }
+        app.update();
+        assert_eq!(sent(&mut room_rx).len(), 2);
+    }
+
+    #[test]
+    fn scene_messages_cannot_be_sent_while_locally_banned() {
+        for from_metadata in [false, true] {
+            let mut app = sending_app();
+            app.world_mut()
+                .resource_mut::<Wallet>()
+                .finalize_as_guest_with_seed([7; 32]);
+            let address = app.world().resource::<Wallet>().address().unwrap();
+            let mut room_rx = client_room(&mut app, "bafyscene");
+            let scene = spawn_scene(&mut app, "bafyscene", false);
+            if from_metadata {
+                let room = app
+                    .world()
+                    .resource::<SceneRoomConnection>()
+                    .0
+                    .as_ref()
+                    .unwrap()
+                    .2;
+                let mut metadata = comms::SceneRoomModeration::default();
+                metadata.banned_addresses.insert(address);
+                app.world_mut().entity_mut(room).insert(metadata);
+            } else {
+                app.insert_resource(
+                    comms::SceneAdmission::from_refusal(
+                        403,
+                        Some("User is banned from this scene"),
+                        false,
+                        "bafyscene",
+                    )
+                    .for_session("", address),
+                );
+            }
+            send(&mut app, scene, "bafyscene", both());
+            assert!(sent(&mut room_rx).is_empty());
+            assert_eq!(topic_publishes(&app), (0, 1));
+        }
     }
 
     #[test]
@@ -3200,25 +3439,6 @@ mod signed_fetch_body_tests {
         }
     }
 
-    #[test]
-    fn delegation_claims_are_preserved_when_body_is_bound() {
-        let original = r#"{"signer":"dcl:authoritative-server","sceneId":"Mixed","parcel":"1,2"}"#;
-        let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
-        let (_, hash_payload) =
-            validate_signed_fetch("https://storage.decentraland.org", Some(digest), false).unwrap();
-        assert_eq!(
-            delegated_signed_fetch_meta(original.to_owned(), None).unwrap(),
-            original
-        );
-        let meta: serde_json::Value = serde_json::from_str(
-            &delegated_signed_fetch_meta(original.to_owned(), hash_payload).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(meta["sceneId"], "Mixed");
-        assert_eq!(meta["signer"], "dcl:authoritative-server");
-        assert_eq!(meta["parcel"], "1,2");
-        assert_eq!(meta["hashPayload"], digest);
-    }
     #[test]
     fn normalizes_fetch_url_before_signing() {
         let (uri, _) = validate_signed_fetch(

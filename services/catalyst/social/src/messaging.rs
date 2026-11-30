@@ -16,7 +16,7 @@
 //! token and this catalyst's federation identity (the epoch author). From
 //! the gatekeeper it takes the route contract only: `ApiError` and its
 //! `forbidden`, `service_unavailable` and `unauthorized` constructors; the
-//! caller is the wallet signer the shared verifier accepts, never a scene
+//! caller is the wallet signer the social verifier accepts, never a scene
 //! signer.
 //! [`router`] keeps the body limit, NUL guard and CORS. `serve` merges
 //! it into the `/comms-gatekeeper` nest, so the routes answer exactly as
@@ -26,6 +26,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::shared::routing::{erase, get, post};
+use crate::storage::gc;
 use axum::body::Bytes;
 use axum::extract::{Extension, OriginalUri, Path, Query, State};
 use axum::http::HeaderMap;
@@ -35,15 +36,16 @@ use base64::Engine;
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 
 use crate::Address;
 use crate::auth::eip1654::Eip1654Validator;
+use crate::auth::request::{RequestAuthError, RequestParts};
 use crate::comms::gatekeeper::errors::{ApiError, forbidden, service_unavailable, unauthorized};
-use crate::comms::limits::{RateLimitDecision, RateLimiter};
+use crate::comms::limits::{RateLimitDecision, RateLimitReceipt, RateLimiter};
 use crate::mls;
 use crate::shared::now_utc;
-use crate::shared::signed_fetch::{PayloadPolicy, SignedFetchError, SignedPath, require_signer_at};
+use crate::shared::signed_fetch::SignedPath;
 
 /// The settings `serve` resolves from `Config`.
 #[derive(Clone, Default)]
@@ -102,10 +104,6 @@ impl MessagingState {
         }
     }
 
-    pub fn eip1654(&self) -> Option<&dyn Eip1654Validator> {
-        self.eip1654.as_deref()
-    }
-
     /// This catalyst's federation identity (the MLS epoch author).
     pub async fn peer_id(&self) -> Result<String, sqlx::Error> {
         self.peer_id
@@ -160,17 +158,16 @@ static BLOB_BUDGET: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::new(16 * 1024, Duration::from_secs(3600)));
 
 /// Spends the signer's blob budget for `bytes` before anything is stored;
-/// answers the KiB spent, refunded when the write does not land.
-fn spend_blob_budget(signer: &str, bytes: usize) -> Result<u32, ApiError> {
+/// the receipt can refund that spend when the write does not land.
+fn spend_blob_budget(signer: &str, bytes: usize) -> Result<RateLimitReceipt<'static>, ApiError> {
     let kib = u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX);
-    match BLOB_BUDGET.check_cost(signer, kib) {
-        RateLimitDecision::Allow => Ok(kib),
-        RateLimitDecision::Deny => Err(ApiError::labeled(
+    BLOB_BUDGET.reserve(signer, kib).map_err(|_| {
+        ApiError::labeled(
             429,
             "rate limit exceeded",
             "message store budget exhausted for this wallet; retry later",
-        )),
-    }
+        )
+    })
 }
 
 fn opaque(bytes: Vec<u8>, what: &str) -> Result<Vec<u8>, ApiError> {
@@ -219,13 +216,13 @@ macro_rules! member_exists {
 const MEMBER_EXISTS: &str = member_exists!("$1", "$2");
 
 /// Key-package claims per claimer (sized for opening a large channel) and,
-/// spent only by a package actually handed out, per owner and per
-/// (claimer, owner) pair, so one claimer cannot spend an owner's whole budget.
+/// per owner and (claimer, owner) pair for packages that could have committed.
+/// One claimer cannot spend an owner's whole budget.
 static CLAIMS_BY_CLAIMER: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::new(500, Duration::from_secs(3600)));
 static CLAIMS_OF_OWNER: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::new(60, Duration::from_secs(3600)));
-// Pair keys grow as claimers x owners: a larger map keeps an overflow from resetting them.
+// Pair keys grow as claimers x owners. A larger map keeps more pairs exact.
 static CLAIMS_OF_PAIR: LazyLock<RateLimiter> =
     LazyLock::new(|| RateLimiter::new(10, Duration::from_secs(3600)).with_max_buckets(200_000));
 
@@ -233,29 +230,45 @@ fn claim_pair(claimer: &str, owner: &str) -> String {
     format!("{claimer}:{owner}")
 }
 
-/// Whether the owner's or this pair's handed-out budget is spent.
-fn claim_budget_spent(claimer: &str, owner: &str) -> bool {
-    CLAIMS_OF_OWNER.is_rate_limited(owner)
-        || CLAIMS_OF_PAIR.is_rate_limited(&claim_pair(claimer, owner))
+struct ClaimBudget {
+    owner: RateLimitReceipt<'static>,
+    pair: RateLimitReceipt<'static>,
 }
 
-/// Charges one handed-out package to the owner and the pair.
-fn spend_claim(claimer: &str, owner: &str) {
-    CLAIMS_OF_OWNER.check(owner);
-    CLAIMS_OF_PAIR.check(&claim_pair(claimer, owner));
+impl ClaimBudget {
+    fn reserve(claimer: &str, owner: &str) -> Result<Self, ApiError> {
+        let owner_spend = CLAIMS_OF_OWNER
+            .reserve(owner, 1)
+            .map_err(|_| claim_rate_limited())?;
+        match CLAIMS_OF_PAIR.reserve(&claim_pair(claimer, owner), 1) {
+            Ok(pair) => Ok(Self {
+                owner: owner_spend,
+                pair,
+            }),
+            Err(_) => {
+                owner_spend.refund();
+                Err(claim_rate_limited())
+            }
+        }
+    }
+
+    fn refund(self) {
+        self.pair.refund();
+        self.owner.refund();
+    }
 }
 
 /// Owners with a claim in flight on this node. One claim per owner runs at a
-/// time, so the owner's budget is read and spent atomically; a concurrent
-/// claim is refused at once instead of queueing on a pooled connection.
-static CLAIMS_IN_FLIGHT: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+/// time through the database outcome. A concurrent claim for that owner is
+/// refused at once instead of queueing on a pooled connection.
+static CLAIMS_IN_FLIGHT: LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> =
     LazyLock::new(Default::default);
 
 struct ClaimSlot(String);
 
 impl ClaimSlot {
     fn take(owner: &str) -> Option<Self> {
-        let mut owners = CLAIMS_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut owners = CLAIMS_IN_FLIGHT.lock();
         owners
             .insert(owner.to_string())
             .then(|| Self(owner.to_string()))
@@ -264,7 +277,7 @@ impl ClaimSlot {
 
 impl Drop for ClaimSlot {
     fn drop(&mut self) {
-        let mut owners = CLAIMS_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut owners = CLAIMS_IN_FLIGHT.lock();
         owners.remove(&self.0);
     }
 }
@@ -303,42 +316,40 @@ fn b64_field(v: &Value, key: &str) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
-/// The wallet that signed the request. A scene-signed request, or one whose
-/// `signer` key is re-spelled (under either payload shape), answers 400 as
-/// the gatekeeper's other wallet routes do; see [`auth_refusal`] for the rest.
+/// The wallet that signed the request, under the social verifier (current
+/// payload only; a scene-signed request is refused); see [`auth_refusal`].
 async fn auth(
     state: &MessagingState,
     headers: &HeaderMap,
     method: &str,
     path: &SignedPath,
 ) -> Result<String, ApiError> {
-    require_signer_at(
-        headers,
-        method,
-        path,
-        PayloadPolicy::V6ThenLegacy,
-        state.eip1654(),
+    let parts = RequestParts::from_headers(method, path.clone(), headers);
+    crate::request_auth::require(
+        &parts,
+        &crate::request_auth::options(state.eip1654.as_ref()),
     )
     .await
-    .map(|signer| Address::from_signer(&signer).into_string())
+    .map(|verified| Address::from_verified(&verified).into_string())
     .map_err(auth_refusal)
 }
 
-/// The answer to a refused signed fetch. A contract-wallet check that could
-/// not run (no validator, or its RPC failed) is 503 with a fixed message, its
-/// detail kept in the log; every other refusal, an unsigned request
-/// included, is the caller's 401 or 400 and is logged at debug only.
-fn auth_refusal(e: SignedFetchError) -> ApiError {
-    if e.is_metadata_refusal() {
-        tracing::debug!(error = %e, "signed-fetch rejected");
-        return ApiError::bad_request("Invalid metadata content");
-    }
-    match e {
-        SignedFetchError::EipNotImplemented | SignedFetchError::CatalystUnavailable(_) => {
+/// The answer to a refused signed request: the verifier's 400 or 401 with
+/// its message, logged at debug; a contract-wallet check that could not run is
+/// 503 with a fixed message, its detail kept in the log; one the client
+/// source's budget refused is 429.
+fn auth_refusal(e: RequestAuthError) -> ApiError {
+    match e.status() {
+        400 => {
+            tracing::debug!(error = %e, "signed-fetch rejected");
+            ApiError::bad_request(e.to_string())
+        }
+        429 => ApiError::http(429, e.to_string()),
+        503 => {
             tracing::warn!(error = %e, "signed-fetch validation unavailable");
             service_unavailable("Signature validation unavailable")
         }
-        e => {
+        _ => {
             tracing::debug!(error = %e, "signed-fetch rejected");
             unauthorized(format!("invalid identity: {e}"))
         }
@@ -367,9 +378,43 @@ fn authorized_community_binding(
         .map_err(|_| ApiError::bad_request("community_id must be a uuid"))
 }
 
-/// Stores the bytes under their CID; `wrote` is set when this call created
-/// the blob, so a write that then loses its race keeps its budget spent.
+/// The blob budget a request spent, and whether any of its blobs was created.
+struct BlobSpend {
+    receipt: Option<RateLimitReceipt<'static>>,
+    wrote: bool,
+}
+
+impl BlobSpend {
+    /// Gives the budget back unless a blob was created: a write that loses
+    /// its race after creating one keeps its budget spent.
+    fn refund_unwritten(&mut self) {
+        if !self.wrote
+            && let Some(receipt) = self.receipt.take()
+        {
+            receipt.refund();
+        }
+    }
+}
+
+/// Stores the bytes under their CID for a row the caller writes and commits
+/// on `tx` (under the store lock's shared side, [`gc::store_for_row`]),
+/// marking `spend` when this call created the blob. A failed store refunds
+/// `spend` (unless an earlier blob was created), so a retry is not charged twice.
 async fn store_blob(
+    tx: &mut sqlx::PgConnection,
+    state: &MessagingState,
+    bytes: Vec<u8>,
+    spend: &mut BlobSpend,
+) -> Result<String, ApiError> {
+    let stored = store_blob_bytes(tx, state, bytes, &mut spend.wrote).await;
+    if stored.is_err() {
+        spend.refund_unwritten();
+    }
+    stored
+}
+
+async fn store_blob_bytes(
+    tx: &mut sqlx::PgConnection,
     state: &MessagingState,
     bytes: Vec<u8>,
     wrote: &mut bool,
@@ -382,17 +427,17 @@ async fn store_blob(
             .await
             .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?
     };
-    let stored = async {
-        if !storage.exist(&cid).await? {
-            storage.store(&cid, bytes).await?;
-            *wrote = true;
+    match gc::store_for_row(tx, storage, &cid, bytes).await {
+        Ok(created) => *wrote |= created,
+        Err(gc::GcError::LockTimeout) => {
+            return Err(service_unavailable(
+                "The message store is being collected; retry shortly",
+            ));
         }
-        Ok::<_, crate::storage::StorageError>(())
-    }
-    .await;
-    if let Err(e) = stored {
-        tracing::error!(error = %e, "mls blob store failed");
-        return Err(service_unavailable("The message store is unavailable"));
+        Err(e) => {
+            tracing::error!(error = %e, "mls blob store failed");
+            return Err(service_unavailable("The message store is unavailable"));
+        }
     }
     Ok(cid)
 }
@@ -502,33 +547,14 @@ pub async fn claim_key_package(
     if CLAIMS_BY_CLAIMER.check(&claimer) == RateLimitDecision::Deny {
         return Err(claim_rate_limited());
     }
-    // The owner's budget is spent only by a package handed out.
-    let Some(_slot) = ClaimSlot::take(&owner) else {
-        return Err(claim_rate_limited());
-    };
-    if claim_budget_spent(&claimer, &owner) {
-        return Err(claim_rate_limited());
-    }
-    // A block either way answers as an empty stock.
-    let row: Option<(String, Vec<u8>, i32)> = sqlx::query_as(
-        "UPDATE social.mls_key_packages SET consumed_at = $2 \
-         WHERE id = ( \
-            SELECT id FROM social.mls_key_packages \
-            WHERE owner = $1 AND consumed_at IS NULL \
-              AND NOT EXISTS (SELECT 1 FROM social.blocks \
-                    WHERE (blocker_address = $1 AND blocked_address = $3) \
-                       OR (blocker_address = $3 AND blocked_address = $1)) \
-            ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
-         ) RETURNING ref_hash, key_package, ciphersuite",
+    let row = claim_from_stock(
+        &state.pool,
+        claimer,
+        owner.clone(),
+        #[cfg(test)]
+        None,
     )
-    .bind(&owner)
-    .bind(now_utc())
-    .bind(&claimer)
-    .fetch_optional(&state.pool)
     .await?;
-    if row.is_some() {
-        spend_claim(&claimer, &owner);
-    }
     match row {
         Some((ref_hash, kp, cs)) => Ok(Json(
             json!({ "owner": owner, "ref": ref_hash, "ciphersuite": cs, "key_package": b64(&kp) }),
@@ -540,6 +566,136 @@ pub async fn claim_key_package(
             format!("no key package available for {owner}"),
         )),
     }
+}
+
+type ClaimedPackage = (String, Vec<u8>, i32);
+
+/// A PostgreSQL rejection of COMMIT that proves the transaction aborted.
+/// Transport failures and unknown-outcome SQLSTATEs keep both charges.
+fn definite_commit_rollback(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| {
+            code.starts_with("23") || matches!(code.as_ref(), "40001" | "40P01" | "P0001")
+        })
+}
+
+#[cfg(test)]
+enum ClaimProbe {
+    BeforeTask(ClaimPause),
+    AfterCommit(ClaimPause),
+    LoseCommitReply,
+}
+
+#[cfg(test)]
+struct ClaimPause {
+    reached: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+impl ClaimPause {
+    async fn wait(self) {
+        let _ = self.reached.send(());
+        let _ = self.resume.await;
+    }
+}
+
+async fn claim_from_stock(
+    pool: &PgPool,
+    claimer: String,
+    owner: String,
+    #[cfg(test)] mut probe: Option<ClaimProbe>,
+) -> Result<Option<ClaimedPackage>, ApiError> {
+    let slot = ClaimSlot::take(&owner).ok_or_else(claim_rate_limited)?;
+    // Keep the immediate refusal even when the pool is busy. The task
+    // still reserves both budgets after checkout because overflow is shared.
+    if CLAIMS_OF_OWNER.is_rate_limited(&owner)
+        || CLAIMS_OF_PAIR.is_rate_limited(&claim_pair(&claimer, &owner))
+    {
+        return Err(claim_rate_limited());
+    }
+    let mut conn = pool.acquire().await?;
+    #[cfg(test)]
+    if let Some(ClaimProbe::BeforeTask(pause)) =
+        probe.take_if(|p| matches!(p, ClaimProbe::BeforeTask(_)))
+    {
+        pause.wait().await;
+    }
+
+    // The checked-out connection bounds the number of tasks. A cancelled
+    // HTTP request drops only the join handle, so the task still owns the
+    // slot and reservations until the database operation finishes.
+    crate::shared::task::spawn_with(async move {
+        let _slot = slot;
+        let charge = ClaimBudget::reserve(&claimer, &owner)?;
+        let mut tx = match conn.begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                charge.refund();
+                return Err(error.into());
+            }
+        };
+        // A block either way answers as an empty stock.
+        let row = sqlx::query_as(
+            "UPDATE social.mls_key_packages SET consumed_at = $2 \
+             WHERE id = ( \
+                SELECT id FROM social.mls_key_packages \
+                WHERE owner = $1 AND consumed_at IS NULL \
+                  AND NOT EXISTS (SELECT 1 FROM social.blocks \
+                         WHERE (blocker_address = $1 AND blocked_address = $3) \
+                            OR (blocker_address = $3 AND blocked_address = $1)) \
+                ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED \
+             ) RETURNING ref_hash, key_package, ciphersuite",
+        )
+        .bind(&owner)
+        .bind(now_utc())
+        .bind(&claimer)
+        .fetch_optional(&mut *tx)
+        .await;
+        let package = match row {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                charge.refund();
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            Err(error) => {
+                // No COMMIT was sent. Even if the connection disappeared,
+                // the explicit transaction cannot consume the package.
+                let _ = tx.rollback().await;
+                charge.refund();
+                return Err(error.into());
+            }
+        };
+        let committed = tx.commit().await;
+        #[cfg(test)]
+        let committed = match (committed, probe) {
+            (Ok(()), Some(ClaimProbe::AfterCommit(pause))) => {
+                pause.wait().await;
+                Ok(())
+            }
+            // The package really committed. Simulate losing only the
+            // acknowledgement before the worker classifies the outcome.
+            (Ok(()), Some(ClaimProbe::LoseCommitReply)) => {
+                Err(sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into()))
+            }
+            (result, _) => result,
+        };
+        if let Err(error) = committed {
+            if definite_commit_rollback(&error) {
+                charge.refund();
+            }
+            return Err(error.into());
+        }
+        Ok(Some(package))
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "mls key package claim task failed");
+        ApiError::internal("Internal Server Error")
+    })?
 }
 
 pub async fn key_package_count(
@@ -633,7 +789,11 @@ pub async fn create_group(
     if exists {
         return Err(ApiError::http(409, "group already exists"));
     }
-    let (mut spent, mut wrote) = (0, false);
+    let mut spend = BlobSpend {
+        receipt: None,
+        wrote: false,
+    };
+    let mut tx = state.pool.begin().await?;
     let initial = match &b.initial_commit {
         Some(c) => {
             let commit_bytes = opaque(decode_b64(c, "initial_commit")?, "initial_commit")?;
@@ -645,14 +805,14 @@ pub async fn create_group(
                 .as_deref()
                 .map(|w| decode_b64(w, "welcome").and_then(|w| opaque(w, "welcome")))
                 .transpose()?;
-            spent = spend_blob_budget(
+            spend.receipt = Some(spend_blob_budget(
                 &creator,
                 commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
-            )?;
+            )?);
             let commit_hash = mls::content_hash(&commit_bytes);
-            let commit_cid = store_blob(&state, commit_bytes, &mut wrote).await?;
+            let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
             let welcome_cid = match welcome_bytes {
-                Some(w) => Some(store_blob(&state, w, &mut wrote).await?),
+                Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
                 None => None,
             };
             Some((commit_cid, welcome_cid, commit_hash))
@@ -694,12 +854,11 @@ pub async fn create_group(
     .bind(&commit_hash)
     .bind(chrono::Utc::now().timestamp())
     .bind(now)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     if !created {
-        if !wrote {
-            BLOB_BUDGET.refund(&creator, spent);
-        }
+        spend.refund_unwritten();
         return Err(ApiError::http(409, "group already exists"));
     }
     // An initial commit moves the group from epoch 0 to 1.
@@ -813,15 +972,18 @@ pub async fn submit_commit(
         creator: &creator,
     };
     check_roster_change(&state.pool, &group, &signer, &added, &removed).await?;
-    let spent = spend_blob_budget(
-        &signer,
-        commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
-    )?;
+    let mut spend = BlobSpend {
+        receipt: Some(spend_blob_budget(
+            &signer,
+            commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
+        )?),
+        wrote: false,
+    };
     let commit_hash = mls::content_hash(&commit_bytes);
-    let mut wrote = false;
-    let commit_cid = store_blob(&state, commit_bytes, &mut wrote).await?;
+    let mut tx = state.pool.begin().await?;
+    let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
     let welcome_cid = match welcome_bytes {
-        Some(w) => Some(store_blob(&state, w, &mut wrote).await?),
+        Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
         None => None,
     };
     let now = now_utc();
@@ -857,12 +1019,11 @@ pub async fn submit_commit(
     .bind(&added)
     .bind(&removed)
     .bind(now)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     if b.epoch != locked + 1 {
-        if !wrote {
-            BLOB_BUDGET.refund(&signer, spent);
-        }
+        spend.refund_unwritten();
         return Err(ApiError::http(409, "epoch advanced concurrently; retry"));
     }
     Ok(Json(
@@ -876,7 +1037,9 @@ fn check_commit_routing(
     group_id: &str,
     epoch: i64,
 ) -> Result<(), ApiError> {
-    if !routing.group_id_hex.eq_ignore_ascii_case(group_id) || routing.epoch as i64 != epoch {
+    if !routing.group_id_hex.eq_ignore_ascii_case(group_id)
+        || i64::try_from(routing.epoch).ok() != Some(epoch)
+    {
         return Err(ApiError::bad_request(format!(
             "commit routing does not match the group and epoch (expected epoch {epoch})"
         )));
@@ -921,9 +1084,9 @@ async fn check_roster_change(
         } else if let Some(community) = group.community {
             entitled_count(pool, community, added).await?
         } else {
-            added.len() as i64
+            crate::casts::len_i64(added.len())
         };
-        if admitted != added.len() as i64 {
+        if admitted != crate::casts::len_i64(added.len()) {
             return Err(forbidden(if group.kind == "dm" {
                 "a 'dm' group keeps its two members"
             } else {
@@ -1075,7 +1238,9 @@ pub async fn send_message(
             "ciphertext group_id does not match the URL group",
         ));
     }
-    if routing.epoch as i64 > current_epoch {
+    let message_epoch = i64::try_from(routing.epoch)
+        .map_err(|_| ApiError::bad_request("message epoch is out of range"))?;
+    if message_epoch > current_epoch {
         return Err(ApiError::labeled(
             409,
             "epoch ahead",
@@ -1090,9 +1255,12 @@ pub async fn send_message(
     let signature_hash = mls::content_hash(
         format!("{group_id}:{}:{signer}:{ciphertext_hash}", routing.epoch).as_bytes(),
     );
-    let spent = spend_blob_budget(&signer, ciphertext.len())?;
-    let mut wrote = false;
-    let ciphertext_cid = store_blob(&state, ciphertext, &mut wrote).await?;
+    let mut spend = BlobSpend {
+        receipt: Some(spend_blob_budget(&signer, ciphertext.len())?),
+        wrote: false,
+    };
+    let mut tx = state.pool.begin().await?;
+    let ciphertext_cid = store_blob(&mut tx, &state, ciphertext, &mut spend).await?;
     let inserted = sqlx::query(
         "INSERT INTO social.mls_message_refs \
             (signature_hash, group_id, author, epoch, ciphertext_hash, ciphertext_cid, signed_at, received_at) \
@@ -1101,16 +1269,17 @@ pub async fn send_message(
     .bind(&signature_hash)
     .bind(&group_id)
     .bind(&signer)
-    .bind(routing.epoch as i64)
+    .bind(message_epoch)
     .bind(&ciphertext_hash)
     .bind(&ciphertext_cid)
     .bind(now)
     .bind(now_utc())
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
-    if inserted == 0 && !wrote {
-        BLOB_BUDGET.refund(&signer, spent);
+    tx.commit().await?;
+    if inserted == 0 {
+        spend.refund_unwritten();
     }
     Ok(Json(json!({
         "group_id": group_id,
@@ -1246,6 +1415,233 @@ mod tests {
     use crate::comms::interfaces::test_support::{StubPolicy, StubScenes};
     use crate::http::Outbound;
     use crate::shared::test_keys::{address_of, random_key, signed};
+
+    async fn claim_fixture(pool: &PgPool) -> (String, String) {
+        let claimer = address_of(&random_key());
+        let owner = address_of(&random_key());
+        sqlx::query(
+            "INSERT INTO social.mls_key_packages (owner, ref_hash, ciphersuite, key_package) \
+             VALUES ($1, $1, 1, decode('01', 'hex'))",
+        )
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            CLAIMS_OF_OWNER.check_cost(&owner, 59),
+            RateLimitDecision::Allow
+        );
+        assert_eq!(
+            CLAIMS_OF_PAIR.check_cost(&claim_pair(&claimer, &owner), 9),
+            RateLimitDecision::Allow
+        );
+        (claimer, owner)
+    }
+
+    async fn assert_claim(pool: &PgPool, claimer: &str, owner: &str, available: i64, spent: bool) {
+        let stock: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.mls_key_packages WHERE owner = $1 AND consumed_at IS NULL",
+        )
+        .bind(owner)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stock, available);
+        assert_eq!(CLAIMS_OF_OWNER.is_rate_limited(owner), spent);
+        assert_eq!(
+            CLAIMS_OF_PAIR.is_rate_limited(&claim_pair(claimer, owner)),
+            spent
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_cancellation_keeps_the_slot_only_while_the_database_task_owns_it() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("SKIP: MLS cancellation needs CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (claimer, owner) = claim_fixture(&pool).await;
+        for after_commit in [false, true] {
+            let (reached, checkpoint) = tokio::sync::oneshot::channel();
+            let (release, resume) = tokio::sync::oneshot::channel();
+            let pause = ClaimPause { reached, resume };
+            let probe = if after_commit {
+                ClaimProbe::AfterCommit(pause)
+            } else {
+                ClaimProbe::BeforeTask(pause)
+            };
+            let request = tokio::spawn({
+                let (pool, claimer, owner) = (pool.clone(), claimer.clone(), owner.clone());
+                async move { claim_from_stock(&pool, claimer, owner, Some(probe)).await }
+            });
+            tokio::time::timeout(Duration::from_secs(5), checkpoint)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(ClaimSlot::take(&owner).is_none());
+            request.abort();
+            assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+            if after_commit {
+                assert!(ClaimSlot::take(&owner).is_none());
+                assert_claim(&pool, &claimer, &owner, 0, true).await;
+                release.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while ClaimSlot::take(&owner).is_none() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            } else {
+                assert!(ClaimSlot::take(&owner).is_some());
+                assert_claim(&pool, &claimer, &owner, 1, false).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claim_refunds_empty_stock_and_definite_rollback_but_keeps_an_unknown_commit() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("SKIP: MLS commit outcomes need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (claimer, owner) = claim_fixture(&pool).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION social.test_reject_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF NEW.ciphersuite = 1 THEN
+                         RAISE EXCEPTION 'forced constraint rejection' USING ERRCODE = '23514';
+                     END IF;
+                     RAISE EXCEPTION 'forced procedural rejection';
+                 END;
+             $$;
+             CREATE CONSTRAINT TRIGGER test_reject_claim AFTER UPDATE
+                 ON social.mls_key_packages DEFERRABLE INITIALLY DEFERRED
+                 FOR EACH ROW WHEN (NEW.consumed_at IS NOT NULL)
+                 EXECUTE FUNCTION social.test_reject_claim();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            claim_from_stock(&pool, claimer.clone(), owner.clone(), None)
+                .await
+                .is_err()
+        );
+        assert_claim(&pool, &claimer, &owner, 1, false).await;
+
+        sqlx::query("UPDATE social.mls_key_packages SET ciphersuite = 2 WHERE owner = $1")
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            claim_from_stock(&pool, claimer.clone(), owner.clone(), None)
+                .await
+                .is_err()
+        );
+        assert_claim(&pool, &claimer, &owner, 1, false).await;
+
+        sqlx::query("DROP TRIGGER test_reject_claim ON social.mls_key_packages")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            claim_from_stock(
+                &pool,
+                claimer.clone(),
+                owner.clone(),
+                Some(ClaimProbe::LoseCommitReply)
+            )
+            .await
+            .is_err()
+        );
+        assert_claim(&pool, &claimer, &owner, 0, true).await;
+        assert!(ClaimSlot::take(&owner).is_some());
+
+        let (claimer, owner) = claim_fixture(&pool).await;
+        sqlx::query("DELETE FROM social.mls_key_packages WHERE owner = $1")
+            .bind(&owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            claim_from_stock(&pool, claimer.clone(), owner.clone(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_claim(&pool, &claimer, &owner, 0, false).await;
+    }
+
+    #[tokio::test]
+    async fn losing_the_connection_during_update_refunds_the_claim() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("SKIP: MLS connection loss needs CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (claimer, owner) = claim_fixture(&pool).await;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE social.mls_key_packages IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let claim = tokio::spawn({
+            let (pool, claimer, owner) = (pool.clone(), claimer.clone(), owner.clone());
+            async move { claim_from_stock(&pool, claimer, owner, None).await }
+        });
+        let backend = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting: Option<i32> = sqlx::query_scalar(
+                    "SELECT pid FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                       AND query LIKE 'UPDATE social.mls_key_packages SET consumed_at%'",
+                )
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+                if let Some(pid) = waiting {
+                    break pid;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("claim reached UPDATE");
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+            .bind(backend)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(terminated);
+        assert_eq!(claim.await.unwrap().unwrap_err().code, 500);
+        blocker.rollback().await.unwrap();
+        assert_claim(&pool, &claimer, &owner, 1, false).await;
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_pair_is_refused_before_checkout_on_a_busy_pool() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            eprintln!("SKIP: MLS checkout refusal needs CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let (claimer, owner) = claim_fixture(&pool).await;
+        assert_eq!(
+            CLAIMS_OF_PAIR.check(&claim_pair(&claimer, &owner)),
+            RateLimitDecision::Allow
+        );
+        let held = pool.acquire().await.unwrap();
+        let refusal = tokio::time::timeout(
+            Duration::from_secs(1),
+            claim_from_stock(&pool, claimer, owner.clone(), None),
+        )
+        .await
+        .expect("refused without a connection")
+        .unwrap_err();
+        assert_eq!(refusal.code, 429);
+        assert!(!CLAIMS_OF_OWNER.is_rate_limited(&owner));
+        drop(held);
+    }
 
     struct Member {
         key: String,
@@ -1411,18 +1807,53 @@ mod tests {
     #[test]
     fn the_blob_budget_refuses_a_wallet_past_its_hourly_bytes() {
         let (heavy, light) = (address_of(&random_key()), address_of(&random_key()));
-        for _ in 0..64 {
-            spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap();
+        let refund = spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap();
+        for _ in 0..63 {
+            drop(spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap());
         }
-        BLOB_BUDGET.refund(&heavy, 256);
-        spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap();
+        refund.refund();
+        drop(spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap());
         assert_eq!(
             spend_blob_budget(&heavy, MAX_OPAQUE_BYTES)
                 .unwrap_err()
                 .code,
             429
         );
-        spend_blob_budget(&light, MAX_OPAQUE_BYTES).unwrap();
+        drop(spend_blob_budget(&light, MAX_OPAQUE_BYTES).unwrap());
+    }
+
+    /// A store refused on the store lock (the collector holds it) answers
+    /// 503 and gives the budget back, so the retry is not charged twice.
+    #[tokio::test]
+    async fn a_blob_store_refused_on_the_store_lock_refunds_its_budget() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("mls-refund-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Arc::new(crate::storage::Storage::from_config(&dir).await.unwrap());
+        let state = MessagingState::new(pool.clone(), storage, None, Settings::default());
+        let signer = address_of(&random_key());
+        for _ in 0..63 {
+            drop(spend_blob_budget(&signer, MAX_OPAQUE_BYTES).unwrap());
+        }
+        let mut spend = BlobSpend {
+            receipt: Some(spend_blob_budget(&signer, MAX_OPAQUE_BYTES).unwrap()),
+            wrote: false,
+        };
+        let collector = gc::lock_store_exclusive(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let refused = store_blob(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], &mut spend)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, 503);
+        drop(tx);
+        collector.rollback().await.unwrap();
+        drop(
+            spend_blob_budget(&signer, MAX_OPAQUE_BYTES)
+                .expect("the refused store gave its budget back"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1430,11 +1861,10 @@ mod tests {
         let owner = address_of(&random_key());
         let (heavy, other) = (address_of(&random_key()), address_of(&random_key()));
         for _ in 0..10 {
-            assert!(!claim_budget_spent(&heavy, &owner));
-            spend_claim(&heavy, &owner);
+            drop(ClaimBudget::reserve(&heavy, &owner).unwrap());
         }
-        assert!(claim_budget_spent(&heavy, &owner));
-        assert!(!claim_budget_spent(&other, &owner));
+        assert!(ClaimBudget::reserve(&heavy, &owner).is_err());
+        ClaimBudget::reserve(&other, &owner).unwrap().refund();
     }
 
     /// Unset `FED_PEER_ID` falls back to the id schema apply minted (the old
@@ -1500,7 +1930,8 @@ mod tests {
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            // An unsigned request has no chain: the verifier's 400.
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
         let response = app
             .clone()
@@ -1512,7 +1943,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let off = app_with("fixture", pool, &dir, false).await;
         let (status, _) = call(
             &off,
@@ -1570,10 +2001,10 @@ mod tests {
 
     /// The MLS caller is the wallet itself: scene metadata and a re-spelled
     /// `signer` key are refused under either payload shape; wallet metadata
-    /// is served as the wallet.
+    /// is served as the wallet, signed over the current payload only.
     #[tokio::test]
     async fn auth_serves_the_wallet_and_refuses_scene_metadata() {
-        use crate::shared::test_keys::{KEY, SHAPES, signed_as};
+        use crate::shared::test_keys::{KEY, SHAPES, Shape, signed_as};
 
         let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
         let dir = std::env::temp_dir().join(format!("mls-auth-{}", uuid::Uuid::new_v4()));
@@ -1589,7 +2020,7 @@ mod tests {
                 let headers = signed_as(KEY, shape, "post", PATH, metadata, metadata).await;
                 let err = auth(&state, &headers, "post", &path).await.unwrap_err();
                 assert_eq!(err.code, 400, "{shape:?} {metadata}: {err}");
-                assert_eq!(err.message, "Invalid metadata content");
+                assert!(err.message.starts_with("Invalid metadata content"), "{err}");
             }
             for metadata in ["{}", r#"{"signer":"dcl:explorer"}"#] {
                 let headers = signed_as(KEY, shape, "post", PATH, metadata, metadata).await;
@@ -1600,6 +2031,16 @@ mod tests {
                 );
             }
         }
+        // Mixed-case metadata: the legacy payload lowercases it, so only the current one verifies.
+        let metadata = r#"{"signer":"dcl:explorer","Intent":"Join"}"#;
+        let legacy = signed_as(KEY, Shape::Legacy, "post", PATH, metadata, metadata).await;
+        let err = auth(&state, &legacy, "post", &path).await.unwrap_err();
+        assert_eq!(err.code, 401, "{err}");
+        let current = signed_as(KEY, Shape::V6, "post", PATH, metadata, metadata).await;
+        assert_eq!(
+            auth(&state, &current, "post", &path).await.unwrap(),
+            address_of(KEY)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1607,18 +2048,20 @@ mod tests {
     /// invalid identity, and its detail never reaches the client.
     #[test]
     fn auth_refusal_reports_an_unrun_contract_wallet_check_as_503() {
-        for e in [
-            SignedFetchError::CatalystUnavailable("rpc detail".into()),
-            SignedFetchError::EipNotImplemented,
-        ] {
-            let err = auth_refusal(e);
-            assert_eq!(err.code, 503);
-            assert_eq!(err.message, "Signature validation unavailable");
-        }
-        let err = auth_refusal(SignedFetchError::InvalidSignature("detail".into()));
+        let err = auth_refusal(RequestAuthError::Unavailable);
+        assert_eq!(err.code, 503);
+        assert_eq!(err.message, "Signature validation unavailable");
+        let err = auth_refusal(RequestAuthError::Unauthorized(
+            "Invalid signature: x".into(),
+        ));
         assert_eq!(
             (err.code, err.message.as_str()),
-            (401, "invalid identity: Invalid signature")
+            (401, "invalid identity: Invalid signature: x")
+        );
+        let err = auth_refusal(RequestAuthError::Malformed("Invalid Auth Chain".into()));
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (400, "Invalid Auth Chain")
         );
     }
 

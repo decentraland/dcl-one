@@ -79,9 +79,11 @@ function rails(opts: { trusted: string; kind: 'managed' | 'web3'; gasless?: bool
   const wallet = createFakeWallet({
     ...(opts.walletChain != null ? { chainId: opts.walletChain } : {}),
     account: BUYER,
-    onSend: () => {
+    onSend: (tx) => {
       const hash = `0x${'e'.repeat(63)}1` as Hex
       chain.receipts.set(hash, 'success')
+      // The chain holds the wallet's own transaction too, so a purchase can be found out by its call.
+      chain.transactions.set(hash.toLowerCase(), { from: BUYER, to: tx.to, input: tx.data })
       return hash
     }
   })
@@ -103,10 +105,13 @@ function rails(opts: { trusted: string; kind: 'managed' | 'web3'; gasless?: bool
       balance: async () => ({ balanceCents: 7000 as UsdCents, credits: 700 }),
       resolvers: () => ({ trade: async () => null, store: async () => ({ priceWei: '2300000000000000000', available: 10 }) }),
       reader: () => chain,
+      // What the chain says a hash's transaction is: the relay's and the wallet's, as the fake chain holds them.
+      manaEvidence: () => ({ transaction: async (c: number, h: string) => (await chain.transaction?.(c as never, h)) ?? null, receipt: (c: number, h: string) => chain.receipt(c as never, h), finalizedTime: async () => 0 }) as never,
       primeFlags: async () => {},
       // One tab: every operation's lock is this page's.
       claim: async () => () => {},
       creatorName: async () => null,
+      creatorFace: async () => null,
       manager: (chainId) => ({ chainId, address: opts.trusted, name: 'Decentraland Credits', version: '1.0.0' }),
       rail: () => ({
         relayerUrl: 'https://node.test/transactions-api/v1',
@@ -148,6 +153,17 @@ describe('the shell purchase on the real rails', () => {
     expect(r.wallet.sent).toHaveLength(1)
     expect(r.wallet.sent[0].to.toLowerCase()).toBe(DEDICATED)
     expect(r.relay.posts).toHaveLength(0)
+  })
+
+  it('holds a purchase the wallet sent and then dropped before its hash: nothing given back, nothing sent again', async () => {
+    const r = rails({ trusted: DEDICATED, kind: 'web3', gasless: false })
+    r.wallet.next = 'lost'
+    await r.buy()
+    await r.until('pending')
+    expect(r.wallet.sent).toHaveLength(1)
+    expect(r.shop.log.some((q) => q.name === 'cancelCreditAuthorizations')).toBe(false)
+    expect(r.shown.some((s) => s.view.step === 'failed')).toBe(false)
+    expect(r.events.some((e) => e.state === 'failed' || e.state === 'succeeded')).toBe(false)
   })
 
   it('refuses a credit issued for a manager the deployment doesn’t trust, and gives the credit back', async () => {
@@ -358,6 +374,35 @@ describe('the shell purchase on the real rails', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('says the account’s spent fee-free quota, and when it frees up, to a managed wallet', async () => {
+    const r = rails({ trusted: DEDICATED, kind: 'managed' })
+    r.relay.state.mode = 'refuse'
+    r.relay.state.refuseStatus = 429
+    r.relay.state.refuseBody = { error: 'quota_reached', message: 'Max amount of transactions reached for address. Quota: 30', quota: 30 }
+    await r.buy()
+    const failed = await r.until('failed')
+    expect(failed.view).toMatchObject({
+      step: 'failed',
+      retry: true,
+      message: "You've used all 30 fee-free transactions this account gets in 24 hours. Try again later."
+    })
+    expect(failed.view).not.toHaveProperty('switchTo')
+  })
+
+  it('gives a funded web3 wallet the relay’s reason beside the switch', async () => {
+    const r = rails({ trusted: DEDICATED, kind: 'web3', walletChain: 1 })
+    r.relay.state.mode = 'refuse'
+    r.relay.state.refuseStatus = 429
+    r.relay.state.refuseBody = { error: 'relay_budget_spent', message: 'The relay budget for today is spent' }
+    await r.buy()
+    const failed = await r.until('failed')
+    expect(failed.view).toMatchObject({
+      step: 'failed',
+      switchTo: 'Polygon',
+      message: 'The shared fee-free limit for this operation has been reached. Try again later. You can switch to Polygon and pay the network fee with your wallet. Nothing was bought.'
+    })
   })
 
   it('relays nothing when the hand-off isn’t kept: the signed purchase never leaves the browser', async () => {

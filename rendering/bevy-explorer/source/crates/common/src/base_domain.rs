@@ -18,11 +18,22 @@ static BASE_DOMAIN: OnceLock<String> = OnceLock::new();
 static SERVICES: OnceLock<HashMap<Service, String>> = OnceLock::new();
 static GATEWAY: OnceLock<crate::gateway::Gateway> = OnceLock::new();
 
-/// Only the native CLI installs a gateway. Deep links and web options cannot set it.
+/// Latch the gateway (`--gateway` / `?gateway=` / a link's `gateway=`). Re-latching the same
+/// gateway is fine, like [`set`]; a different one is an error.
 pub fn set_gateway(raw: &str) -> Result<(), String> {
-    GATEWAY
-        .set(crate::gateway::Gateway::parse(raw)?)
-        .map_err(|_| "--gateway already configured".to_owned())
+    let gateway = crate::gateway::Gateway::parse(raw)?;
+    match GATEWAY.get() {
+        Some(latched) if *latched == gateway => Ok(()),
+        Some(_) => Err("a different gateway is already configured".to_owned()),
+        None => GATEWAY
+            .set(gateway)
+            .map_err(|_| "a different gateway is already configured".to_owned()),
+    }
+}
+
+/// The latched gateway's base url, without a trailing slash.
+pub fn gateway() -> Option<&'static str> {
+    GATEWAY.get().map(crate::gateway::Gateway::prefix)
 }
 
 fn endpoint_override(service: Service) -> Option<String> {
@@ -78,8 +89,13 @@ pub fn gateway_signed_path(raw: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// A base domain as [`set`] latches it: trimmed and lowercased.
+pub fn normalize(domain: &str) -> String {
+    domain.trim().to_ascii_lowercase()
+}
+
 pub fn set(domain: &str) -> Result<(), String> {
-    let d = domain.trim().to_ascii_lowercase();
+    let d = normalize(domain);
     // ascii labels only: the value is spliced into http::Uri authorities, which reject
     // anything else (unwrapped at the composition sites, so a bad value must stop here)
     let label_ok =
@@ -115,6 +131,21 @@ pub fn decentraland_domain(url: &str) -> Option<&'static str> {
                 .strip_suffix(domain)
                 .is_some_and(|sub| sub.ends_with('.'))
     })
+}
+
+/// The Decentraland deployment a url runs on, when that url may be given this installation's
+/// persistent identifier (comms' `deviceIdentifier`, the feature-flags rollout id): a parsed url
+/// with an `https` scheme and a host, no username, password or fragment, on a
+/// [`decentraland_domain`]. None for anything else, so a third-party realm, a node or a local
+/// service never receives it.
+pub fn device_identifier_domain(url: &str) -> Option<&'static str> {
+    let parsed = url::Url::parse(url).ok()?;
+    let plain = parsed.scheme() == "https"
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.fragment().is_none();
+    plain.then(|| decentraland_domain(url)).flatten()
 }
 
 fn host(sub: &str) -> String {
@@ -231,6 +262,48 @@ pub fn url(service: Service, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_identifier_goes_only_to_plain_https_decentraland_urls() {
+        for (url, domain) in [
+            (
+                "https://comms-gatekeeper.decentraland.org/get-scene-adapter",
+                Some("decentraland.org"),
+            ),
+            (
+                "https://feature-flags.decentraland.zone/explorer.json",
+                Some("decentraland.zone"),
+            ),
+            ("https://decentraland.org/", Some("decentraland.org")),
+            // not https
+            ("http://feature-flags.decentraland.org/explorer.json", None),
+            ("wss://comms-gatekeeper.decentraland.org/ws", None),
+            // userinfo or a fragment
+            ("https://user@comms-gatekeeper.decentraland.org/", None),
+            (
+                "https://user:secret@comms-gatekeeper.decentraland.org/",
+                None,
+            ),
+            ("https://comms-gatekeeper.decentraland.org/#x", None),
+            // not a Decentraland host
+            (
+                "https://feature-flags.decentraland.org.example.test/explorer.json",
+                None,
+            ),
+            (
+                "https://gateway.example.test/mount/feature-flags/explorer.json",
+                None,
+            ),
+            ("https://notdecentraland.org/", None),
+            ("http://127.0.0.1:5222/feature-flags/explorer.json", None),
+            ("http://localhost:3000/explorer.json", None),
+            // not a url
+            ("decentraland.org", None),
+            ("", None),
+        ] {
+            assert_eq!(device_identifier_domain(url), domain, "{url}");
+        }
+    }
 
     // NOTE: asserts literal URLs, so no test in this crate may set() a custom domain —
     // tests share the process-wide OnceLock.

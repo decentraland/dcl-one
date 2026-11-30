@@ -5,6 +5,7 @@
 //! unanswerable authority is a 503, never a silent refusal); the grant
 //! writes are `store::*` over the PK-keyed tables.
 
+use crate::shared::casts::len_i64;
 use std::collections::BTreeMap;
 
 use axum::Json;
@@ -202,12 +203,11 @@ fn parse_permission(raw: &str) -> Option<Permission> {
     Permission::parse(raw)
 }
 
-/// The most addresses one permission edit notifies per direction.
-pub const MAX_NOTICES_PER_EDIT: usize = 50;
+/// The most addresses per notification write.
+const NOTICE_BATCH_SIZE: usize = 50;
 
 /// Notifies the addresses the edit in `tx` actually `added` or `removed`
-/// (the old permission events, at most [`MAX_NOTICES_PER_EDIT`] each) in the
-/// same transaction, then commits.
+/// in bounded batches in the same transaction, then commits.
 async fn commit_with_notices(
     state: &SharedState,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
@@ -217,22 +217,14 @@ async fn commit_with_notices(
     removed: &[String],
 ) -> Result<(), ApiError> {
     let now = chrono::Utc::now().naive_utc();
-    let capped = |a: &'_ [String]| a.len().min(MAX_NOTICES_PER_EDIT);
-    let mut notices = state.notices.permission_changed(
-        false,
-        world,
-        permission,
-        &removed[..capped(removed)],
-        now,
-    );
-    notices.extend(state.notices.permission_changed(
-        true,
-        world,
-        permission,
-        &added[..capped(added)],
-        now,
-    ));
-    state.notices.send(&mut tx, &notices).await?;
+    for (granted, addresses) in [(false, removed), (true, added)] {
+        for batch in addresses.chunks(NOTICE_BATCH_SIZE) {
+            let notices = state
+                .notices
+                .permission_changed(granted, world, permission, batch, now);
+            state.notices.send(&mut tx, &notices).await?;
+        }
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -336,9 +328,19 @@ fn metadata_strings(meta: &Value, key: &str) -> Vec<String> {
 }
 
 fn metadata_wallets(meta: &Value) -> Result<Vec<Address>, ApiError> {
-    metadata_strings(meta, "wallets")
+    let Some(wallets) = meta.get("wallets").filter(|wallets| !wallets.is_null()) else {
+        return Ok(Vec::new());
+    };
+    wallets
+        .as_array()
+        .ok_or_else(|| ApiError::bad_request("wallets must be an array of addresses."))?
         .iter()
-        .map(|w| parse_address(w))
+        .map(|wallet| {
+            let raw = wallet
+                .as_str()
+                .ok_or_else(|| ApiError::bad_request("wallets must be an array of addresses."))?;
+            parse_address(raw)
+        })
         .collect()
 }
 
@@ -396,14 +398,14 @@ fn access_from_metadata(meta: &Value, caps: AccessCaps) -> Result<AccessSetting,
             let wallets = metadata_strings(meta, "wallets");
             let communities = metadata_strings(meta, "communities");
             // Upstream checks the communities cap first.
-            if communities.len() as i64 > caps.communities {
+            if len_i64(communities.len()) > caps.communities {
                 return Err(ApiError::bad_request(format!(
                     "Too many communities. Maximum allowed is {}, but {} were provided.",
                     caps.communities,
                     communities.len()
                 )));
             }
-            if wallets.len() as i64 > caps.wallets {
+            if len_i64(wallets.len()) > caps.wallets {
                 return Err(ApiError::bad_request(format!(
                     "Too many wallets in allow-list. Maximum allowed is {}, but {} were provided.",
                     caps.wallets,
@@ -754,7 +756,7 @@ fn bounding_box(q: &QueryPairs) -> Result<Option<(i32, i32, i32, i32)>, ApiError
     };
     let coordinate = |raw: &str| {
         js_parse_int(raw)
-            .map(|n| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+            .map(crate::shared::casts::clamp_i32)
             .ok_or_else(|| ApiError::bad_request("Bounding box parameters must be valid integers."))
     };
     Ok(Some((
