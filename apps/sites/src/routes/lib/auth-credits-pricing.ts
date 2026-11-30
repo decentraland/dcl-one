@@ -2,13 +2,17 @@
 //       authorizedCharge.ts (fetchAuthorizedCharge, verifyAuthorizedCharge, verifyApproximateCharge),
 //       utils.ts (readManaUsdRate: the marketplace's own feed, the staleness and skew limits).
 // decentraland/auth is Apache-2.0.
-// What a purchase actually takes from the Credits balance, proved before a price goes on screen. The bytes prove what the
-// item costs; the balance loses what the ledger recorded against the credit's salt when it was authorized, from a price
-// the client supplied. The salt is in the signed payload, so the charge is read by it (`GET /credits/authorize/{salt}`,
-// the node's credits module) and must agree with the signed price: exactly for a USD-pegged one, within the feed's
-// movement for a MANA one. Anything else, a ledger or a feed that can't answer included, shows no price at all.
+// What a purchase actually takes from the Credits balance, proved before a price goes on screen. The bytes prove what
+// the item costs; the balance loses what the ledger recorded against the credit's salt when it was authorized, from a
+// price the client supplied. The salt is in the signed payload, so the charge is read by it (`GET
+// /shop-api/v1/credit-authorizations/{salt}`, the node's credits module) and must agree with the signed price: exactly
+// for a USD-pegged one, within the feed's movement for a MANA one. Anything else, a ledger or a feed that can't answer
+// included, shows no price at all.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 
+import { ENDPOINTS } from "@shop/api/endpoints";
+
+import { shopEndpointPath } from "@/data/lib/account/credits";
 import { signedFetch } from "@/data/lib/auth/signer";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { ContractName, getContract } from "@/data/lib/creators/chain/contracts";
@@ -83,7 +87,7 @@ const LOOKUP_TIMEOUT_MS = 10_000;
 export async function fetchAuthorizedCharge(salt: string, identity: AuthIdentity): Promise<AuthorizedChargeResult> {
   let res: Response;
   try {
-    res = await signedFetch(identity, `/credits/authorize/${encodeURIComponent(salt)}`, {
+    res = await signedFetch(identity, shopEndpointPath(ENDPOINTS.creditAuthorizationCharge, { salt }), {
       method: "GET",
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });

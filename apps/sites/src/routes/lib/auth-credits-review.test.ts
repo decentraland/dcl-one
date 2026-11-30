@@ -221,4 +221,29 @@ describe("fetchCollectionItem", () => {
     expect((await fetchCollectionItem(COLLECTION, "7", POLYGON, odd)).imageUrl).toBe("");
     await expect(fetchCollectionItem(COLLECTION, "7", 1)).rejects.toThrow(/indexed/);
   });
+
+  it("lets go of a failed answer's body, and stops reading one past the size cap", async () => {
+    const failed = new Response("unavailable", { status: 503 });
+    const cancel = vi.spyOn(failed.body!, "cancel");
+    await expect(fetchCollectionItem(COLLECTION, "7", POLYGON, (async () => failed) as unknown as typeof fetch)).rejects.toThrow("503");
+    expect(cancel).toHaveBeenCalledOnce();
+
+    // A body that keeps coming: reading stops, and the stream is cancelled, once it passes the cap.
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(64 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await expect(
+      fetchCollectionItem(COLLECTION, "7", POLYGON, (async () => new Response(endless, { status: 200 })) as unknown as typeof fetch),
+    ).rejects.toThrow(/too large/);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(16);
+  });
 });

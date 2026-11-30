@@ -2,7 +2,7 @@
 //       OffChainMarketplacePolygonV3.ts (accept, the same signature in both; manaUsdAggregator), CollectionStore.ts (buy).
 //       decentraland-transactions is Apache-2.0. The feed's own two reads are Chainlink's AggregatorV3Interface.
 // Only the functions a credits purchase is read through: a call to any other function of these contracts reads as no
-// purchase, and the request stays on the generic review.
+// purchase, and the request is refused.
 import { parseAbi, type Abi } from "viem";
 
 export const CREDITS_MANAGER_ABI: Abi = parseAbi([

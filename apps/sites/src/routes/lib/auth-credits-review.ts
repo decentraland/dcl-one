@@ -18,11 +18,17 @@ import {
   type CreditsPurchase,
   type CreditsPurchaseAsset,
 } from "./auth-credits-purchase";
-import { approximateChargeBounds, verifyCharge, type AuthorizedChargeResult, type ManaUsdRate } from "./auth-credits-pricing";
+import {
+  approximateChargeBounds,
+  verifyCharge,
+  type AuthorizedChargeResult,
+  type ChargeVerdict,
+  type ManaUsdRate,
+} from "./auth-credits-pricing";
 import { manaContract } from "./auth-relay-contracts";
 import { RPC_INVALID_PARAMS, type RequestRejection } from "./auth-request-params";
 import { RefusedDecentralandCall } from "./auth-request-route";
-import type { ChargeVerdict } from "./auth-credits-pricing";
+import { RARITIES, readCapped } from "./auth-transfer";
 
 /** The credits the screen states: always the ledger's charge, checked against the signed price. */
 export type CreditsPricing =
@@ -201,7 +207,6 @@ export async function creditsReview(
 
 const ITEM_URN_NETWORKS: Readonly<Record<number, string>> = { 137: "matic", 80002: "amoy" };
 const MAX_ENTITY_BYTES = 256 * 1024;
-const RARITIES = new Set(["common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
 
 /**
  * A collection item's name, rarity and thumbnail, from the node's catalyst (`/content/entities/active`), addressed by the
@@ -223,10 +228,11 @@ export async function fetchCollectionItem(
     body: JSON.stringify({ pointers: [urn] }),
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`The catalyst answered ${res.status}`);
-  const text = await res.text();
-  if (text.length > MAX_ENTITY_BYTES) throw new Error("The entity is too large");
-  const entities = JSON.parse(text) as unknown;
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`The catalyst answered ${res.status}`);
+  }
+  const entities = JSON.parse(await readCapped(res, MAX_ENTITY_BYTES)) as unknown;
   const entity = Array.isArray(entities) ? (entities[0] as Record<string, unknown> | undefined) : undefined;
   const metadata = entity?.metadata as Record<string, unknown> | undefined;
   if (!entity || !metadata || typeof metadata !== "object") throw new Error(`No entity is deployed for ${urn}`);

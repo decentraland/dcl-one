@@ -58,6 +58,20 @@ describe("verifyCharge", () => {
 });
 
 describe("fetchAuthorizedCharge", () => {
+  it("asks at the legacy alias on a node that serves the Shop API in legacy mode", async () => {
+    vi.stubGlobal("window", { __SHOP_API_MODE__: "legacy" });
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        return new Response(JSON.stringify({ usdCents: 50, lines: 1, status: "pending" }), { status: 200 });
+      }),
+    );
+    expect((await fetchAuthorizedCharge(SALT, identity)).status).toBe("found");
+    expect(calls).toEqual([`/credits/credits/authorize/${SALT}`]);
+  });
+
   const answer = (response: Response | Error) => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     vi.stubGlobal(
@@ -75,7 +89,13 @@ describe("fetchAuthorizedCharge", () => {
   it("asks the node's ledger for the salt, signed as the buyer", async () => {
     const calls = answer(json({ usdCents: 50, lines: 1, status: "pending" }));
     expect(await fetchAuthorizedCharge(SALT, identity)).toEqual({ status: "found", charge: { cents: 50, lines: 1, status: "pending" } });
-    expect(calls[0].url).toBe(`/credits/authorize/${SALT}`);
+    // The route the node serves the charge at (ENDPOINTS.creditAuthorizationCharge), signed for that path.
+    expect(calls[0].url).toBe(`/shop-api/v1/credit-authorizations/${SALT}`);
+    expect(
+      [...new Headers(calls[0].init.headers).entries()].some(
+        ([name, value]) => name.startsWith("x-identity-auth-chain-") && value.includes(`get:/shop-api/v1/credit-authorizations/${SALT}`),
+      ),
+    ).toBe(true);
     expect(calls[0].init.method).toBe("GET");
     expect(new Headers(calls[0].init.headers).get("x-identity-auth-chain-0")).toContain(BUYER);
   });

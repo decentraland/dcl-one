@@ -5,9 +5,9 @@
 // decentraland/auth is Apache-2.0.
 // A credits purchase as the Explorer asks for one: an `eth_signTypedData_v4` of the MetaTransaction the CreditsManager
 // hashes, whose call is a `useCredits` spending one credit on one item. Everything returned here is read out of the bytes
-// the signature covers. Unlike upstream, which refuses a MetaTransaction for a Decentraland contract that deviates from
-// what the SDK builds, a request that isn't exactly this shape is simply not recognized: it stays on the generic review,
-// which shows it whole.
+// the signature covers. As upstream does, a MetaTransaction for the Credits contract that deviates from what the SDK
+// builds is refused (checkCreditsMetaTransaction); so is an exact `useCredits` that isn't the one purchase recognized
+// here (auth-credits-review.ts).
 import { hashTypedData, toFunctionSelector, type AbiFunction } from "viem";
 
 import { ContractName, getContract } from "@/data/lib/creators/chain/contracts";
@@ -87,7 +87,10 @@ function onlyElement(value: unknown): unknown {
   return Array.isArray(value) && value.length === 1 ? value[0] : null;
 }
 
-/** Timestamps are signed in seconds; a value large enough to be milliseconds isn't one this screen reads. */
+/**
+ * Timestamps are signed in seconds; one whose milliseconds a JavaScript number can't hold exactly isn't one this screen
+ * reads.
+ */
 function isSeconds(value: bigint): boolean {
   return value < BigInt(Number.MAX_SAFE_INTEGER) / BigInt(MILLISECONDS_PER_SECOND);
 }

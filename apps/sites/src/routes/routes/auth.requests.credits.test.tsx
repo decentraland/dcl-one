@@ -81,7 +81,7 @@ function serve(
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) return json({});
       if (url.endsWith("/internal/thirdweb-sign")) return json({ signature: SIGNATURE });
-      if (url === `/credits/authorize/${CREDIT_SALT}`) {
+      if (url === `/shop-api/v1/credit-authorizations/${CREDIT_SALT}`) {
         return ledger === "down" ? json({ error: "unavailable" }, 503) : ledger ? json(ledger) : json({ error: "not found" }, 404);
       }
       if (url === "/content/entities/active") {
@@ -253,7 +253,7 @@ describe("a credits purchase from the Explorer", () => {
     expect(screen.getByText(/not a purchase this page signs \(custom_external_call\)/)).toBeTruthy();
     expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ error: { code: -32602 } });
     expect(calls.some((c) => c.url.endsWith("/internal/thirdweb-sign"))).toBe(false);
-    expect(calls.some((c) => c.url.startsWith("/credits/authorize/"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("/shop-api/v1/credit-authorizations/"))).toBe(false);
   });
 
   it("is refused, never signed, when the ledger confirms another charge than this item's price", async () => {
@@ -306,7 +306,7 @@ describe("a credits purchase from the Explorer", () => {
     expect(await screen.findByText("This request can't be approved")).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: /I take full responsibility/ })).toBeNull();
     expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ sender: BUYER, error: { code: -32602 } });
-    expect(calls.some((c) => c.url.startsWith("/credits/authorize/"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("/shop-api/v1/credit-authorizations/"))).toBe(false);
     expect(calls.some((c) => c.url.endsWith("/internal/thirdweb-sign"))).toBe(false);
   });
 
@@ -361,6 +361,6 @@ describe("a credits purchase from the Explorer", () => {
     open();
     expect(await screen.findByRole("checkbox", { name: /I take full responsibility/ })).toBeTruthy();
     expect(screen.queryByText("Confirm your purchase")).toBeNull();
-    expect(calls.some((c) => c.url.startsWith("/credits/authorize/"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("/shop-api/v1/credit-authorizations/"))).toBe(false);
   });
 });
