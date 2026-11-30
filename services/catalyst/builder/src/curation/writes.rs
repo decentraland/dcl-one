@@ -696,11 +696,19 @@ async fn submitted(conn: &mut PgConnection, item: Uuid) -> Result<(String, bool)
     .bind(item)
     .fetch_one(conn)
     .await?;
-    let hash = hash.filter(|h| super::content_hash(h)).ok_or_else(|| {
-        ApiError::conflict("The item has no content hash to curate")
-            .with_data(json!({ "id": item }))
-    })?;
+    let hash = hash
+        .filter(|h| super::content_hash(h))
+        .ok_or_else(|| no_content(item))?;
     Ok((hash, mapped))
+}
+
+fn no_content(item: Uuid) -> ApiError {
+    ApiError::conflict("The item has no content hash to curate").with_data(json!({ "id": item }))
+}
+
+fn content_changed(item: Uuid, hash: &str) -> ApiError {
+    ApiError::conflict("The item changed since it was reviewed")
+        .with_data(json!({ "id": item, "contentHash": hash }))
 }
 
 /// `PATCH /v1/items/:id/curation`.
@@ -771,8 +779,7 @@ async fn set_item_curation(
 ) -> Result<(ItemCurationOut, String), ApiError> {
     let (hash, mapped) = submitted(&mut *conn, item).await?;
     if approves.is_some_and(|approved| approved != hash) {
-        return Err(ApiError::conflict("The item changed since it was reviewed")
-            .with_data(json!({ "id": item, "contentHash": hash })));
+        return Err(content_changed(item, &hash));
     }
     let updated: ItemCurationOut = sqlx::query_as(
         "UPDATE builder.item_curations SET status = COALESCE($2, status), content_hash = $3, \
@@ -802,7 +809,8 @@ async fn set_item_curation(
 /// curation, or of another collection, is left alone. An approval names in
 /// `named` the content hash it approves, as the committee's does, and an
 /// item holding other content refuses the whole request with 409. Answers
-/// how many were set.
+/// how many were set. The moves are decided per item and written in one
+/// statement, so a thousand items cost the same six as one.
 pub async fn operate_items(
     state: &SharedState,
     operator: Operator,
@@ -826,43 +834,97 @@ pub async fn operate_items(
     .bind(items)
     .fetch_all(&mut *tx)
     .await?;
+    let newest = rows::newest_of_each_item(&mut tx, &members).await?;
+    let submitted = submitted_of_each(&mut tx, &members).await?;
     let approves = status == Status::Approved;
-    let mut set = 0;
-    for item in members {
-        let Some(previous) = rows::newest_of_item(&mut tx, item).await? else {
+    let mut moves: Vec<(Uuid, Option<&'static str>, String, bool)> = Vec::new();
+    let mut details: Vec<(String, Value)> = Vec::new();
+    for item in &members {
+        let Some(previous) = newest.get(item) else {
             continue;
         };
         let from = Status::parse(&previous.status);
         let Change::Update {
             status: decided, ..
         } = transitions::decide(Curation::Item, from, request, Actor::Operator)
-            .map_err(|r| refused(r, item))?
+            .map_err(|r| refused(r, *item))?
         else {
-            return Err(refused(Refusal::ItemStatusOnly, item));
+            return Err(refused(Refusal::ItemStatusOnly, *item));
         };
-        let reviewed = match (approves, named.get(&item)) {
-            (true, None) => return Err(approval_names_content(item)),
+        let reviewed = match (approves, named.get(item)) {
+            (true, None) => return Err(approval_names_content(*item)),
             (true, hash) => hash.map(String::as_str),
             (false, _) => None,
         };
-        let (_, hash) =
-            set_item_curation(&mut tx, collection, item, previous.id, decided, reviewed).await?;
-        let target = item.to_string();
-        audit::record(
-            &mut *tx,
-            &audit::Entry::new(operator.actor(), "create", "builder.item_curation.update")
-                .target(Some(&target))
-                .detail(json!({
-                    "from": previous.status,
-                    "status": decided.map(Status::as_str),
-                    "content_hash": hash,
-                })),
+        let (hash, mapped) = submitted.get(item).cloned().ok_or_else(|| no_content(*item))?;
+        if reviewed.is_some_and(|approved| approved != hash) {
+            return Err(content_changed(*item, &hash));
+        }
+        details.push((
+            item.to_string(),
+            json!({
+                "from": previous.status,
+                "status": decided.map(Status::as_str),
+                "content_hash": hash,
+            }),
+        ));
+        moves.push((previous.id, decided.map(Status::as_str), hash, mapped));
+    }
+    let set = moves.len() as u64;
+    if set > 0 {
+        sqlx::query(
+            "UPDATE builder.item_curations k SET status = COALESCE(m.status, k.status), \
+               content_hash = m.hash, is_mapping_complete = m.mapped, \
+               updated_at = GREATEST(k.updated_at, timezone('UTC', clock_timestamp())) \
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::boolean[]) \
+               AS m(id, status, hash, mapped) \
+             WHERE k.id = m.id",
         )
+        .bind(moves.iter().map(|m| m.0).collect::<Vec<_>>())
+        .bind(moves.iter().map(|m| m.1).collect::<Vec<_>>())
+        .bind(moves.iter().map(|m| m.2.as_str()).collect::<Vec<_>>())
+        .bind(moves.iter().map(|m| m.3).collect::<Vec<_>>())
+        .execute(&mut *tx)
         .await?;
-        set += 1;
+        sqlx::query(
+            "UPDATE builder.collection_curations SET \
+               updated_at = GREATEST(updated_at, timezone('UTC', clock_timestamp())) WHERE collection_id = $1",
+        )
+        .bind(collection)
+        .execute(&mut *tx)
+        .await?;
+        let entries: Vec<audit::Entry<'_>> = details
+            .iter()
+            .map(|(target, detail)| {
+                audit::Entry::new(operator.actor(), "create", "builder.item_curation.update")
+                    .target(Some(target.as_str()))
+                    .detail(detail.clone())
+            })
+            .collect();
+        audit::record_all(&mut *tx, &entries).await?;
     }
     tx.commit().await?;
     Ok(set)
+}
+
+/// The content hash and mapping state of each of `items` that has one, by
+/// item id ([`submitted`] for many).
+async fn submitted_of_each(
+    conn: &mut PgConnection,
+    items: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, (String, bool)>, ApiError> {
+    let rows: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id, local_content_hash, mappings IS NOT NULL FROM builder.items WHERE id = ANY($1)",
+    )
+    .bind(items)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, hash, mapped)| {
+            Some((id, (hash.filter(|h| super::content_hash(h))?, mapped)))
+        })
+        .collect())
 }
 
 /// `POST /v1/items/:id/curation`.

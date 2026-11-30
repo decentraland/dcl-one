@@ -143,6 +143,21 @@ pub async fn newest_of_item(
     .await?)
 }
 
+/// The newest curation of each of `items` that has one, by item id.
+pub async fn newest_of_each_item(
+    conn: &mut PgConnection,
+    items: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, ItemCurationOut>, ApiError> {
+    let rows: Vec<ItemCurationOut> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT ON (k.item_id) {ITEM_COLUMNS} FROM builder.item_curations k \
+         WHERE k.item_id = ANY($1) ORDER BY k.item_id, k.created_at DESC"
+    )))
+    .bind(items)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.item_id, row)).collect())
+}
+
 /// The newest curation of every collection, by collection id.
 pub async fn newest_of_every_collection(
     conn: &mut PgConnection,
