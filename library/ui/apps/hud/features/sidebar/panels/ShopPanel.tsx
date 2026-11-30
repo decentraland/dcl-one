@@ -4,9 +4,7 @@
 // Nothing here is a stand-in: the amount shows once the caller knows it, and a banner shows only
 // when the caller can open its section.
 
-import { withUtm } from '@explorer-core/lib/utm'
-import { checkoutSiteUrl } from '@hud-host'
-import { wholeCredits } from '../../credits/useCredits'
+import { useBuyCredits, wholeCredits } from '../../credits/useCredits'
 import coin from '../../../assets/sidebar-shop/credits.svg?no-inline'
 import emotesArt from '../../../assets/sidebar-shop/banner-emotes.webp'
 import wearablesArt from '../../../assets/sidebar-shop/banner-wearables.webp'
@@ -31,9 +29,9 @@ const BANNERS: { section: ShopPanelSection; title: string; action: string; art: 
 ]
 
 export function ShopPanel({ credits, explore, onClose }: ShopPanelProps): React.JSX.Element {
-  const buyCredits = (): void => {
-    // The site whose node the in-world checkout reads its balance from (the host's checkoutSiteUrl).
-    window.open(withUtm(checkoutSiteUrl('/shop/credits')), '_blank', 'noopener')
+  const buy = useBuyCredits()
+  const buyCredits = (e: React.MouseEvent): void => {
+    buy(e.detail === 0 ? 'keyboard' : 'pointer')
     onClose?.()
   }
   const banners = BANNERS.flatMap((banner) => {

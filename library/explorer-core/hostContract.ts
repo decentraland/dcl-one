@@ -106,6 +106,10 @@ export interface HostCredits {
   balance(): Promise<number | null>
   /** Calls `fn` when the balance may have changed; returns the unsubscribe. */
   onChange(fn: () => void): () => void
+  /** Whether this session can buy Credits in the host's own dialog; false on any failure. */
+  canBuy(): Promise<boolean>
+  /** Opens the host's Buy Credits dialog, which lists the packs, opens the payment page and watches the order. */
+  buy(input?: 'pointer' | 'keyboard'): Promise<void>
 }
 
 export interface HudHost {

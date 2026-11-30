@@ -1,7 +1,8 @@
 // The player's Credits, where the host's page can read the balance (`@hud-host`'s `credits`; Sites /play). The
 // host signs the read as the account that is signed in, so there is nothing to show for a guest or nobody.
-import { useEffect, useState } from 'react'
-import { credits } from '@hud-host'
+import { useCallback, useEffect, useState } from 'react'
+import { checkoutSiteUrl, credits } from '@hud-host'
+import { withUtm } from '@explorer-core/lib/utm'
 import { useOptionalSession } from '../session/SessionContext'
 
 /** The amount as the design writes it: whole, with no thousands separator. */
@@ -35,4 +36,37 @@ export function useCredits(shown: boolean): number | undefined {
     }
   }, [shown, signIn])
   return credits != null && balance?.signIn === signIn ? (balance.credits ?? undefined) : undefined
+}
+
+/**
+ * BUY CREDITS: the host's own dialog where this session can buy there (asked once per sign-in), else the credits
+ * page of the site in a new tab. The answer is known before the press, so the tab opens in the press itself.
+ */
+export function useBuyCredits(): (input?: 'pointer' | 'keyboard') => void {
+  const session = useOptionalSession()
+  const signIn = `${session?.phase ?? ''}|${session?.login.account ?? ''}`
+  const [inHost, setInHost] = useState(false)
+  useEffect(() => {
+    setInHost(false)
+    if (!credits) return
+    let alive = true
+    void credits.canBuy().then(
+      (yes) => alive && setInHost(yes),
+      () => {}
+    )
+    return () => {
+      alive = false
+    }
+  }, [signIn])
+  return useCallback(
+    (input) => {
+      if (credits && inHost) {
+        credits.buy(input).catch((e: unknown) => console.warn('[credits] could not open', e))
+        return
+      }
+      // The site whose node the in-world checkout reads its balance from (the host's checkoutSiteUrl).
+      window.open(withUtm(checkoutSiteUrl('/shop/credits')), '_blank', 'noopener')
+    },
+    [inHost]
+  )
 }

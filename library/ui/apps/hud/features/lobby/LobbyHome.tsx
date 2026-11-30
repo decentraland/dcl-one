@@ -15,11 +15,10 @@ import notificationsOn from '../../assets/lobby/notifications-on.png'
 import placesIcon from '../../assets/lobby/places-off.png'
 import { BarButton, MaskIcon } from '@dcl/one-ui'
 import { ContextMenu, showToast } from '../../design'
-import { checkoutSiteUrl, isNativeHud, serviceUrl } from '@hud-host'
+import { isNativeHud, serviceUrl } from '@hud-host'
 import { exitApplication } from '../gate/exitApplication'
 import { bugReportUrl } from '@explorer-core/lib/bugReport'
 import { clickButton } from '@explorer-core/lib/analytics'
-import { withUtm } from '@explorer-core/lib/utm'
 import { userColor } from '@explorer-core/lib/identity'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -38,7 +37,7 @@ import { modalHole } from '../backpack/BackpackModal'
 import { EngineViewport } from '../engine/EngineViewport'
 import { DEGREES_PER_PX } from '../engine/AvatarDragSurface'
 import { openCommunityModal } from '../communities/CommunityModal'
-import { useCredits, wholeCredits } from '../credits/useCredits'
+import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
 import { lobbyEvents } from '../events/eventsStore'
@@ -208,6 +207,7 @@ export function LobbyHome({
   const profile = session.profile.data
   const stored = useStoredProfile(session.login.account ?? undefined)
   const credits = useCredits(true)
+  const buyCredits = useBuyCredits()
   const rootRef = useRef<HTMLDivElement>(null)
   const { canvas, toCanvas } = useCanvas(rootRef)
 
@@ -622,10 +622,9 @@ export function LobbyHome({
         {credits != null && (
           <BarButton
             aria-label={`${wholeCredits(credits)} Credits. Buy Credits`}
-            onClick={() => {
+            onClick={(e) => {
               clickButton('CREDITS', 'LOBBY')
-              // The site whose node the in-world checkout reads its balance from (the host's checkoutSiteUrl).
-              window.open(withUtm(checkoutSiteUrl('/shop/credits')), '_blank', 'noopener')
+              buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')
             }}
           >
             <img src={creditsIcon} alt="" width={32} height={32} draggable={false} />
