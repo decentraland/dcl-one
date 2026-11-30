@@ -43,6 +43,24 @@ describe("when the server asks the node for its network", () => {
     });
   });
 
+  describe("and two requests ask before the node has answered", () => {
+    let answers: Promise<(number | undefined)[]>;
+
+    beforeEach(() => {
+      about = answering(1);
+      answers = Promise.all([nodeNetworkId(), nodeNetworkId()]);
+    });
+
+    it("should answer both with the node's network", async () => {
+      await expect(answers).resolves.toEqual([1, 1]);
+    });
+
+    it("should read the node once, not once per request", async () => {
+      await answers;
+      expect(reads).toBe(1);
+    });
+  });
+
   describe("and the node fails", () => {
     beforeEach(() => {
       about = () => new Response("down", { status: 503 });
