@@ -313,7 +313,7 @@ is the engine default); changing one shows the preset as Custom.
 - **One control per band.** The ring is the only setting of its band. The counts follow it, so
   a wider ring never draws fewer: `AppConfig::near_lods_cap` is ring × (ring + 1), at most 40
   (6, 12 and 20 at rings 2, 3 and 4). `AppConfig::far_lods_cap` follows where far LODs end
-  (`AppConfig::far_lod_edge`: the far ring, or the imposter tiles where they are nearer), not
+  (the far ring, or the imposter tiles where they are nearer), not
   the slider alone, so a ring past that edge adds none: 100, 200 and 400 at 12, 18 and 30
   parcels, linear between. They bound memory where scenes are dense, nearest in view first.
 - **The rings move together.** Setting a ring moves the others along where they would cross it

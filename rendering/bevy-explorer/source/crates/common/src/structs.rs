@@ -883,7 +883,7 @@ impl AppConfig {
     /// second imposter distance and are in use within one tile's diagonal past it: about 18
     /// parcels out on Normal and 30 on Ultra. With no tile that large, the far ring alone ends
     /// them.
-    pub fn far_lod_edge(&self) -> u16 {
+    fn far_lod_edge(&self) -> u16 {
         let ring = self
             .far_lod_ring
             .clamp(*FAR_LOD_RINGS.start(), *FAR_LOD_RINGS.end());

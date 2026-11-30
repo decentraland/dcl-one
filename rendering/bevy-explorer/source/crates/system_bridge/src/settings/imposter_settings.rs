@@ -52,13 +52,18 @@ impl AppSetting for ImposterSetting {
     }
 
     fn save(&self, config: &mut AppConfig) {
+        // a preset sets this to the level it already has: only a change of level resets the
+        // multisampling a launch flag or the console set
+        let level_changes = Self::load(config) != *self;
         config.set_imposters(match self {
             ImposterSetting::Off => &[],
             ImposterSetting::Low => &IMPOSTER_DISTANCES_NORMAL,
             ImposterSetting::High => &IMPOSTER_DISTANCES_ULTRA,
         });
-        config.scene_imposter_multisample = false;
-        config.scene_imposter_multisample_amount = 0.0;
+        if level_changes {
+            config.scene_imposter_multisample = false;
+            config.scene_imposter_multisample_amount = 0.0;
+        }
     }
 
     fn load(config: &AppConfig) -> Self {
@@ -113,6 +118,21 @@ mod tests {
             assert_eq!(config.scene_imposter_distances.last(), Some(&800.0));
             assert!(!FarLodRingSetting::is_disabled(&config));
         }
+    }
+
+    #[test]
+    fn only_a_change_of_level_resets_multisampling() {
+        let mut config = AppConfig {
+            scene_imposter_multisample: true,
+            scene_imposter_multisample_amount: 0.5,
+            ..Default::default()
+        };
+        ImposterSetting::Low.save(&mut config);
+        assert!(config.scene_imposter_multisample);
+        assert_eq!(config.scene_imposter_multisample_amount, 0.5);
+        ImposterSetting::High.save(&mut config);
+        assert!(!config.scene_imposter_multisample);
+        assert_eq!(config.scene_imposter_multisample_amount, 0.0);
     }
 
     #[test]
