@@ -163,8 +163,8 @@ pub struct MeasureArgs {
         default_missing_value = "true"
     )]
     pub release_not_measured: Option<String>,
-    /// Extra page parameters for the baseline runs only, appended after --query (e.g.
-    /// bevyVariants=off)
+    /// Extra page parameters for the baseline runs only, added after --query and replacing any
+    /// of its parameters with the same key (e.g. bevyVariants=off)
     #[arg(long = "base-query", env = "BASE_EXTRA_QUERY")]
     pub base_query: Option<String>,
     /// The runner label that names the report section (runs_on.txt)
@@ -191,8 +191,8 @@ pub struct LegArgs {
     /// The latest release's web app
     #[arg(long)]
     pub release: Option<String>,
-    /// Extra page parameters for the baseline runs only, appended after --query (e.g.
-    /// bevyVariants=off)
+    /// Extra page parameters for the baseline runs only, added after --query and replacing any
+    /// of its parameters with the same key (e.g. bevyVariants=off)
     #[arg(long = "base-query", env = "BASE_EXTRA_QUERY")]
     pub base_query: Option<String>,
     /// The runner label that names the report section

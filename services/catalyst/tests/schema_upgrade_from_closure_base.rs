@@ -88,8 +88,10 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0070_shop_mirror_chain",
             "0071_shop_testnet_sale_and_trade_venues",
             "0072_shop_verified_item_rows",
+            "0073_land_authz_transfer_parties",
             "0078_shop_nft_last_sale",
             "0079_credits_seasonal_visit_goals",
+            "0094_shop_historical_holdings",
         ])
         .collect()
 }
@@ -1374,7 +1376,7 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
         .await
         .unwrap();
     assert_eq!(
-        ledger as usize,
+        usize::try_from(ledger).unwrap(),
         schema_migrate::parse_steps(catalyst::db::MIGRATIONS_SQL).len()
     );
     old.drop().await;
