@@ -21,8 +21,9 @@
 //   the tree's at the current parameters (children share their normalized time).
 // - During a cross-fade the current state, as the animator reports it (tag), is the source until the cross-fade ends.
 // - A table is refused when a state could not be timed: a clip it may play missing or of no length, a time scale or a
-//   state speed that is not positive, a caller's motion without a tree left by a duration or an exit time that needs
-//   its length, or a transition to no state or of no duration.
+//   state speed that is not positive, a caller's motion without a tree or a state that keeps the previous clip left
+//   (by its own transitions or Any State's) by a duration or an exit time that needs its length, or a transition to
+//   no state or of no duration.
 // Self-contained: no scene state, so it can serve any avatar.
 
 export type Params = Record<string, number | boolean | undefined>;
@@ -182,7 +183,8 @@ export class Animator {
   }
 
   // Length (s) of one normalized unit of the current state: its picked clip's, or a caller's tree's at the parameters
-  // (a caller's motion without a tree has none: only fixed durations may leave it).
+  // (a caller's motion without a tree has none, and a state that keeps the previous clip has the previous state's: only
+  // fixed durations may leave them).
   private stateLength(p: Params): number {
     const m = this.c.states[this.state].motion;
     if (typeof m === 'object' && 'scene' in m && m.tree) return treeLength(m.tree, p, this.c) / (this.c.states[this.state].speed ?? 1);
@@ -217,11 +219,14 @@ function check(c: AnimatorController) {
       if (!positive(c.clips[clip].length)) fail(`${name}: ${clip} is ${c.clips[clip].length} s long`);
       if (!positive(timeScale)) fail(`${name}: ${clip} at a time scale of ${timeScale}`);
     }
-    const untimed = typeof st.motion === 'object' && 'scene' in st.motion && !st.motion.tree;
+    // a caller's motion without a tree has no length; a state that keeps the previous clip has that state's
+    const untimed = st.motion === 'previous' || ('scene' in st.motion && !st.motion.tree);
+    const timed = (tr: Transition) => !tr.fixed || tr.exitTime !== undefined;
     for (const tr of st.transitions) {
       leads(name, tr);
-      if (untimed && (!tr.fixed || tr.exitTime !== undefined)) fail(`${name} -> ${tr.to} needs a length ${name} does not have`);
+      if (untimed && timed(tr)) fail(`${name} -> ${tr.to} needs a length ${name} does not have`);
     }
+    for (const tr of c.any) if (untimed && timed(tr)) fail(`Any State -> ${tr.to} needs a length ${name} does not have`);
   }
 }
 

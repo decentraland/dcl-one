@@ -130,3 +130,19 @@ test('a table with a clip or a state that cannot be timed is refused', () => {
   assert.throws(table((c) => { c.states.A.transitions[0].to = 'D' }), /A -> D: no such state/)
   assert.throws(table((c) => { c.states.A.transitions[0].duration = -1 }), /A -> B: duration -1/)
 })
+
+test('a state that keeps the previous clip is left only by a fixed duration', () => {
+  // B keeps A's clip, so its length is A's, not one of its own
+  const table = (edit: (c: AnimatorController) => void) => () => {
+    const c = machine({ A: [go('B', { when: on('toB') })], B: [go('A', { when: on('toA') })] })
+    c.states.B.motion = 'previous'
+    edit(c)
+    return new Animator(c)
+  }
+  assert.doesNotThrow(table(() => {}))
+  assert.throws(table((c) => { c.states.B.transitions[0].exitTime = 0.5 }), /B -> A needs a length B does not have/)
+  assert.throws(table((c) => { c.states.B.transitions[0].fixed = false }), /B -> A needs a length B does not have/)
+  // an Any State transition leaves every state, B included
+  assert.throws(table((c) => { c.any.push(go('A', { when: on('any'), fixed: false, duration: 0.1 })) }),
+    /Any State -> A needs a length B does not have/)
+})
