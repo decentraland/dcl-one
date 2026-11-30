@@ -5,10 +5,12 @@
 # open one; a run that could not take a reading does the same on an issue of its own, so trouble
 # with the runner never reads as a slower client.
 #
-# It runs on the Windows GPU runner the end-to-end suite uses (BEVY_E2E_WINDOWS_RUNNER); until that
-# variable is set the measuring job is skipped. Each client signs in as a guest, so the measuring
-# job holds no secret and no write permission; the issue is written by a hosted job that reads the
-# uploaded readings as data.
+# It runs on the Windows GPU runner the end-to-end suite uses (BEVY_E2E_WINDOWS_RUNNER), and only
+# while the BEVY_EXPLORER_LOADING_TIME repository variable is `true`; otherwise every job is
+# skipped, a manual run included. The variable stays off until the production owners agree to the
+# guest profiles and sessions each run adds, and the live client reports `firstRing`. Each client
+# signs in as a guest, so the measuring job holds no secret and no write permission; the issue is
+# written by a hosted job that reads the uploaded readings as data.
 name: Bevy Explorer / Loading time
 'on':
   schedule:
@@ -21,7 +23,7 @@ concurrency:
 jobs:
   measure:
     name: Measure (Windows GPU)
-    if: vars.BEVY_E2E_WINDOWS_RUNNER != ''
+    if: vars.BEVY_E2E_WINDOWS_RUNNER != '' && vars.BEVY_EXPLORER_LOADING_TIME == 'true'
     runs-on: ${{ vars.BEVY_E2E_WINDOWS_RUNNER }}
     timeout-minutes: 60
     permissions:
@@ -112,7 +114,7 @@ jobs:
   # could-not-run.
   watchdog:
     name: Queue watchdog
-    if: vars.BEVY_E2E_WINDOWS_RUNNER != ''
+    if: vars.BEVY_E2E_WINDOWS_RUNNER != '' && vars.BEVY_EXPLORER_LOADING_TIME == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 160
     permissions:

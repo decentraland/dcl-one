@@ -234,7 +234,11 @@ evidence under `report/boot-failures/`, as in the suite. The thresholds in `load
 are ceilings for a regression, not targets.
 
 `.github/workflows/bevy-explorer-loading-time.yml` runs it three times a day on the GPU runner of
-[CI](#ci) and keeps each run's `report/` as an artifact for 90 days. A run with a `slow` reading
+[CI](#ci) and keeps each run's `report/` as an artifact for 90 days. It runs only while the
+`BEVY_EXPLORER_LOADING_TIME` repository variable is `true`; unset, every job is skipped, a manual
+run included. It is turned on once the production owners have agreed to the guest profiles and
+sessions each run adds (below) and the live client reports `firstRing`; before then each run would
+only report that it could not measure. A run with a `slow` reading
 taken on the NVIDIA adapter opens one issue, *the live web client is over its threshold*, or
 comments on the open one; its unmeasured readings go in the same issue. Any other run does the same
 on *the measurement could not run* when it has an `unmeasured` reading, a `slow` one on the
