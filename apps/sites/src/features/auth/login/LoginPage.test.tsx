@@ -773,3 +773,54 @@ describe("the mobile app's sign-in (handoff)", () => {
     expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", `/auth/mobile?authRequestId=${REQUEST}`, MOBILE);
   });
 });
+
+describe("a device clock the sign-in relay disagrees with", () => {
+  const behind = (minutes: number) =>
+    vi.fn(async (url: string) =>
+      url.endsWith("/health/live")
+        ? new Response(JSON.stringify({ timestamp: Date.now() + minutes * 60_000 }), { status: 200 })
+        : new Response("{}", { status: 404 }),
+    );
+
+  async function signInWithEmail(props: Partial<Parameters<typeof LoginPage>[0]> = {}) {
+    render(<LoginPage redirectTo="/shop" layoutVariant={null} magicApiKey={MAGIC_KEY} authApiUrl="/auth-api" {...props} />);
+    await openCodeModal();
+    await act(async () => {
+      fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
+    });
+  }
+
+  it("warns once the session is made, and goes on only when the reader continues", async () => {
+    vi.stubGlobal("fetch", behind(5));
+    await signInWithEmail();
+    const modal = await screen.findByTestId("clock-sync-modal");
+    expect(within(modal).getByText("Device Clock Out of Sync")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(modal).getByRole("button", { name: "Continue to site" }));
+    });
+    expect(assign).toHaveBeenCalledWith("/shop");
+  });
+
+  it("goes straight on when the clocks agree, or when the page has no relay to ask", async () => {
+    vi.stubGlobal("fetch", behind(0));
+    await signInWithEmail();
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
+    expect(screen.queryByTestId("clock-sync-modal")).toBeNull();
+  });
+
+  it("warns before handing the mobile app its session too, and hands it over on Continue", async () => {
+    vi.stubGlobal("fetch", behind(5));
+    const onSignedIn = vi.fn();
+    auth.verifyEmailSignIn.mockResolvedValueOnce({ signer: SIGNER } as unknown as AuthIdentity);
+    await signInWithEmail({
+      handoff: { mobile: { authRequestId: null, userId: null, sessionId: null }, sessionMs: 90 * 86_400_000, testAuth: null, onSignedIn },
+    });
+    const modal = await screen.findByTestId("clock-sync-modal");
+    expect(onSignedIn).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(modal).getByRole("button", { name: "Continue" }));
+    });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+});

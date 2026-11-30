@@ -10,6 +10,7 @@ import { dclLogoUrl as logo, DesktopLogin, Button } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 
 
+import { checkClockSync } from "@/data/lib/auth/clock-sync";
 import { useAuth } from "@/data/lib/auth/context";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
 import { beginShellBrowserSignIn, isDesktopShell } from "@/data/lib/auth/native-shell";
@@ -36,7 +37,7 @@ import walletConnectIcon from "./assets/wallet-connect.png?url";
 import xIcon from "./assets/x.svg?url";
 import { t } from "./copy";
 import { failureState, hasMetaMask, signInWithBrowserWallet, walletFor, type ConnectionState } from "./flow";
-import { ConnectionModal, EmailLoginModal, type PairingCode } from "./LoginModals";
+import { ClockSyncModal, ConnectionModal, EmailLoginModal, type PairingCode } from "./LoginModals";
 import { rememberEmail, SESSION_MS, startMagicSignIn } from "./magic";
 import styles from "./LoginPage.module.css";
 import {
@@ -233,6 +234,11 @@ export type LoginPageProps = {
    * carries `mobile` through the provider so /auth/callback hands its session over the same way.
    */
   handoff?: LoginHandoff;
+  /**
+   * The sign-in relay (`/auth-api` or `AUTH_API_URL`), whose clock a new session's is checked against before going on.
+   * Without it the check is skipped.
+   */
+  authApiUrl?: string | null;
 };
 
 export type LoginHandoff = {
@@ -251,6 +257,7 @@ export default function LoginPage({
   walletSwitch = false,
   newUser = false,
   handoff,
+  authApiUrl = null,
 }: LoginPageProps) {
   const sessionMs = handoff?.sessionMs ?? SESSION_MS;
   const [isNewUser, setIsNewUser] = useState(newUser);
@@ -308,7 +315,10 @@ export default function LoginPage({
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
   const returnToSite = useCallback(() => window.location.assign(target()), [target]);
   const metamask = client?.metamask ?? false;
-  const finish = useCallback(
+  // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
+  const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
+
+  const goOn = useCallback(
     (identity: AuthIdentity | null) => {
       if (handoff) {
         // Every sign-in here makes a session of its own, so there is always one to hand over.
@@ -324,6 +334,27 @@ export default function LoginPage({
       returnToSite();
     },
     [handoff, returnToSite],
+  );
+
+  // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
+  // since every signed request after this would fail without a word. The check is best-effort (checkClockSync).
+  const finish = useCallback(
+    (identity: AuthIdentity | null) => {
+      if (!authApiUrl || !identity) {
+        goOn(identity);
+        return;
+      }
+      setModal({ state: "validating", detail: null, pairing: null });
+      void checkClockSync(authApiUrl).then((inSync) => {
+        if (inSync) {
+          goOn(identity);
+          return;
+        }
+        setModal(null);
+        setClockWarning({ proceed: () => goOn(identity) });
+      });
+    },
+    [authApiUrl, goOn],
   );
 
   const connect = useCallback(
@@ -535,6 +566,17 @@ export default function LoginPage({
           </div>
         </div>
       </div>
+      {clockWarning ? (
+        <ClockSyncModal
+          continueLabel={t(handoff ? "clock_sync_modal.continue" : "clock_sync_modal.continue_to_site")}
+          onContinue={() => {
+            const { proceed } = clockWarning;
+            setClockWarning(null);
+            proceed();
+          }}
+          onClose={() => setClockWarning(null)}
+        />
+      ) : null}
       {modal ? (
         <ConnectionModal
           state={modal.state}

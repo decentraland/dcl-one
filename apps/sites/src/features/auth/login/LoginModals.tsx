@@ -164,6 +164,54 @@ export function ConnectionModal({
   );
 }
 
+/**
+ * The device's clock is off from the sign-in relay's (upstream's ClockSyncModal): the session is made, but its signed
+ * requests may be refused until the clock is fixed. Continue goes on anyway; closing stays on the page.
+ */
+export function ClockSyncModal({
+  continueLabel,
+  onContinue,
+  onClose,
+}: {
+  continueLabel: string;
+  onContinue: () => void;
+  onClose: () => void;
+}) {
+  const title = t("clock_sync_modal.title");
+  return (
+    <Overlay onDismiss={onClose}>
+      <div
+        className={`${styles.paper} ${styles.elevation}`}
+        style={{ backgroundImage: `url("${welcomeBackground}")` }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-testid="clock-sync-modal"
+      >
+        <div className={styles.paperHeader}>
+          <button type="button" className={styles.iconButton} aria-label="close" onClick={onClose} data-testid="clock-sync-close-button">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10 10-4.47 10-10S17.53 2 12 2m4.3 14.3c-.39.39-1.02.39-1.41 0L12 13.41 9.11 16.3c-.39.39-1.02.39-1.41 0a.996.996 0 0 1 0-1.41L10.59 12 7.7 9.11a.996.996 0 0 1 0-1.41c.39-.39 1.02-.39 1.41 0L12 10.59l2.89-2.89c.39-.39 1.02-.39 1.41 0s.39 1.02 0 1.41L13.41 12l2.89 2.89c.38.38.38 1.02 0 1.41" />
+            </svg>
+          </button>
+        </div>
+        <div className={styles.paperContent}>
+          <div className={styles.layout}>
+            <img className={styles.layoutLogo} src={logo} alt="" width={48} height={48} />
+            <p className={styles.layoutTitle}>{title}</p>
+            <p className={styles.errorDescription}>{t("clock_sync_modal.message")}</p>
+            <div className={styles.errorActions}>
+              <button type="button" className={styles.tryAgain} onClick={onContinue} data-testid="clock-sync-continue-button">
+                {continueLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
 const OTP_LENGTH = 6;
 export const RESEND_COOLDOWN_SECONDS = 90;
 
