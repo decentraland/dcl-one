@@ -58,10 +58,15 @@ async function createRooms() {
   })
 }
 
-function join(rooms: Awaited<ReturnType<typeof createRooms>>, address: string) {
-  const socket = new FakeSocket()
+function join(rooms: Awaited<ReturnType<typeof createRooms>>, address: string, socket = new FakeSocket()) {
   rooms.addSocketToRoom(socket as any, address, 'room-1')
   return socket
+}
+
+function peerUpdate(body: Uint8Array, unreliable = false): WsPacket {
+  return {
+    message: { $case: 'peerUpdateMessage', peerUpdateMessage: { fromAlias: 0, body, unreliable, recipients: [] } }
+  }
 }
 
 describe('preview comms rooms', () => {
@@ -117,6 +122,33 @@ describe('preview comms rooms', () => {
     expect(rooms.isAddressConnected('0xa')).toBe(true)
   })
 
+  it('does not relay what a replaced session sends while it is still closing', async () => {
+    const rooms = await createRooms()
+    const first = join(rooms, '0xa')
+    const bob = join(rooms, '0xb')
+    const second = join(rooms, '0xa')
+    const bobBefore = bob.sent.length
+    const secondBefore = second.sent.length
+
+    // `ws` still delivers frames to a socket that is closing.
+    first.receive(peerUpdate(new Uint8Array([1])))
+
+    expect(bob.sent).toHaveLength(bobBefore)
+    expect(second.sent).toHaveLength(secondBefore)
+  })
+
+  it('does not add a client that disconnected before the handshake handed it over', async () => {
+    const rooms = await createRooms()
+    const alice = join(rooms, '0xa')
+    const gone = new FakeSocket()
+    gone.readyState = 3
+
+    join(rooms, '0xb', gone)
+
+    expect(rooms.isAddressConnected('0xb')).toBe(false)
+    expect(alice.cases()).not.toContain('peerJoinMessage')
+  })
+
   it('announces a peer that disconnects and forgets its address', async () => {
     const rooms = await createRooms()
     const alice = join(rooms, '0xa')
@@ -131,7 +163,19 @@ describe('preview comms rooms', () => {
     expect(rooms.isAddressConnected('0xb')).toBe(false)
   })
 
-  it('keeps a peer that sends something other than a peer update', async () => {
+  it('announces a peer whose socket errors, then closes, once', async () => {
+    const rooms = await createRooms()
+    const alice = join(rooms, '0xa')
+    const bob = join(rooms, '0xb')
+
+    bob.emit('error', new Error('ECONNRESET'))
+    bob.emit('close')
+
+    expect(alice.cases().filter((c) => c === 'peerLeaveMessage')).toHaveLength(1)
+    expect(rooms.isAddressConnected('0xb')).toBe(false)
+  })
+
+  it('keeps a peer that sends bytes that are not a packet', async () => {
     const rooms = await createRooms()
     const alice = join(rooms, '0xa')
 
@@ -139,5 +183,45 @@ describe('preview comms rooms', () => {
 
     expect(alice.closed).toBe(false)
     expect(rooms.isAddressConnected('0xa')).toBe(true)
+  })
+
+  it('keeps a peer that sends a packet other than a peer update, and relays nothing', async () => {
+    const rooms = await createRooms()
+    const alice = join(rooms, '0xa')
+    const bob = join(rooms, '0xb')
+    const bobBefore = bob.sent.length
+
+    alice.receive({ message: { $case: 'peerLeaveMessage', peerLeaveMessage: { alias: 1 } } })
+
+    expect(bob.sent).toHaveLength(bobBefore)
+    expect(alice.closed).toBe(false)
+    expect(rooms.isAddressConnected('0xa')).toBe(true)
+  })
+
+  it('drops an unreliable update to a peer whose send buffer is full, and still sends a reliable one', async () => {
+    const rooms = await createRooms()
+    const alice = join(rooms, '0xa')
+    const bob = join(rooms, '0xb')
+    bob.bufferedAmount = 1 // over the default WS_MAX_BUFFERED_AMOUNT of 0
+    const bobBefore = bob.sent.length
+
+    alice.receive(peerUpdate(new Uint8Array([1]), true))
+    expect(bob.sent).toHaveLength(bobBefore)
+
+    alice.receive(peerUpdate(new Uint8Array([2])))
+    expect(bob.cases().slice(bobBefore)).toEqual(['peerUpdateMessage'])
+  })
+
+  it('drops every update to a paused peer', async () => {
+    const rooms = await createRooms()
+    const alice = join(rooms, '0xa')
+    const bob = join(rooms, '0xb')
+    bob.isPaused = true
+    const bobBefore = bob.sent.length
+
+    alice.receive(peerUpdate(new Uint8Array([1]), true))
+    alice.receive(peerUpdate(new Uint8Array([2])))
+
+    expect(bob.sent).toHaveLength(bobBefore)
   })
 })

@@ -134,6 +134,10 @@ export async function createRoomsComponent(components: {
   }
 
   function addSocketToRoom(ws: WebSocket, address: string, room: string) {
+    // The handshake awaits the signature check before handing the socket over. A client that
+    // left during that wait already fired its 'close', so registering it would leave a peer
+    // that never leaves.
+    if (ws.readyState !== ws.OPEN) return
     const roomSocket: RoomSocket = { ws, alias: ++connectionCounter, address, room }
     logger.debug('Connecting user', { room, address, alias: roomSocket.alias })
 
@@ -161,6 +165,9 @@ export async function createRoomsComponent(components: {
     })
     ws.on('close', () => removeFromRoom(roomSocket))
     ws.on('message', (body: Buffer) => {
+      // A kicked socket is still closing, and `ws` delivers its frames until it closes. The
+      // room was already told it left, so relaying them would show a peer under a dead alias.
+      if (!sockets.has(roomSocket)) return
       let packet: WsPacket
       try {
         packet = WsPacket.decode(body)
