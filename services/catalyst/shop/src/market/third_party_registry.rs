@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use sqlx::{PgConnection, PgPool};
 
-use super::chain_walk::{ChainIndex, ChainNet, INDEXER_THIRD_PARTY_REGISTRY, LogGroup, Owner};
+use super::chain_walk::{
+    ChainIndex, ChainNet, INDEXER_THIRD_PARTY_REGISTRY, LogGroup, LogSource, Owner,
+};
 use super::third_party::{ThirdPartyProvider, TpContract};
 use super::{MarketplaceState, SharedState, Source, lambdas_error, unavailable};
 use crate::chain_index::rpc::{RpcLog, hex_to_i64};
@@ -24,6 +26,7 @@ pub const CONTRACT: &str = "0x1c436c1efb4608dffdc8bace99d2b03c314f3348";
 pub const START_BLOCK: u64 = 26_860_700;
 
 sol! {
+    #[allow(clippy::too_many_arguments, reason = "generated event constructor")]
     interface Registry {
         event ThirdPartyAdded(string id, string metadata, string resolver, bool approved, address[] managers, uint256 slots, bool programmatic, address sender);
         event ThirdPartyUpdated(string id, string metadata, string resolver, address[] managers, bool[] managerValues, uint256 slots, address sender);
@@ -36,6 +39,9 @@ sol! {
         event ThirdPartyAdded(string id, string metadata, string resolver, bool approved, address[] managers, uint256 slots, address sender);
     }
 }
+
+#[path = "third_party_registry_repair.rs"]
+mod repair;
 
 const TOPICS: [B256; 7] = [
     Registry::ThirdPartyAdded::SIGNATURE_HASH,
@@ -352,6 +358,14 @@ fn apply(
     Ok(Some((provider, receipt)))
 }
 
+fn log_group() -> LogGroup {
+    let topics: Vec<String> = TOPICS.iter().map(|topic| format!("{topic:#x}")).collect();
+    LogGroup {
+        addresses: vec![CONTRACT.into()],
+        topics: json!([topics]),
+    }
+}
+
 pub struct ThirdPartyRegistryIndex;
 
 #[async_trait::async_trait]
@@ -375,11 +389,7 @@ impl ChainIndex for ThirdPartyRegistryIndex {
         _: u64,
         _: (u64, i64),
     ) -> anyhow::Result<Vec<LogGroup>> {
-        let topics: Vec<String> = TOPICS.iter().map(|topic| format!("{topic:#x}")).collect();
-        Ok(vec![LogGroup {
-            addresses: vec![CONTRACT.into()],
-            topics: json!([topics]),
-        }])
+        Ok(vec![log_group()])
     }
 
     async fn write(
@@ -409,11 +419,12 @@ impl ChainIndex for ThirdPartyRegistryIndex {
             .fetch_optional(&mut *conn)
             .await?
             .map(|state| state.0);
+            let is_review = matches!(event.change, Change::Reviewed { .. });
             if let Some((provider, receipt)) = apply(event.id, event.change, previous)? {
                 written += sqlx::query(
                     "INSERT INTO shop.third_party_registry_event
-                     (block_number, log_index, block_time, provider_id, state, receipt)
-                     VALUES ($1, $2, $3, $4, $5, $6)
+                     (block_number, log_index, block_time, provider_id, state, receipt, is_review)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)
                      ON CONFLICT (block_number, log_index) DO NOTHING",
                 )
                 .bind(event.block)
@@ -426,12 +437,24 @@ impl ChainIndex for ThirdPartyRegistryIndex {
                 .bind(&provider.id)
                 .bind(SqlJson(&provider))
                 .bind(receipt.map(SqlJson))
+                .bind(is_review)
                 .execute(&mut *conn)
                 .await?
                 .rows_affected();
             }
         }
-        Ok(written as usize)
+        Ok(crate::market::casts::to_usize(written))
+    }
+
+    async fn after_publish(
+        &self,
+        pool: &PgPool,
+        source: &dyn LogSource,
+        owner: &Owner,
+        window_blocks: u64,
+        remaining: usize,
+    ) -> anyhow::Result<usize> {
+        repair::backfill_reviews(pool, source, owner, window_blocks, remaining).await
     }
 
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
@@ -447,8 +470,42 @@ impl ChainIndex for ThirdPartyRegistryIndex {
     }
 }
 
-pub(super) fn enabled(state: &MarketplaceState) -> bool {
-    state.settings.market.indexes.third_party_registry_enabled
+pub(super) fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
+    state
+        .settings
+        .market
+        .indexes
+        .third_party_registry_enabled
+        .then_some(())
+        .ok_or(ReadError::Disabled)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReadError {
+    #[error("The third-party registry index is disabled")]
+    Disabled,
+    #[error("The third-party registry index serves Polygon mainnet")]
+    UnsupportedChain,
+    #[error("The third-party registry index has no current publication")]
+    Unpublished,
+    #[error("third-party registry index: {0}")]
+    Query(#[from] anyhow::Error),
+}
+
+impl ReadError {
+    pub(super) fn response(self) -> Response {
+        let source = Source::ThirdPartyRegistryIndex;
+        match self {
+            Self::UnsupportedChain => {
+                unavailable(Source::ThirdPartyRegistryChain, &self.to_string())
+            }
+            Self::Query(error) => {
+                tracing::error!(%error, "third-party registry index query failed");
+                unavailable(source, "Cannot read the third-party registry index")
+            }
+            _ => unavailable(source, &self.to_string()),
+        }
+    }
 }
 
 async fn read(
@@ -456,7 +513,7 @@ async fn read(
     id: Option<&str>,
     manager: Option<&str>,
     approved: bool,
-) -> anyhow::Result<Option<Vec<Provider>>> {
+) -> Result<Vec<Provider>, ReadError> {
     let result = sqlx::query_scalar::<_, Option<SqlJson<Vec<Provider>>>>(
         "WITH published AS (
            SELECT folded_block FROM shop.chain_cursor
@@ -481,15 +538,15 @@ async fn read(
     .bind(manager)
     .bind(approved)
     .fetch_one(pool)
-    .await?;
-    Ok(result.map(|rows| rows.0))
+    .await
+    .map_err(anyhow::Error::from)?;
+    result.map(|rows| rows.0).ok_or(ReadError::Unpublished)
 }
 
-pub(super) async fn approved_providers(pool: &PgPool) -> Result<Vec<ThirdPartyProvider>, String> {
-    let providers = read(pool, None, None, true)
-        .await
-        .map_err(|err| format!("third-party registry index: {err}"))?
-        .ok_or_else(|| "third-party registry index has no current publication".to_owned())?;
+pub(super) async fn approved_providers(
+    pool: &PgPool,
+) -> Result<Vec<ThirdPartyProvider>, ReadError> {
+    let providers = read(pool, None, None, true).await?;
     Ok(providers
         .into_iter()
         .map(|provider| {
@@ -516,32 +573,15 @@ async fn details(
     id: Option<&str>,
     manager: Option<&str>,
 ) -> Result<Vec<Value>, Response> {
-    if !enabled(state) {
-        return Err(unavailable(
-            Source::ThirdPartyRegistryIndex,
-            "The third-party registry index is disabled",
-        ));
-    }
-    match read(&state.pool, id, manager, false)
+    configured(state).map_err(ReadError::response)?;
+    let providers = read(&state.pool, id, manager, false)
         .await
-        .and_then(|providers| {
-            providers
-                .map(|providers| providers.iter().map(Provider::details).collect())
-                .transpose()
-        }) {
-        Ok(Some(providers)) => Ok(providers),
-        Ok(None) => Err(unavailable(
-            Source::ThirdPartyRegistryIndex,
-            "The third-party registry index has no current publication",
-        )),
-        Err(error) => {
-            tracing::error!(%error, "third-party registry index query failed");
-            Err(unavailable(
-                Source::ThirdPartyRegistryIndex,
-                "Cannot read the third-party registry index",
-            ))
-        }
-    }
+        .map_err(ReadError::response)?;
+    providers
+        .iter()
+        .map(Provider::details)
+        .collect::<anyhow::Result<_>>()
+        .map_err(|error| ReadError::Query(error).response())
 }
 
 pub(super) async fn managed_providers(
@@ -577,12 +617,24 @@ pub(super) async fn provider(State(state): State<SharedState>, Path(id): Path<St
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss,
+        reason = "test fixtures use small literal values"
+    )]
+
     use super::*;
+    use crate::chain_index::{
+        logs::{Read, Window},
+        rpc::{BlockHeader, RpcError},
+    };
     use crate::market::tests::support::OwnDb;
     use crate::market::{Settings, router};
     use alloy_primitives::address;
     use axum::body::{Body, to_bytes};
-    use axum::http::Request;
+    use axum::http::{Request, header};
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -591,6 +643,7 @@ mod tests {
     const MANAGER: Address = address!("d8da6bf26964af9d7eed9e03e53415d37aa96045");
     const NEW_MANAGER: Address = address!("0000000000000000000000000000000000000010");
     const START: i64 = START_BLOCK as i64;
+    const INTEGRATIONS: &str = "/lambdas/third-party-integrations";
 
     fn log(event: impl SolEvent, block: i64, index: i32) -> RpcLog {
         let log = event.encode_log_data();
@@ -610,11 +663,15 @@ mod tests {
         }
     }
 
-    async fn get(state: &SharedState, path: &str) -> (StatusCode, Value) {
-        let response = router(state.clone())
+    async fn request(state: &SharedState, path: &str) -> Response {
+        router(state.clone())
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn get(state: &SharedState, path: &str) -> (StatusCode, Value) {
+        let response = request(state, path).await;
         let status = response.status();
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         (status, serde_json::from_slice(&body).unwrap())
@@ -680,6 +737,403 @@ mod tests {
         assert!(provider.approved && provider.root.is_none());
     }
 
+    struct RepairArchive {
+        logs: Vec<RpcLog>,
+        tip: u64,
+        changed_tip_read: Option<usize>,
+        forked_block: Option<u64>,
+        tip_reads: std::sync::atomic::AtomicUsize,
+    }
+
+    fn repair_header(number: u64) -> crate::chain_index::rpc::BlockHeader {
+        crate::chain_index::rpc::BlockHeader {
+            number,
+            hash: format!("0x{number:064x}"),
+            timestamp: number as i64,
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LogSource for RepairArchive {
+        async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+            unreachable!("the writer already proved its chain")
+        }
+
+        async fn head(&self) -> Result<Read<u64>, RpcError> {
+            unreachable!("repair uses the published fold")
+        }
+
+        async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+            unreachable!("repair checks the publication's specific header")
+        }
+
+        async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
+            let mut value = repair_header(number);
+            if self.forked_block == Some(number) {
+                value.hash = repair_header(number + 100).hash;
+            }
+            if number == self.tip
+                && self.changed_tip_read
+                    == Some(
+                        self.tip_reads
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                    )
+            {
+                value.hash = repair_header(number + 1).hash;
+            }
+            Ok(Read { value, requests: 1 })
+        }
+
+        async fn window(
+            &self,
+            _: u64,
+            _: u64,
+            _: &[LogGroup],
+            _: &mut usize,
+        ) -> Result<Window, RpcError> {
+            unreachable!("repair uses the bounded archive reader")
+        }
+
+        async fn archive_window(
+            &self,
+            from: u64,
+            to: u64,
+            groups: &[LogGroup],
+            _: &mut usize,
+            budget: usize,
+        ) -> Result<Window, RpcError> {
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].addresses, log_group().addresses);
+            assert_eq!(groups[0].topics, log_group().topics);
+            assert!(budget >= 1);
+            Ok(Window {
+                logs: self
+                    .logs
+                    .iter()
+                    .filter(|log| {
+                        (from as i64..=to as i64)
+                            .contains(&crate::chain_index::logs::log_position(log).0)
+                    })
+                    .cloned()
+                    .collect(),
+                reached: to,
+                requests: 1,
+                charge: 1,
+                ..Window::default()
+            })
+        }
+
+        async fn block_times(&self, _: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+            unreachable!("the archived flags do not change block timestamps")
+        }
+    }
+
+    #[tokio::test]
+    async fn review_repair_classifies_old_rows_only_after_a_complete_canonical_read() {
+        let Some(db) = OwnDb::create("third_party_review_repair").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let tip = START_BLOCK + 3;
+        let mut logs = vec![
+            log(
+                Registry::ThirdPartyAdded {
+                    id: ID.into(),
+                    metadata: "tp:1:Provider:Example".into(),
+                    resolver: String::new(),
+                    approved: false,
+                    managers: vec![MANAGER],
+                    slots: U256::ZERO,
+                    programmatic: false,
+                    sender: MANAGER,
+                },
+                START,
+                0,
+            ),
+            log(
+                Registry::ThirdPartyReviewed {
+                    id: ID.into(),
+                    approved: true,
+                    sender: MANAGER,
+                },
+                START + 1,
+                0,
+            ),
+            log(
+                Registry::ThirdPartyReviewedWithRoot {
+                    id: ID.into(),
+                    root: B256::repeat_byte(1),
+                    approved: true,
+                    sender: MANAGER,
+                },
+                START + 2,
+                0,
+            ),
+        ];
+        for (offset, entry) in logs.iter_mut().enumerate() {
+            entry.block_hash = Some(repair_header(START_BLOCK + offset as u64).hash);
+        }
+        let index = ThirdPartyRegistryIndex;
+        let settings = crate::market::chain_walk::IndexSettings::default();
+        let owner = crate::market::chain_walk::Holdings::default()
+            .owner(pool, None, &index, &settings)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let times = (START..=START + 2).map(|block| (block, block)).collect();
+        assert_eq!(index.write(&mut tx, &logs, &times).await.unwrap(), 3);
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block=$2::bigint+2,folded_block=$2,folded_at=timezone('UTC',now())
+             WHERE indexer=$1 AND network='matic'",
+        ).bind(index.indexer()).bind(tip as i64).execute(&mut *tx).await.unwrap();
+        let checkpoint =
+            "INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
+            VALUES ($1,'matic',$2,$3,$2)";
+        for block in [START_BLOCK, START_BLOCK + 1, tip] {
+            sqlx::query(checkpoint)
+                .bind(index.indexer())
+                .bind(block as i64)
+                .bind(repair_header(block).hash)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let flags = || {
+            sqlx::query_scalar::<_, Option<bool>>(
+            "SELECT is_review FROM shop.third_party_registry_event ORDER BY block_number,log_index",
+        ).fetch_all(pool)
+        };
+        assert_eq!(
+            flags().await.unwrap(),
+            [Some(false), Some(true), Some(true)]
+        );
+        sqlx::query(
+            "UPDATE shop.third_party_registry_event SET is_review=CASE WHEN block_number<$1 THEN NULL ELSE false END",
+        )
+        .bind(START + 2)
+        .execute(pool)
+        .await
+        .unwrap();
+        let pending = [None, None, Some(false)];
+        assert_eq!(flags().await.unwrap(), pending);
+
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.third_party_registry_enabled = true;
+        let state = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        let path = format!("/lambdas/third-party-integrations/providers/{ID}");
+        let current_provider = get(&state, &path).await;
+        assert_eq!(current_provider.0, StatusCode::OK);
+
+        let archive = |logs, changed_tip_read| RepairArchive {
+            logs,
+            tip,
+            changed_tip_read,
+            forked_block: None,
+            tip_reads: 0.into(),
+        };
+        let mut wrong_branch = logs.clone();
+        wrong_branch[1].block_hash = Some(repair_header(tip + 1).hash);
+        for (source, expected) in [
+            (
+                archive(vec![logs[0].clone(), logs[2].clone()], None),
+                "archive omitted an indexed event",
+            ),
+            (
+                archive(wrong_branch, None),
+                "log was not on the canonical branch",
+            ),
+            (archive(logs.clone(), Some(0)), "anchor changed"),
+            (archive(logs.clone(), Some(1)), "anchor changed"),
+        ] {
+            let error = index
+                .after_publish(pool, &source, &owner, 10, 10)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error:#}");
+            assert_eq!(flags().await.unwrap(), pending);
+        }
+
+        let mut other_branch = logs.clone();
+        other_branch[1] = log(
+            Registry::ThirdPartyItemSlotsBought {
+                id: ID.into(),
+                price: U256::ZERO,
+                slots: U256::ZERO,
+                sender: MANAGER,
+            },
+            START + 1,
+            0,
+        );
+        other_branch[1].block_hash = Some(repair_header(START_BLOCK + 101).hash);
+        let forked_source = RepairArchive {
+            forked_block: Some(START_BLOCK + 1),
+            ..archive(other_branch, None)
+        };
+        let error = index
+            .after_publish(pool, &forked_source, &owner, 10, 10)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no matching published checkpoint"),
+            "{error:#}"
+        );
+        assert_eq!(flags().await.unwrap(), pending);
+
+        let source = archive(logs, None);
+        sqlx::query("DELETE FROM shop.chain_checkpoint WHERE indexer=$1 AND network='matic' AND block_number=$2")
+            .bind(index.indexer()).bind(START + 1).execute(pool).await.unwrap();
+        assert_eq!(
+            index
+                .after_publish(pool, &source, &owner, 10, 10)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
+        let request_count = source.tip_reads.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            index
+                .after_publish(pool, &source, &owner, 10, 10)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            source.tip_reads.load(std::sync::atomic::Ordering::Relaxed),
+            request_count
+        );
+        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
+
+        sqlx::query(checkpoint)
+            .bind(index.indexer())
+            .bind(START + 1)
+            .bind(repair_header(START_BLOCK + 1).hash)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE shop.third_party_registry_event SET is_review=NULL WHERE block_number=$1",
+        )
+        .bind(START)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            index
+                .after_publish(pool, &source, &owner, 10, 4)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
+        let new_owner = crate::market::chain_walk::Holdings::default()
+            .owner(
+                pool,
+                None,
+                &index,
+                &crate::market::chain_walk::IndexSettings::default(),
+            )
+            .await
+            .unwrap();
+        let error = index
+            .after_publish(pool, &source, &owner, 10, 10)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("another job took it"),
+            "{error:#}"
+        );
+        assert_eq!(flags().await.unwrap(), [Some(false), None, Some(false)]);
+        index
+            .after_publish(pool, &source, &new_owner, 10, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            flags().await.unwrap(),
+            [Some(false), Some(true), Some(false)]
+        );
+        assert_eq!(get(&state, &path).await, current_provider);
+        db.drop().await;
+    }
+
+    async fn assert_integrations_unavailable(state: &SharedState, message: &str) {
+        let response = request(state, INTEGRATIONS).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{message}"
+        );
+        assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "error": "Service Unavailable",
+                "message": message,
+                "source": "third-party-registry-index",
+                "configure": "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn integrations_distinguish_disabled_from_published_empty() {
+        let Some(db) = OwnDb::create("third_party_integrations").await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', 137, $2, $2, true, $2, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_THIRD_PARTY_REGISTRY)
+        .bind(START)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let settings = Settings::for_tests();
+        let disabled = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        assert_integrations_unavailable(&disabled, "The third-party registry index is disabled")
+            .await;
+
+        let mut settings = settings;
+        settings.market.indexes.third_party_registry_enabled = true;
+        let enabled = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        assert_eq!(
+            get(&enabled, INTEGRATIONS).await,
+            (StatusCode::OK, json!({"data": []}))
+        );
+
+        let mut settings = enabled.settings.clone();
+        settings.eth_network = "unknown".into();
+        let unknown = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        let (status, body) = get(&unknown, INTEGRATIONS).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["source"], "third-party-registry-index");
+        assert_eq!(body["configure"], "ETH_NETWORK");
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn provider_publication_is_versioned_and_rewindable() {
         let Some(db) = OwnDb::create("third_party_registry").await else {
@@ -694,13 +1148,22 @@ mod tests {
             settings,
         ));
         let mut fallback_settings = Settings::for_tests();
-        fallback_settings.eth_network = "sepolia".into();
         fallback_settings
             .market
             .indexes
             .third_party_registry_enabled = true;
-        fallback_settings.third_party_registry_subgraph_url =
-            Some(crate::market::tests::support::serve_empty_graph().await);
+        let graph = axum::Router::new().route(
+            "/",
+            axum::routing::post(|| async {
+                Json(json!({"data": {"thirdParties": [{"id": "configured-fallback"}]}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let graph_url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
+        fallback_settings.third_party_registry_subgraph_url = Some(graph_url.clone());
         let fallback_state = Arc::new(MarketplaceState::new(
             pool.clone(),
             crate::http::Outbound::for_tests(),
@@ -716,12 +1179,18 @@ mod tests {
             "/lambdas/third-party-integrations/managers/0x{}",
             manager[2..].to_ascii_uppercase()
         );
-        let integrations = "/lambdas/third-party-integrations";
         assert_eq!(get(&state, &path).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(get(&state, integrations).await.0, StatusCode::BAD_GATEWAY);
+        assert_integrations_unavailable(
+            &state,
+            "The third-party registry index has no current publication",
+        )
+        .await;
         assert_eq!(
-            get(&fallback_state, integrations).await,
-            (StatusCode::OK, json!({"data": []}))
+            get(&fallback_state, INTEGRATIONS).await,
+            (
+                StatusCode::OK,
+                json!({"data": [{"urn": "configured-fallback"}]})
+            )
         );
         assert_eq!(
             get(&fallback_state, &path).await.0,
@@ -847,8 +1316,48 @@ mod tests {
             )
         );
         assert_eq!(
-            get(&fallback_state, integrations).await,
-            get(&state, integrations).await
+            get(&fallback_state, INTEGRATIONS).await,
+            get(&state, INTEGRATIONS).await
+        );
+        let mut amoy_settings = state.settings.clone();
+        amoy_settings.eth_network = "ethereum-sepolia".into();
+        let amoy_chain = super::super::listings::MATIC_AMOY;
+        assert!(!amoy_settings.writes_catalogue());
+        amoy_settings.check_writer_pair().unwrap();
+        for worker_chain in [ChainNet::Matic.chain_id(), amoy_chain] {
+            amoy_settings.market.indexes.chain_id_matic = worker_chain;
+            for registry_enabled in [false, true] {
+                amoy_settings.market.indexes.third_party_registry_enabled = registry_enabled;
+                let amoy = Arc::new(MarketplaceState::new(
+                    pool.clone(),
+                    crate::http::Outbound::for_tests(),
+                    amoy_settings.clone(),
+                ));
+                assert_eq!(
+                    get(&amoy, INTEGRATIONS).await,
+                    (StatusCode::OK, json!({"data": []})),
+                    "served Sepolia, Polygon worker chain {worker_chain}, registry enabled: {registry_enabled}"
+                );
+            }
+        }
+
+        // An explicit Graph URL works on a reader even when the local database
+        // has a current registry for another chain.
+        amoy_settings.market.indexes.chain_id_matic = ChainNet::Matic.chain_id();
+        amoy_settings.third_party_registry_subgraph_url = Some(graph_url);
+        let amoy = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            amoy_settings,
+        ));
+        amoy.test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            get(&amoy, INTEGRATIONS).await,
+            (
+                StatusCode::OK,
+                json!({"data": [{"urn": "configured-fallback"}]})
+            )
         );
         let approved = approved_providers(pool).await.unwrap();
         assert_eq!(approved.len(), 2);
@@ -868,7 +1377,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            get(&state, integrations).await.1,
+            get(&state, INTEGRATIONS).await.1,
             json!({
                 "data": [
                     {"name": "Provider", "description": "Example", "urn": ID},
@@ -906,8 +1415,23 @@ mod tests {
         assert_eq!(legacy.name, None);
         assert_eq!(legacy.description, None);
         assert!(legacy.contracts.is_empty());
+
+        // The integrations list uses the reader's chain. The separately
+        // configured holdings route still resolves a known legacy provider.
+        let mut holdings_settings = state.settings.clone();
+        holdings_settings.eth_network = "ethereum-sepolia".into();
+        let holdings = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            holdings_settings,
+        ));
+        let uri = format!("/lambdas/users/{MANAGER:#x}/third-party-wearables/{LEGACY_ID}");
+        let (status, body) = get(&holdings, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["elements"], json!([]));
+
         assert_eq!(
-            get(&state, integrations).await.1,
+            get(&state, INTEGRATIONS).await.1,
             json!({"data": [{"urn": LEGACY_ID}]})
         );
         let receipt: Value = sqlx::query_scalar(
@@ -957,6 +1481,11 @@ mod tests {
             "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' WHERE indexer = $1",
         ).bind(INDEXER_THIRD_PARTY_REGISTRY).execute(pool).await.unwrap();
         assert_eq!(get(&state, &path).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_integrations_unavailable(
+            &state,
+            "The third-party registry index has no current publication",
+        )
+        .await;
         drop(fallback_state);
         drop(state);
         db.drop().await;

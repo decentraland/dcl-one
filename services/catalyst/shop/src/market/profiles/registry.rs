@@ -292,6 +292,14 @@ fn project(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss,
+        reason = "test fixtures use small literal values"
+    )]
+
     use super::*;
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
@@ -354,7 +362,7 @@ mod tests {
         let recorder = crate::comms::metrics::prometheus_builder()
             .unwrap()
             .build_recorder();
-        let _recording = metrics::set_default_local_recorder(&recorder);
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         for path in ["/profiles", "/profiles/metadata"] {
             assert_eq!(
                 call(
@@ -583,7 +591,7 @@ mod tests {
         let recorder = crate::comms::metrics::prometheus_builder()
             .unwrap()
             .build_recorder();
-        let _recording = metrics::set_default_local_recorder(&recorder);
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let failed = format!("0x{:040x}", OWNERSHIP_CHUNK);
         let graph = Router::new().route(
             "/",
