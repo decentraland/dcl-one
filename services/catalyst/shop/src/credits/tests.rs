@@ -7,6 +7,14 @@
 //! `sql_capture` statement budgets are not carried (no capture hook in v2);
 //! the observable results they guarded are.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -13642,7 +13650,10 @@ fn stalling_state(pool: &PgPool, proxy: &StallProxy) -> SharedState {
         .balance_changes =
         super::stream::BalanceChanges::with_limits(std::time::Duration::from_secs(3600), 8, 100)
             .listening_at(
-                options.host("127.0.0.1").port(proxy.port),
+                options
+                    .host("127.0.0.1")
+                    .port(proxy.port)
+                    .ssl_mode(sqlx::postgres::PgSslMode::Disable),
                 std::time::Duration::from_millis(300),
                 std::time::Duration::from_secs(2),
             );
