@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use alloy::signers::SignerSync;
 use axum::Router;
+use axum::body::Body;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1399,25 +1400,13 @@ async fn an_edit_after_submission_is_what_the_committee_attests_and_approves() {
 const OPERATOR_TOKEN: &str = "example-operator-token-0123456789abcd";
 
 async fn operate(w: &World, path: String, body: Value) -> (u16, Value) {
-    let response = w
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {OPERATOR_TOKEN}"))
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+    let request = super::support::request(None, "PATCH", &path)
         .await
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {OPERATOR_TOKEN}"))
+        .body(Body::from(body.to_string()))
         .unwrap();
-    let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    super::support::answer(&w.app, request).await
 }
 
 /// An operator's item status routes approve only the content they name, as
