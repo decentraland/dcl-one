@@ -167,6 +167,14 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
       return loadedCredits
     })
   )
+  // The Credits balance before the Shop's code is loaded (the lobby asks as it shows, at every start): read without
+  // the purchase code, its dialog or the wallet (shop/balance). Nobody and a guest have none, and load nothing.
+  const balanceRead = loadOnce(() => import('./shop/balance'))
+  async function balanceBeforeShop(): Promise<unknown> {
+    const login = currentLogin()
+    if (!login || login.guest) return null
+    return (await balanceRead()).readShellBalance(currentLogin)
+  }
   const shellShop: () => Promise<ShellShop> = loadOnce(() =>
     Promise.all([import('./shop/purchase'), import('./shop/overlay'), shopWallet(), shellCredits()]).then(([purchase, overlay, wallet]) => {
       loadedShop = purchase.createShellShop({
@@ -236,7 +244,9 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
       case 'bevy-shell:request': {
         const method = typeof m.method === 'string' ? m.method : ''
         const response = await shellResponse(m.id, async () =>
-          method.startsWith('shop.')
+          method === 'shop.balance' && loadedShop == null
+            ? balanceBeforeShop()
+            : method.startsWith('shop.')
             ? (await shellShop()).request(method, m.params)
             : method.startsWith('donate.')
               ? (await shellDonate()).request(method, m.params)

@@ -83,22 +83,68 @@ describe('the Credits balance', () => {
     expect(balance).toHaveBeenCalledTimes(2)
   })
 
-  it('shows nothing for a guest or a failed read, or where the host reads no balance', async () => {
+  it('reads one at a time: changes while a read is on its way are read once more after it, never alongside', async () => {
+    const answers: Array<(credits: number) => void> = []
+    balance.mockImplementation(() => new Promise<number>((resolve) => answers.push(resolve)))
+    const view = renderHook(() => useCredits(true))
+    act(() => changed())
+    act(() => changed())
+    act(() => changed())
+    expect(answers).toHaveLength(1)
+    await act(async () => answers[0]!(1250))
+    expect(view.result.current).toBe(1250)
+    // the three changes come to one more read, whose answer is the one kept
+    expect(answers).toHaveLength(2)
+    await act(async () => answers[1]!(900))
+    expect(view.result.current).toBe(900)
+    await settle()
+    expect(answers).toHaveLength(2)
+  })
+
+  it('keeps the amount shown when a later read answers none, or the host throws', async () => {
+    const view = renderHook(() => useCredits(true))
+    await settle()
+    expect(view.result.current).toBe(1250)
+    // the host's answer for a read that failed
+    balance.mockResolvedValue(null)
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(1250)
+    balance.mockRejectedValue(new Error('a host that throws'))
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(1250)
+    // and the next good answer replaces it
+    balance.mockResolvedValue(7)
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(7)
+  })
+
+  it('shows nothing where the first read answers none (a guest, a read that failed), or where no host reads one', async () => {
     balance.mockResolvedValue(null)
     const guest = renderHook(() => useCredits(true))
     await settle()
     expect(guest.result.current).toBeUndefined()
-    balance.mockRejectedValue(new Error('down'))
-    const failed = renderHook(() => useCredits(true))
-    await settle()
-    expect(failed.result.current).toBeUndefined()
     host.credits = null
     const desktop = renderHook(() => useCredits(true))
     await settle()
     expect(desktop.result.current).toBeUndefined()
   })
 
-  it('goes with the sign-in it was read for', async () => {
+  it('stays through a change of phase alone, with no new read', async () => {
+    const session = fakeSession()
+    let current = { ...session, phase: 'lobby' as typeof session.phase }
+    const view = renderHook(() => useCredits(true), { wrapper: ({ children }) => wrapper(current)({ children }) })
+    await settle()
+    current = { ...current, phase: 'world' as typeof session.phase }
+    view.rerender()
+    await settle()
+    expect(view.result.current).toBe(1250)
+    expect(balance).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes with the account it was read for', async () => {
     const session = fakeSession()
     const one = { ...session, login: { ...session.login, account: '0x' + '1'.repeat(40) } }
     const other = { ...session, login: { ...session.login, account: '0x' + '2'.repeat(40) } }

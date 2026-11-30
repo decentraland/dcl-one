@@ -19,7 +19,6 @@ import {
   SHOP_EVENT,
   SHOP_METHODS,
   SHOP_PROTOCOL,
-  type ShopBalance,
   type ShopBuyNameRequest,
   type ShopBuyRequest,
   type ShopCapabilities,
@@ -29,11 +28,10 @@ import {
   type ShopOperation
 } from './shopProtocol'
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
+import { readBalance } from './balance'
 import { inWorldCart } from './cartStore'
 import type { PressedWith } from './ui/pressedWith'
 
-/** Reading the balance signs a request in the shell; give it longer than an identity answer. */
-const BALANCE_TIMEOUT_MS = 15_000
 /** The shell loads its purchase code on the first shop request; give BUY that long too. */
 const BUY_TIMEOUT_MS = 30_000
 
@@ -54,7 +52,7 @@ export const purchaseQueries = {
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
-      queryFn: () => shellRequest<ShopBalance | null>(SHOP_METHODS.balance, undefined, BALANCE_TIMEOUT_MS).then(versioned),
+      queryFn: readBalance,
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),

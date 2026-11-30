@@ -620,13 +620,7 @@ export function LobbyHome({
           <span className={styles.pillLabel}>Events</span>
         </BarButton>
         {credits != null && (
-          <BarButton
-            aria-label={`${wholeCredits(credits)} Credits. Buy Credits`}
-            onClick={(e) => {
-              clickButton('CREDITS', 'LOBBY')
-              buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')
-            }}
-          >
+          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')}>
             <img src={creditsIcon} alt="" width={32} height={32} draggable={false} />
             <span className={styles.pillLabel}>{wholeCredits(credits)}</span>
           </BarButton>
