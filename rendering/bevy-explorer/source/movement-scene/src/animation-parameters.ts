@@ -3,6 +3,7 @@
 import { Animator, dominant, Params, treeLength } from './animator';
 import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE } from './character-animator';
 import { GlideProp } from './glide-prop';
+import { settings } from './settings';
 
 export type Gait = 'idle' | 'walk' | 'jog' | 'run';
 
@@ -39,7 +40,8 @@ export type AnimationTick = {
 };
 
 // playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another gait's clip.
-export type LocomotionClip = { src: string; speed: number; playbackTime?: number };
+// transitionSeconds: the cross-fade into the clip when it takes over from the last tick's.
+export type LocomotionClip = { src: string; speed: number; playbackTime?: number; transitionSeconds: number };
 
 // The clip the engine plays, as it last reported it (AvatarMovementInfo.activeAnimationState).
 export type PlayedClip = { src: string; speed: number; playbackTime: number; duration: number };
@@ -54,8 +56,10 @@ export class AnimationParameters {
   // The glider prop last tick: the glide starts when the prop starts opening.
   private prevGlideProp = GlideProp.CLOSED;
   private prevJumpStartHeight: number | undefined = undefined;
-  // The locomotion clip of the last tick.
+  // The locomotion clip of the last tick, and the cross-fade it took over with. The fade stays while the clip plays:
+  // other clients start the clip from whichever of its ticks the engine broadcasts.
   private prevLocomotion: string | undefined = undefined;
+  private locomotionFade = settings.transIdle;
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
@@ -87,9 +91,12 @@ export class AnimationParameters {
       IsGliding: gliderOpen(m.glideProp),
     };
     const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
-    const locomotion = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
-    locomotion.playbackTime = gaitClipSeek(locomotion.src, this.prevLocomotion, played, stepTime);
-    this.prevLocomotion = locomotion.src;
+    const { src, speed } = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    if (src !== this.prevLocomotion) this.locomotionFade = locomotionFade(src, this.prevLocomotion);
+    const locomotion: LocomotionClip = {
+      src, speed, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: this.locomotionFade,
+    };
+    this.prevLocomotion = src;
     return { params, jumpingOrFalling, newJump, locomotion };
   }
 
@@ -125,7 +132,7 @@ function moveTowards(from: number, to: number, maxDelta: number): number {
 // An avatar `moving` under its keys plays at least the walk: below a blend of 0.5 (a slow walk, the first ticks of a
 // start) the dominant child is Idle, which would stand the avatar still while it moves. The jump tiers start at the
 // walk, so the floor keeps the ground and the jump states on one pick.
-export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, horizontalSpeed: number): LocomotionClip {
+export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, horizontalSpeed: number): { src: string; speed: number } {
   const p = { MovementBlend: moveBlend };
   let { clip } = dominant(MOVEMENT_TREE, p);
   if (moving && clip === LOCOMOTION.idle) clip = LOCOMOTION.walk;
@@ -135,6 +142,14 @@ export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, h
 }
 
 const GAIT_CLIPS: string[] = [LOCOMOTION.walk, LOCOMOTION.jog, LOCOMOTION.run];
+
+// The cross-fade into the locomotion clip `src` from `prev`: a switch between Walk, Jog and Run fades over transGait,
+// a start from Idle over its gait's fade, a stop over transIdle (settings.ts).
+function locomotionFade(src: string, prev: string | undefined): number {
+  if (src === LOCOMOTION.idle) return settings.transIdle;
+  if (prev !== undefined && GAIT_CLIPS.includes(prev)) return settings.transGait;
+  return src === LOCOMOTION.walk ? settings.transWalk : settings.transRun;
+}
 
 // Where a gait's clip (walk, jog, run) starts when it takes over from another gait's: at the normalized time the engine
 // plays the clip it replaces, this frame's step included, as the tree's children share their normalized time. The three

@@ -102,6 +102,23 @@ test('a gait\'s clip that takes over from another gait\'s starts at the normaliz
   }
 })
 
+test('a switch between Walk, Jog and Run cross-fades over 0.1 s, a start from Idle and a stop to it over 0.2 s', () => {
+  const p = new AnimationParameters()
+  const fades: string[] = []
+  let prev: [string, number] | undefined
+  const legs: [ModelState['gait'], number, number][] = [['idle', 0, 10], ['walk', 1.5, 100], ['jog', 8, 70], ['run', 10, 70], ['jog', 8, 70], ['idle', 0, 60]]
+  for (const [gait, horizontalSpeed, ticks] of legs) {
+    for (let i = 0; i < ticks; i++) {
+      const { src, transitionSeconds } = p.update(model({ gait, horizontalSpeed }), DT).locomotion
+      if (prev && src !== prev[0]) fades.push(`${name(prev[0])} -> ${name(src)} ${transitionSeconds}`)
+      // the fade the clip took over with stays while it plays
+      else if (prev) assert.equal(transitionSeconds, prev[1], src)
+      prev = [src, transitionSeconds]
+    }
+  }
+  assert.deepEqual(fades, ['Idle -> Walk 0.2', 'Walk -> Jog 0.1', 'Jog -> Run 0.1', 'Run -> Jog 0.1', 'Jog -> Walk 0.1', 'Walk -> Idle 0.2'])
+})
+
 test('a stop eases through the slower gaits\' clips as the movement blend falls', () => {
   const p = new AnimationParameters()
   for (let i = 0; i < 120; i++) p.update(model({ gait: 'jog', horizontalSpeed: 8 }), DT)

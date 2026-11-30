@@ -258,16 +258,16 @@ function selectAnimation(): MovementAnimation {
   return animation;
 }
 
-// The clip, its speed and its start come from the animation parameters, so the ground and the jump states classify the
-// gait alike.
-function locomotionAnimation({ src, speed, playbackTime }: LocomotionClip): MovementAnimation {
+// The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump
+// states classify the gait alike.
+function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip): MovementAnimation {
   const steps = FOOTSTEPS[src];
   return {
     src,
     speed,
     loop: true,
     idle: src === LOCOMOTION.idle,
-    transitionSeconds: src === LOCOMOTION.idle ? settings.transIdle : src === LOCOMOTION.walk ? settings.transWalk : settings.transRun,
+    transitionSeconds,
     playbackTime,
     sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [],
   };
