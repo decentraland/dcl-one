@@ -1,5 +1,5 @@
 // Client of the node's credits (shop credits, USD-denominated: 1 credit = 10 US cents), which answers
-// credits-server's paths under `/credits`. Requests are ADR-44 signed through the lib/auth chokepoint.
+// the paths credits-server served under `/credits`. Requests are ADR-44 signed through the lib/auth chokepoint.
 import { catalystUrl } from '../catalyst/bases'
 import { signedFetch } from './auth'
 
@@ -55,7 +55,7 @@ async function parseError(response: Response, fallback: string): Promise<Credits
 /** The creator's shop-credit balance: GET /users/{address}/credits (the `usd` block). */
 export async function fetchCreditsBalance(address: string): Promise<CreditsBalance> {
   const response = await signedFetch(address, baseUrl(), `/users/${address}/credits`)
-  if (!response.ok) throw await parseError(response, 'credits-server request failed')
+  if (!response.ok) throw await parseError(response, 'credits request failed')
   const data = (await response.json()) as { usd?: { balanceCents: number; credits: number } }
   return { credits: data.usd?.credits ?? 0, balanceCents: data.usd?.balanceCents ?? 0 }
 }
@@ -103,7 +103,7 @@ export async function createCreditsCheckout(
   if (!response.ok) throw await parseError(response, 'Failed to start the checkout')
   const data = (await response.json()) as Partial<CreditsCheckout>
   if (!data.orderId || !data.url) {
-    throw new CreditsServerError('credits-server answered an incomplete checkout', response.status)
+    throw new CreditsServerError('the node answered an incomplete checkout', response.status)
   }
   return { orderId: data.orderId, url: data.url }
 }
@@ -205,7 +205,7 @@ export async function authorizePublication(
   const data = (await response.json()) as Partial<PublicationAuthorization>
   const credit = data.credit
   if (!credit?.id || !credit.amount || !credit.expiresAt || !credit.signature || !data.externalCallSignature) {
-    throw new CreditsServerError('credits-server answered an incomplete authorization', response.status)
+    throw new CreditsServerError('the node answered an incomplete authorization', response.status)
   }
   return { credit, externalCallSignature: data.externalCallSignature }
 }

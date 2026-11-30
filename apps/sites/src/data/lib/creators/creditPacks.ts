@@ -1,7 +1,7 @@
 // The shop-credit packs a creator can buy to cover a publication fee, and the rule that preselects
-// one. The catalogue is credits-server's (public GET /credits/packs); the bundled copy is only a
+// one. The catalogue is the node's (public GET /credits/packs); the bundled copy is only a
 // fallback so the picker renders before, or without, the fetch. Ids are the contract: checkout is
-// always priced by the server from `packId`.
+// always priced by the node from `packId`.
 import { creditsUrl } from './credits'
 
 export type CreditPack = {
@@ -19,10 +19,10 @@ export type PackSelection = {
 }
 
 /**
- * FALLBACK ONLY, used when the catalogue fetch fails. The packs come from credits-server (GET /credits/packs,
+ * FALLBACK ONLY, used when the catalogue fetch fails. The packs come from the node (GET /credits/packs,
  * the same map its checkout prices from); this copy exists so an outage still shows something to buy rather
- * than an empty picker. It is not a price list: checkout is priced by the server from `packId`, so a drift
- * here only affects what is displayed. Keep the ids in sync with the server catalogue.
+ * than an empty picker. It is not a price list: checkout is priced by the node from `packId`, so a drift
+ * here only affects what is displayed. Keep the ids in sync with the node's catalogue.
  */
 export const CREDIT_PACKS: CreditPack[] = [
   { id: 'pack_5', usd: 5.99, credits: 40 },
