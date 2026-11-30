@@ -1075,7 +1075,10 @@ async fn an_operator_approves_only_the_content_the_pending_curation_names() {
         serde_json::json!({ "status": "rejected" }),
     )
     .await;
-    assert_eq!(status, 200, "a rejection takes the item as it stands now: {answered}");
+    assert_eq!(
+        status, 200,
+        "a rejection takes the item as it stands now: {answered}"
+    );
     assert_eq!(statuses(&pool, i).await, ["rejected"]);
     assert_eq!(reviewed_hash(&pool, i).await, edited);
 }

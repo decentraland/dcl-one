@@ -1361,7 +1361,10 @@ async fn a_signed_call_the_node_refused_may_be_made_again_and_a_taken_one_may_no
             .unwrap()
     };
     for (label, body) in [
-        ("a body the node cannot read", json!({ "nothing": true }).to_string()),
+        (
+            "a body the node cannot read",
+            json!({ "nothing": true }).to_string(),
+        ),
         ("a verdict of another collection", elsewhere.to_string()),
     ] {
         let again = repeatable(body);
@@ -1371,7 +1374,11 @@ async fn a_signed_call_the_node_refused_may_be_made_again_and_a_taken_one_may_no
             400,
             "{label}: a refusal rolls its signature back with everything else"
         );
-        assert_eq!(seen().await, 1, "{label}: only the claim's signature is kept");
+        assert_eq!(
+            seen().await,
+            1,
+            "{label}: only the claim's signature is kept"
+        );
     }
 
     let taken = repeatable(result_of(&claimed, "passed").to_string());

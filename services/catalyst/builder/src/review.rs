@@ -353,7 +353,8 @@ pub async fn appeal(
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
     let newest = rows::newest_of_collection(&mut tx, id).await?;
     let from = newest.as_ref().and_then(|k| Status::parse(&k.status));
-    let recorded = newest_event_but_a_comment(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED);
+    let recorded =
+        newest_event_but_a_comment(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED);
     if recorded && from == Some(Status::Pending) {
         return Err(conflict(
             "There is already an open appeal for this collection",

@@ -422,7 +422,8 @@ pub async fn settle(
         return Ok(Told::default());
     }
     let handed_over = verdict.reason.as_deref() == Some(UNSUPPORTED);
-    let retry = verdict.verdict == Outcome::Error && verdict.retryable == Some(true) && !handed_over;
+    let retry =
+        verdict.verdict == Outcome::Error && verdict.retryable == Some(true) && !handed_over;
     if retry {
         sqlx::query("UPDATE builder.validation_requests SET lease_until = $2 WHERE id = $1")
             .bind(validation)

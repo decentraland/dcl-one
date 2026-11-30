@@ -468,9 +468,11 @@ async fn a_verdict_naming_the_content_the_item_holds_now_is_still_a_stale_review
     assert_eq!(verdict(&node, id, &passed).await.0, 204);
     node.state.notices.settled().await;
     assert!(
-        node.slack.texts().iter().any(|text| text.contains(
-            "but 1 item(s) changed while it ran, so it needs a new review."
-        )),
+        node.slack
+            .texts()
+            .iter()
+            .any(|text| text
+                .contains("but 1 item(s) changed while it ran, so it needs a new review.")),
         "a verdict is judged against the content its claim handed over: {:?}",
         node.slack.texts()
     );
@@ -756,7 +758,12 @@ async fn a_retry_never_asks_the_validator_to_answer_an_open_appeal() {
     let (status, body) = post(&node, OWNER_KEY, id, "validations", json!({})).await;
     assert_eq!(
         (status, body["error"].clone()),
-        (409, json!("A curator rejected this collection: submit your changes for review instead of validating again")),
+        (
+            409,
+            json!(
+                "A curator rejected this collection: submit your changes for review instead of validating again"
+            )
+        ),
         "{body}"
     );
     let (status, body) = post(
