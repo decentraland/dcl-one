@@ -141,7 +141,7 @@ impl ItemsComponent {
         }
         let mut sizes = Vec::with_capacity(files.len());
         for (hash, bytes) in files {
-            sizes.push((hash.clone(), bytes.len() as i64));
+            sizes.push((hash.clone(), crate::shared::casts::len_i64(bytes.len())));
             if !self.exists(&hash).await? {
                 self.blobs
                     .store(&hash, bytes)
@@ -171,7 +171,7 @@ impl ItemsComponent {
             .await?
             .rows_affected();
             added += inserted;
-            added_bytes += inserted * size as u64;
+            added_bytes += inserted * crate::shared::casts::count_u64(size);
         }
         tx.commit().await?;
         Ok((added_bytes, added))

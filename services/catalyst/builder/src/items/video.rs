@@ -51,6 +51,10 @@ pub const VIDEO_FILE: &str = "video.mp4";
 pub const DEFAULT_MAX_BYTES: u64 = 250_000_000;
 
 /// The route's body bound: the largest video and room for its form.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "DEFAULT_MAX_BYTES is the constant 250_000_000"
+)]
 pub const BODY_LIMIT: usize = DEFAULT_MAX_BYTES as usize + 1024 * 1024;
 
 /// The longest an upload's body may take to arrive: a 250 MB video at
@@ -162,11 +166,11 @@ impl VideoAdmission {
             return;
         }
         let now = Instant::now();
-        let secs = u32::try_from(
+        let secs = u32::try_from(crate::shared::casts::f64_to_u64(
             now.saturating_duration_since(self.started)
                 .as_secs_f64()
-                .ceil() as u64,
-        )
+                .ceil(),
+        ))
         .unwrap_or(u32::MAX);
         let at = now.into_std();
         self.used.wallets.charge_at(&self.wallet, secs, at);
@@ -445,7 +449,7 @@ impl Mp4 {
             if self.at < self.next {
                 let skip = (self.next - self.at).min(bytes.len() as u64);
                 self.at += skip;
-                bytes = &bytes[skip as usize..];
+                bytes = &bytes[crate::shared::casts::to_usize(skip)..];
                 continue;
             }
             let want = if self.head.len() >= 8 && self.size32() == 1 {
@@ -536,7 +540,7 @@ impl ItemsComponent {
              ON CONFLICT (hash, uploaded_by) DO UPDATE SET video = true RETURNING xmax = 0",
         )
         .bind(&video.hash)
-        .bind(video.size as i64)
+        .bind(crate::shared::casts::saturating_i64(video.size))
         .bind(change.signer())
         .fetch_one(&mut *tx)
         .await?;

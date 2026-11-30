@@ -5,6 +5,11 @@
 //! refusal answers exactly what a hash nobody uploaded answers, headers and
 //! body.
 
+#![allow(
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use axum::Router;

@@ -7,6 +7,7 @@
 
 #![allow(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     reason = "test fixtures use small literal values"
 )]
 

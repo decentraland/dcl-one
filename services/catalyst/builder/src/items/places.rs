@@ -34,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use tokio::time::{Instant, timeout_at};
 
 use crate::http::ApiError;
+use crate::shared::casts::ApproxF64;
 
 /// The `Retry-After` of a refused place, in seconds.
 pub const RETRY_AFTER_SECS: u32 = 30;
@@ -59,7 +60,7 @@ pub struct Timing {
 
 impl Timing {
     fn pace(&self) -> f64 {
-        self.most as f64 / self.deadline.as_secs_f64().max(f64::MIN_POSITIVE)
+        self.most.approx_f64() / self.deadline.as_secs_f64().max(f64::MIN_POSITIVE)
     }
 }
 
@@ -106,7 +107,7 @@ impl Progress {
         let secs = now
             .saturating_duration_since(*self.started.get()?)
             .as_secs_f64();
-        Some(self.received.load(Ordering::SeqCst) as f64 / secs.max(f64::MIN_POSITIVE))
+        Some(self.received.load(Ordering::SeqCst).approx_f64() / secs.max(f64::MIN_POSITIVE))
     }
 
     fn behind(&self, now: Instant) -> bool {
@@ -123,14 +124,14 @@ impl Progress {
             return false;
         };
         let left = declared.saturating_sub(self.received.load(Ordering::SeqCst));
-        left as f64 <= rate * until.saturating_duration_since(now).as_secs_f64()
+        left.approx_f64() <= rate * until.saturating_duration_since(now).as_secs_f64()
     }
 
     /// The time its declared length needs at the pace plus
     /// [`DECLARED_GRACE`] after its first read, within its deadline.
     fn spared_until(&self) -> Option<Instant> {
         let started = *self.started.get()?;
-        let needs = Duration::try_from_secs_f64(self.declared? as f64 / self.pace)
+        let needs = Duration::try_from_secs_f64(self.declared?.approx_f64() / self.pace)
             .ok()
             .and_then(|needs| started.checked_add(needs + DECLARED_GRACE));
         Some(needs.map_or(self.deadline, |end| end.min(self.deadline)))
@@ -325,7 +326,7 @@ impl Admission {
             .fetch_add(bytes as u64, Ordering::SeqCst)
             + bytes as u64;
         if !self.progress.waiting.load(Ordering::SeqCst)
-            || (received as f64) < self.progress.pace * self.idle.as_secs_f64()
+            || received.approx_f64() < self.progress.pace * self.idle.as_secs_f64()
         {
             return Ok(());
         }

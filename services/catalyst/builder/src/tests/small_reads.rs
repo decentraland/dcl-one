@@ -2,6 +2,13 @@
 //! an item's utility and contents by contract and on-chain id, and the
 //! published contract addresses by tag.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use axum::Router;

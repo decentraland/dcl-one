@@ -4,6 +4,12 @@
 //! read a body, what is kept, what is refused before or while the body
 //! streams, and how a video then reads back.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

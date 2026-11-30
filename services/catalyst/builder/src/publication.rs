@@ -94,14 +94,14 @@ pub(super) async fn refuse_before_snapshot(
     )
     .bind(id)
     .bind(signer)
-    .bind(MAX_ITEMS as i64 + 1)
+    .bind(crate::shared::casts::len_i64(MAX_ITEMS) + 1)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| ApiError::not_found("Collection not found"))?;
     if chain_state::published(conn, view, id).await? {
         return Err(already_published());
     }
-    if !(1..=MAX_ITEMS as i64).contains(&items) {
+    if !(1..=crate::shared::casts::len_i64(MAX_ITEMS)).contains(&items) {
         return Err(outside_item_range());
     }
     Ok(())
@@ -193,7 +193,8 @@ pub(super) fn prepare(
     Ok(PublicationPreparation {
         id: id.into(),
         revision: hash_bytes_v1(snapshot.to_string().as_bytes()),
-        chain_id: network.chain_id as u32,
+        chain_id: u32::try_from(network.chain_id)
+            .map_err(|_| ApiError::internal("the network's chain id is past u32"))?,
         manager: network.collection_manager.into(),
         factory: network.collection_factory.into(),
         forwarder: network.forwarder.into(),
