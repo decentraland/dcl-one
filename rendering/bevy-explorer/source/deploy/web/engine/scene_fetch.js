@@ -104,14 +104,6 @@ function readdress(request, target, body) {
   });
 }
 
-// The routed request, a promise of it for a POST (once its body is read), or null.
-export function routeSceneRequest(request, routes, origin = self.location.origin) {
-  const target = routedUrl(request, routes, origin);
-  if (target === null) return null;
-  if (requestMethod(request) !== "POST") return readdress(request, target, undefined);
-  return requestArrayBuffer(request).then((body) => readdress(request, target, body));
-}
-
 // `sceneRoutes` returns the current map, or null while there is none.
 export function createSceneFetch(nativeFetch, sceneRoutes = () => null, origin = self.location.origin) {
   let head = null;

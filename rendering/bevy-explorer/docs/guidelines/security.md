@@ -52,18 +52,17 @@ anything secret: it must not be in the app process at all.
 
 **Scenes reach no origin storage**, on native or web, system scenes included: no
 `sessionStorage`, IndexedDB, Cache Storage, OPFS or file system. A scene's `localStorage` is the
-engine's, scoped to the scene and the signed-in player. On web, before scene code runs,
-`sandbox_worker.js` removes the native `fetch`, `WebTransport` and `FontFace` from the whole
-prototype chain, and `scene_global.js` deletes the storage APIs, `XMLHttpRequest`, `EventSource`,
-`importScripts`, `Notification` and the granted-device APIs (`navigator.usb`, `hid`, `serial`).
-`createSceneFetch` builds every request it sends, direct or routed through the node, in one
-place, using `credentials: "omit"` and `cache: "no-store"`. It strips the `X-IPFS` header for pages
-still controlled by an older service worker that uses it for content caching. Request building,
-routing and the five-send limit use functions captured at load. Request options have a null
-prototype, so scene code that replaces
-built-ins or pollutes `Object.prototype` changes none of them. `WebSocket` and `WebSocketStream` stay outside it, and their
-handshake carries the target host's cookies. A dynamic `import()` does not go through it
-either, and a same-origin one carries the origin's cookies. On native the runtime registers no
+engine's, scoped to the scene and the signed-in player. Before loading modules or scene code,
+`scene_global.js` removes every property outside the worker allow-list from the worker global,
+its prototype chain up to `Object.prototype`, and `navigator`. Startup stops if an unlisted
+property cannot be removed. The sandbox installs the policy-controlled `fetch` as the worker's
+only fetch binding. `createSceneFetch` builds every request it sends, direct or routed through
+the node, with `credentials: "omit"` and `cache: "no-store"`. Native scene fetch also has no
+HTTP cache, and browser scene requests leave the page's cache untouched. The wrapper strips
+the `X-IPFS` header for pages still controlled by an older service worker that uses it for
+content caching. Request routing and the five-send limit use functions captured at load.
+`WebSocket` uses the browser's handshake and can carry the target host's cookies. A dynamic
+`import()` uses the browser's module loader. On native the runtime registers no
 storage extension besides that `localStorage`. Any other state a scene must keep goes through
 an engine API that scopes it, not a browser store.
 

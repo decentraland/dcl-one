@@ -47,18 +47,16 @@ function stubEngineRelay() {
 }
 
 function startupScene() {
-  postMessage({
-    type: 'SCRUB_RESULT',
-    capabilities: {
-      indexedDB: typeof indexedDB,
-      caches: typeof caches,
-      XMLHttpRequest: typeof XMLHttpRequest,
-      EventSource: typeof EventSource,
-      importScripts: typeof importScripts,
-      Notification: typeof Notification,
-      storage: typeof navigator.storage,
-    },
-  })
+  const names = new Set()
+  const fetchOwners = []
+  for (let owner = self; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
+    for (const name of Reflect.ownKeys(owner)) names.add(String(name))
+    if (Object.hasOwn(owner, 'fetch')) fetchOwners.push(owner === self ? 'worker' : 'prototype')
+  }
+  return async () => {
+    await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+    Deno.core.ops.op_report_surface([...names].sort(), fetchOwners, new TextEncoder().encode('ok').length)
+  }
 }
 
 // Chrome's cold start on a CI runner has taken 1 s in some runs and over 30 s in others. The
@@ -127,12 +125,18 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
         import '/engine/sandbox_worker.js'
       `)
     }
-    if (path === '/startup-relay.js') return res.end(`(${stubEngineRelay})();`)
+    if (path === '/startup-relay.js') return res.end(`
+      (${stubEngineRelay})();
+      Object.defineProperty(self, 'syntheticWorkerProperty', { value: true, configurable: true })
+      Object.defineProperty(Object.getPrototypeOf(self), Symbol('synthetic prototype property'), {
+        value: true, configurable: true,
+      })
+      Object.defineProperty(navigator, 'syntheticNavigatorProperty', { value: true, configurable: true })
+    `)
     if (path.endsWith('/sandbox_worker.bundle.js')) return res.end(`
       import '/transport.js'
       import '/engine/sandbox_worker.js'
-      import { scrubSceneGlobal, createSceneScope } from '/engine/scene_global.js'
-      self.scrubSceneGlobal = scrubSceneGlobal
+      import { createSceneScope } from '/engine/scene_global.js'
       self.createSceneScope = createSceneScope
       // The worker's own INIT_WORKER handler takes the routing map, then stops at the missing runtime.
       const init = self.onmessage
@@ -143,11 +147,20 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     `)
     if (path.endsWith('/dcl_scene_wasm.js')) return res.end(`
       export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
+      const reply = self.postMessage.bind(self)
+      const workerNavigator = self.navigator
+      export const op_report_surface = (_, names, fetchOwners, textBytes) => {
+        const navigatorNames = new Set()
+        for (let owner = workerNavigator; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
+          for (const name of Reflect.ownKeys(owner)) navigatorNames.add(String(name))
+        }
+        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], textBytes } })
+      }
       export const is_super = () => false
       export const builtin_module = () => ''
       export const wasm_init_scene = () => ({
         get_scene_title: () => 'startup test',
-        get_source: () => (${startupScene}).toString() + '\\nmodule.exports.onStart = startupScene;',
+        get_source: () => (${startupScene}).toString() + '\\nmodule.exports.onStart = startupScene();',
       })
       export const op_crdt_send_to_renderer = () => {}
       export const op_set_elapsed = () => {}
@@ -164,6 +177,9 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
   t.after(() => browser.close())
   t.diagnostic(`browser launched at ${elapsed()}`)
   const page = await browser.newPage()
+  page.on('console', message => {
+    if (message.text().includes('Error during scene execution')) t.diagnostic(message.text())
+  })
   await page.goto(`http://127.0.0.1:${server.address().port}`)
   await page.evaluate(async () => {
     const { createSandboxHost } = await import('/engine/sandbox_host.js')
@@ -178,7 +194,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
   }
   t.diagnostic(`page ready at ${elapsed()}`)
 
-  await t.test('the real sandbox startup removes restricted globals before onStart', async () => {
+  await t.test('the real sandbox startup exposes exactly the declared worker capabilities', async () => {
     const capabilities = await page.evaluate(async () => {
       const worker = new Worker('/engine/pkg/sandbox_worker.bundle.js?startup', { type: 'module' })
       try {
@@ -208,15 +224,27 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
         worker.terminate()
       }
     })
-    assert.deepEqual(capabilities, {
-      indexedDB: 'undefined',
-      caches: 'undefined',
-      XMLHttpRequest: 'undefined',
-      EventSource: 'undefined',
-      importScripts: 'undefined',
-      Notification: 'undefined',
-      storage: 'undefined',
-    })
+    assert.deepEqual(capabilities.names, [
+      'AbortController', 'AbortSignal', 'AggregateError', 'Array', 'ArrayBuffer', 'Atomics',
+      'BigInt', 'BigInt64Array', 'BigUint64Array', 'Blob', 'Boolean', 'DOMException',
+      'DataView', 'Date', 'Error', 'EvalError', 'Event', 'EventTarget',
+      'FinalizationRegistry', 'Float32Array', 'Float64Array', 'FormData', 'Function', 'Headers',
+      'Infinity', 'Int16Array', 'Int32Array', 'Int8Array', 'Intl', 'JSON',
+      'Map', 'Math', 'NaN', 'Number', 'Object', 'PERSISTENT', 'Promise',
+      'Proxy', 'RangeError', 'ReadableStream', 'ReferenceError', 'Reflect', 'RegExp',
+      'Request', 'Response', 'Set', 'SharedArrayBuffer', 'String', 'Symbol',
+      'SyntaxError', 'TEMPORARY', 'TextDecoder', 'TextEncoder', 'TypeError', 'URIError', 'URL',
+      'URLSearchParams', 'Uint16Array', 'Uint32Array', 'Uint8Array', 'Uint8ClampedArray', 'WeakMap',
+      'WeakRef', 'WeakSet', 'WebAssembly', 'WebSocket', 'addEventListener', 'atob',
+      'btoa', 'clearInterval', 'clearTimeout', 'console', 'crypto', 'decodeURI',
+      'decodeURIComponent', 'dispatchEvent', 'encodeURI', 'encodeURIComponent', 'escape', 'eval',
+      'fetch', 'globalThis', 'isFinite', 'isNaN', 'parseFloat', 'parseInt',
+      'performance', 'queueMicrotask', 'removeEventListener', 'self', 'setInterval', 'setTimeout',
+      'structuredClone', 'undefined', 'unescape',
+    ])
+    assert.deepEqual(capabilities.fetchOwners, ['worker'])
+    assert.deepEqual(capabilities.navigatorNames, [])
+    assert.equal(capabilities.textBytes, 2)
   })
 
   const ids = Array.from({ length: 40 }, (_, i) => String(i))
@@ -296,48 +324,17 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     assert.equal(referrer, new URL('/chosen', page.url()).href)
   })
 
-  await t.test('a scene has no persistent storage and no request path around its fetch', async () => {
+  await t.test('scene fetch omits page cookies and bypasses the HTTP cache', async () => {
     const worker = await spawn('client')
     const result = await worker.evaluate(async () => {
-      // Bare names resolve to the worker global, as they do in scene code.
-      const reachable = new Function(`return {
-        indexedDB: typeof indexedDB, caches: typeof caches, storage: typeof navigator.storage,
-        storageBuckets: typeof navigator.storageBuckets, locks: typeof navigator.locks,
-        serviceWorker: typeof navigator.serviceWorker, XMLHttpRequest: typeof XMLHttpRequest,
-        EventSource: typeof EventSource, importScripts: typeof importScripts, Notification: typeof Notification,
-        usb: typeof navigator.usb, hid: typeof navigator.hid, serial: typeof navigator.serial,
-      }`)
-      const before = reachable()
-      scrubSceneGlobal()
-      const after = reachable()
       const cookie = await (await fetch('/cookie', { credentials: 'include' })).text()
       const cached = [
         await (await fetch('/cached')).text(),
         await (await fetch('/cached', { cache: 'force-cache' })).text(),
       ]
-      // Removed when the sandbox loads: the native fetch up the chain, and the other request paths.
-      let native = 'none'
-      for (let o = Object.getPrototypeOf(self); o != null; o = Object.getPrototypeOf(o)) {
-        if (Object.prototype.hasOwnProperty.call(o, 'fetch')) {
-          native = await (await o.fetch.call(self, '/cookie?via=prototype', { credentials: 'include' })).text()
-        }
-      }
-      const others = new Function('return [typeof WebTransport, typeof FontFace, typeof fonts]')()
-      return { before, after, cookie, cached, native, others }
+      return { cookie, cached }
     })
-    // Chromium gives a dedicated worker no navigator.serviceWorker; the rest are there to remove.
-    for (const [name, type] of Object.entries(result.before)) {
-      if (name !== 'serviceWorker') assert.notEqual(type, 'undefined', `${name} before the scrub`)
-    }
-    assert.deepEqual(result, {
-      before: result.before,
-      after: Object.fromEntries(Object.keys(result.before).map(name => [name, 'undefined'])),
-      cookie: '',
-      cached: ['1', '2'],
-      native: 'none',
-      others: ['undefined', 'undefined', 'undefined'],
-    })
-    assert.deepEqual(cookies.filter(([url]) => url.includes('via=prototype')), [])
+    assert.deepEqual(result, { cookie: '', cached: ['1', '2'] })
     // The response's cookie was not stored either.
     assert.equal(await page.evaluate(() => document.cookie), 'page=1')
     // The page's own fetch does send its cookie and use the cache.

@@ -15,22 +15,16 @@ const RealBroadcastChannel = self.BroadcastChannel;
 const workerPostMessage = self.postMessage.bind(self);
 const workerClose = self.close.bind(self);
 const nativeFetch = self.fetch.bind(self);
-// The native fetch lives on WorkerGlobalScope.prototype, where an own property would only shadow
-// it. WebTransport and fonts (FontFace) are other request paths around the scene fetch.
-for (const name of ["fetch", "WebTransport", "FontFace", "fonts"]) {
-  for (let o = self; o != null; o = Object.getPrototypeOf(o)) delete o[name];
-}
-// The node's routing map, given by INIT_WORKER before scene code exists; null until then.
+// The node's routing map, given by INIT_WORKER before scene code exists.
 let sceneRoutes = null;
-self.fetch = createSceneFetch(nativeFetch, () => sceneRoutes);
+const sceneFetch = createSceneFetch(nativeFetch, () => sceneRoutes);
+Object.defineProperty(self, "fetch", { configurable: true, writable: true, value: sceneFetch });
 // Stack traces are only ever formatted the default way: scene code can't install a formatter.
 Object.defineProperty(Error, "prepareStackTrace", {
   get: () => undefined,
   set: () => {},
   configurable: false,
 });
-
-// self.WebSocket = {}
 
 console.log("[Sandbox Worker] Starting");
 
@@ -42,7 +36,7 @@ var bridgeSession = undefined;
 function createJsContext(wasmApi, context) {
   const isSuper = wasmApi.is_super(context);
 
-  scrubSceneGlobal();
+  scrubSceneGlobal(self, sceneFetch);
 
   // BroadcastChannel is a same-origin, serverless side channel — handed ONLY to the trusted
   // super-user (--system-scene) scene, so an embedded host page can drive it; ordinary scenes never see it
