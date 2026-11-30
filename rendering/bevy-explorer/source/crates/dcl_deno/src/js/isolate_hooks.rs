@@ -237,7 +237,8 @@ fn read_frame<'s>(
 }
 
 /// Settles an asynchronous WebAssembly compile; the promise may already be unusable when the
-/// isolate is terminating. Remove this override once the runtime includes the fix from\n/// denoland/deno#37235.
+/// isolate is terminating. Remove this override once the runtime includes the fix from
+/// denoland/deno#37235.
 extern "C" fn settle_wasm_compilation(
     _isolate: v8::UnsafeRawIsolatePtr,
     context: v8::Local<v8::Context>,
