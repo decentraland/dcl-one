@@ -1,8 +1,9 @@
 //! How long scenes take to become ready after they spawn, for load-time comparisons between
 //! builds. Logged under the `scene_timing` target: one line per scene when it reaches its
-//! fifth tick, and one per arrival when the player's scene and every scene in its first ring
-//! are ready. Filter the log with `scene_timing=info`. [`FirstRingTiming::ready`] also keys the
-//! first ring's readiness to the player's [`Arrivals`], for `/scene_loading_state`.
+//! last startup tick, and one per arrival when the nine parcels around the player are ready (the
+//! rule [`FirstRingReady`] states). Filter the log with `scene_timing=info`.
+//! [`FirstRingTiming::ready`] keys the same rule's result to the player's [`Arrivals`], for
+//! `/scene_loading_state`.
 
 use bevy::prelude::*;
 use common::structs::{Arrivals, OutOfWorld, PrimaryUser};
@@ -142,60 +143,54 @@ pub fn report_scene_load_times(
         }
     }
 
-    let mut first_ring_complete = true;
+    // one rule for the log line and `firstRing`, from the parcels, not the spawned scenes: the
+    // lifecycle defers a neighbour's spawn until the player's scene has loaded. The lifecycle runs
+    // later in the frame: its set is judged only around the parcel it saw
+    let required = &containing_scene.live_scenes.required;
+    let first_ring_ready = required.around == Some(player_parcel)
+        && ring_parcels(player_parcel, 1).all(|parcel| {
+            match containing_scene.pointers.get(parcel) {
+                None => false,
+                Some(PointerResult::Nothing) => true,
+                Some(PointerResult::Exists { hash, .. }) if !required.hashes.contains(hash) => true,
+                Some(PointerResult::Exists { hash, .. }) => containing_scene
+                    .live_scenes
+                    .scenes
+                    .get(hash)
+                    .and_then(|scene| scenes.get(*scene).ok())
+                    .is_some_and(|(_, _, _, context, loading, _)| {
+                        matches!(loading, Some(SceneLoading::Failed))
+                            || context.is_some_and(scene_is_ready)
+                    }),
+            }
+        });
+
     for (entity, hash, spawned, context, loading, logged) in &scenes {
         let failed = matches!(loading, Some(SceneLoading::Failed));
-        let ready = failed || context.is_some_and(scene_is_ready);
+        if logged || !(failed || context.is_some_and(scene_is_ready)) {
+            continue;
+        }
         let ring = context.map(|context| ring_of(player_parcel, context.parcels.iter().copied()));
-        if ready && !logged {
-            info!(
-                target: LOG_TARGET,
-                "scene ready {} ms after spawn: {} ring {} tick {}{}",
-                now.duration_since(spawned.0).as_millis(),
-                hash.0,
-                ring.map(|r| r.to_string()).unwrap_or_else(|| "?".to_owned()),
-                context.map(|c| c.tick_number).unwrap_or(0),
-                if failed { " (failed)" } else { "" }
-            );
-            commands.entity(entity).try_insert(ReadyLogged);
-        }
-        // a scene without a context yet has an unknown ring: it holds the report until known
-        let near = ring.is_none_or(|ring| ring <= 1);
-        if near && !ready {
-            first_ring_complete = false;
-        }
+        info!(
+            target: LOG_TARGET,
+            "scene ready {} ms after spawn: {} ring {} tick {}{}",
+            now.duration_since(spawned.0).as_millis(),
+            hash.0,
+            ring.map(|r| r.to_string()).unwrap_or_else(|| "?".to_owned()),
+            context.map(|c| c.tick_number).unwrap_or(0),
+            if failed { " (failed)" } else { "" }
+        );
+        commands.entity(entity).try_insert(ReadyLogged);
     }
 
-    // from the parcels, not the spawned scenes: the lifecycle defers a neighbour's spawn until the
-    // player's scene has loaded. The `FIRST_RING_READY` line keeps the spawned-scene rule above
-    if !out_of_world && timing.ready.map_or(0, |ready| ready.arrival) < arrivals.0 {
-        // the lifecycle runs later in the frame: its set is judged only around the parcel it saw
-        let required = &containing_scene.live_scenes.required;
-        let parcels_ready = required.around == Some(player_parcel)
-            && ring_parcels(player_parcel, 1).all(|parcel| {
-                match containing_scene.pointers.get(parcel) {
-                    None => false,
-                    Some(PointerResult::Nothing) => true,
-                    Some(PointerResult::Exists { hash, .. }) if !required.hashes.contains(hash) => {
-                        true
-                    }
-                    Some(PointerResult::Exists { hash, .. }) => containing_scene
-                        .live_scenes
-                        .scenes
-                        .get(hash)
-                        .and_then(|scene| scenes.get(*scene).ok())
-                        .is_some_and(|(_, _, _, context, loading, _)| {
-                            matches!(loading, Some(SceneLoading::Failed))
-                                || context.is_some_and(scene_is_ready)
-                        }),
-                }
-            });
-        if parcels_ready {
-            timing.ready = Some(FirstRingReady {
-                arrival: arrivals.0,
-                at: now,
-            });
-        }
+    if first_ring_ready
+        && !out_of_world
+        && timing.ready.map_or(0, |ready| ready.arrival) < arrivals.0
+    {
+        timing.ready = Some(FirstRingReady {
+            arrival: arrivals.0,
+            at: now,
+        });
     }
 
     if let Some((scene, arrival)) = timing.arrival {
@@ -203,7 +198,7 @@ pub fn report_scene_load_times(
         // arrival unreported
         if scenes.get(scene).is_err() {
             timing.arrival = None;
-        } else if !timing.reported && first_ring_complete {
+        } else if !timing.reported && first_ring_ready {
             info!(
                 target: LOG_TARGET,
                 "{FIRST_RING_READY} {} ms after the scene spawned",

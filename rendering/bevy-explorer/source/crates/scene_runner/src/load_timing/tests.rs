@@ -22,7 +22,8 @@ fn ring_of_is_the_chebyshev_distance_to_the_nearest_parcel() {
     assert_eq!(ring_of(IVec2::ZERO, []), u16::MAX);
 }
 
-/// A world with the player in the middle of parcel (0,0), where scene "home" is.
+/// A world with the player in the middle of parcel (0,0), where scene "home" is. [`scene`]
+/// resolves the pointers of the parcels it spawns a scene on.
 fn world() -> World {
     let mut world = World::new();
     world.init_resource::<PortableScenes>();
@@ -72,6 +73,15 @@ fn scene(world: &mut World, hash: &str, parcels: &[IVec2], tick: u32) -> Entity 
     );
     context.tick_number = tick;
     world.entity_mut(root).insert(context);
+    for parcel in parcels {
+        world.resource_mut::<ScenePointers>().insert(
+            *parcel,
+            PointerResult::Exists {
+                hash: hash.to_owned(),
+                urn: None,
+            },
+        );
+    }
     world
         .resource_mut::<LiveScenes>()
         .scenes
@@ -126,6 +136,44 @@ fn the_first_ring_is_reported_once_the_players_scene_and_its_neighbours_are_read
     world.run_system_once(report_scene_load_times).unwrap();
     assert!(world.resource::<FirstRingTiming>().reported);
     assert!(!world.entity(far).contains::<ReadyLogged>());
+}
+
+#[test]
+fn the_log_line_and_first_ring_wait_for_a_neighbour_the_lifecycle_holds_back() {
+    let mut world = world();
+    world.insert_resource(Arrivals(1));
+    let home = scene(&mut world, "home", &[IVec2::ZERO], 2);
+    // the neighbour is required, but its spawn waits for the player's scene to load
+    world.resource_mut::<ScenePointers>().insert(
+        IVec2::X,
+        PointerResult::Exists {
+            hash: "east".to_owned(),
+            urn: None,
+        },
+    );
+    world
+        .resource_mut::<LiveScenes>()
+        .required
+        .hashes
+        .insert("east".to_owned());
+
+    world.run_system_once(report_scene_load_times).unwrap();
+    set_tick(&mut world, home, 5);
+    world.run_system_once(report_scene_load_times).unwrap();
+    let timing = world.resource::<FirstRingTiming>();
+    assert!(timing.arrival.is_some());
+    assert!(!timing.reported && timing.ready.is_none());
+
+    let neighbour = scene(&mut world, "east", &[IVec2::X], 2);
+    world.run_system_once(report_scene_load_times).unwrap();
+    let timing = world.resource::<FirstRingTiming>();
+    assert!(!timing.reported && timing.ready.is_none());
+
+    set_tick(&mut world, neighbour, 5);
+    world.run_system_once(report_scene_load_times).unwrap();
+    let timing = world.resource::<FirstRingTiming>();
+    assert!(timing.reported);
+    assert_eq!(timing.ready.map(|ready| ready.arrival), Some(1));
 }
 
 #[test]
