@@ -240,6 +240,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
         };
         let mut collections: Vec<DbCollection> = Vec::new();
         let mut read = 0;
+        let mut more = false;
         while read < MAX_REVIEW_ROWS.min(MAX_SKIP) {
             let data = graph_query(
                 market,
@@ -257,9 +258,17 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
                     upstream("the collections subgraph answered a collection without its id".into())
                 })?);
             }
+            more = full;
             if !full {
                 break;
             }
+        }
+        if more {
+            tracing::warn!(
+                read,
+                bound = MAX_REVIEW_ROWS.min(MAX_SKIP),
+                "builder curation queue: the under-review listing stopped at its bound; older collections are left out"
+            );
         }
         let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
         let mut latest: BTreeMap<String, Value> = BTreeMap::new();
@@ -300,6 +309,13 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
                     break;
                 }
             }
+            if named.len() < chunk.len() && skip >= MAX_SKIP {
+                tracing::warn!(
+                    unnamed = chunk.len() - named.len(),
+                    skip,
+                    "builder curation queue: a chunk's curations passed the subgraph's skip bound; those collections read as never reviewed"
+                );
+            }
         }
         for c in collections {
             let cur = latest.get(&c.id);
@@ -326,6 +342,13 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
             .cmp(&a.created_at)
             .then_with(|| a.id.cmp(&b.id))
     });
+    if rows.len() > MAX_REVIEW_ROWS {
+        tracing::warn!(
+            read = rows.len(),
+            bound = MAX_REVIEW_ROWS,
+            "builder curation queue: the readers answered more collections than the queue holds; the oldest are left out"
+        );
+    }
     rows.truncate(MAX_REVIEW_ROWS);
     Ok(rows.into_iter().map(review_row_out).collect())
 }
