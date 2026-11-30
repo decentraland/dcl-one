@@ -32,7 +32,7 @@ function relayer(answer: unknown = { ok: true, txHash: TX_HASH }, status = 200) 
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       posted.push({ url, body: JSON.parse(String(init?.body)) });
-      return new Response(JSON.stringify(answer), { status });
+      return new Response(typeof answer === "string" ? answer : JSON.stringify(answer), { status });
     }),
   );
   return posted;
@@ -142,6 +142,18 @@ describe("relayReviewedCall", () => {
     await expect(
       relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }),
     ).rejects.toThrow("Invalid contract address");
+  });
+
+  it("fails, rather than wait, on a relayer answer that isn't JSON or carries no transaction hash", async () => {
+    const provider = { request: vi.fn(async () => SIGNATURE) };
+    relayer("<html>Bad Gateway</html>", 502);
+    await expect(
+      relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }),
+    ).rejects.toThrow("Status: 502");
+    relayer({ ok: true }, 200);
+    await expect(
+      relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }),
+    ).rejects.toThrow("without a transaction hash");
   });
 });
 
