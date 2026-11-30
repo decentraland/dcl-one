@@ -301,9 +301,11 @@ pub async fn comment(
 /// `POST /v1/collections/:id/curation/appeal`: a role holder asks a curator
 /// to look again at a rejected collection: the appeal goes on the timeline
 /// and a new pending review opens.
-/// The type of `collection`'s newest timeline event that decides where its
-/// review stands; a comment never does.
-async fn newest_decision(
+/// The type of `collection`'s newest timeline event but a comment, as
+/// upstream's `findLatestByCollectionId` reads it: what the appeal route
+/// asks to tell a repeated appeal from a new one. It is no test of where
+/// the review stands, since an event that decides nothing is newest too.
+async fn newest_event_but_a_comment(
     conn: &mut PgConnection,
     collection: Uuid,
 ) -> Result<Option<String>, ApiError> {
@@ -319,6 +321,26 @@ async fn newest_decision(
 /// The timeline event a creator's appeal records.
 const APPEAL_REQUESTED: &str = "review.appeal_requested";
 
+/// Whether an appeal of `collection` is still waiting for a curator: an
+/// appeal with no curator decision and no changes submission after it, the
+/// two things that answer one. Events that decide nothing, an assignment or
+/// a late verdict among them, leave it waiting.
+async fn appeal_waiting(conn: &mut PgConnection, collection: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM builder.collection_events a \
+           WHERE a.collection_id = $1 AND a.type = $2 \
+             AND NOT EXISTS (SELECT 1 FROM builder.collection_events e \
+               WHERE e.collection_id = $1 \
+                 AND (e.type IN {} OR e.type = 'changes.submitted') \
+                 AND (e.created_at, e.id) > (a.created_at, a.id)))",
+        events::DECISION_TYPES
+    )))
+    .bind(collection)
+    .bind(APPEAL_REQUESTED)
+    .fetch_one(conn)
+    .await?)
+}
+
 pub async fn appeal(
     state: &SharedState,
     curator: Curator,
@@ -331,7 +353,7 @@ pub async fn appeal(
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
     let newest = rows::newest_of_collection(&mut tx, id).await?;
     let from = newest.as_ref().and_then(|k| Status::parse(&k.status));
-    let recorded = newest_decision(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED);
+    let recorded = newest_event_but_a_comment(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED);
     if recorded && from == Some(Status::Pending) {
         return Err(conflict(
             "There is already an open appeal for this collection",
@@ -521,9 +543,7 @@ pub async fn retry(state: &SharedState, curator: Curator) -> Result<EventOut, Ap
             id,
         ));
     }
-    if from == Some(Status::Pending)
-        && newest_decision(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED)
-    {
+    if appeal_waiting(&mut tx, id).await? {
         return Err(conflict(
             "A curator has yet to answer this collection's appeal: wait for their review instead of validating again",
             id,

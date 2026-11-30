@@ -769,17 +769,38 @@ async fn a_retry_never_asks_the_validator_to_answer_an_open_appeal() {
     .await;
     assert_eq!(status, 200, "{body}");
     let before = requests(&node.pool, id).await.len();
+    let refused = "A curator has yet to answer this collection's appeal: wait for their review instead of validating again";
 
     let (status, body) = post(&node, OWNER_KEY, id, "validations", json!({})).await;
     assert_eq!(
         (status, body["error"].clone()),
-        (409, json!("A curator has yet to answer this collection's appeal: wait for their review instead of validating again")),
+        (409, json!(refused)),
         "{body}"
     );
     assert_eq!(
         requests(&node.pool, id).await.len(),
         before,
         "the refusal records no request"
+    );
+
+    let (status, body) = call(
+        &node.app,
+        Some(CURATOR_KEY),
+        "PATCH",
+        &path(id, "curation"),
+        Some(json!({ "curation": { "assignee": address(CURATOR_KEY) } })),
+    )
+    .await;
+    assert_eq!(status, 200, "a curator picks the appeal up: {body}");
+    assert_eq!(
+        kinds(&events(&node.pool, id).await).last(),
+        Some(&"review.assigned")
+    );
+    let (status, body) = post(&node, OWNER_KEY, id, "validations", json!({})).await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (409, json!(refused)),
+        "an event that decides nothing leaves the appeal waiting: {body}"
     );
 }
 
