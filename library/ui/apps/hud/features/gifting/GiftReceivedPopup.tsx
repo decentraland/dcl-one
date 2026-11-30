@@ -10,6 +10,7 @@ import { knownUserColor, useProfile } from '../session/profileStore'
 import { useOptionalSession } from '../session/SessionContext'
 import { openPopup } from '../../design'
 import { nativeProfileImage } from '@hud-host'
+import { openBackpack } from '../backpack/backpackOpener'
 import { ItemTile, RaysPopup } from '../rewards/RewardPopup'
 import { GIFT_SOUND } from './giftTracking'
 import styles from './GiftReceivedPopup.module.css'
@@ -34,13 +35,6 @@ export function giftOf(n: AppNotification): GiftNotice | null {
   return { senderAddress: sender, ...(typeof m.tokenUri === 'string' && m.tokenUri ? { tokenUri: m.tokenUri } : {}) }
 }
 
-let openBackpack: ((tab: 'wearables' | 'emotes') => void) | null = null
-
-/** How GO TO BACKPACK opens the Backpack; the app sets it once. */
-export function setGiftBackpackOpener(fn: ((tab: 'wearables' | 'emotes') => void) | null): void {
-  openBackpack = fn
-}
-
 /** Opens the popup for a gift notification. */
 export function openGiftReceived(gift: GiftNotice): void {
   openPopup((close) => (
@@ -49,7 +43,7 @@ export function openGiftReceived(gift: GiftNotice): void {
       onClose={close}
       onOpenBackpack={(kind) => {
         close()
-        openBackpack?.(kind === 'emote' ? 'emotes' : 'wearables')
+        openBackpack(kind === 'emote' ? 'emotes' : 'wearables')
       }}
     />
   ))

@@ -3,7 +3,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { GiftItem } from '@explorer-core/features/gifting/giftItem'
 import { PopupHost, resetPopups } from '../../design'
-import { GiftReceivedPopup, giftOf, openGiftReceived, setGiftBackpackOpener } from '../../features/gifting/GiftReceivedPopup'
+import { setBackpackOpener } from '../../features/backpack/backpackOpener'
+import { GiftReceivedPopup, giftOf, openGiftReceived } from '../../features/gifting/GiftReceivedPopup'
 import { giftTarget, summarize } from '../../features/notifications/summary'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeSession } from '../harness'
@@ -23,7 +24,7 @@ const ITEM: GiftItem = { name: 'Cool Hat', description: '', imageUrl: 'https://e
 
 afterEach(() => {
   act(() => resetPopups())
-  setGiftBackpackOpener(null)
+  setBackpackOpener(null)
 })
 
 describe('a gift notification', () => {
@@ -56,7 +57,7 @@ describe('the gift-received popup', () => {
 
   it('GO TO BACKPACK opens the Backpack on Emotes for an emote, and closes the popup', async () => {
     const opener = vi.fn()
-    setGiftBackpackOpener(opener)
+    setBackpackOpener(opener)
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ name: 'Dance Move', attributes: [{ trait_type: 'Category', value: 'dance' }] }), { status: 200 })
     )
@@ -87,7 +88,7 @@ describe('the gift-received popup', () => {
 
   it('CLOSE only closes it', async () => {
     const opener = vi.fn()
-    setGiftBackpackOpener(opener)
+    setBackpackOpener(opener)
     render(<PopupHost />)
     act(() => openGiftReceived({ senderAddress: SENDER }))
     act(() => screen.getByRole('button', { name: 'CLOSE' }).click())
