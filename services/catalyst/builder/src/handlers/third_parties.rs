@@ -14,6 +14,7 @@ use crate::SharedState;
 use crate::access;
 use crate::auth::Signed;
 use crate::http::{ApiData, ApiError};
+use crate::shared::casts::ApproxF64;
 use crate::third_parties::{
     Virtual, has_manager, lock_provider, managed_by, provider, provider_view, virtual_by_id,
     virtual_view,
@@ -114,7 +115,7 @@ pub async fn slots(
     };
     Ok(Json(ApiData::ok(match i64::try_from(free) {
         Ok(free) => json!(free),
-        Err(_) => json!(free as f64),
+        Err(_) => json!(free.approx_f64()),
     })))
 }
 
