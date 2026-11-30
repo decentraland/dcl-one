@@ -10087,7 +10087,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "3d0bb50a46aeaca3cf89321bb0887384ebe95b3828d214dd829fa8324bdfc2ac"
+      "sha256": "171c2706a912212e5085c2fe2a1fde066c88d60463296a48eb43338fc5a56e5b"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -14303,7 +14303,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "970d794b1b48d9ced41036696a624a96fd563a44d81f3c570d544e2b3cc93899"
+      "sha256": "cdf5ba22c4524a8a6cafdb5515655698eebe22071b3e3df1df22c71e79b6deed"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",

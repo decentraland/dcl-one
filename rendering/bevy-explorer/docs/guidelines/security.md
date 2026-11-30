@@ -96,8 +96,8 @@ sandbox script's response that allows `eval` and wasm while blocking script, mod
 font loads. Before taking a scene, the sandbox checks that a `data:` module import fails
 (`deploy/web/engine/sandbox_policy.js`). If the check fails, the host waits briefly for the
 service worker to take control and retries once. A sandbox that still lacks policy after the
-retry drops the scene without running it and reports a reload notice to the host. New
-sandboxes can start as soon as the current service worker controls the page.
+retry drops the scene without running it. The HUD shows a notice without blocking the session.
+New sandboxes can start as soon as the current service worker controls the page.
 
 For signed service routing, verify the path the destination actually checks against the real
 proxy rewrite. Reject paths whose interpretation can shift the request to another service

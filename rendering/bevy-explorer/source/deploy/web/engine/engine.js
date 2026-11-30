@@ -294,7 +294,7 @@ export async function initEngine() {
     onWorkerCrash: workerCrashHandler("sandbox"),
     onScenePolicyMissing: (message) => {
       window.reportEngineError?.(message, "sandbox policy");
-      window.__onEngineCrash?.(message, "sandbox policy");
+      window.__onScenePolicyMissing?.(message);
     },
   });
   window.terminate_sandbox = sandboxes.terminate;

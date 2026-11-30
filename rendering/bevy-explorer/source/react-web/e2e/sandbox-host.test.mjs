@@ -17,6 +17,7 @@ Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker } })
 test('a sandbox retries on worker takeover and reports unresolved policy failure once', { timeout: 2000 }, async () => {
   const attempts = []
   const failures = []
+  const policyDeferred = Promise.withResolvers()
   serviceWorker.controller = {}
 
   globalThis.Worker = class {
@@ -26,9 +27,7 @@ test('a sandbox retries on worker takeover and reports unresolved policy failure
         const reply = type => this.onmessage?.({ data: { type, killToken: payload.killToken } })
         if (attempts.length === 1) {
           reply('POLICY_RETRY')
-          serviceWorker.controller = {}
-          serviceWorker.dispatchEvent(new Event('controllerchange'))
-          reply('INIT_COMPLETE')
+          policyDeferred.resolve()
         } else {
           reply('INIT_COMPLETE')
           if (attempts.length > 2) reply('POLICY_MISSING')
@@ -43,7 +42,12 @@ test('a sandbox retries on worker takeover and reports unresolved policy failure
     onWorkerCrash: error => assert.fail(error),
     onScenePolicyMissing: () => failures.push('policy missing'),
   })
-  await host.spawn()
+  const boot = host.spawn()
+  await policyDeferred.promise
+  assert.deepEqual(attempts, [true])
+  serviceWorker.controller = {}
+  serviceWorker.dispatchEvent(new Event('controllerchange'))
+  await boot
   assert.deepEqual(attempts, [true, false])
   assert.deepEqual(failures, [])
 
