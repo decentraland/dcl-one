@@ -1,7 +1,7 @@
 // The avatar animator's parameters (character-animator.ts) from the movement model, updated once per tick, and the
 // rules that read them. index.ts feeds it the model's state and plays the animator; the tests drive the same wiring.
 import { Animator, dominant, Params, treeLength } from './animator';
-import { CHARACTER_ANIMATOR, MOVEMENT_TREE } from './character-animator';
+import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE } from './character-animator';
 import { GlideProp } from './glide-prop';
 
 export type Gait = 'idle' | 'walk' | 'jog' | 'run';
@@ -79,7 +79,8 @@ export class AnimationParameters {
       StartGliding: startGliding,
       IsGliding: gliderOpen(m.glideProp),
     };
-    return { params, jumpingOrFalling, newJump, locomotion: locomotionClip(this.moveBlend) };
+    const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
+    return { params, jumpingOrFalling, newJump, locomotion: locomotionClip(this.moveBlend, moving) };
   }
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
@@ -100,9 +101,13 @@ function moveTowards(from: number, to: number, maxDelta: number): number {
 // The clip the Movement state plays: the locomotion tree's dominant child at the movement blend, the same pick as the
 // jump states' tiers, at the rate the tree plays it. The tree's children share their normalized time, so one cycle
 // lasts their lengths weighted by the blend, whatever the ground speed.
-export function locomotionClip(moveBlend: number): LocomotionClip {
+// An avatar `moving` under its keys plays at least the walk: below a blend of 0.5 (a slow walk, the first ticks of a
+// start) the dominant child is Idle, which would stand the avatar still while it moves. The jump tiers start at the
+// walk, so the floor keeps the ground and the jump states on one pick.
+export function locomotionClip(moveBlend: number, moving: boolean): LocomotionClip {
   const p = { MovementBlend: moveBlend };
-  const { clip } = dominant(MOVEMENT_TREE, p);
+  let { clip } = dominant(MOVEMENT_TREE, p);
+  if (moving && clip === LOCOMOTION.idle) clip = LOCOMOTION.walk;
   return { src: clip, speed: CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR) };
 }
 

@@ -1377,8 +1377,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Locomotion plays one clip instead of blending the Movement tree: the tree's dominant child
     at the movement blend, the same pick that gives the jump states their tier, at the rate the
     tree plays. A gait change or a stop switches between the clips (a stop from jog passes
-    through walk to idle) where Unity fades their weights. The glide loop likewise plays one of
-    its poses, picked by horizontal speed. The trees still time the transitions. Weighted
+    through walk to idle) where Unity fades their weights. An avatar moving under its keys plays
+    at least the walk: below a blend of 0.5, where Idle has the largest weight, a slow walk (a
+    scene's walk speed of 0.6 m/s settles at 0.4) and the first 0.1 s of every start play Walk at
+    the tree's rate, where Unity mixes up to half walk into Idle. The glide loop likewise plays
+    one of its poses, picked by horizontal speed. The trees still time the transitions. Weighted
     blending needs the engine (#2698).
   - No jump or double jump starts while the glider is open, opening included: the glider is
     part of the glide clips, and a jump clip would hide it.

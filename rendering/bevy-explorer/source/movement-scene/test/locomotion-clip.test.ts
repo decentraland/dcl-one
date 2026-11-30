@@ -66,3 +66,19 @@ test('a stop eases through the slower gaits\' clips as the movement blend falls'
   }
   assert.deepEqual(clips, ['Jog', 'Walk', 'Idle'])
 })
+
+test('an avatar that moves under its keys plays at least the walk, however slow', () => {
+  const hold = (gait: ModelState['gait'], horizontalSpeed: number, ticks: number) => {
+    const p = new AnimationParameters()
+    let tick = p.update(model({ gait, horizontalSpeed }), DT)
+    for (let i = 1; i < ticks; i++) tick = p.update(model({ gait, horizontalSpeed }), DT)
+    return [name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6)]
+  }
+  // a scene's walk of 0.6 m/s: the movement blend settles at 0.4, where the tree's dominant child is Idle; the walk
+  // plays at the tree's rate there, Idle (2 s) and Walk (1 s) weighted 0.6 and 0.4
+  assert.deepEqual(hold('walk', 0.6, 120), ['Walk', +(1 / (0.6 * 2 + 0.4 * 1)).toFixed(6)])
+  // the first tick of a start, the blend still near 0
+  assert.equal(hold('jog', 0.4, 1)[0], 'Walk')
+  // keys held against a wall: no ground speed, no walk
+  assert.equal(hold('walk', 0, 120)[0], 'Idle')
+})
