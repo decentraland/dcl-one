@@ -213,4 +213,11 @@ describe("trustedRpc", () => {
     await expect(answer({ jsonrpc: "2.0", id: 1 })(POLYGON, "eth_call", [])).rejects.toThrow(/didn't answer/);
     await expect(answer({ result: "0x" })(1, "eth_call", [])).rejects.toThrow(/No RPC/);
   });
+
+  it("lets go of a failed answer's unread body", async () => {
+    const res = new Response("bad gateway", { status: 502 });
+    const cancel = vi.spyOn(res.body!, "cancel");
+    await expect(trustedRpc((async () => res) as unknown as typeof fetch)(POLYGON, "eth_call", [])).rejects.toThrow("502");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
 });
