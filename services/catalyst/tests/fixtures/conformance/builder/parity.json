@@ -376,8 +376,12 @@
       "anchors": []
     },
     "third-party-publish-forum-after-commit": {
-      "text": "POST /v1/collections/:id/publish: the node opens the collection's forum topic itself once the publish commits, in the background: a standard collection's when the publish gives its items their on-chain ids, a third-party collection's after its submission, which also adds the newly submitted items to a topic it already has. The publish answers without waiting for the forum; a failure, or a forum that takes longer than 45 seconds, is logged, and the manager's client may ask again with POST /v1/collections/:id/post. Upstream opens a standard collection's topic only when its client posts it, and answers a third-party publish HTTP 200 {ok:false} with the forum's error although the submission is stored.",
-      "captures": [],
+      "text": "POST /v1/collections/:id/publish: the node opens the collection's forum topic itself once the publish commits, in the background: a standard collection's when the publish gives its items their on-chain ids, a third-party collection's after its submission, which also adds the newly submitted items to a topic it already has. The publish answers without waiting for the forum; a failure, or a forum that takes longer than 45 seconds, is logged, and the manager's client may ask again with POST /v1/collections/:id/post. Upstream opens a standard collection's topic only when its client posts it, and answers a third-party publish HTTP 200 {ok:false} with the forum's error although the submission is stored. A collection whose topic the node opened reads with that topic's forum_id and forum_link, and answers POST /v1/collections/:id/post from them, where upstream's has none until its client posts it.",
+      "captures": [
+        "source/277-collection-publish-again.json",
+        "source/290-collection-owner-sync-owner.json",
+        "source/471-collection-third-party-published-manager.json"
+      ],
       "anchors": []
     },
     "catalyst-is-this-node": {
@@ -601,7 +605,12 @@
     },
     "collection-post-retry": {
       "text": "POST /v1/collections/:id/post asks again for the topic the publish opens: a third-party collection, like a standard one, must be published (an item of it submitted for curation) or the node answers 409 {ok:false, data:{id}, error:'The collection is not published'} and calls no forum. A collection that stores its topic answers HTTP 200 {ok:true, data:<link>} without calling the forum, so no request changes a topic's post. When the forum holds a topic the node made under the collection's title whose link was never stored, the node keeps that topic, found among its account's newest topics in the category, when its first post names the collection. Upstream also posts a third-party collection none of whose items was submitted, answers 409 'Forum post already exists' for a stored topic, and refuses a taken title.",
-      "captures": [],
+      "captures": [
+        "source/436-collection-post-owner.json",
+        "source/437-collection-post-again.json",
+        "source/450-collection-post-third-party-draft.json",
+        "source/451-collection-post-third-party-again.json"
+      ],
       "anchors": []
     },
     "virtual-third-party-changes": {
@@ -2562,7 +2571,7 @@
       "id": "api_http:GET:/v1/collections/:id",
       "owner": "collections",
       "status": "reviewed",
-      "result": "The full body for the owner of a draft, of a published unapproved and of a published approved collection, for a committee member of a draft and of a published collection, for an on-chain manager and an on-chain minter, and for the provider's manager of a third-party collection; the public detail for a signer without a role on a published unapproved and approved collection; the refusals of a stranger on a draft and on a third-party collection, an unsigned request, each signature defect, a missing id and a malformed id were compared. Every one matches but the signature cases. Also compared: the chain creator and the stored owner of a transferred collection, a committee member on a third-party draft, an ADMIN_ADDRESSES wallet on a collection on chain, a wallet named as manager only in a draft's body, and a second registry manager of a provider. Also compared: the manager of a programmatic provider reading its collection, and an id query parameter naming another collection (upstream answers that one; the node the path's: a deliberate gap). Also compared: a collection of an unapproved provider read by a wallet both the registry and the virtual third party list, and by a registry manager the virtual third party doesn't list. Also compared: a third-party collection with curated items, published with the dates of its first curated item's newest curation, for the provider's manager and as the public detail for a signer with no role; a collection on chain with a forum post, the forum fields in its owner's body and left out of the public detail.",
+      "result": "The full body for the owner of a draft, of a published unapproved and of a published approved collection, for a committee member of a draft and of a published collection, for an on-chain manager and an on-chain minter, and for the provider's manager of a third-party collection; the public detail for a signer without a role on a published unapproved and approved collection; the refusals of a stranger on a draft and on a third-party collection, an unsigned request, each signature defect, a missing id and a malformed id were compared. Every one matches but the signature cases. Also compared: the chain creator and the stored owner of a transferred collection, a committee member on a third-party draft, an ADMIN_ADDRESSES wallet on a collection on chain, a wallet named as manager only in a draft's body, and a second registry manager of a provider. Also compared: the manager of a programmatic provider reading its collection, and an id query parameter naming another collection (upstream answers that one; the node the path's: a deliberate gap). Also compared: a collection of an unapproved provider read by a wallet both the registry and the virtual third party list, and by a registry manager the virtual third party doesn't list. Also compared: a third-party collection with curated items, published with the dates of its first curated item's newest curation, for the provider's manager and as the public detail for a signer with no role; a collection on chain with a forum post, the forum fields in its owner's body and left out of the public detail; a published third-party collection carries the forum topic its publish opened, which upstream's has not, a deliberate gap.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/02-collection-owner.json",
@@ -2962,7 +2971,14 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/471-collection-third-party-published-manager.json",
           "scope": "Signed by the provider's manager after its items were submitted through publish.",
-          "replay": []
+          "replay": [
+            "data.forum_id value",
+            "data.forum_link value"
+          ],
+          "explained_by": {
+            "data.forum_id value": "deliberate:third-party-publish-forum-after-commit",
+            "data.forum_link value": "deliberate:third-party-publish-forum-after-commit"
+          }
         },
         {
           "path": "services/catalyst/builder/src/tests/third_party_matrix.rs",
@@ -2985,7 +3001,8 @@
         "deliberate:signature-window",
         "deliberate:unauthenticated-message",
         "deliberate:query-never-overrides",
-        "deliberate:third-party-registry-read-window"
+        "deliberate:third-party-registry-read-window",
+        "deliberate:third-party-publish-forum-after-commit"
       ],
       "remaining_verification": "A collection whose first curated item by id is not the one curated last."
     },
@@ -2993,7 +3010,7 @@
       "id": "api_http:POST:/v1/collections/:id/publish",
       "owner": "collections",
       "status": "reviewed",
-      "result": "The owner's publish of a collection on chain holding an item without an on-chain id (assigned in creation order), the same publish again, and the refusals of a stranger and of a draft the chain doesn't hold were compared and match, but the repeated publish's items, a deliberate gap. A third-party collection's publish was compared for its provider's manager naming items with the cheque it signed, and for each refusal upstream makes: a signer who doesn't manage the provider (the committee included), no item ids, no cheque, another wallet's cheque, a quantity other than the items', an item of another collection, no item, too few slots, and items under review; each matches, with the cheque, the item curations, the new collection curation, the Slack notice and the forum topic it writes. A cheque whose salt the provider already used is refused, a deliberate gap. The first publication's automated review request was compared through the manifest upstream queued and the one the node answers when the request is claimed, and they match.",
+      "result": "The owner's publish of a collection on chain holding an item without an on-chain id (assigned in creation order), the same publish again, and the refusals of a stranger and of a draft the chain doesn't hold were compared and match, but the repeated publish's items and the forum topic it opens, deliberate gaps. A third-party collection's publish was compared for its provider's manager naming items with the cheque it signed, and for each refusal upstream makes: a signer who doesn't manage the provider (the committee included), no item ids, no cheque, another wallet's cheque, a quantity other than the items', an item of another collection, no item, too few slots, and items under review; each matches, with the cheque, the item curations, the new collection curation, the Slack notice and the forum topic it writes. A cheque whose salt the provider already used is refused, a deliberate gap. The first publication's automated review request was compared through the manifest upstream queued and the one the node answers when the request is claimed, and they match.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/276-collection-publish-assigns-ids.json",
@@ -3004,22 +3021,28 @@
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/277-collection-publish-again.json",
           "scope": "POST /collections/{id}/publish signed by the owner again, every item holding its on-chain id.",
           "replay": [
+            "data.collection.forum_id value",
+            "data.collection.forum_link value",
             "data.items[].beneficiary value",
             "data.items[].content_hash value",
             "data.items[].is_published value",
             "data.items[].price value",
             "data.items[].rarity value",
             "data.items[].total_supply value",
-            "data.items[].urn value"
+            "data.items[].urn value",
+            "forum.length: baseline=0 candidate=1"
           ],
           "explained_by": {
+            "data.collection.forum_id value": "deliberate:third-party-publish-forum-after-commit",
+            "data.collection.forum_link value": "deliberate:third-party-publish-forum-after-commit",
             "data.items[].beneficiary value": "deliberate:publish-repeat-items-merged",
             "data.items[].content_hash value": "deliberate:publish-repeat-items-merged",
             "data.items[].is_published value": "deliberate:publish-repeat-items-merged",
             "data.items[].price value": "deliberate:publish-repeat-items-merged",
             "data.items[].rarity value": "deliberate:publish-repeat-items-merged",
             "data.items[].total_supply value": "deliberate:publish-repeat-items-merged",
-            "data.items[].urn value": "deliberate:publish-repeat-items-merged"
+            "data.items[].urn value": "deliberate:publish-repeat-items-merged",
+            "forum.length: baseline=0 candidate=1": "deliberate:third-party-publish-forum-after-commit"
           }
         },
         {
@@ -3150,12 +3173,19 @@
       "id": "api_http:POST:/v1/collections/:id/owner/sync",
       "owner": "collections",
       "status": "reviewed",
-      "result": "The sync by the owner of a collection on chain, by the chain creator of a transferred collection, on a third-party collection and by a stranger were compared and match. The node stores nothing, a deliberate gap.",
+      "result": "The sync by the owner of a collection on chain, by the chain creator of a transferred collection, on a third-party collection and by a stranger were compared and match. The node stores nothing, a deliberate gap; the third-party collection carries the forum topic its publish opened, which upstream's has not, another one.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/290-collection-owner-sync-owner.json",
           "scope": "POST /collections/{id}/owner/sync signed by the owner of a collection on chain.",
-          "replay": []
+          "replay": [
+            "data.forum_id value",
+            "data.forum_link value"
+          ],
+          "explained_by": {
+            "data.forum_id value": "deliberate:third-party-publish-forum-after-commit",
+            "data.forum_link value": "deliberate:third-party-publish-forum-after-commit"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/291-collection-owner-sync-transferred-creator.json",
@@ -3182,7 +3212,8 @@
         "deliberate:owner-sync-stores-nothing",
         "deliberate:owner-is-the-chain-creator",
         "deliberate:chain-copy-lag",
-        "deliberate:create-writes-switch"
+        "deliberate:create-writes-switch",
+        "deliberate:third-party-publish-forum-after-commit"
       ],
       "remaining_verification": "A sync by a committee member, which the matrix tests hold."
     },
@@ -5587,12 +5618,28 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/436-collection-post-owner.json",
           "scope": "POST /collections/{id}/post signed by the owner of a collection on chain, with the title and body the old builder web sends.",
-          "replay": []
+          "replay": [
+            "forum.length: baseline=1 candidate=0"
+          ],
+          "explained_by": {
+            "forum.length: baseline=1 candidate=0": "deliberate:collection-post-retry"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/437-collection-post-again.json",
           "scope": "POST /collections/{id}/post signed by the owner of a collection that has its forum post.",
-          "replay": []
+          "replay": [
+            "status: fixture=409 candidate=200",
+            "data value",
+            "error missing",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=409 candidate=200": "deliberate:collection-post-retry",
+            "data value": "deliberate:collection-post-retry",
+            "error missing": "deliberate:collection-post-retry",
+            "ok value": "deliberate:collection-post-retry"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/438-collection-post-manager.json",
@@ -5612,12 +5659,36 @@
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/450-collection-post-third-party-draft.json",
           "scope": "POST /collections/{id}/post signed by the provider's manager of a third-party collection none of whose items was submitted.",
-          "replay": []
+          "replay": [
+            "status: fixture=200 candidate=409",
+            "data value",
+            "error extra",
+            "ok value",
+            "forum.length: baseline=1 candidate=0"
+          ],
+          "explained_by": {
+            "status: fixture=200 candidate=409": "deliberate:collection-post-retry",
+            "data value": "deliberate:collection-post-retry",
+            "error extra": "deliberate:collection-post-retry",
+            "ok value": "deliberate:collection-post-retry",
+            "forum.length: baseline=1 candidate=0": "deliberate:collection-post-retry"
+          }
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/451-collection-post-third-party-again.json",
           "scope": "POST /collections/{id}/post signed by the provider's manager of a third-party collection that has its forum post.",
-          "replay": []
+          "replay": [
+            "status: fixture=409 candidate=200",
+            "data value",
+            "error missing",
+            "ok value"
+          ],
+          "explained_by": {
+            "status: fixture=409 candidate=200": "deliberate:collection-post-retry",
+            "data value": "deliberate:collection-post-retry",
+            "error missing": "deliberate:collection-post-retry",
+            "ok value": "deliberate:collection-post-retry"
+          }
         },
         {
           "path": "services/catalyst/builder/src/tests/write_gate.rs",
