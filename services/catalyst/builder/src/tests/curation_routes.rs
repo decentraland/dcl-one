@@ -1171,7 +1171,8 @@ async fn hostile_curation_input_is_refused_or_matches_nothing() {
     .await;
     assert_eq!(
         (status, answer["error"].as_str()),
-        (403, Some("The assignee must be a committee member"))
+        (400, Some("The assignee must be a committee member")),
+        "the body names the assignee, so it is the body that is refused"
     );
     let (status, answer) = call(
         &n.app,
@@ -1500,7 +1501,8 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
             owner_rejected.err().map(|e| e.status()),
             commented.err().map(|e| e.status())
         ),
-        (Some(403), Some(403), Some(403), Some(403))
+        (Some(400), Some(403), Some(403), Some(403)),
+        "the assignee the body names is refused as a body, the signers as signers"
     );
     assert_eq!(assignee, None);
     assert_eq!(

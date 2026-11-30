@@ -736,7 +736,6 @@
         "source/398-collection-curation-update-stranger.json",
         "source/399-collection-curation-update-owner-status.json",
         "source/400-collection-curation-update-owner-assignee.json",
-        "source/401-collection-curation-update-assignee-not-committee.json",
         "source/419-item-curation-approve-manager.json",
         "source/420-item-curation-update-stranger.json",
         "source/427-item-curation-request-stranger.json",
@@ -4746,10 +4745,10 @@
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/401-collection-curation-update-assignee-not-committee.json",
           "scope": "PATCH /collections/{id}/curation signed by a committee member, assigning a wallet off the committee.",
           "replay": [
-            "status: fixture=401 candidate=403"
+            "status: fixture=401 candidate=400"
           ],
           "explained_by": {
-            "status: fixture=401 candidate=403": "deliberate:denied-signer-forbidden"
+            "status: fixture=401 candidate=400": "deliberate:assignee-not-a-curator-invalid"
           }
         },
         {
@@ -4892,7 +4891,8 @@
         "deliberate:invalid-body-detail",
         "deliberate:owner-is-the-chain-creator",
         "deliberate:create-writes-switch",
-        "deliberate:denied-signer-forbidden"
+        "deliberate:denied-signer-forbidden",
+        "deliberate:assignee-not-a-curator-invalid"
       ],
       "remaining_verification": "None for the cases its captures cover."
     },

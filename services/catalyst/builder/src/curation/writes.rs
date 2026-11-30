@@ -248,8 +248,9 @@ async fn newest_status(state: &SharedState, curator: &Curator) -> Result<Option<
     .and_then(Status::parse))
 }
 
-/// 403 when a committee read that started after the decision no longer
-/// lists `assignee`.
+/// 400 when the committee doesn't list the `assignee` the body names. It is
+/// the body that is refused, not the signer, who is a committee member
+/// already; the same read decides again after the decision.
 async fn unassignable(
     state: &crate::State,
     assignee: Option<&str>,
@@ -259,7 +260,7 @@ async fn unassignable(
         && !access::assignable(state, assignee).await?
     {
         return Err(
-            ApiError::forbidden("The assignee must be a committee member")
+            ApiError::bad_request("The assignee must be a committee member")
                 .with_data(json!({ "id": id })),
         );
     }
@@ -408,14 +409,7 @@ pub async fn update_collection(
     }
     let assignee_of = update.assignee.clone().flatten();
     let assignee_of = assignee_of.as_deref();
-    if let Some(assignee) = assignee_of
-        && !access::assignable(state, assignee).await?
-    {
-        return Err(
-            ApiError::forbidden("The assignee must be a committee member")
-                .with_data(json!({ "id": id })),
-        );
-    }
+    unassignable(state, assignee_of, id).await?;
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
     let view =
@@ -570,14 +564,7 @@ pub async fn open_collection(
         return Err(refused(refusal, id));
     }
     let assignee_of = open.assignee.as_deref();
-    if let Some(assignee) = assignee_of
-        && !access::assignable(state, assignee).await?
-    {
-        return Err(
-            ApiError::forbidden("The assignee must be a committee member")
-                .with_data(json!({ "id": id })),
-        );
-    }
+    unassignable(state, assignee_of, id).await?;
     let known_committee = access::known_curator(state, &curator).await;
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
