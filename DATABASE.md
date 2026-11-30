@@ -4378,7 +4378,10 @@ mainnet `serve` logs one line naming each subgraph fallback still on and why
 before the arguments are parsed, so set ownership in the environment. A
 command-line `MARKETPLACE_COLLECTIONS_INDEX_OWNS` or
 `MARKETPLACE_COLLECTIONS_INDEX_ENABLED` that hands a network back is refused
-at startup unless that network's mirror and URL are passed too.
+at startup unless the effective settings give that network a mirror:
+`MARKETPLACE_MIRRORS_ENABLED=true`, passed with it since the posture left the
+mirrors off, and a set collections subgraph URL. The posture already sets
+the URL on mainnet, so pass one only if the effective URL is blank.
 
 Once `shop.collection_projection.owned_at` is set, bounding or disabling
 the walk or removing the network from `MARKETPLACE_COLLECTIONS_INDEX_OWNS`
@@ -4419,8 +4422,9 @@ reader whose ownership settings differ from the writer's can therefore
 lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
 
-Direct reads on a mainnet mirror-posture node need neither collections
-subgraph URL. The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
+The native Shop readers on a mainnet mirror-posture node need neither
+collections subgraph URL; the Builder address reads, which Builder and the
+web Shop's Sell page use, need both (above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
 `/v3/catalog/creators`, the suggested floor and the suggest tiebreak) read
 the mainnet sales index, and `/v1/owners` reads the NFT index; that posture
 walks both. A node with `MARKETPLACE_SALES_INDEX_ENABLED` or

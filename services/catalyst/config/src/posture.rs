@@ -1147,8 +1147,10 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
             );
         }
         // The posture expanded from the environment's ownership: a network it
-        // took as owned got no mirror and no source. A command-line override
-        // that hands the network back leaves it with no catalogue writer.
+        // took as owned got no mirror (on mainnet its source stays set, for the
+        // Builder routes). A command-line override that hands the network back
+        // leaves it with no catalogue writer unless the effective settings
+        // give it a mirror and a source.
         let assumed_owned = walks_mainnet_collections(env)
             && env("MARKETPLACE_COLLECTIONS_INDEX_OWNS")
                 .or_else(|| default_collections_ownership(env))
@@ -1160,7 +1162,7 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
                  {name}, so it left {name}'s mirror off, but the arguments hand {name} back \
                  (MARKETPLACE_COLLECTIONS_INDEX_OWNS or MARKETPLACE_COLLECTIONS_INDEX_ENABLED on \
                  the command line): nothing would fill its catalogue. Set them in the environment \
-                 instead, or also pass MARKETPLACE_MIRRORS_ENABLED=true and {key}"
+                 instead, or also pass MARKETPLACE_MIRRORS_ENABLED=true (and {key} if it is blank)"
             );
         }
         if market.marketplace_mirrors_enabled && !owns && !has_url {

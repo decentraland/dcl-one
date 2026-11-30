@@ -37,10 +37,11 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
-/// after the posture took it as owned (mirror and source left off) would
-/// leave that catalogue with no writer: refused, naming the way out. The
-/// same hand-back in the environment keeps the mirror, as does passing the
-/// mirror and its source along with it.
+/// after the posture took it as owned (its mirror left off; on mainnet its
+/// source stays set for the Builder routes) would leave that catalogue with
+/// no writer: refused, naming the way out. The same hand-back in the
+/// environment keeps the mirror, as does passing the mirror switch with it,
+/// the effective source being set already.
 #[test]
 fn a_cli_hand_back_without_its_mirror_is_refused() {
     let env_pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
@@ -84,6 +85,9 @@ fn a_cli_hand_back_without_its_mirror_is_refused() {
                 "--matic-collections-subgraph-url=https://subgraph.decentraland.org/collections-matic-mainnet",
             ],
         );
+        check(&config, &lookup(&env(&env_pairs))).unwrap();
+        // The mirror switch alone is enough: the effective sources are set.
+        let config = parsed_with_flags(&env_pairs, &[flag, "--marketplace-mirrors-enabled=true"]);
         check(&config, &lookup(&env(&env_pairs))).unwrap();
     }
     for owns in ["matic", ""] {
