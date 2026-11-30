@@ -10099,7 +10099,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/scene_fetch.js",
-      "sha256": "7df20a7037b174fdc92d09b4cd3619aae0f4b4c623d1cba2ca0de574d6a722a4"
+      "sha256": "59fbfeadd5879e78d01d846129c5ceb052358a8af640e2f18e980d20f95349b8"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/package.json",

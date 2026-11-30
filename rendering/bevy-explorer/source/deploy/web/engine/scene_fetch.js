@@ -14,6 +14,7 @@ const defineProperty = Object.defineProperty;
 const deleteHeader = bindCall(Headers.prototype.delete);
 const mapGet = bindCall(Map.prototype.get);
 const getter = (proto, name) => bindCall(Object.getOwnPropertyDescriptor(proto, name).get);
+const requestBody = getter(Request.prototype, "body");
 const requestHeaders = getter(Request.prototype, "headers");
 const requestSignal = getter(Request.prototype, "signal");
 const requestMethod = getter(Request.prototype, "method");
@@ -25,6 +26,9 @@ const urlProtocol = getter(URL.prototype, "protocol");
 const urlHost = getter(URL.prototype, "host");
 const urlPathname = getter(URL.prototype, "pathname");
 const urlSearch = getter(URL.prototype, "search");
+const signalAborted = getter(AbortSignal.prototype, "aborted");
+const signalReason = getter(AbortSignal.prototype, "reason");
+const cancelStream = bindCall(ReadableStream.prototype.cancel);
 const addListener = bindCall(EventTarget.prototype.addEventListener);
 const removeListener = bindCall(EventTarget.prototype.removeEventListener);
 const ONCE = { __proto__: null, once: true };
@@ -152,9 +156,14 @@ export function createSceneFetch(nativeFetch, sceneRoutes = () => null, origin =
 
       function cancelQueued() {
         entry.done = true;
-        // Notify an unsent upload's producer without delaying the rejection.
-        request.body?.cancel(signal.reason).catch(() => {});
-        reject(signal.reason);
+        const reason = signalReason(signal);
+        reject(reason);
+        // Notify an unsent upload's producer after rejecting the request.
+        const body = requestBody(request);
+        if (!body) return;
+        try {
+          whenSettled(cancelStream(body, reason), () => {}, () => {});
+        } catch {}
       }
 
       function start() {
@@ -196,7 +205,7 @@ export function createSceneFetch(nativeFetch, sceneRoutes = () => null, origin =
         }
       }
 
-      if (signal.aborted) cancelQueued();
+      if (signalAborted(signal)) cancelQueued();
       else if (active < 5) start();
       else {
         if (tail === null) head = entry;

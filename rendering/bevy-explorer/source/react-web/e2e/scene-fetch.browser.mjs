@@ -28,6 +28,39 @@ function observeTransport() {
   }
 }
 
+// The real worker startup runs against a stub for the engine relay's wasm exports.
+function stubEngineRelay() {
+  const instantiate = WebAssembly.instantiate.bind(WebAssembly)
+  WebAssembly.instantiate = (module, imports) => imports.relay
+    ? instantiate(module, imports)
+    : Promise.resolve({ exports: {
+        __wbindgen_start() {},
+        __wbindgen_thread_destroy() {},
+        relay_init: () => 1,
+        relay_scene_id: () => 1n,
+        relay_wake_ptr: () => 0,
+        relay_killed: () => 0,
+        relay_pump: () => 0,
+        relay_stat: () => 0,
+        relay_drop() {},
+      } })
+}
+
+function startupScene() {
+  postMessage({
+    type: 'SCRUB_RESULT',
+    capabilities: {
+      indexedDB: typeof indexedDB,
+      caches: typeof caches,
+      XMLHttpRequest: typeof XMLHttpRequest,
+      EventSource: typeof EventSource,
+      importScripts: typeof importScripts,
+      Notification: typeof Notification,
+      storage: typeof navigator.storage,
+    },
+  })
+}
+
 // Chrome's cold start on a CI runner has taken 1 s in some runs and over 30 s in others. The
 // budget covers it; the diagnostics and DEBUG=pw:browser in CI say where the time went.
 test('scene Fetch isolates workers and preserves the browser request', { timeout: 120_000 }, async t => {
@@ -88,6 +121,13 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     }
     res.setHeader('Content-Type', 'text/javascript')
     if (path.endsWith('/transport.js')) return res.end(`(${observeTransport})();`)
+    if (path.endsWith('/sandbox_worker.bundle.js') && url.searchParams.has('startup')) {
+      return res.end(`
+        import '/startup-relay.js'
+        import '/engine/sandbox_worker.js'
+      `)
+    }
+    if (path === '/startup-relay.js') return res.end(`(${stubEngineRelay})();`)
     if (path.endsWith('/sandbox_worker.bundle.js')) return res.end(`
       import '/transport.js'
       import '/engine/sandbox_worker.js'
@@ -101,7 +141,19 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
         postMessage({type:'INIT_COMPLETE', killToken:data.payload.killToken})
       }
     `)
-    if (path.endsWith('/dcl_scene_wasm.js')) return res.end('export default () => {}')
+    if (path.endsWith('/dcl_scene_wasm.js')) return res.end(`
+      export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
+      export const is_super = () => false
+      export const builtin_module = () => ''
+      export const wasm_init_scene = () => ({
+        get_scene_title: () => 'startup test',
+        get_source: () => (${startupScene}).toString() + '\\nmodule.exports.onStart = startupScene;',
+      })
+      export const op_crdt_send_to_renderer = () => {}
+      export const op_set_elapsed = () => {}
+      export const op_end_start = () => {}
+      export const op_continue_running = () => false
+    `)
     const modules = ['/engine/sandbox_host.js', '/engine/sandbox_worker.js', '/engine/relay_copy.js', '/engine/scene_fetch.js', '/engine/scene_global.js']
     if (!modules.includes(path)) return res.writeHead(404).end()
     res.end(await readFile(new URL(path.slice('/engine/'.length), engine)))
@@ -125,6 +177,47 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     return ready
   }
   t.diagnostic(`page ready at ${elapsed()}`)
+
+  await t.test('the real sandbox startup removes restricted globals before onStart', async () => {
+    const capabilities = await page.evaluate(async () => {
+      const worker = new Worker('/engine/pkg/sandbox_worker.bundle.js?startup', { type: 'module' })
+      try {
+        const emptyModule = await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+        const result = new Promise((resolve, reject) => {
+          worker.onerror = event => reject(new Error(event.message))
+          worker.onmessage = ({ data }) => {
+            if (data.type === 'SCRUB_RESULT') resolve(data.capabilities)
+            if (data.type === 'INIT_FAILED' || data.type === 'SHUTDOWN_COMPLETE') {
+              reject(new Error('Sandbox exited without reporting scene capabilities'))
+            }
+          }
+        })
+        worker.postMessage({
+          type: 'INIT_WORKER',
+          payload: {
+            compiledModule: emptyModule,
+            sceneModule: emptyModule,
+            sharedMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
+            killFlags: new SharedArrayBuffer(16),
+            killToken: crypto.randomUUID(),
+            shutdownToken: crypto.randomUUID(),
+          },
+        })
+        return await result
+      } finally {
+        worker.terminate()
+      }
+    })
+    assert.deepEqual(capabilities, {
+      indexedDB: 'undefined',
+      caches: 'undefined',
+      XMLHttpRequest: 'undefined',
+      EventSource: 'undefined',
+      importScripts: 'undefined',
+      Notification: 'undefined',
+      storage: 'undefined',
+    })
+  })
 
   const ids = Array.from({ length: 40 }, (_, i) => String(i))
   for (const role of ['client', 'server']) {
@@ -413,19 +506,4 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     })
     assert.deepEqual(result, { timeout: 'TimeoutError', bodies: Array(5).fill('AbortError'), sent: 6 })
   })
-})
-
-// The test bundle replaces the worker's message handler, so the scrub is called directly above;
-// this checks that the real handler scrubs the global before it builds the scene scope or runs any
-// scene code.
-test('the sandbox worker scrubs its global before scene code runs', async () => {
-  const source = (await readFile(new URL('sandbox_worker.js', engine), 'utf8')).replaceAll('\r\n', '\n')
-  const body = source.slice(source.indexOf('function createJsContext('), source.indexOf('\nasync function runWithScope('))
-  const scrub = body.indexOf('\n  scrubSceneGlobal();\n')
-  assert.notEqual(scrub, -1, 'createJsContext calls scrubSceneGlobal()')
-  assert.ok(scrub < body.indexOf('createSceneScope(jsContext)'), 'before it builds the scene scope')
-  const init = source.slice(source.indexOf('self.onmessage = async'))
-  const created = init.indexOf('createJsContext(sceneApi, wasmContext)')
-  assert.notEqual(created, -1)
-  assert.ok(created < init.indexOf('preloadModules(') && created < init.indexOf('runWithScope('), 'before any scene code')
 })

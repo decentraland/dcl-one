@@ -15,9 +15,11 @@ that a blocked scene leaves its neighbour free to finish, and that queued and
 active calls respect caller abort signals. It also checks that the scrubbed worker
 global has no storage API, `XMLHttpRequest`, `EventSource`, `importScripts`, device API,
 `WebTransport`, `FontFace` or native `fetch` up its prototype chain, that a scene fetch sends
-and stores no cookies, bypasses the HTTP cache and drops `X-IPFS` while the page's own fetch
-does not, that replaced `Set` and `EventTarget` methods leave the five-send limit in place, and
-that scene code can call the timers as bare names or as methods of its `globalThis`. Install Chromium with `pnpm exec playwright install chromium`
+and stores no cookies, bypasses the HTTP cache and drops `X-IPFS`. The page's own fetch still
+uses cookies and the HTTP cache. The test checks that replacing `Set` and `EventTarget` methods
+preserves the five-send limit, and that timers work both as bare names and as methods of
+`globalThis`. A startup case sends the worker's normal initialization message and checks
+which globals the scene can see at `onStart`. Install Chromium with `pnpm exec playwright install chromium`
 or set `CHROME_BIN` to an installed Chromium executable.
 
 The scene request routing test runs with `node --test react-web/e2e/scene-routes.test.mjs`

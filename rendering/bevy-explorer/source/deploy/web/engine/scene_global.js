@@ -1,7 +1,7 @@
 // The scene worker global: what scene code may name, and what is removed before it runs.
 // Kept apart from sandbox_worker.js, whose bundle must export nothing.
 
-export const allowListES2020 = [
+const allowListES2020 = [
   "Array",
   "ArrayBuffer",
   "BigInt",
@@ -104,7 +104,7 @@ function deleteFromPrototypeChain(obj, name) {
 
 // Withhold from the worker global what scene code must not reach. Runs before any scene code.
 export function scrubSceneGlobal() {
-  // The allowlist below cannot withhold a capability: jsProxy is only consulted for
+  // The scene scope allowlist cannot withhold a capability: jsProxy is only consulted for
   // `globalThis.X` property lookups, so a bare identifier in scene code resolves straight
   // through to the real worker global. Withholding therefore has to be a deletion from that
   // global. `Worker` goes with it — a nested worker is a fresh realm whose global has
@@ -113,7 +113,7 @@ export function scrubSceneGlobal() {
   //
   // Runs before preloadModules and before any scene code, so nothing untrusted has observed
   // the pre-scrub global. Deleting for super-user scenes as well keeps one code path: the
-  // trusted scene gets the captured constructor back through jsContext, below.
+  // trusted scene gets the captured constructor back through jsContext in sandbox_worker.js.
   delete self.BroadcastChannel;
   delete self.Worker;
   delete self.SharedWorker;

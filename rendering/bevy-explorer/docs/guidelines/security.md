@@ -95,8 +95,8 @@ A new kind of scene or portable (a smart wearable, say) resolves there too, with
 answers first from a manifest or an up-front grant; the per-use prompt shows the player what is
 asked each time. Fetch and WebSocket go through that path on native, where `dcl_deno` asks
 `Fetch` and `Websocket` per use (`crates/dcl_deno/src/js/fetch/mod.rs`,
-`crates/dcl_deno/src/js/websocket.rs`); on web they are deliberately ungated, because scene code
-there can always reach the page's raw `fetch`, so a check on them would be bypassable.
+`crates/dcl_deno/src/js/websocket.rs`); on web they are deliberately ungated. WebSocket and module loads in the
+browser worker use paths outside the scene fetch wrapper.
 
 ## Network capabilities
 
