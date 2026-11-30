@@ -53,7 +53,8 @@ export function MessageText({
           }
           // An anchor keeps a long URL flowing inline; every browser way to open it (click, middle-click,
           // context menu, drag) is taken over, so it opens only through onUrl. The explicit target keeps
-          // the embed link guard of a framed page (/play/app.html) from taking the click before onUrl.
+          // the embed link guard of a framed page without an `open` handler (/play/app.html) from taking
+          // the click before onUrl.
           return (
             <a
               key={i}

@@ -13359,7 +13359,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatText.tsx",
-      "sha256": "4af3429532ad6ebf637c6fcc148b8adaaf218be28e1ee462c5222927101fe694"
+      "sha256": "1010018a50a6fa1779170cda8baeff5b098277383fb9fd303a2566258f23bb56"
     },
     {
       "path": "library/ui/apps/hud/features/chat/dmStateCopy.ts",
