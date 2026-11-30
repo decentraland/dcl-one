@@ -332,11 +332,20 @@ fn non_empty(value: &Option<String>) -> Option<String> {
 }
 
 impl Settings {
-    /// Lowercased, trimmed, blanks dropped.
-    pub fn admin_addresses_from(raw: &str) -> Vec<String> {
+    /// Lowercased, trimmed, blanks dropped; an entry that is no wallet
+    /// address stops the node, since it would grant nobody and hide a typo
+    /// in the one setting that names the operators.
+    pub fn admin_addresses_from(raw: &str) -> anyhow::Result<Vec<String>> {
         raw.split(',')
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
+            .map(|entry| entry.trim().to_ascii_lowercase())
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                if dcl_auth::is_eth_address(&entry) {
+                    Ok(entry)
+                } else {
+                    anyhow::bail!("BUILDER_ADMIN_ADDRESSES names no wallet in {entry}")
+                }
+            })
             .collect()
     }
 
@@ -488,7 +497,7 @@ impl Settings {
             validator_secret: validator_secret.map(validator::Secret::from),
             writes_enabled: raw.writes_enabled,
             polygon_rpc_url,
-            admin_addresses: Self::admin_addresses_from(&raw.admin_addresses),
+            admin_addresses: Self::admin_addresses_from(&raw.admin_addresses)?,
             admin_token,
             newsletter,
             warehouse,
@@ -866,16 +875,34 @@ mod router_tests {
 
     #[test]
     fn settings_parse_the_old_env_rules_and_refuse_unsafe_endpoints() {
+        let one = format!("0x{}", "Ab".repeat(20));
+        let other = format!("0x{}", "cd".repeat(20));
         let s = Settings::parse(RawSettings {
-            admin_addresses: " 0xABC, ,0xdef ".into(),
+            admin_addresses: format!(" {one}, ,{other} "),
             admin_token: Some("  ".into()),
             polygon_rpc_url: Some("https://polygon-rpc.com".into()),
             ..RawSettings::default()
         })
         .unwrap();
-        assert_eq!(s.admin_addresses, vec!["0xabc", "0xdef"]);
+        assert_eq!(
+            s.admin_addresses,
+            vec![one.to_ascii_lowercase(), other.clone()]
+        );
         assert_eq!(s.admin_token, None, "a blank token is unset");
         assert!(!s.writes_enabled);
+        for named in ["0xabc", &format!("{one} {other}"), &format!("{one}0")] {
+            let err = Settings::parse(RawSettings {
+                admin_addresses: named.to_string(),
+                ..RawSettings::default()
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("BUILDER_ADMIN_ADDRESSES")
+                    && err.contains(&named.trim().to_ascii_lowercase()),
+                "{named}: {err}"
+            );
+        }
         let err = Settings::parse(RawSettings {
             polygon_rpc_url: Some("http://rpc.example/v3/SECRET".into()),
             ..RawSettings::default()

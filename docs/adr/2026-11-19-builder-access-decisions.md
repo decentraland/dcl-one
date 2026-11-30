@@ -159,7 +159,9 @@ source is down.
   console's under-review listing (`GET /v1/collections/curation`), admit
   the curation console's bearer (`CATALYRST_BUILDER_ADMIN_TOKEN`) and a
   signed request from a `BUILDER_ADMIN_ADDRESSES` wallet
-  (`builder/src/auth.rs` `authorize_admin`). Neither opens another route or
+  (`builder/src/auth.rs` `authorize_admin`); an entry of that list that is
+  no wallet address stops the node, since it would admit nobody and hide
+  the typo. Neither opens another route or
   grants a role on collections, items or their curations. On the item status routes the operator sets the status of
   an item curation of a published collection (404 when the collection is
   absent, 409 when it isn't published) with the moves the committee has on

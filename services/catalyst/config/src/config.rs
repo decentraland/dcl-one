@@ -1372,6 +1372,7 @@ mod tests {
             "--rpc-upstream-mainnet",
             "--session-secret",
             "--ab-registry-admin-token",
+            "--wearable-validator-callback-secret",
         ] {
             assert!(help.contains(flag), "{flag} missing from --help");
         }
@@ -1416,6 +1417,7 @@ mod tests {
             "RPC_UPSTREAM_POLYGON",
             "SESSION_SECRET",
             "AB_REGISTRY_ADMIN_TOKEN",
+            "WEARABLE_VALIDATOR_CALLBACK_SECRET",
         ] {
             assert!(
                 !help.contains(&format!("[env: {var}=")),
