@@ -116,8 +116,6 @@ fn header<'s>(scope: &v8::PinScope<'s, '_>, error: v8::Local<'s, v8::Value>) -> 
     }
 }
 
-/// A primitive as a string of at most `max_units` UTF-16 units. `None` for null, undefined,
-/// symbols and objects, whose conversion could run scene code.
 /// The value of an own data property keyed by a symbol described as `description`. deno_web's
 /// `DOMException` keeps its name and message under such symbols and exposes them only through
 /// prototype getters, which this file does not call.
@@ -146,8 +144,11 @@ fn own_symbol_field<'s>(
         else {
             continue;
         };
-        let named = symbol.description(scope);
-        if !named.is_string() || named.to_rust_string_lossy(scope) != description {
+        let Ok(named) = v8::Local::<v8::String>::try_from(symbol.description(scope)) else {
+            continue;
+        };
+        // The only expected descriptions are the ASCII names of the two fields above.
+        if named.length() != description.len() || named.to_rust_string_lossy(scope) != description {
             continue;
         }
         let descriptor = object.get_own_property_descriptor(scope, symbol.into())?;
@@ -160,6 +161,8 @@ fn own_symbol_field<'s>(
     None
 }
 
+/// A primitive as a string of at most `max_units` UTF-16 units. `None` for null, undefined,
+/// symbols and objects, whose conversion could run scene code.
 fn bounded_string(
     scope: &v8::PinScope<'_, '_>,
     value: v8::Local<v8::Value>,
