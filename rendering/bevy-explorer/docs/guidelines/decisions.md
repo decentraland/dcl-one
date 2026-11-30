@@ -1397,11 +1397,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Jog_Stop is left out, as in Unity, where its transition is muted.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
-  (`movement-scene/src/turn.ts`), in as many steps as a frame needs, so it turns as
-  unity-explorer's does at 60 fps and faces the same way after the same time at any frame rate.
-  unity-explorer lerps by 10 × the frame time each frame: an about-turn opens 53° in one 30 fps
-  frame against 44° over two 60 fps frames, and at 10 fps or below it snaps to the heading in
-  one frame. Don't copy the per-frame share.
+  (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
+  over as exactly that part of a step's turn. It turns as unity-explorer's does at 60 fps and
+  faces the same way after the same time at any frame rate, from 10 to 240 fps and on uneven
+  frames. unity-explorer lerps by 10 × the frame time each frame: an about-turn opens 53° in one
+  30 fps frame against 44° over two 60 fps frames, and at 10 fps or below it snaps to the
+  heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
+  compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
+  144 fps runs 2° behind 60 fps after 0.1 s.
 
 ## Deliberate choices that look like mistakes
 
