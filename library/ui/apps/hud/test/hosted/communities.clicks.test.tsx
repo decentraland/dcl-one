@@ -19,6 +19,11 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
 
+// The empty states' icons, as drawn: two people for the communities, a lens for a search.
+const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+const iconPaths = (title: HTMLElement): (string | null)[] =>
+  [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
+
 const community = (over: Partial<Community>): Community => ({
   id: 'c1',
   name: 'Builders',
@@ -177,6 +182,9 @@ describe('communities page clicks', () => {
     renderPage([], { browse: { search: 'zzzz' } })
     const title = screen.getByText('No Communities match your search terms.')
     expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    // the search glyph: a lens and its handle
+    expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
+    expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
     expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
@@ -185,6 +193,7 @@ describe('communities page clicks', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
     const title = screen.getByText('No communities streaming')
     expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
     expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
   })
 
