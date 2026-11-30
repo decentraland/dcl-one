@@ -221,9 +221,9 @@ describe('when a call is sent through the relayer', () => {
   const RELAYER = `${window.location.origin}/transactions-api/v1/transactions`
 
   /** The read node answering the nonce, and the relayer answering `relay`; returns what each was sent. */
-  function nodeAndRelayer(relay: object = { ok: true, txHash: HASH }) {
+  function nodeAndRelayer(relay: object = { ok: true, txHash: HASH }, status = 200) {
     const fetch = vi.fn(async (url: string, init: { body: string }) => {
-      if (url === RELAYER) return new Response(JSON.stringify(relay), { status: 200 })
+      if (url === RELAYER) return new Response(JSON.stringify(relay), { status })
       const body = JSON.parse(init.body) as { id: number; method: string }
       const result = body.method === 'eth_getCode' ? '0x' : numberToHex(3, { size: 32 })
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
@@ -341,6 +341,28 @@ describe('when a call is sent through the relayer', () => {
       expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'wallet_switchEthereumChain' }))
       expect(sent()).toHaveLength(0)
     })
+
+    it.each([400, 403, 409, 422, 429])('should send it from the wallet after a %s, which sends nothing', async status => {
+      nodeAndRelayer(REFUSAL, status)
+      const { session, sent } = walletOn(80002)
+      await expect(sendContractTransaction(session, transfer)).resolves.toBe(HASH)
+      expect(sent()).toHaveLength(1)
+    })
+  })
+
+  describe('and the relay answers a status that does not prove it sent nothing', () => {
+    it.each([408, 499, 500, 502, 503, 504])(
+      'should fail with the relay error on a %s, never sending the call a second time',
+      async status => {
+        nodeAndRelayer({ ok: false, message: 'Upstream failure' }, status)
+        const { session, sent } = walletOn(80002)
+        await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({
+          message: `HTTP Error. Status: ${status}.`,
+          code: 'unknown'
+        })
+        expect(sent()).toHaveLength(0)
+      }
+    )
   })
 })
 
