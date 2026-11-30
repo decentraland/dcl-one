@@ -86,3 +86,18 @@ test('a trigger lasts the one update it is set in', () => {
   assert.equal(a.update({ ready: true }, 0.1).state, 'A', 'the trigger of the update before no longer counts')
   assert.equal(a.update({ go: true, ready: true }, 0.1).state, 'B')
 })
+
+test('a state that starts on a clip variant is as long as the variant', () => {
+  // B plays B2, twice as long as B, when it starts with `alt`; B leaves at the exit time 0.5
+  const c = machine({ A: [go('B', { when: on('toB') })], B: [go('C', { exitTime: 0.5 })], C: [] })
+  c.states.B.variant = { when: on('alt'), clips: { B: 'B2' } }
+  c.clips.B2 = { length: 2, loop: true }
+  const exit = (alt: boolean) => {
+    const a = new Animator(c)
+    assert.equal(a.update({ toB: true, alt }, 0.25).clip, alt ? 'B2' : 'B')
+    for (let n = 1; n <= 12; n++) if (a.update({}, 0.25).state === 'C') return n * 0.25
+    return NaN
+  }
+  assert.equal(exit(false), 0.5)
+  assert.equal(exit(true), 1)
+})

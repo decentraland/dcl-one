@@ -8,11 +8,11 @@
 //   still runs at the start of an update, only the transition's interruption source may start one: the destination's
 //   own transitions ('destination'), the source state's ('source', the running transition excepted), or none (absent).
 //   An update that starts a transition starts no other.
-// - An exit time is a normalized time of the source state (its length is the clip's over the state's speed, from the
-//   transition offset). Below 1 it recurs every cycle; from 1 it is taken once. It is taken on the update that crosses
-//   it, but not while a cross-fade runs: a crossing inside the cross-fade waits for the next cycle, one after its end
-//   is taken even on the update that ends it (an update can span several rendered frames, so the crossing can fall in
-//   a frame after the end).
+// - An exit time is a normalized time of the source state (its length is that of the clip it plays, a variant
+//   included, over the state's speed, from the transition offset). Below 1 it recurs every cycle; from 1 it is taken
+//   once. It is taken on the update that crosses it, but not while a cross-fade runs: a crossing inside the cross-fade
+//   waits for the next cycle, one after its end is taken even on the update that ends it (an update can span several
+//   rendered frames, so the crossing can fall in a frame after the end).
 // - A duration is seconds, or a fraction of the source state's length when not fixed; the offset is where the
 //   destination starts (normalized), the destination state's cycle offset added.
 // - A trigger counts for the update it is set in.
@@ -87,7 +87,8 @@ export class Animator {
 
   constructor(private readonly c: AnimatorController) {
     this.current = c.entry;
-    const { clip, scene } = this.pick(c.states[c.entry].motion as Exclude<Motion, 'previous'>, {});
+    const { clip, scene, timeScale } = this.pick(c.states[c.entry].motion as Exclude<Motion, 'previous'>, {});
+    if (clip !== undefined) this.length = this.clipLength(clip, timeScale);
     this.pose = { state: c.entry, clip, scene, speed: 1, loop: true, blend: 0, entered: false };
   }
 
@@ -157,19 +158,23 @@ export class Animator {
     const picked = this.pick(st.motion, p);
     const v = st.variant && st.variant.when.every((c) => holds(c, p)) ? st.variant.clips : undefined;
     const clip = picked.clip !== undefined ? v?.[picked.clip] ?? picked.clip : undefined;
+    if (clip !== undefined) this.length = this.clipLength(clip, picked.timeScale);
     this.pose = {
       state: tr.to, clip, scene: picked.scene, speed: (st.speed ?? 1) * picked.timeScale,
       loop: clip !== undefined && this.c.clips[clip].loop, blend, entered: true, seek: this.offset + (st.cycleOffset ?? 0),
     };
   }
 
-  // Picks the state's clip (fixing the state's length) or names the caller's motion.
+  // Picks the state's clip or names the caller's motion.
   private pick(m: Exclude<Motion, 'previous'>, p: Params): { clip?: string; scene?: string; timeScale: number } {
     if ('scene' in m) return { scene: m.scene, timeScale: 1 };
     const child = 'clip' in m ? { clip: m.clip, at: 0 } : dominant(m, p);
-    const timeScale = child.timeScale ?? 1;
-    this.length = this.c.clips[child.clip].length / timeScale / (this.c.states[this.state].speed ?? 1);
-    return { clip: child.clip, timeScale };
+    return { clip: child.clip, timeScale: child.timeScale ?? 1 };
+  }
+
+  // Length (s) of one normalized unit of the current state playing `clip` at the time scale of its tree's child.
+  private clipLength(clip: string, timeScale: number): number {
+    return this.c.clips[clip].length / timeScale / (this.c.states[this.state].speed ?? 1);
   }
 
   // Length (s) of one normalized unit of the current state: its picked clip's, or a caller's tree's at the parameters
