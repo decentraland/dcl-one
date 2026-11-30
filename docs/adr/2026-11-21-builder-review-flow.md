@@ -53,9 +53,12 @@ bounded by the request it answers.
   on the collection (its owner, an on-chain manager or its provider's
   manager); a comment also admits the committee. A retry is refused while a
   review runs, after five requests in the UTC day, after a curator's
-  decision, and when nothing changed since the last verdict.
+  decision, and when nothing changed since the last verdict. An appeal opens
+  a pending review of its own, and a retry is refused while it waits, so the
+  validator never answers an appeal a curator has not read.
 - **Creator text is bounded.** A comment and an appeal note are at most 2,000
-  characters, trimmed. A collection takes at most 200 comments and five
+  characters. A comment's bound is read after trimming and an appeal note's
+  before it, as upstream's own schema and handler read them. A collection takes at most 200 comments and five
   appeals in a UTC day, and a wallet writes at most 200 comments and 20
   appeals in a UTC day across collections; beyond, the route answers `429`
   with when the next day starts. Text is stored as text and escaped on one

@@ -682,6 +682,11 @@
       "text": "GET /v1/items/:id: upstream answers a signer with no role every item of a third-party collection that has an item curation with the item's public body, curated or not (source/340-item-uncurated-in-curated-collection-stranger.json), while GET /v1/collections/:id/items lists only the curated ones to it (source/342-collection-items-curated-stranger.json). The node answers it the curated items and an item an active entity of its content holds at its URN (source/473-item-deployed-uncurated-stranger.json), and refuses any other uncurated draft with upstream's 401 Unauthorized. The captures replay against a seed whose content holds the uncurated item of capture 340, so they all agree; no capture records a refused draft.",
       "captures": [],
       "anchors": []
+    },
+    "retry-waits-for-an-open-appeal": {
+      "text": "POST /v1/collections/:id/validations after a curator's rejection the creator appealed: the appeal opens a pending review for a curator, so the node answers 409 {ok:false, data:{id}, error:\"A curator has yet to answer this collection's appeal: wait for their review instead of validating again\"} and records no request, as the review flow's rule that a retry is refused after a curator's decision says. Upstream reads only the newest curation, which the appeal left pending, and lets the retry run, so its validator can reject the appeal before a curator reads it.",
+      "captures": [],
+      "anchors": []
     }
   },
   "operations": [
@@ -4913,7 +4918,7 @@
       "id": "api_http:POST:/v1/collections/:id/validations",
       "owner": "curation",
       "status": "reviewed",
-      "result": "With the review flow off the owner's request answers 404 Not found as upstream's. With it on, the owner's request for a published collection no automated review started on answers its start (redacted) and queues the same manifest upstream sends the validator, and a second request while that review runs answers 409.",
+      "result": "With the review flow off the owner's request answers 404 Not found as upstream's. With it on, the owner's request for a published collection no automated review started on answers its start (redacted) and queues the same manifest upstream sends the validator, and a second request while that review runs answers 409. A retry while an appeal waits for a curator is refused, a deliberate gap.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/492-review-validations-flag-off.json",
@@ -4961,7 +4966,8 @@
         "deliberate:review-timeline-from-requests",
         "deliberate:validator-pull",
         "deliberate:review-rate-limit-shape",
-        "deliberate:create-writes-switch"
+        "deliberate:create-writes-switch",
+        "deliberate:retry-waits-for-an-open-appeal"
       ],
       "remaining_verification": "Retries after a verdict, a too-large collection, a curator's rejection and the daily bound are covered by the node's tests, not by a capture."
     },

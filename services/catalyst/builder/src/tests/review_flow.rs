@@ -746,6 +746,44 @@ async fn a_sweep_meeting_a_verdict_on_the_same_collection_waits_for_it_without_a
 }
 
 #[tokio::test]
+async fn a_retry_never_asks_the_validator_to_answer_an_open_appeal() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Appealing", 1).await;
+    collection_curation(&node.pool, id, "pending").await;
+    reject_as_curator(&node, id).await;
+    let (status, body) = post(&node, OWNER_KEY, id, "validations", json!({})).await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (409, json!("A curator rejected this collection: submit your changes for review instead of validating again")),
+        "{body}"
+    );
+    let (status, body) = post(
+        &node,
+        OWNER_KEY,
+        id,
+        "curation/appeal",
+        json!({ "note": "please look" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let before = requests(&node.pool, id).await.len();
+
+    let (status, body) = post(&node, OWNER_KEY, id, "validations", json!({})).await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (409, json!("A curator has yet to answer this collection's appeal: wait for their review instead of validating again")),
+        "{body}"
+    );
+    assert_eq!(
+        requests(&node.pool, id).await.len(),
+        before,
+        "the refusal records no request"
+    );
+}
+
+#[tokio::test]
 async fn a_creator_appeals_a_rejection_and_the_curators_see_it() {
     let Some(node) = flow_node().await else {
         return;

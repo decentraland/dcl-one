@@ -301,6 +301,24 @@ pub async fn comment(
 /// `POST /v1/collections/:id/curation/appeal`: a role holder asks a curator
 /// to look again at a rejected collection: the appeal goes on the timeline
 /// and a new pending review opens.
+/// The type of `collection`'s newest timeline event that decides where its
+/// review stands; a comment never does.
+async fn newest_decision(
+    conn: &mut PgConnection,
+    collection: Uuid,
+) -> Result<Option<String>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT type FROM builder.collection_events WHERE collection_id = $1 AND type <> 'review.comment' \
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(collection)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The timeline event a creator's appeal records.
+const APPEAL_REQUESTED: &str = "review.appeal_requested";
+
 pub async fn appeal(
     state: &SharedState,
     curator: Curator,
@@ -311,16 +329,9 @@ pub async fn appeal(
     lock(&mut tx, id).await?;
     let view = chain_state::for_decision(&mut tx).await?;
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
-    let latest: Option<String> = sqlx::query_scalar(
-        "SELECT type FROM builder.collection_events WHERE collection_id = $1 AND type <> 'review.comment' \
-         ORDER BY created_at DESC, id DESC LIMIT 1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
     let newest = rows::newest_of_collection(&mut tx, id).await?;
     let from = newest.as_ref().and_then(|k| Status::parse(&k.status));
-    let recorded = latest.as_deref() == Some("review.appeal_requested");
+    let recorded = newest_decision(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED);
     if recorded && from == Some(Status::Pending) {
         return Err(conflict(
             "There is already an open appeal for this collection",
@@ -369,7 +380,7 @@ async fn appeal_event(
     bounded(
         conn,
         state,
-        "review.appeal_requested",
+        APPEAL_REQUESTED,
         collection,
         signer,
         (APPEALS_PER_COLLECTION, APPEALS_PER_CALLER),
@@ -379,7 +390,7 @@ async fn appeal_event(
     events::record(
         conn,
         collection,
-        "review.appeal_requested",
+        APPEAL_REQUESTED,
         Actor::Creator,
         Some(signer),
         json!({ "note": note }),
@@ -475,8 +486,9 @@ async fn retry_items(
 
 /// `POST /v1/collections/:id/validations`: a role holder asks for another
 /// automated review of a published standard collection, refused while one
-/// runs, past the day's requests, after a curator's decision, and when
-/// nothing changed since the last verdict; a validator's rejection reopens.
+/// runs, past the day's requests, after a curator's decision, while an
+/// appeal waits for a curator, and when nothing changed since the last
+/// verdict; a validator's rejection reopens.
 /// Answers the start, redacted.
 pub async fn retry(state: &SharedState, curator: Curator) -> Result<EventOut, ApiError> {
     let id = curator.collection();
@@ -506,6 +518,14 @@ pub async fn retry(state: &SharedState, curator: Curator) -> Result<EventOut, Ap
     {
         return Err(conflict(
             "A curator rejected this collection: submit your changes for review instead of validating again",
+            id,
+        ));
+    }
+    if from == Some(Status::Pending)
+        && newest_decision(&mut tx, id).await?.as_deref() == Some(APPEAL_REQUESTED)
+    {
+        return Err(conflict(
+            "A curator has yet to answer this collection's appeal: wait for their review instead of validating again",
             id,
         ));
     }
