@@ -19,6 +19,14 @@ export type CyclePayout = {
   places: PayoutPlace[];
 };
 
+const EXPLORER_HOSTS = new Set(['etherscan.io', 'polygonscan.com']);
+
+const explorerUrl = (url: string | undefined): string | null => {
+  if (!url || !URL.canParse(url)) return null;
+  const { protocol, hostname } = new URL(url);
+  return protocol === 'https:' && EXPLORER_HOSTS.has(hostname) ? url : null;
+};
+
 const placeStatus = (cycle: Cycle, place: CreatorFundPlace): PayoutStatus => {
   if (place.payout) return 'paid';
   return cycle.leaderboard_published_at ? 'not_eligible' : 'processing';
@@ -26,7 +34,8 @@ const placeStatus = (cycle: Cycle, place: CreatorFundPlace): PayoutStatus => {
 
 /**
  * A closed cycle's payout from its place cards: a place is paid once a payment is recorded, and
- * not eligible when the leaderboard, published after every payment, went out without one.
+ * not eligible when the leaderboard, published after every payment, went out without one. A
+ * transaction link is kept only when it is an https Etherscan or Polygonscan page.
  * @returns `null` when none of the places was in the program.
  */
 export function cyclePayout(cycle: Cycle, cards: CreatorFundPlace[]): CyclePayout | null {
@@ -36,7 +45,7 @@ export function cyclePayout(cycle: Cycle, cards: CreatorFundPlace[]): CyclePayou
       place: card,
       status: placeStatus(cycle, card),
       amount_usdc: card.payout?.amount_usdc ?? null,
-      tx_url: card.payout?.tx_url ?? null,
+      tx_url: explorerUrl(card.payout?.tx_url),
     }));
   if (places.length === 0) return null;
   const statuses = new Set(places.map(entry => entry.status));

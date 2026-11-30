@@ -89,6 +89,26 @@ describe('cyclePayout', () => {
     });
   });
 
+  describe('when a transaction link is not an https block explorer page', () => {
+    it.each([
+      'file:///etc/passwd',
+      'http://etherscan.io/tx/0xa',
+      'https://etherscan.io.example.com/tx/0xa',
+      'javascript:alert(1)',
+      'not a url',
+    ])('should keep the payment but drop the link %s', url => {
+      const payout = cyclePayout(PUBLISHED, [card('a', [5, url])]);
+      expect(payout?.places[0]).toMatchObject({ status: 'paid', amount_usdc: 5, tx_url: null });
+      expect(payout?.tx_url).toBeNull();
+    });
+
+    it('should keep Etherscan and Polygonscan links', () => {
+      const polygon = 'https://polygonscan.com/tx/0xa';
+      expect(cyclePayout(PUBLISHED, [card('a', [5, polygon])])?.tx_url).toBe(polygon);
+      expect(cyclePayout(PUBLISHED, [card('a', [5, TX_A])])?.tx_url).toBe(TX_A);
+    });
+  });
+
   describe('when some places are paid before the leaderboard is published', () => {
     it('should keep the cycle processing while the rest wait', () => {
       const payout = cyclePayout(CYCLE, [card('a', [5, TX_A]), card('b')]);
