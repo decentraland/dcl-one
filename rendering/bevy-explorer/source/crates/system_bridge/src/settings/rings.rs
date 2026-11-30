@@ -45,7 +45,7 @@ impl IntAppSetting for LiveSceneRingSetting {
 }
 
 impl AppSetting for LiveSceneRingSetting {
-    type Param = ();
+    type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
         "Live Scene Ring".to_owned()
@@ -61,6 +61,15 @@ impl AppSetting for LiveSceneRingSetting {
 
     fn load(config: &AppConfig) -> Self {
         Self(clamp_ring(config.live_scene_ring as i32, LIVE_SCENE_RINGS))
+    }
+
+    fn apply(
+        &self,
+        (mut distance, config): bevy::ecs::system::SystemParamItem<Self::Param>,
+        _: Commands,
+        _: &bevy::platform::collections::HashSet<Entity>,
+    ) {
+        distance.set_setting_ranges(&config);
     }
 
     fn category() -> super::SettingCategory {
@@ -90,7 +99,7 @@ impl IntAppSetting for NearLodRingSetting {
 }
 
 impl AppSetting for NearLodRingSetting {
-    type Param = ();
+    type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
         "Near LOD Ring".to_owned()
@@ -106,6 +115,15 @@ impl AppSetting for NearLodRingSetting {
 
     fn load(config: &AppConfig) -> Self {
         Self(clamp_ring(config.near_lod_ring as i32, NEAR_LOD_RINGS))
+    }
+
+    fn apply(
+        &self,
+        (mut distance, config): bevy::ecs::system::SystemParamItem<Self::Param>,
+        _: Commands,
+        _: &bevy::platform::collections::HashSet<Entity>,
+    ) {
+        distance.set_setting_ranges(&config);
     }
 
     fn category() -> super::SettingCategory {
@@ -135,14 +153,14 @@ impl IntAppSetting for FarLodRingSetting {
 }
 
 impl AppSetting for FarLodRingSetting {
-    type Param = ();
+    type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
         "Far LOD Ring".to_owned()
     }
 
     fn description(&self) -> String {
-        "Far LOD Ring\n\nHow many parcels away distant scenes show a simplified mesh. The imposter tiles can end them sooner: about 13 to 18 parcels away on Normal, about 25 to 30 on Ultra. A wider ring shows more of them at once (100, 200 and 400 at 12, 20 and 30), the nearest in view first. The Graphics Preset sets it. While Distant Scene Rendering is off there are no far LODs and this value is kept. Moving it moves the other rings along where they would cross.".to_string()
+        "Far LOD Ring\n\nHow many parcels away distant scenes show a simplified mesh. The imposter tiles end them first where they are nearer: about 13 to 18 parcels away on Normal, so a value above 18 changes nothing there, and about 25 to 30 on Ultra. A wider ring shows more of them at once, up to where they end (100 at 12 parcels, 200 at 18, 400 at 30), the nearest in view first. The Graphics Preset sets it. While Distant Scene Rendering is off there are no far LODs and this value is kept. Moving it moves the other rings along where they would cross.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -155,6 +173,15 @@ impl AppSetting for FarLodRingSetting {
 
     fn is_disabled(config: &AppConfig) -> bool {
         config.distant_scenes_off()
+    }
+
+    fn apply(
+        &self,
+        (mut distance, config): bevy::ecs::system::SystemParamItem<Self::Param>,
+        _: Commands,
+        _: &bevy::platform::collections::HashSet<Entity>,
+    ) {
+        distance.set_setting_ranges(&config);
     }
 
     fn category() -> super::SettingCategory {
@@ -215,7 +242,7 @@ impl AppSetting for ImposterRingSetting {
         _: Commands,
         _: &bevy::platform::collections::HashSet<Entity>,
     ) {
-        distance.load_imposter = config.imposter_range();
+        distance.set_setting_ranges(&config);
     }
 
     fn category() -> super::SettingCategory {

@@ -876,7 +876,7 @@ export const SECTIONS: FlowSection[] = [
           state('SETTINGS', { sub: '#/settings \u{B7} pill sections' }),
           click('toggle / pick'),
           outcome('SetSetting \u{2192} engine, live', {
-            sub: 'fps cap \u{B7} antialiasing \u{B7} shadows \u{B7} fog \u{B7} scene load distance \u{B7} voice volume \u{B7} chat privacy'
+            sub: 'fps cap \u{B7} antialiasing \u{B7} shadows \u{B7} fog \u{B7} scene loading rings \u{B7} voice volume \u{B7} chat privacy'
           })
         ]
       },

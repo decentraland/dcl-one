@@ -5,8 +5,9 @@ import type { Setting } from '@explorer-core/engine/protocol'
 
 export const PRESET_NAMES = ['Low', 'Medium', 'High']
 
-// Medium is the engine's own default for the setting (`GraphicsSettings::default`, published per
-// platform as `Setting.default`), so the two never drift apart.
+// Medium is the engine's own default for the setting (`GraphicsSettings::default`, and
+// `AppConfig::default` for the scene loading rings, published per platform as `Setting.default`),
+// so the two never drift apart.
 const DEFAULT = Symbol('engine default')
 
 // A string names an enum variant (resolved against the setting's namedVariants), a number is a raw

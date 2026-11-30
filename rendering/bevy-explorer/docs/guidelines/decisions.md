@@ -1163,7 +1163,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   reads the depth buffer and, where the view has depth of field's transparent focus texture, the
   transparent coverage in it. A view without that texture (every MSAA view) is hidden only by
   opaque geometry, not by imposters. The flare is off while a scene hides the sun and moon discs.
-- **Graphics presets set fewer settings than Unity's, and four differently.** Low, Medium and High
+- **Graphics presets set fewer settings than Unity's, and some differently.** Low, Medium and High
   carry Unity's values for the frame rate, VSync, render scale, avatar outline, jiggle bones, sun
   shadow quality, the Low and High shadow distances and scene lights; Medium is the default and
   the one every saved config migrates to, except jiggle bones, which stay off by default (see the

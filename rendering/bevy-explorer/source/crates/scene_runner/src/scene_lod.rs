@@ -125,11 +125,12 @@ impl Rings {
 pub(crate) const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
 
 /// The imposters' tile layout around the focus, which they write when it changes.
-/// `SceneLodPlugin` registers it as `Off`, the fallback for an app without imposters; the
-/// imposter plugin replaces it with `Pending` and owns it from then on.
+/// `SceneLodPlugin` registers it as `Off`, which only an app without the imposter plugin keeps;
+/// the imposter plugin replaces it with `Pending` and owns it from then on, and never writes
+/// `Off`: without imposter distances there are no far LODs (`AppConfig::far_lods_cap`).
 #[derive(Resource, Default, PartialEq)]
 pub enum ImposterTiling {
-    /// no imposters: only the far ring bounds a far LOD
+    /// no imposter plugin: only the far ring bounds a far LOD
     #[default]
     Off,
     /// the imposters run but have not laid their tiles out yet: no far LOD fits
@@ -181,8 +182,8 @@ impl Tiling {
 }
 
 /// Whether a far LOD may cover these parcels: each lies in an imposter tile no larger than
-/// `FAR_LOD_MAX_TILE_LEVEL`, so no larger tile is split around it. Without imposters only the far
-/// ring bounds it; before they publish a layout none fits.
+/// `FAR_LOD_MAX_TILE_LEVEL`, so no larger tile is split around it. Without the imposter plugin
+/// only the far ring bounds it; before the imposters publish a layout none fits.
 fn far_lod_fits(tiling: &ImposterTiling, parcels: &[IVec2]) -> bool {
     match tiling {
         ImposterTiling::Off => true,
@@ -911,17 +912,17 @@ fn visual_changes(
 /// instead; while its near LOD is shown, the scene's far visuals stop and none start.
 fn lod_visual_changes(
     lods: &[LodRow<'_>],
-    config: &AppConfig,
+    rings: &Rings,
+    (near_cap, far_cap): (usize, usize),
     far_max_starts: usize,
 ) -> (Vec<Entity>, Vec<Entity>) {
-    let rings = Rings::from_config(config);
     let none = HashSet::new();
     let (mut start, mut stop) = visual_changes(
         lods,
         LodLevel::Near,
-        config.near_lods_cap(),
+        near_cap,
         &none,
-        &rings,
+        rings,
         usize::MAX,
         &none,
     );
@@ -933,7 +934,7 @@ fn lod_visual_changes(
             else {
                 return false;
             };
-            if in_draw_band(LodLevel::Near, partition, false, &rings) {
+            if in_draw_band(LodLevel::Near, partition, false, rings) {
                 match (&lod.state, &lod.visuals) {
                     (LodState::Ready(_), Visuals::Off) => !start.contains(entity),
                     (LodState::Ready(_), Visuals::Loading | Visuals::Shown) => {
@@ -961,9 +962,9 @@ fn lod_visual_changes(
     let (far_start, mut far_stop) = visual_changes(
         lods,
         LodLevel::Far,
-        config.far_lods_cap(),
+        far_cap,
         &near_waiting,
-        &rings,
+        rings,
         far_max_starts,
         &near_drawn,
     );
@@ -1301,7 +1302,8 @@ fn update_lod_visuals(
             .iter()
             .map(|(entity, lod, partition, ..)| (entity, lod, partition))
             .collect::<Vec<_>>(),
-        &config,
+        &Rings::from_config(&config),
+        (config.near_lods_cap(), config.far_lods_cap()),
         far_max_starts,
     );
     for root in stop {
@@ -1669,7 +1671,7 @@ mod tests {
     fn rings_are_clamped_to_their_settings() {
         assert_eq!(
             from_settings(u16::MAX, 0, u16::MAX),
-            rings_of(5, 6, 1, 2, 7, 40)
+            rings_of(4, 5, 1, 2, 6, 30)
         );
         assert_eq!(from_settings(0, u16::MAX, 0), rings_of(0, 1, 8, 9, 10, 5));
     }
@@ -1690,13 +1692,9 @@ mod tests {
         };
         rows.push(far(&mut world, "first"));
         rows.push(far(&mut world, "second"));
-        let config = AppConfig {
-            near_lods_budget: Some(1),
-            far_lods_budget: Some(5),
-            ..Default::default()
-        };
+        let (rings, caps) = (Rings::from_config(&AppConfig::default()), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![rows[0].0, rows[3].0], vec![])
         );
     }
@@ -1708,17 +1706,13 @@ mod tests {
         let mut lod = lod(LodState::Ready(Vec::new()), Visuals::Off);
         lod.level = LodLevel::Far;
         let rows = [(world.spawn_empty().id(), lod, at_ring(8, false))];
-        let config = AppConfig {
-            near_lods_budget: Some(1),
-            far_lods_budget: Some(5),
-            ..Default::default()
-        };
+        let (rings, caps) = (Rings::from_config(&AppConfig::default()), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, 0),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 0),
             (vec![], vec![])
         );
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![rows[0].0], vec![])
         );
     }
@@ -1741,11 +1735,7 @@ mod tests {
             lod.level = LodLevel::Far;
             (world.spawn_empty().id(), lod, at_ring(ring, false))
         };
-        let config = AppConfig {
-            near_lods_budget: Some(1),
-            far_lods_budget: Some(5),
-            ..Default::default()
-        };
+        let (rings, caps) = (Rings::from_config(&AppConfig::default()), (1, 5));
         // a near LOD that never started (after a teleport) or whose visuals are off
         for (state, visuals) in [
             (LodState::Pending, Visuals::Off),
@@ -1753,7 +1743,7 @@ mod tests {
         ] {
             let rows = [near(&mut world, state, visuals), far(&mut world)];
             assert_eq!(
-                lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+                lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
                 (vec![rows[1].0], vec![])
             );
         }
@@ -1763,7 +1753,7 @@ mod tests {
             far(&mut world),
         ];
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![], vec![])
         );
     }
@@ -1784,17 +1774,13 @@ mod tests {
             far(Visuals::Off, 6, false),
             far(Visuals::Off, 7, false),
         ];
-        let config = AppConfig {
-            near_lods_budget: Some(1),
-            far_lods_budget: Some(2),
-            ..Default::default()
-        };
+        let (rings, caps) = (Rings::from_config(&AppConfig::default()), (1, 2));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, 1),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 1),
             (vec![rows[2].0], vec![rows[1].0])
         );
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![rows[2].0, rows[3].0], vec![rows[1].0, rows[0].0])
         );
     }
@@ -1816,13 +1802,9 @@ mod tests {
             ),
             far(&mut world, Visuals::Shown),
         ];
-        let config = AppConfig {
-            near_lods_budget: Some(1),
-            far_lods_budget: Some(5),
-            ..Default::default()
-        };
+        let (rings, caps) = (Rings::from_config(&AppConfig::default()), (1, 5));
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![], vec![rows[1].0])
         );
         // stopped, it is not started again while the near LOD shows
@@ -1831,7 +1813,7 @@ mod tests {
             far(&mut world, Visuals::Off),
         ];
         assert_eq!(
-            lod_visual_changes(&as_rows(&rows), &config, usize::MAX),
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
             (vec![], vec![])
         );
     }

@@ -87,6 +87,7 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         load: config.scene_load_distance,
         unload: config.scene_unload_extra_distance,
         load_imposter: 0.0,
+        ring: config.ring_range(false),
     });
     app.insert_resource(config.audio.clone());
     app.insert_resource(config);

@@ -304,37 +304,40 @@ is the engine default); changing one shows the preset as Custom.
 
 | Setting | Range | Low | Medium | High | What it sets |
 | --- | --- | --- | --- | --- | --- |
-| Live Scene Ring | 0 to 5 | 1 | 1 | 2 | scenes within it go live; kept one ring further |
+| Live Scene Ring | 0 to 4 | 1 | 1 | 2 | scenes within it go live; kept one ring further |
 | Near LOD Ring | 1 to 8 | 2 | 3 | 4 | near LODs start within it; kept one ring further |
-| Far LOD Ring | 5 to 40 | 12 | 20 | 30 | far LODs' outer bound; the imposter tiles may end them sooner (about 25 to 30 parcels on Ultra) |
+| Far LOD Ring | 5 to 30 | 12 | 20 | 30 | far LODs' outer bound; the imposter tiles end them first where nearer: about 13 to 18 parcels out on Normal, where a value above 18 changes nothing, and about 25 to 30 on Ultra |
 | Imposter Ring | 20 to 150 | 50 | 150 | 150 | where the imposter tiles end; 150 is no limit |
 | Distant Scene Rendering (Graphics) | Off, Normal, Ultra | Normal | Normal | Ultra | the imposter tile distances; Off removes imposters and far LODs |
 
 - **One control per band.** The ring is the only setting of its band. The counts follow it, so
   a wider ring never draws fewer: `AppConfig::near_lods_cap` is ring × (ring + 1), at most 40
-  (6, 12 and 20 at rings 2, 3 and 4), and `AppConfig::far_lods_cap` is 100, 200 and 400 at rings
-  12, 20 and 30, linear between and 600 at ring 40. They bound memory where scenes are dense,
-  nearest in view first. The config's `near_lods_budget` and `far_lods_budget` replace them when
-  set by hand in the config file, to measure memory and frame time at a fixed count; no setting
-  writes them.
+  (6, 12 and 20 at rings 2, 3 and 4). `AppConfig::far_lods_cap` follows where far LODs end
+  (`AppConfig::far_lod_edge`: the far ring, or the imposter tiles where they are nearer), not
+  the slider alone, so a ring past that edge adds none: 100, 200 and 400 at 12, 18 and 30
+  parcels, linear between. They bound memory where scenes are dense, nearest in view first.
 - **The rings move together.** Setting a ring moves the others along where they would cross it
   (`AppConfig::set_scene_ring`): one further out is pushed out, one further in is pulled in, so
   near LODs reach past the live ring, far LODs at least two rings past the near ring, and
   imposters at least as far as far LODs. Lowering the imposter ring below the far ring brings
   the far ring down with it. Every preset is in order, and the generation 7 migration puts a
   saved config's rings in order once, pushed out from its live ring.
-- **The live ring replaces the load distance settings.** The live ring and its one-ring keep
-  margin do what the load and unload distance sliders did, in the unit of the other bands. A
-  saved config with a raised load distance moves once to the live ring that covers it (64 m to
-  ring 4, at most 5), and both distances go back to their defaults.
+- **The live ring is the live band's one control.** A scene goes live within it and is kept
+  one ring further. No setting writes the load and unload distances: `--distance` and
+  `--unload` set them for one run and are never saved. A saved config with a raised load
+  distance moves once to the live ring that covers it (48 m to ring 3, at most 4), and both
+  distances go back to their defaults. The live ring ends at 4: each live scene takes a wasm
+  memory on the web, and a browser page has about 124.
 - **The imposter ring ends the tile distances.** "Distant Scene Rendering" chooses the tile
   distances (Normal 100, 200, 400, 800, 1600 m and beyond; Ultra from 200 m) and the ring cuts
   the list at its distance (`AppConfig::set_imposters`), keeping the first so the level still
   reads back. At 150 nothing is cut.
-- **Pointers cover the rings.** The parcels whose scenes are resolved reach the widest ring in
-  use, whatever the imposters reach, so Off leaves the live ring and near LODs their scenes in
-  a realm that lists none. An app without stand-ins reaches the live ring alone, and one that
-  never loads by player position (a negative load distance) none.
+- **Pointers cover the rings.** `SceneLoadDistance::ring` is how far the rings need scenes
+  resolved (`AppConfig::ring_range`): the ring settings and Distant Scene Rendering write it,
+  and startup does. The scene list request, the pointer fetch radius and the live ring all read
+  it, so Off leaves the live ring and near LODs their scenes in a realm that lists none. An
+  app without stand-ins sets the live keep ring alone, and one that loads nothing by player
+  position sets 0.
 - **Off.** "Distant Scene Rendering" Off removes the imposters and turns far LODs off: the far
   LOD count is 0 while there are no imposter distances, and at 0 no far LOD is spawned or kept.
   "Far LOD Ring" and "Imposter Ring" keep their values, which the panel shows disabled until it

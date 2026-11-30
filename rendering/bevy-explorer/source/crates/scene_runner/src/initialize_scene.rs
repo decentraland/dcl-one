@@ -54,7 +54,7 @@ use crate::{
         SCENE_JS_SPAWN_TICK,
     },
     ring_parcels,
-    scene_lod::{ImposterTiling, Rings},
+    scene_lod::Rings,
     scene_partition::camera_facing,
     update_world::{visibility::VisibilityComponent, ComponentTracker},
     vec3_to_parcel, ContainerEntity, DeletedSceneEntities, MobileUiEmulation, OutOfWorld,
@@ -1417,8 +1417,6 @@ fn load_active_entities(
     current_realm: Res<CurrentRealm>,
     player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     range: Res<SceneLoadDistance>,
-    config: Res<AppConfig>,
-    stand_ins: Option<Res<ImposterTiling>>,
     mut pointers: ResMut<ScenePointers>,
     mut pointer_request: Local<Option<(HashSet<IVec2>, HashMap<String, String>, ActiveEntityTask)>>,
     ipfas: IpfsAssetServer,
@@ -1576,7 +1574,8 @@ fn load_active_entities(
 
     let has_scene_urns = current_realm.config.lists_scenes();
     // a run that loads nothing by distance (an orchestrated server) has no use for the whole map
-    let loads_by_distance = range.load.max(range.load_imposter) > 0.0;
+    let resolve_range = range.load.max(range.load_imposter).max(range.ring);
+    let loads_by_distance = resolve_range > 0.0;
     let wants_scene_list = !has_scene_urns && loads_by_distance;
     let not_asked = if has_scene_urns {
         Some("the realm lists its scenes")
@@ -1675,27 +1674,11 @@ fn load_active_entities(
             .floor()
             .as_ivec2();
 
-        // the rings the live scenes and the stand-ins read, whatever the imposters reach:
-        // to the corner of the outermost parcel of the widest ring in use. An app that
-        // never loads by player position reads none, and one without stand-ins (the
-        // resource `SceneLodPlugin` registers) reads the live ring alone
-        let rings = Rings::from_config(&config);
-        let ring = if range.load < 0.0 {
-            None
-        } else if stand_ins.is_none() {
-            Some(rings.live_keep)
-        } else if config.far_lods_cap() == 0 {
-            Some(rings.live_keep.max(rings.near_keep))
-        } else {
-            Some(rings.live_keep.max(rings.scan()))
-        };
-        let ring_range = ring.map_or(0.0, |ring| {
-            (f32::from(ring) + 1.0) * 16.0 * std::f32::consts::SQRT_2
-        });
+        // the widest of the load distance, the imposters and the rings
         let radius = if awaiting_scene_list {
             0.0
         } else {
-            range.load.max(range.load_imposter).max(ring_range)
+            resolve_range
         };
 
         // listed again when the radius changes too: a ring setting or the imposters turned off,
@@ -2029,11 +2012,10 @@ pub fn process_scene_lifecycle(
 
     // the scenes with a parcel within a ring of the player's parcel. Those of the live ring go
     // live whatever the load distance: a larger load distance widens the live area, a smaller one
-    // does not shrink it below the ring. The ring only adds to what the load distance loads: a
-    // negative one (a headless worker fed scenes by its control channel) loads nothing by
-    // position, the ring included
+    // does not shrink it below the ring. An app that resolves nothing by ring (a headless worker
+    // fed scenes by its control channel) has no ring
     let focus_parcel = vec3_to_parcel(focus.translation());
-    let ring_on = range.load >= 0.0;
+    let ring_on = range.ring > 0.0;
     let ring_scenes = |ring: i32| {
         let pointers = &pointers;
         ring_parcels(focus_parcel, if ring_on { ring } else { -1 })

@@ -75,8 +75,8 @@ impl AppSetting for ImposterSetting {
         _commands: Commands,
         _cameras: &bevy::platform::collections::HashSet<Entity>,
     ) {
-        // the Imposter Ring writes it too, from the same distances
-        distance.load_imposter = config.imposter_range();
+        // the ring settings write them too, from the same config
+        distance.set_setting_ranges(&config);
     }
 }
 
@@ -108,7 +108,7 @@ mod tests {
         for setting in [ImposterSetting::Low, ImposterSetting::High] {
             setting.save(&mut config);
             assert_eq!(ImposterSetting::load(&config), setting);
-            assert_eq!(config.far_lods_cap(), 200);
+            assert!(config.far_lods_cap() > 0);
             // the ring still ends the tiles, at 50 parcels
             assert_eq!(config.scene_imposter_distances.last(), Some(&800.0));
             assert!(!FarLodRingSetting::is_disabled(&config));

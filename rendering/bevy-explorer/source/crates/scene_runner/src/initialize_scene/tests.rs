@@ -27,6 +27,7 @@ fn setup_lifecycle(world: &mut World) {
         load: 20.0,
         unload: 10.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
 
     let mut pointers = ScenePointers::default();
@@ -119,6 +120,7 @@ fn live_scene_is_kept_through_the_unload_margin() {
         load: 40.0,
         unload: 20.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
     let neighbour = spawn_live_neighbour(&mut world);
 
@@ -152,6 +154,7 @@ fn ring_one_goes_live_at_a_zero_load_distance() {
         load: 0.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
@@ -169,6 +172,7 @@ fn the_ring_is_off_when_loading_by_position_is() {
         load: -1.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 0.0,
     });
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
@@ -197,6 +201,7 @@ fn live_scene_is_kept_to_ring_two_at_a_zero_load_distance() {
         load: 0.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
     let neighbour = spawn_live_neighbour(&mut world);
 
@@ -220,6 +225,7 @@ fn zero_load_distance(world: &mut World, live_scene_ring: u16) {
         load: 0.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
     world.resource_mut::<AppConfig>().live_scene_ring = live_scene_ring;
 }
@@ -264,17 +270,17 @@ fn a_wider_live_ring_goes_live_and_keeps_one_ring_further() {
 #[test]
 fn an_out_of_range_live_ring_is_clamped() {
     let mut world = lifecycle_world();
-    // past the setting's 0 to 5 range, as a hand-edited config could hold
+    // past the setting's 0 to 4 range, as a hand-edited config could hold
     zero_load_distance(&mut world, u16::MAX);
     let neighbour = spawn_live_neighbour(&mut world);
 
-    // parcel (-5,0): ring 6, the keep ring of ring 5
-    move_player(&mut world, -72.0);
+    // parcel (-4,0): ring 5, the keep ring of ring 4
+    move_player(&mut world, -56.0);
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert!(world.get_entity(neighbour).is_ok());
 
-    // parcel (-6,0): ring 7
-    move_player(&mut world, -88.0);
+    // parcel (-5,0): ring 6
+    move_player(&mut world, -72.0);
     world.run_system_once(process_scene_lifecycle).unwrap();
     assert!(world.get_entity(neighbour).is_err());
 }
@@ -287,6 +293,7 @@ fn first_wave_world() -> World {
         load: 200.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 48.0,
     });
     let mut pointers = ScenePointers::default();
     for k in 1..=9 {
@@ -1628,6 +1635,7 @@ fn a_run_loading_nothing_by_distance_does_not_ask_for_the_scene_list() {
         load: -1.0,
         unload: 0.0,
         load_imposter: 0.0,
+        ring: 0.0,
     });
     enter_city(&mut app, content, "https://realm.example");
 
