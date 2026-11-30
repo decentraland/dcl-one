@@ -1,11 +1,24 @@
 import { currentSession, signedFetch } from '../auth'
+import { isDecentralandHost } from '../config/env'
 import type { Item } from '../items'
 import { BuilderServerError, baseUrl } from './transport'
 
 export const getContentsStorageUrl = (hash = '') => `${baseUrl()}/storage/contents/${hash}`
 
-const readStored = (hash: string, signal?: AbortSignal) =>
-  signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, { signal, cache: 'no-store' })
+/**
+ * Whether a stored file has to be read signed by the session.
+ * @returns false on a Decentraland host, where builder-server serves every stored file to anyone and redirects to
+ *   its bucket, which no identity header may reach; true elsewhere, where the node keeps a draft's files private
+ */
+export const storageNeedsSigning = (host = typeof window === 'undefined' ? '' : window.location.host) =>
+  !isDecentralandHost(host)
+
+const readStored = (hash: string, signal?: AbortSignal) => {
+  const init: RequestInit = { signal, cache: 'no-store' }
+  return storageNeedsSigning()
+    ? signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, init)
+    : fetch(getContentsStorageUrl(hash), init)
+}
 
 /**
  * A stored file's size in bytes, read signed by the session so a draft's private file counts too. It reads the
