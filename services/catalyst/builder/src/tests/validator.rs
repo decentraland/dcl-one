@@ -882,6 +882,16 @@ async fn the_sixth_request_of_a_utc_day_for_one_collection_is_not_recorded() {
     }
     assert_eq!(publish(&node, id, 1).await.0, 200);
     assert_eq!(every_request(&node.pool).await, 5, "the sixth of the day");
+    node.state.notices.settled().await;
+    assert!(
+        node.slack.texts().contains(&notice(
+            id,
+            "Busy",
+            "its automated reviews for the day are spent (5 a day)"
+        )),
+        "the curators hear of the request the day's share stopped: {:?}",
+        node.slack.texts()
+    );
     set_clock(at("2026-05-05T00:30:00.000Z"));
     resave(&node, id, items[0], 0, &unique("next day model")).await;
     copy_holds(

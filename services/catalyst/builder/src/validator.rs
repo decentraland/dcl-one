@@ -6,7 +6,8 @@
 //! in the transaction that makes them: the item ids, at most one open request
 //! per collection (a newer one supersedes it), at most [`MAX_ITEMS`] items
 //! (a larger collection gets none and the curators a notice) and at most
-//! [`DAILY_REQUESTS`] per collection per UTC day. Nothing is recorded unless
+//! [`DAILY_REQUESTS`] per collection per UTC day (one past the day's share
+//! gets none and the curators a notice too). Nothing is recorded unless
 //! `WEARABLE_VALIDATOR_CALLBACK_SECRET` is set and the `builder` flags
 //! document, with this node's overrides, has `builder-auto-curation` on
 //! ([`enabled`]).
@@ -160,8 +161,8 @@ impl Trigger {
 }
 
 /// What recording a request did: the curators' notice when it recorded
-/// none because the collection is too large, and the start it wrote on the
-/// review timeline.
+/// none, because the collection is too large or its day's share is spent,
+/// and the start it wrote on the review timeline.
 #[derive(Default)]
 pub(crate) struct Recorded {
     pub notice: Option<Notice>,
@@ -402,7 +403,14 @@ pub(crate) async fn record(
     }
     if requests_today(conn, collection, now).await?.0 >= DAILY_REQUESTS {
         tracing::info!(%collection, trigger = trigger.as_str(), "builder validation: the collection's requests for the day are spent");
-        return Ok(Recorded::default());
+        return Ok(Recorded {
+            notice: Some(Notice::ValidationNotRequested {
+                reason: format!(
+                    "its automated reviews for the day are spent ({DAILY_REQUESTS} a day)"
+                ),
+            }),
+            start: None,
+        });
     }
     sqlx::query(
         "UPDATE builder.validation_requests SET settled_at = $2, outcome = 'superseded' \
