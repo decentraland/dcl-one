@@ -486,28 +486,21 @@ async fn route(state: &Arc<MarketplaceState>, uri: &str) -> (u16, Value) {
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-/// A sale counts only for its own network's item. Both networks have a
-/// collection at one address, with the same name and an item 0 each:
-/// Polygon's is on sale, Ethereum's (v1) is not. Its one sale is an
-/// Ethereum v1 trade, whose token's Issue names Ethereum's item; another
-/// Polygon item has one sale; and an Ethereum sale names a third Polygon
-/// item's contract and item ID, which Ethereum's catalogue lacks.
-/// - `/v3/catalog/trending` and `/v1/trendings` rank that other item alone:
-///   neither the Polygon row of the shared address nor the third item;
-/// - the suggest keeps the two networks' collections apart, and its
-///   tiebreak counts the sale for Ethereum's alone.
-#[tokio::test]
-async fn a_sale_counts_only_for_its_own_networks_item() {
+/// Both networks have a collection at one address, with the same name and
+/// an item 0 each: Polygon's is on sale in the store, Ethereum's (v1) is
+/// not. Its one sale is an Ethereum v1 trade of token 123, whose Issue
+/// names Ethereum's item; another Polygon item has one sale; and an
+/// Ethereum sale names a third Polygon item's contract and item ID, which
+/// Ethereum's catalogue lacks. Returns the shared address and the other and
+/// third items.
+async fn shared_address(pool: &PgPool) -> (String, FixtureSale, FixtureSale) {
     use super::sale_fold::test_support::{Sale, insert};
-    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
-        return;
-    };
-    seed_catalogue(&pool).await;
+    seed_catalogue(pool).await;
     let polygon: Vec<FixtureSale> = fixture_sales()
         .into_iter()
         .filter(|s| s.net == ChainNet::Matic)
         .collect();
-    let shared = &polygon[0];
+    let shared = polygon.iter().find(|s| s.item == "0").unwrap();
     let other = polygon
         .iter()
         .find(|s| s.contract != shared.contract)
@@ -524,7 +517,7 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
     )
     .bind(contract)
     .bind(collection_urn(ChainNet::Ethereum, contract))
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     sqlx::query(
@@ -537,7 +530,7 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
     .bind(contract)
     .bind(&shared.item)
     .bind(item_urn(ChainNet::Ethereum, contract, &shared.item))
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     sqlx::query(
@@ -547,7 +540,7 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
     )
     .bind(contract)
     .bind(wearable_id(&shared.item))
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     let now = chrono::Utc::now().timestamp() - 60;
@@ -568,12 +561,12 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
         seller: Some("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
     };
     insert(
-        &pool,
+        pool,
         &sale(ChainNet::Ethereum, contract, None, "123", "trade", "order"),
     )
     .await;
     insert(
-        &pool,
+        pool,
         &sale(
             ChainNet::Matic,
             &other.contract,
@@ -593,7 +586,22 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
         "order",
     );
     elsewhere.log = 1;
-    insert(&pool, &elsewhere).await;
+    insert(pool, &elsewhere).await;
+    (contract.to_string(), other.clone(), third.clone())
+}
+
+/// A sale counts only for its own network's item ([`shared_address`]):
+/// - `/v3/catalog/trending` and `/v1/trendings` rank the other item alone:
+///   neither the Polygon row of the shared address nor the third item;
+/// - the suggest keeps the two networks' collections apart, and its
+///   tiebreak counts the sale for Ethereum's alone.
+#[tokio::test]
+async fn a_sale_counts_only_for_its_own_networks_item() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, other, _) = shared_address(&pool).await;
+    let contract = contract.as_str();
     let state = serving(&pool, 2).await;
 
     let shared_polygon_row =
@@ -644,6 +652,113 @@ async fn a_sale_counts_only_for_its_own_networks_item() {
         hits, expected,
         "Polygon's collection, then Ethereum's: {body}"
     );
+    drop(state);
+    pool.close().await;
+}
+
+/// A listing on one network never shadows the other network's item. With an
+/// open, backed resale of Ethereum's token 123 ([`shared_address`]), its
+/// item is on sale and has the shared address's one sale. So it ranks on
+/// `/v3/catalog/trending` and fills the suggested rail whether or not
+/// Polygon's item at the same contract and item ID is on sale in the store,
+/// and that Polygon item ranks on neither.
+#[tokio::test]
+async fn a_listing_on_one_network_never_shadows_the_others_item() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, _, _) = shared_address(&pool).await;
+    super::market_tests::backed_resale(&pool, "ethereum", 1, &contract, "123").await;
+    let state = serving(&pool, 2).await;
+    for store in [false, true] {
+        sqlx::query(
+            "UPDATE shop.items SET search_is_store_minter = $1 \
+             WHERE network = 'matic' AND contract_address = $2 AND item_id = 0",
+        )
+        .bind(store)
+        .bind(&contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for uri in [
+            "/v3/catalog/trending?days=1",
+            "/v3/catalog/suggested?first=12",
+        ] {
+            let (status, body) = route(&state, uri).await;
+            assert_eq!(status, 200, "{uri}: {body}");
+            let rows = body["data"].as_array().unwrap();
+            let at = |network: &str| {
+                rows.iter()
+                    .find(|r| r["network"] == network && r["contractAddress"] == json!(contract))
+            };
+            let ethereum = at("ETHEREUM");
+            assert!(
+                ethereum.is_some_and(|r| r["itemId"] == "0"),
+                "{uri}, Polygon store {store}: {body}"
+            );
+            assert!(
+                at("MATIC").is_none(),
+                "{uri}, Polygon store {store}: {body}"
+            );
+            if uri.starts_with("/v3/catalog/trending") {
+                assert_eq!(ethereum.unwrap()["trendingSales"], 1, "{body}");
+            }
+        }
+    }
+    drop(state);
+    pool.close().await;
+}
+
+/// `/v1/trendings` reads every sold item before it ranks. 501 items exist on
+/// both networks at one contract, 1,002 catalogue rows, more than the item
+/// reader's page; Polygon sold item 501 five times and each other item
+/// once. Item 501 is the catalogue's oldest, so a single page in creation
+/// order would cut it. It is ranked on the rail.
+#[tokio::test]
+async fn v1_trendings_reads_every_sold_item_before_ranking() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    seed_catalogue(&pool).await;
+    let mut base = fixture_sales()
+        .into_iter()
+        .find(|s| s.net == ChainNet::Matic)
+        .unwrap();
+    let contract = "0xcccccccccccccccccccccccccccccccccccccccc";
+    sqlx::query(
+        "INSERT INTO shop.items SELECT (jsonb_populate_record(i::shop.items, jsonb_build_object( \
+             'network', net, 'chain_id', CASE WHEN net = 'matic' THEN 137 ELSE 1 END, \
+             'contract_address', $2::text, 'item_id', j, 'created_at', CASE WHEN j = 501 THEN 0 ELSE 1 END, \
+             'urn', concat(net, ':', $2::text, ':', j)))).* \
+         FROM (SELECT * FROM shop.items WHERE network = 'matic' AND contract_address = $1 LIMIT 1) i \
+         CROSS JOIN generate_series(1, 501) j CROSS JOIN unnest(ARRAY['matic', 'ethereum']) net",
+    )
+    .bind(&base.contract)
+    .bind(contract)
+    .execute(&pool)
+    .await
+    .unwrap();
+    base.time = chrono::Utc::now().timestamp() - 60;
+    base.contract = contract.into();
+    base.kind = "mint".into();
+    let sales: Vec<FixtureSale> = (1..=505u64)
+        .map(|id| FixtureSale {
+            id,
+            item: id.min(501).to_string(),
+            ..base.clone()
+        })
+        .collect();
+    let top = insert_fixture_sales(&pool, &sales).await;
+    let state = serving(&pool, top).await;
+    let (status, body) = route(&state, "/v1/trendings").await;
+    assert_eq!(status, 200, "{body}");
+    let ranked: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["itemId"].as_str().unwrap())
+        .collect();
+    assert!(ranked.contains(&"501"), "the five-sale item: {ranked:?}");
     drop(state);
     pool.close().await;
 }

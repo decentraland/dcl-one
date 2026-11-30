@@ -567,6 +567,47 @@ async fn insert_trade(
 }
 
 /// [`insert_trade`] on another network (`ETHEREUM`, 1).
+/// An open resale of `token` at `contract` on `network` (`ethereum` or
+/// `matic`) for 1 MANA, backed: the signer holds the NFT.
+pub(super) async fn backed_resale(
+    pool: &PgPool,
+    network: &str,
+    chain_id: i64,
+    contract: &str,
+    token: &str,
+) {
+    insert_trade_on(
+        pool,
+        &network.to_uppercase(),
+        chain_id,
+        "public_nft_order",
+        WALLET_A,
+        Asset {
+            asset_type: 3,
+            contract: contract.into(),
+            value: token.into(),
+        },
+        Asset {
+            asset_type: 2,
+            contract: listings::mana_token(chain_id).unwrap().into(),
+            value: "1000000000000000000".into(),
+        },
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, \
+             transferred_block, transferred_log, transferred_at) \
+         VALUES ($1, $2, $3::text::numeric, $4, 1, 1, 1, 0, 1)",
+    )
+    .bind(network)
+    .bind(contract)
+    .bind(token)
+    .bind(WALLET_A)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn insert_trade_on(
     pool: &PgPool,
     network: &str,

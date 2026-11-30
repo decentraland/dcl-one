@@ -1174,6 +1174,46 @@ pub fn select_trending<K: std::hash::Hash + Eq + Clone>(
     out
 }
 
+/// The catalogue rows of `sold`, each item on its own network, all of them
+/// before the selection ranks. The catalogue's ids name no network, so each
+/// network's ids are read with that network's filter, in batches the item
+/// reader returns whole (it caps a page at [`super::wire::MAX_PAGE_LIMIT`]
+/// rows).
+async fn sold_items(
+    state: &MarketplaceState,
+    read: &mut CatalogueRead,
+    sold: &[super::trending_sales::ItemKey],
+    include_social_emotes: bool,
+) -> Result<HashMap<super::trending_sales::ItemKey, Item>, ApiError> {
+    let mut fetched = HashMap::new();
+    for network in [Network::Ethereum, Network::Matic] {
+        let ids: Vec<String> = sold
+            .iter()
+            .filter(|(n, _, _)| n == network.db_name())
+            .map(|(_, c, i)| format!("{c}-{i}"))
+            .collect();
+        for batch in ids.chunks(usize::try_from(super::wire::MAX_PAGE_LIMIT).unwrap_or(1)) {
+            let filters = ItemFilters {
+                first: Some(crate::market::casts::len_i64(batch.len())),
+                ids: batch.to_vec(),
+                network: Some(network),
+                include_social_emotes,
+                ..Default::default()
+            };
+            let (items, _) = list_items(state, read, &filters).await?;
+            for it in items {
+                let key = (
+                    it.network.db_name().to_string(),
+                    it.contract_address.clone(),
+                    it.item_id.clone(),
+                );
+                fetched.insert(key, it);
+            }
+        }
+    }
+    Ok(fetched)
+}
+
 pub async fn get_trendings(
     State(state): State<SharedState>,
     _headers: HeaderMap,
@@ -1238,31 +1278,10 @@ pub async fn get_trendings(
         }
         return (cache_control, Json(json!({ "data": [] }))).into_response();
     }
-    // The catalogue's ids name no network, so an id can match an item on
-    // each; the selection takes the one whose own network sold it.
-    let ids: std::collections::BTreeSet<String> =
-        order.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
-    let filters = ItemFilters {
-        first: Some(crate::market::casts::len_i64(2 * ids.len())),
-        ids: ids.into_iter().collect(),
-        include_social_emotes,
-        ..Default::default()
-    };
-    let got = match list_items(&state, &mut read, &filters).await {
-        Ok((items, _)) => items,
+    let fetched = match sold_items(&state, &mut read, &order, include_social_emotes).await {
+        Ok(fetched) => fetched,
         Err(e) => return readers::index_api_error(e),
     };
-    let fetched: HashMap<super::trending_sales::ItemKey, Item> = got
-        .into_iter()
-        .map(|it| {
-            let key = (
-                it.network.db_name().to_string(),
-                it.contract_address.clone(),
-                it.item_id.clone(),
-            );
-            (key, it)
-        })
-        .collect();
     let data = select_trending(&order, &counts, fetched, size);
     let _ = int_of;
     // The page answers only while the sales it ranked are still published.
