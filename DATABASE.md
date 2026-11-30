@@ -3429,10 +3429,12 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
     clock, and an unindexed use cannot be ruled out;
   - `repeated_expiry`, keyed by wallet, item and the newest attempt this sweep
     expired: three or more expired or released pledges of the wallet for one
-    line item created within 30 minutes of that newest attempt (anchored on
-    the attempts, since a pledge reaches the sweep only after its TTL and the
-    index's lag). The read is bounded to the wallets the sweep expired and to
-    pledges created 30 minutes before their earliest swept one, through
+    line item, or for the collection a line names with no item, token or name
+    of its own (a publication fee), created within 30 minutes of that newest
+    attempt (anchored on the attempts, since a pledge reaches the sweep only
+    after its TTL and the index's lag). The read is bounded to the wallets the
+    sweep expired and to pledges created 30 minutes before their earliest
+    swept one, through
     `authorizations_address_status_expiry_idx`.
 - **the purchase feed**, each line at the moment the money moved:
   - `pack_credited`, keyed by the purchase's order, session or intent: the
