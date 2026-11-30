@@ -13,16 +13,15 @@
 // | Chat Functionalities      | bold and italic text                                                       | Gap     |
 // | In-chat navbar            | a DM partner's tab beside Nearby                                           | Gap     |
 // | Direct Message            | a DM opened from a user's profile card                                     | Gap     |
-// | Chat Reactions on Input   | the situational reaction bar beside the input                              | Gap     |
+// | Chat Reactions on Input   | none here: the Reactions button beside the input is chat.test.ts's (#2312) | Port    |
 //
 // Partial, Chat Functionalities: the suite sends an emote, a link, coordinates, a mention and bold or
 // italic text in one go. The link and the coordinates have their own scenarios; the emoji is checked
 // here through the input's value, as the message's text is not addressable (chat.test.ts).
 // Gaps: a mention resolves only against the nearby members (chatText.tsx), and a DM tab and a profile
 // card need a second user in the world: the suite drives one client with one account, so these wait
-// for a second client. The HUD applies no bold or italic markup (Notion U3). The suite's reaction bar
-// beside the input sends a reaction to the scene; the Bevy composer has no such bar, only the Emoji
-// button (reactions on a message are chat.test.ts).
+// for a second client. The HUD applies no bold or italic markup (Notion U3). The reaction bar beside
+// the input (the `Reactions` button) and reactions on a message are chat.test.ts's.
 import { spec, until } from '../driver/index.ts'
 import { EMOJI, INPUT_FOCUSED, TEXT_TIMEOUT_MS, closeChat, openChat } from './chat.ts'
 
@@ -66,4 +65,4 @@ scenario('bold and italic markup is applied to a sent message', async () => {}, 
 
 scenario("a direct message opened from a user's profile card adds their tab beside Nearby", async () => {}, { todo: ONE_ACCOUNT })
 
-scenario('a reaction picked beside the input is sent to the scene', async () => {}, { todo: 'the Bevy composer has no situational reaction bar, only the Emoji button' })
+// A reaction picked beside the input: chat.test.ts's `Reactions` button scenario (#2312) covers it.

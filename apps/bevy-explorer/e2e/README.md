@@ -354,7 +354,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Chat | Chat Functionalities: mentions, bold and italic | `chat-composer` | Gap |
 | Chat | In-chat navbar | `chat` (Nearby); a DM tab in `chat-composer` | Partial, Gap |
 | Chat | Direct Message | `chat-composer` | Gap |
-| Chat | Chat Reactions on Input | `chat-composer` | Gap |
+| Chat | Chat Reactions on Input | `chat` (the `Reactions` button plays a reaction) | Port |
 | Chat | Chat reactions on message | `chat` | Partial |
 | Wearables | Customize Avatar | `backpack-wearables` | Partial |
 | Wearables | Smart Wearables | `backpack-catalog` | Gap |
@@ -365,7 +365,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Wearables | Pagination | `backpack-wearables` | Port |
 | Wearables | Wearable Details Panel | `backpack-catalog` | Gap |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |
-| Outfits | Delete outfit | `backpack-outfits` (delete); the prompt's cancel in `backpack-outfit-slots` | Partial, Gap |
+| Outfits | Delete outfit | `backpack-outfits` (delete, YES); the prompt's CANCEL in `backpack-outfit-slots` | Port |
 | Outfits | Check outfits | `backpack-outfit-slots` | Partial |
 | Outfits | Outfits shop | `backpack-outfit-slots` | Partial |
 | Outfits | Randomize outfit, Randomize undo / redo | `backpack-randomize` | Partial |
