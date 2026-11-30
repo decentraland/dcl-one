@@ -493,10 +493,16 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
         )
         .await
         .map_err(upstream)?;
+        // A row without its id is an unreadable answer, not one to skip: the
+        // queue would look complete without it.
         let collections: Vec<DbCollection> = required_list(&data, "collections")?
             .iter()
-            .filter_map(|v| parse_collection(v, reader))
-            .collect();
+            .map(|v| {
+                parse_collection(v, reader).ok_or_else(|| {
+                    upstream("the collections subgraph answered a collection without its id".into())
+                })
+            })
+            .collect::<Result<_, _>>()?;
         let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
         let mut latest: BTreeMap<String, Value> = BTreeMap::new();
         for chunk in ids.chunks(CURATION_CHUNK) {
@@ -509,13 +515,16 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
             .await
             .map_err(upstream)?;
             for cur in required_list(&data, "curations")? {
-                let Some(collection) = cur
+                let collection = cur
                     .get("collection")
                     .and_then(|c| c.get("id"))
                     .and_then(Value::as_str)
-                else {
-                    continue;
-                };
+                    .ok_or_else(|| {
+                        upstream(
+                            "the collections subgraph answered a curation without its collection id"
+                                .into(),
+                        )
+                    })?;
                 latest
                     .entry(collection.to_string())
                     .or_insert_with(|| cur.clone());

@@ -906,9 +906,9 @@ mod tests {
     }
 
     /// The creator plane whose collections subgraphs can't be read (refused,
-    /// or answering without the lists the query asked for) still answers the
-    /// committee, with `collections: null`: a failed queue is unknown, not
-    /// empty.
+    /// answering without the lists the query asked for, or with a row whose
+    /// identity can't be read) still answers the committee, with
+    /// `collections: null`: a failed queue is unknown, not empty.
     #[tokio::test]
     async fn an_unavailable_queue_still_answers_the_committee_with_collections_null() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -923,7 +923,26 @@ mod tests {
             serde_json::json!({ "data": { "collections": null, "curations": null } }),
         )
         .await;
-        for (case, url) in [("refused", refused), ("no lists", listless)] {
+        let row = |body: serde_json::Value| crate::tests::support::graph_answering(body);
+        let unnamed = row(serde_json::json!({ "data": { "collections": [{}] } })).await;
+        let half_named = row(serde_json::json!({
+            "data": { "collections": [{ "id": "0x00000000000000000000000000000000000000c1" }, {}] }
+        }))
+        .await;
+        let orphan_curation = row(serde_json::json!({
+            "data": {
+                "collections": [{ "id": "0x00000000000000000000000000000000000000c1" }],
+                "curations": [{}]
+            }
+        }))
+        .await;
+        for (case, url) in [
+            ("refused", refused),
+            ("no lists", listless),
+            ("a collection without its id", unnamed),
+            ("a named collection and one without its id", half_named),
+            ("a curation without its collection id", orphan_curation),
+        ] {
             let app = crate::router(
                 state_reading(
                     pool.clone(),
