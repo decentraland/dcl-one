@@ -19,7 +19,7 @@ export function formatHours(hours: number): string {
 export function SkyboxMenu({ skybox }: { skybox: SkyboxState }): React.JSX.Element | null {
   // A press anywhere outside it closes it, the bar's other buttons included, so it leaves the place
   // beside the bar to the panel they open. Its own button is the exception: that button toggles it.
-  const { open, toggle } = skybox
+  const { open, close } = skybox
   const noteId = useId()
   const describedBy = skybox.sceneLocked ? noteId : undefined
   useEffect(() => {
@@ -27,11 +27,11 @@ export function SkyboxMenu({ skybox }: { skybox: SkyboxState }): React.JSX.Eleme
     const onDown = (e: PointerEvent): void => {
       if (hasOpenPopup()) return
       if (e.target instanceof Element && e.target.closest(`[role="dialog"][aria-label="Skybox"], ${SKYBOX_BUTTON}`)) return
-      toggle()
+      close()
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
-  }, [open, toggle])
+  }, [open, close])
   if (!open) return null
   return (
     <Panel className={styles.root} role="dialog" aria-label="Skybox">
