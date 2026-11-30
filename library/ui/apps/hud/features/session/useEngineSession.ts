@@ -11,7 +11,7 @@ import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/feat
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
-import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
+import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track } from '@explorer-core/lib/analytics'
 import { useStoredProfile } from '../login/useStoredProfile'
 import { inShell, postToShell } from '@explorer-core/lib/shell'
@@ -292,6 +292,10 @@ export interface BackpackState {
   dismissOutfitError: () => void
   /** Equip a saved outfit (applies its body shape, colors and wearables). */
   equipOutfit: (slot: number) => void
+  /** Show a saved outfit on the avatar until `restoreOutfitPreview`, unless it is equipped. */
+  previewOutfit: (slot: number) => void
+  /** Put back the look from before the first outfit preview, unless an outfit was equipped since. */
+  restoreOutfitPreview: () => void
   /** The randomize bar's state for this Backpack session. */
   outfitHistory: OutfitHistory
   /** Put a random look from the owned and base wearables on (keeps body shape and colors). */
@@ -1201,6 +1205,12 @@ export interface EngineSession {
   /** The engine has drawn the Backpack's avatar in its preview, so the page can open its hole onto it
    *  (or the wait for it ran out). False while the preview is closed. */
   avatarPreviewReady: boolean
+  /** The passport's avatar, which the scene draws (see PassportPreviewRequest): `send` passes its messages
+   *  on, and `state` is the scene's latest word on the avatar it was asked for. */
+  passportPreview: {
+    send: (msg: PassportPreviewMessage) => void
+    state: { id: number; state: 'ready' | 'failed' } | null
+  }
   /** The persisted home destination the lobby's landing card shows (null before the engine knows). */
   homeScene: () => { realm: string | null; parcel: string; pinned: boolean } | null
   /** Post-jump-in Places picker: choose where to spawn (or null to skip → Genesis Plaza). False
@@ -2394,7 +2404,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'outfitBusy': {
           // An end clears only the work it names.
           const { slot, action, busy } = msg
-          if (action === 'equip') setOutfitEquipping((prev) => (busy ? slot : prev === slot ? null : prev))
+          if (action === 'equip' || action === 'preview') setOutfitEquipping((prev) => (busy ? slot : prev === slot ? null : prev))
           else setOutfitOperation((prev) => (busy ? { slot, action } : prev?.slot === slot && prev.action === action ? null : prev))
           break
         }
@@ -2693,6 +2703,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'signinStageReady':
           setSigninStageReady(true)
+          break
+        case 'passportPreviewState':
+          setPassportPreviewState({ id: msg.id, state: msg.state })
           break
         case 'avatarPreviewReady':
           previewReadyFallback.clear()
@@ -4221,6 +4234,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (backpackWasOpen.current && !backpackOpen) {
       driverRef.current?.send({ kind: 'resetOutfitHistory' })
+      // An outfit shown but not equipped is not part of the look that deploys.
+      driverRef.current?.send({ kind: 'restoreOutfitPreview' })
       driverRef.current?.send({ kind: 'commitAvatar' })
       setOutfitHistory(NO_OUTFIT_HISTORY)
     }
@@ -4245,6 +4260,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const rotatePreview = useCallback((degrees: number) => {
     driverRef.current?.send({ kind: 'previewRotate', degrees })
   }, [])
+  const [passportPreviewState, setPassportPreviewState] = useState<{ id: number; state: 'ready' | 'failed' } | null>(null)
+  const sendPassportPreview = useCallback((msg: PassportPreviewMessage) => {
+    driverRef.current?.send(msg)
+  }, [])
+  const passportPreview = useMemo(() => ({ send: sendPassportPreview, state: passportPreviewState }), [sendPassportPreview, passportPreviewState])
   const turnLobbyAvatar = useCallback((degrees: number) => {
     driverRef.current?.send({ kind: 'previewRotate', degrees, stage: 'lobby' })
   }, [])
@@ -4315,6 +4335,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     if (driver == null) return
     setOutfitEquipping(slot)
     driver.send({ kind: 'equipOutfit', slot })
+  }, [])
+  const previewOutfit = useCallback((slot: number) => {
+    const driver = driverRef.current
+    if (driver == null) return
+    setOutfitEquipping(slot)
+    driver.send({ kind: 'previewOutfit', slot })
+  }, [])
+  const restoreOutfitPreview = useCallback(() => {
+    driverRef.current?.send({ kind: 'restoreOutfitPreview' })
   }, [])
   // The bridge re-emits the full `wearables` set after each step, like equipOutfit.
   const randomizeOutfit = useCallback(() => {
@@ -5504,6 +5533,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     homeScene,
     avatarPreviewRect,
     avatarPreviewReady,
+    passportPreview,
     pickDestination,
     welcome: {
       terms: welcome?.terms ?? false,
@@ -5619,7 +5649,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       list: catalogItems, total: catalogTotal, loading: catalogLoading, query: queryCatalog,
       equipped: equippedWearables, open: backpackOpen, toggle: toggleBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
-      saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit,
+      saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
     communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },

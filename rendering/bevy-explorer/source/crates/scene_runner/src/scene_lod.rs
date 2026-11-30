@@ -45,7 +45,10 @@ use dcl_component::{
     SceneEntityId,
 };
 use dcl_types::SceneId;
-use ipfs::{bevy_variants::FarLodSource, EntityDefinition, IpfsAssetServer, IpfsResource};
+use ipfs::{
+    bevy_variants::{FarLodSource, VariantEntityKind},
+    EntityDefinition, IpfsAssetServer, IpfsResource,
+};
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 use serde::Deserialize;
 use serde_json::json;
@@ -1012,6 +1015,10 @@ fn start_scene_lods(
                 if !may_start(lod.level, partition, &rings) {
                     continue;
                 }
+                // a near LOD's descriptor is under the variants base, known once it settles
+                if lod.level == LodLevel::Near && ipfas.ipfs().bevy_variants_pending() {
+                    continue;
+                }
                 if lod.level == LodLevel::Far {
                     // `update_scene_lods` makes a far LOD only for a scene with a listed base
                     let Some(base) = lod.base else {
@@ -1059,7 +1066,9 @@ fn start_scene_lods(
                 };
                 // the scene's Bevy variants manifest, alongside its entity file: the stand-in
                 // loads the same converted files the live scene will
-                ipfas.ipfs().request_bevy_variants(&lod.hash);
+                ipfas
+                    .ipfs()
+                    .request_bevy_variants(&lod.hash, VariantEntityKind::Scene);
                 commands
                     .entity(root)
                     .insert(SceneEntityDefinitionHandle(definition.clone()));
@@ -1505,7 +1514,7 @@ mod tests {
     /// An ipfs client with a variants base, so far LODs can be offered.
     fn ipfs_resource_with_base() -> IpfsResource {
         let ipfs = ipfs_resource();
-        ipfs.set_bevy_variants_base("https://abgen.example");
+        ipfs.set_bevy_variants_base(Some("https://abgen.example"), "test");
         ipfs
     }
 
@@ -2396,7 +2405,7 @@ mod tests {
 
         app.world()
             .resource::<IpfsResource>()
-            .set_bevy_variants_base("https://abgen.example");
+            .set_bevy_variants_base(Some("https://abgen.example"), "test");
         let waiting = far(&mut app);
         app.world_mut().run_system_once(start_scene_lods).unwrap();
         assert!(matches!(

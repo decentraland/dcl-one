@@ -235,10 +235,15 @@ export type PageToScene =
   | PreviewEmoteRequest
   | PreviewRotateRequest
   | PreviewZoomRequest
+  | PassportPreviewRequest
+  | PassportPreviewDragRequest
+  | PassportPreviewEmoteRequest
   | GetOutfitsRequest
   | SaveOutfitRequest
   | DeleteOutfitRequest
   | EquipOutfitRequest
+  | PreviewOutfitRequest
+  | RestoreOutfitPreviewRequest
   | RandomizeOutfitRequest
   | UndoOutfitRequest
   | RedoOutfitRequest
@@ -752,12 +757,15 @@ export interface Profile {
   description?: string
   links?: { title: string; url: string }[]
   // --- rich passport fields (optional; populated by the passport fetch) -----
-  /** Full-body avatar snapshot (catalyst `avatar.snapshots.body`) — the passport hero image. */
+  /** Full-body avatar snapshot (catalyst `avatar.snapshots.body`): what the passport shows when it cannot
+   *  draw the avatar itself. */
   bodyImage?: string
+  /** What the avatar wears, for the passport to draw it; absent when the profile has no avatar. */
+  look?: AvatarLook
   badges?: Badge[]
   info?: ProfileInfo
-  /** Mutual-friends count shown under the name. */
-  mutuals?: number
+  /** An official Decentraland wallet; set by the passport fetch. */
+  official?: boolean
   /** Currently-equipped wearables (category slots), resolved from the deployed avatar. */
   equippedWearables?: Wearable[]
   /** Currently-equipped emotes (wheel slots), resolved from the deployed avatar. */
@@ -884,6 +892,8 @@ export interface Emote {
   slot?: number
   urn: string
   name: string
+  /** The creator's description, from the catalog entity. Base emotes have none. */
+  description?: string
   thumbnail?: string
   rarity?: string
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
@@ -2167,6 +2177,8 @@ export interface GalleryWriteMessage {
 export interface Wearable {
   urn: string
   name: string
+  /** The creator's description, from the catalog entity. Set on the owned catalog's items only. */
+  description?: string
   rarity: string
   category: string
   thumbnail?: string
@@ -2365,6 +2377,59 @@ export interface PreviewZoomRequest {
   anchor: number
 }
 
+/** On screen, in CSS pixels of the viewport. */
+export interface ScreenRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type PassportBackground = 'overview' | 'photos' | 'creations'
+
+/** The passport's avatar: the scene draws `look` in `rect` (the passport's avatar column, which the page
+ *  leaves see-through), over the part of the panel's `background` that lies there. It is a stage of its
+ *  own, over any other preview, which stops drawing while this one is up.
+ *  Sent again with the same `id` when the rect, the background or the look changes; a new `id` is a new
+ *  passport, whose avatar faces front and, with `wave`, waves once it has loaded. `open: null` closes it. */
+export interface PassportPreviewRequest {
+  kind: 'passportPreview'
+  open: {
+    id: number
+    look: AvatarLook
+    rect: ScreenRect
+    dpr: number
+    background: PassportBackground
+    wave: boolean
+  } | null
+}
+
+/** The pointer's drag over the passport's avatar since the last one sent: `dx` in screen pixels, over
+ *  `seconds`. The scene turns the avatar by it and lets it coast when the drags stop. */
+export interface PassportPreviewDragRequest {
+  kind: 'passportPreviewDrag'
+  id: number
+  dx: number
+  seconds: number
+}
+
+/** Play an emote on the passport's avatar once; asked again, it plays again. */
+export interface PassportPreviewEmoteRequest {
+  kind: 'passportPreviewEmote'
+  id: number
+  urn: string
+}
+
+export type PassportPreviewMessage = PassportPreviewRequest | PassportPreviewDragRequest | PassportPreviewEmoteRequest
+
+/** The passport's avatar has loaded and been drawn (`ready`), or cannot be (`failed`: its load ended in an
+ *  error or never ended), so the page shows the picture it has instead. */
+export interface PassportPreviewStateMessage {
+  kind: 'passportPreviewState'
+  id: number
+  state: 'ready' | 'failed'
+}
+
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
 
@@ -2399,12 +2464,13 @@ export interface OutfitSaveFailedMessage {
   message: string
 }
 
-/** A save, a delete or an equip of the saved outfit in `slot` runs in the scene from `busy: true` until
- *  `busy: false`, which follows every outcome (scene → page). */
+/** A save, a delete, a preview or an equip of the saved outfit in `slot` runs in the scene from
+ *  `busy: true` until `busy: false`, which follows every outcome (scene → page). A preview's and an
+ *  equip's ends once the Backpack's avatar has loaded the outfit. */
 export interface OutfitBusyMessage {
   kind: 'outfitBusy'
   slot: number
-  action: 'save' | 'delete' | 'equip'
+  action: 'save' | 'delete' | 'preview' | 'equip'
   busy: boolean
 }
 
@@ -2428,6 +2494,18 @@ export interface DeleteOutfitRequest {
 export interface EquipOutfitRequest {
   kind: 'equipOutfit'
   slot: number
+}
+
+/** Show a saved outfit on the Backpack's avatar: its body shape, colors and wearables go on the
+ *  Backpack's look until `restoreOutfitPreview`, unless an `equipOutfit` keeps them. */
+export interface PreviewOutfitRequest {
+  kind: 'previewOutfit'
+  slot: number
+}
+
+/** Put back the look from before the first outfit preview, unless an outfit was equipped since. */
+export interface RestoreOutfitPreviewRequest {
+  kind: 'restoreOutfitPreview'
 }
 
 /** Put a random look from the owned and base wearables on the Backpack's look, keeping the body
@@ -2752,6 +2830,7 @@ export type SceneToPage =
   | LobbyStageReadyMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
+  | PassportPreviewStateMessage
   | MinimapReadyMessage
   | GalleryMessage
   | MapPlayersMessage
