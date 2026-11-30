@@ -1294,13 +1294,16 @@ mod tests {
              CREATE FUNCTION shop.test_write_deadline() RETURNS trigger LANGUAGE plpgsql AS $$
              DECLARE
                  page_rows bigint := (SELECT count(*) FROM inserted);
+                 budget interval := current_setting('statement_timeout')::interval;
                  attempt bigint;
              BEGIN
                  IF page_rows = 0 THEN RETURN NULL; END IF;
-                 IF current_setting('statement_timeout') <> '15s' THEN
+                 attempt := nextval('shop.test_write_attempt');
+                 IF budget < interval '15 seconds' THEN
+                     RAISE query_canceled USING MESSAGE = 'page exceeds the remaining pass budget';
+                 ELSIF budget > interval '15 seconds' THEN
                      RAISE EXCEPTION 'expected the fixed 15s deadline';
                  END IF;
-                 attempt := nextval('shop.test_write_attempt');
                  IF page_rows > 3 THEN
                      IF attempt > 2 THEN RAISE EXCEPTION 'repeated oversized page'; END IF;
                      RAISE query_canceled USING MESSAGE = 'page exceeds the fixed deadline';
@@ -1440,7 +1443,35 @@ mod tests {
             "{pause:#}"
         );
         assert_eq!(lane.rows(), 3, "both canceled writes must shrink the page");
-        assert_eq!(book(&db.pool).await.len(), 3);
+        let partial_book = book(&db.pool).await;
+        assert_eq!(partial_book.len(), 3);
+
+        // A pass with less than one full step left must yield when the
+        // write times out, preserving both its page size and saved key.
+        let applied_order = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT applied_order FROM shop.legacy_order_rebuild WHERE network = 'matic'",
+            )
+            .fetch_one(&db.pool)
+        };
+        let saved = applied_order().await.unwrap();
+        let shortened_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        assert!(
+            !run_rebuild(&db.pool, ChainNet::Matic, &owner, shortened_deadline, &lane)
+                .await
+                .unwrap()
+        );
+        let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM shop.test_write_attempt")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            attempts, 5,
+            "the short-budget pass must attempt exactly one write"
+        );
+        assert_eq!(lane.rows(), 3);
+        assert_eq!(applied_order().await.unwrap(), saved);
+        assert_eq!(book(&db.pool).await, partial_book);
         assert!(book_through(&db.pool).await.is_none());
         assert!(!legacy_rows_published(&db.pool).await);
 
