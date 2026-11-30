@@ -7,6 +7,12 @@
 //! for a match, the recorded difference for a known gap. The replay needs
 //! CATALYST_TEST_DATABASE_URL; one scratch database for the file.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -207,7 +207,9 @@ async fn bounded(
     let from = at.date().and_time(NaiveTime::MIN);
     let (on_collection, by_caller) =
         events::written(conn, kind, collection, address, from, next_day(at)).await?;
-    if on_collection >= per_collection as i64 || by_caller >= per_caller as i64 {
+    if on_collection >= crate::shared::casts::len_i64(per_collection)
+        || by_caller >= crate::shared::casts::len_i64(per_caller)
+    {
         return Err(limit_refusal(message, collection, next_day(at)));
     }
     Ok(())

@@ -17,6 +17,14 @@ use chrono::{DateTime, Utc};
 
 use super::http::{ApiError, iso_timestamp_opt};
 
+/// A full subgraph page, the length a walk reads as "there may be more".
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "THE_GRAPH_PAGE_SIZE is the constant 1000"
+)]
+const PAGE_SIZE: usize = THE_GRAPH_PAGE_SIZE as usize;
+
 /// Collection/item sync status served on curation and on-chain rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,7 +259,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
             .await
             .map_err(upstream)?;
             let page = required_list(&data, "collections")?;
-            let full = page.len() == THE_GRAPH_PAGE_SIZE as usize;
+            let full = page.len() == PAGE_SIZE;
             read += page.len();
             for v in page {
                 collections.push(parse_collection(v).ok_or_else(|| {
@@ -285,7 +293,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
                 .await
                 .map_err(upstream)?;
                 let page = required_list(&data, "curations")?;
-                let full = page.len() == THE_GRAPH_PAGE_SIZE as usize;
+                let full = page.len() == PAGE_SIZE;
                 skip += page.len();
                 for cur in page {
                     let collection = cur
@@ -521,8 +529,12 @@ mod tests {
         curations_honour_skip: bool,
     ) -> std::sync::Arc<ChainIndex> {
         let answer = move |axum::Json(body): axum::Json<Value>| async move {
-            let first = body["variables"]["first"].as_u64().unwrap_or(0) as usize;
-            let skip = body["variables"]["skip"].as_u64().unwrap_or(0) as usize;
+            let read = |key: &str| {
+                body["variables"][key]
+                    .as_u64()
+                    .map_or(0, crate::shared::casts::to_usize)
+            };
+            let (first, skip) = (read("first"), read("skip"));
             if body["query"]
                 .as_str()
                 .is_some_and(|q| q.contains("underReview"))
@@ -549,11 +561,7 @@ mod tests {
                 .collect();
             let mut rows: Vec<Value> = Vec::new();
             for (n, id) in ids.iter().enumerate() {
-                let count = if n == 0 {
-                    THE_GRAPH_PAGE_SIZE as usize
-                } else {
-                    1
-                };
+                let count = if n == 0 { PAGE_SIZE } else { 1 };
                 for k in 0..count {
                     let timestamp = if n == 0 { 1_000_000 - k } else { 1_000 - n };
                     rows.push(json!({

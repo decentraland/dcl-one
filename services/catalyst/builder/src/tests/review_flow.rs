@@ -6,6 +6,11 @@
 //! four routes answer as absent and nothing changes. Each test has a
 //! database of its own and drives the node's clock.
 
+#![allow(
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use axum::body::Body;
 use axum::http::Request;
 use chrono::Duration;

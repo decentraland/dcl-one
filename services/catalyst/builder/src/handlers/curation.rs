@@ -242,7 +242,7 @@ fn item_ids(query: Option<&str>) -> Result<Option<Vec<Uuid>>, ApiError> {
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.len() as i64 > rows::MAX_ROWS {
+    if !i64::try_from(raw.len()).is_ok_and(|len| len <= rows::MAX_ROWS) {
         return Err(ApiError::bad_request("Invalid itemIds parameter provided.")
             .with_data(json!({ "itemIds": raw.len() })));
     }

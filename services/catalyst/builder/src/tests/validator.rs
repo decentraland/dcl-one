@@ -6,6 +6,11 @@
 //! and deletes requests. Each test has a database of its own and drives the
 //! node's clock.
 
+#![allow(
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 

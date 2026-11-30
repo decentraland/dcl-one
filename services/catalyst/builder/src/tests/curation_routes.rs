@@ -5,6 +5,12 @@
 //! never admits, the registry outage, concurrent curators, hostile input and
 //! the item listing's curation filters.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;

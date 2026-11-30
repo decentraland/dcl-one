@@ -3,6 +3,11 @@
 //! submits the items it names for curation with a slot cheque it signed;
 //! every refusal writes nothing.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use alloy::signers::SignerSync;

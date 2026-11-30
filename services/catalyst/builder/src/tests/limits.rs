@@ -8,6 +8,7 @@
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
     reason = "test fixtures use small literal values"
 )]
 
@@ -1538,6 +1539,7 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "review::DEFAULT_EVENTS",
         "review::MAX_PAGE",
         "onchain::MAX_SKIP",
+        "onchain::PAGE_SIZE",
         "validator::RETRY_BACKOFF",
         "publication::MAX_ITEMS",
         "validator::MAX_ITEMS",
