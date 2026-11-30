@@ -14,6 +14,7 @@ import { engineDriven, horizontalResync, playerPosition, playerRotation, prevAct
 import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
+import { GlideProp } from './glide-prop';
 
 const G = -GRAVITY.y;
 
@@ -83,8 +84,8 @@ var currentJumpHeight = 0;
 export var jumpStartHeight: number | undefined = undefined;
 // From an air jump's press until the landing or a glide.
 export var isDoubleJump = false;
-// The glider prop. Only GLIDING changes the movement (isGliding). The other states time the glider's clips.
-export enum GlideProp { CLOSED, OPENING, GLIDING, CLOSING }
+// The glider prop (glide-prop.ts).
+export { GlideProp };
 export var glideProp = GlideProp.CLOSED;
 export var isGliding = false;
 

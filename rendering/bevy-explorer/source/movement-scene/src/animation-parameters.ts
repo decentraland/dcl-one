@@ -1,0 +1,120 @@
+// The avatar animator's parameters (character-animator.ts) from the movement model, updated once per tick, and the
+// rules that read them. index.ts feeds it the model's state and plays the animator; the tests drive the same wiring.
+import { Animator, Params } from './animator';
+import { CHARACTER_ANIMATOR } from './character-animator';
+import { GlideProp } from './glide-prop';
+
+export type Gait = 'idle' | 'walk' | 'jog' | 'run';
+
+// Ground speed (m/s) at which each locomotion loop plays at 1.0x: the default gait speeds. Fixed per clip, so a scene
+// that changes its gait speeds keeps the clips' stride.
+export const WALK_CLIP_SPEED = 1.5;
+export const JOG_CLIP_SPEED = 8;
+export const RUN_CLIP_SPEED = 10;
+
+// The movement blend eases toward its target at MOVE_BLEND_RATE per second, faster when far from it.
+const MOVE_BLEND_RATE = 5;
+const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
+const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
+export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
+
+// The movement model's state at the end of a tick, as the animation reads it.
+export type ModelState = {
+  gait: Gait; // the gait the keys ask for; idle without movement input
+  horizontalSpeed: number; // m/s
+  verticalSpeed: number; // m/s, of the published velocity
+  grounded: boolean;
+  jumpCount: number; // jumps since the ground, as the model counts them
+  isDoubleJump: boolean; // from an air jump's press until the landing or a glide
+  jumpStartHeight: number | undefined; // defined while a jump rises
+  glideProp: GlideProp;
+  stunned: boolean; // stunned, or the landing the model is about to count stuns
+};
+
+export type AnimationTick = {
+  params: Params;
+  jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
+  newJump: boolean; // a jump launched on this tick
+};
+
+export class AnimationParameters {
+  // Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
+  moveBlend = 0;
+  // Jumps since the ground the animation has seen; a rise starts a jump state.
+  private jumps = 0;
+  // Clip variation of the air jump, drawn when one starts: 0 the plain clip, 1 the Right one.
+  private jumpVariation = 0;
+  // The glider prop last tick: the glide starts when the prop starts opening.
+  private prevGlideProp = GlideProp.CLOSED;
+  private prevJumpStartHeight: number | undefined = undefined;
+
+  constructor(private readonly random: () => number = () => Math.random()) {}
+
+  // The parameters of this tick of `dt` s.
+  update(m: ModelState, dt: number): AnimationTick {
+    const jumpingOrFalling = m.jumpStartHeight !== undefined || !m.grounded;
+    const newJump = m.jumpStartHeight !== undefined && this.prevJumpStartHeight === undefined;
+    this.prevJumpStartHeight = m.jumpStartHeight;
+
+    this.updateMoveBlend(m.gait, m.horizontalSpeed, dt);
+    const { jumps, trigger } = countJumps(this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
+    this.jumps = jumps;
+    // drawn only for the air jump, the one state that reads it
+    if (trigger && jumps > 1) this.jumpVariation = this.random() < 0.5 ? 0 : 1;
+    const startGliding = m.glideProp === GlideProp.OPENING && this.prevGlideProp !== GlideProp.OPENING;
+    this.prevGlideProp = m.glideProp;
+
+    const params: Params = {
+      MovementBlend: this.moveBlend,
+      Jump: trigger,
+      JumpCount: jumps,
+      JumpVariation: this.jumpVariation,
+      IsGrounded: !jumpingOrFalling,
+      IsFalling: jumpingOrFalling && m.verticalSpeed < FALLING_SPEED,
+      IsLongFall: jumpingOrFalling && m.verticalSpeed < LONG_FALLING_SPEED,
+      IsStunned: m.stunned,
+      StartGliding: startGliding,
+      IsGliding: gliderOpen(m.glideProp),
+    };
+    return { params, jumpingOrFalling, newJump };
+  }
+
+  // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
+  // whatever the speed.
+  private updateMoveBlend(gait: Gait, horizontalSpeed: number, dt: number) {
+    const kind = gait === 'walk' ? 1 : gait === 'jog' ? 2 : gait === 'run' ? 3 : 0;
+    const clipSpeed = [WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][kind - 1];
+    const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / clipSpeed) * kind;
+    this.moveBlend = moveTowards(this.moveBlend, target, dt * MOVE_BLEND_RATE * Math.max(Math.abs(this.moveBlend - target), 1));
+    if (this.moveBlend < 0.01) this.moveBlend = 0;
+  }
+}
+
+function moveTowards(from: number, to: number, maxDelta: number): number {
+  return Math.abs(to - from) <= maxDelta ? to : from + Math.sign(to - from) * maxDelta;
+}
+
+// A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air
+// jump counts from its press. A walk off a ledge counts once the coyote window has passed, because from then on the
+// model allows no ground jump, so the fall starts the jump states as a jump does.
+// `seen`: the jumps the animation counted last tick. Returns this tick's count and whether a jump state starts.
+export function countJumps(
+  seen: number, modelJumps: number, isDoubleJump: boolean, jumpStartHeight: number | undefined, newJump: boolean,
+): { jumps: number; trigger: boolean } {
+  const jumps = Math.max(modelJumps, isDoubleJump ? 2 : jumpStartHeight !== undefined ? 1 : 0);
+  return { jumps, trigger: jumps > seen || (newJump && !isDoubleJump) };
+}
+
+// The animation's IsGliding: the glider is open from the start of its opening until it starts closing.
+export function gliderOpen(prop: GlideProp): boolean {
+  return prop === GlideProp.OPENING || prop === GlideProp.GLIDING;
+}
+
+// A requested emote waits until the avatar stands: grounded, out of the jump states (the landing until its blend into
+// locomotion is over, the hard landing's start until its loop has blended in), and with the movement blend at most
+// EMOTE_MOVE_BLEND. A jump state being blended into holds it too, so an emote never cuts into a landing that has
+// started.
+export function emoteWaits(animator: Animator, jumpingOrFalling: boolean, moveBlend: number): boolean {
+  const jumpState = animator.tag === 'Jumping' || CHARACTER_ANIMATOR.states[animator.state].tag === 'Jumping';
+  return jumpState || jumpingOrFalling || moveBlend > EMOTE_MOVE_BLEND;
+}

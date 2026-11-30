@@ -2,7 +2,7 @@ import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, en
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, movementAxis, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { GlideProp, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
+import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
 import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, VEC3_DOWN, VEC3_ZERO } from './constants';
@@ -11,6 +11,7 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
+import { AnimationParameters, emoteWaits, JOG_CLIP_SPEED, RUN_CLIP_SPEED, WALK_CLIP_SPEED } from './animation-parameters';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -56,19 +57,6 @@ function pickRandom(pool: string[]): string {
 // a footstep. Native config: walk.(0.41, 0.91), run.(0.21, 0.54).
 const WALK_STEP_TIMES = [0.41, 0.91];
 const RUN_STEP_TIMES = [0.21, 0.54];
-
-// Ground speed (m/s) at which each locomotion loop plays at 1.0x: the default gait speeds. Fixed per clip, so a scene
-// that changes its gait speeds keeps the clips' stride.
-const WALK_CLIP_SPEED = 1.5;
-const JOG_CLIP_SPEED = 8;
-const RUN_CLIP_SPEED = 10;
-
-// Animation parameters, from the movement model (see updateAnimationParameters).
-// The movement blend eases toward its target at MOVE_BLEND_RATE per second, faster when far from it.
-const MOVE_BLEND_RATE = 5;
-const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
-const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
-export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
 // clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
@@ -155,9 +143,6 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// Tracks the last jumpStartHeight we observed so we can detect a new jump
-// (undefined -> defined): the launch the jump sound plays on.
-var prevJumpStartHeight: number | undefined = undefined;
 // Max Y reached while airborne; reset on landing. Used to gate the landing
 // sound to drops of >0.5m so stepping off a small curb stays silent.
 var maxUngroundedY = -Infinity;
@@ -171,18 +156,10 @@ var activeAnimationState: AvatarAnimationState | undefined = undefined;
 var prevSoundTrackedSrc: string | undefined = undefined;
 var prevSoundTrackedTime: number = 0;
 
-// --- Animation parameters (updateAnimationParameters) ---
-// Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
-var moveBlend = 0;
-// Jumps since the ground the animation has seen; a rise starts a jump state.
-var animJumps = 0;
-// Clip variation of the air jump, drawn when one starts: 0 the plain clip, 1 the Right one.
-var jumpVariation = 0;
-// The glider prop last tick: the glide starts when the prop starts opening.
-var prevGlideProp = GlideProp.CLOSED;
-
 // --- Animation state ---
-// The avatar animator's base layer (character-animator.ts), advanced once per tick from the parameters above.
+// The avatar animator's parameters from the movement model (animation-parameters.ts), and its base layer
+// (character-animator.ts), advanced once per tick from them.
+const animationParameters = new AnimationParameters();
 const animator = new Animator(CHARACTER_ANIMATOR);
 
 // --- Glide turn rate ---
@@ -197,20 +174,6 @@ var glideTilt = 0;
 
 // Glide pose clip published last frame (forward/idle), to detect a swap mid-glide.
 var prevGlideSrc: string | undefined = undefined;
-
-function moveTowards(from: number, to: number, maxDelta: number): number {
-  return Math.abs(to - from) <= maxDelta ? to : from + Math.sign(to - from) * maxDelta;
-}
-
-// The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
-// whatever the speed.
-function updateAnimationParameters(horizontalSpeed: number) {
-  const kind = gait === 'walk' ? 1 : gait === 'jog' ? 2 : gait === 'run' ? 3 : 0;
-  const clipSpeed = [WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][kind - 1];
-  const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / clipSpeed) * kind;
-  moveBlend = moveTowards(moveBlend, target, tickTime * MOVE_BLEND_RATE * Math.max(Math.abs(moveBlend - target), 1));
-  if (moveBlend < 0.01) moveBlend = 0;
-}
 
 // The glide loop's pose. Left/right banking is procedural via tiltRoll (see applyMovement / writeMovement): the engine
 // rolls the whole avatar, so the clip only distinguishes forward-lean (moving fast, pitched) from idle (slow /
@@ -254,35 +217,14 @@ function stepTriggered(prev: number, cur: number, duration: number, triggers: nu
   return false;
 }
 
-// A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air
-// jump counts from its press. A walk off a ledge counts once the coyote window has passed, because from then on the
-// model allows no ground jump, so the fall starts the jump states as a jump does.
-// `seen`: the jumps the animation counted last tick. Returns this tick's count and whether a jump state starts.
-export function countJumps(
-  seen: number, modelJumps: number, isDoubleJump: boolean, jumpStartHeight: number | undefined, newJump: boolean,
-): { jumps: number; trigger: boolean } {
-  const jumps = Math.max(modelJumps, isDoubleJump ? 2 : jumpStartHeight !== undefined ? 1 : 0);
-  return { jumps, trigger: jumps > seen || (newJump && !isDoubleJump) };
-}
-
-// The animation's IsGliding: the glider is open from the start of its opening until it starts closing.
-export function gliderOpen(prop: GlideProp): boolean {
-  return prop === GlideProp.OPENING || prop === GlideProp.GLIDING;
-}
-
-// A requested emote waits until the avatar stands: grounded, out of the jump states (the landing until its blend into
-// locomotion is over, the hard landing's start until its loop has blended in), and with the movement blend at most
-// EMOTE_MOVE_BLEND. A jump state being blended into holds it too, so an emote never cuts into a landing that has
-// started.
-export function emoteWaits(animator: Animator, jumpingOrFalling: boolean, moveBlend: number): boolean {
-  const jumpState = animator.tag === 'Jumping' || CHARACTER_ANIMATOR.states[animator.state].tag === 'Jumping';
-  return jumpState || jumpingOrFalling || moveBlend > EMOTE_MOVE_BLEND;
-}
-
 function selectAnimation(): MovementAnimation {
-  const jumpingOrFalling = jumpStartHeight !== undefined || !grounded;
-  const newJump = jumpStartHeight !== undefined && prevJumpStartHeight === undefined;
-  prevJumpStartHeight = jumpStartHeight;
+  const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+  const { params, jumpingOrFalling, newJump } = animationParameters.update({
+    gait, horizontalSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    glideProp,
+    // the model may count the touchdown a frame after this one: landingStuns() tells it before
+    stunned: stunned() || landingStuns(),
+  }, tickTime);
 
   if (jumpingOrFalling) {
     maxUngroundedY = Math.max(maxUngroundedY, playerPosition.y);
@@ -293,29 +235,7 @@ function selectAnimation(): MovementAnimation {
   const drop = maxUngroundedY - playerPosition.y;
   if (justLanded) maxUngroundedY = -Infinity;
 
-  const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-
-  updateAnimationParameters(horizontalSpeed);
-  const { jumps, trigger: jumpTrigger } = countJumps(animJumps, jumpCount(), isDoubleJump, jumpStartHeight, newJump);
-  animJumps = jumps;
-  // drawn only for the air jump, the one state that reads it
-  if (jumpTrigger && jumps > 1) jumpVariation = Math.random() < 0.5 ? 0 : 1;
-  const startGliding = glideProp === GlideProp.OPENING && prevGlideProp !== GlideProp.OPENING;
-  prevGlideProp = glideProp;
-
-  const pose = animator.update({
-    MovementBlend: moveBlend,
-    Jump: jumpTrigger,
-    JumpCount: jumps,
-    JumpVariation: jumpVariation,
-    IsGrounded: !jumpingOrFalling,
-    IsFalling: jumpingOrFalling && velocity.y < FALLING_SPEED,
-    IsLongFall: jumpingOrFalling && velocity.y < LONG_FALLING_SPEED,
-    // the model may count the touchdown a frame after this one: landingStuns() tells it before
-    IsStunned: stunned() || landingStuns(),
-    StartGliding: startGliding,
-    IsGliding: gliderOpen(glideProp),
-  }, tickTime);
+  const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(horizontalSpeed)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
@@ -324,7 +244,7 @@ function selectAnimation(): MovementAnimation {
     if (pose.seek !== undefined) animation.playbackTime = pose.seek * CHARACTER_ANIMATOR.clips[animation.src].length;
   }
   // A published animation that is not idle holds a requested emote back.
-  if (emoteWaits(animator, jumpingOrFalling, moveBlend)) animation.idle = false;
+  if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
