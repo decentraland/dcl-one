@@ -29,7 +29,10 @@ const WEI = /^\d+$/
 
 async function getJson<T>(path: string, query: Record<string, string>): Promise<T> {
   const response = await fetch(`${marketplaceUrl()}${path}?${new URLSearchParams(query)}`)
-  if (!response.ok) throw new Error(`marketplace-server request failed: ${path} (${response.status})`)
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`marketplace-server request failed: ${path} (${response.status})`)
+  }
   return (await response.json()) as T
 }
 

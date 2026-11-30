@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256 } from 'viem'
 import { fetchCollectionListings, fetchItemTradeId } from './listings'
 
@@ -66,8 +66,26 @@ describe('fetchCollectionListings', () => {
   })
 
   it('fails when either request fails', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ error: 'nope' }, 500))
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse({ error: 'nope' }, 500)))
     await expect(fetchCollectionListings(CONTRACT)).rejects.toThrow(/500/)
+  })
+
+  describe('when a request is refused', () => {
+    let refused: Response[]
+
+    beforeEach(() => {
+      refused = []
+      fetchMock.mockImplementation(() => {
+        const response = jsonResponse({ error: 'nope' }, 500)
+        refused.push(response)
+        return Promise.resolve(response)
+      })
+    })
+
+    it('should leave no unread body behind', async () => {
+      await expect(fetchCollectionListings(CONTRACT)).rejects.toThrow(/500/)
+      expect(refused.every(response => response.bodyUsed || !!response.body?.locked)).toBe(true)
+    })
   })
 })
 
