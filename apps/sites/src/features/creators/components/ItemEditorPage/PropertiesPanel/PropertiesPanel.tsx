@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch } from 'react'
-import { useItemFileSrc } from '../../../hooks/useItemFileSrc'
+import { useItemFile, useItemFileSrc } from '../../../hooks/useItemFileSrc'
 import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
 import { Button } from '../../Button'
 import { CategorySelect } from '../../CategorySelect'
@@ -29,7 +29,6 @@ import { VideoDropzone, VideoModal } from '../../VideoModal'
 import { useCampaign } from '../../../hooks/useCampaign'
 import { useFeatureFlag } from '../../../hooks/useFeatureFlag'
 import { useObjectURL } from '../../../hooks/useObjectURL'
-import { useItemVideo } from '../../../hooks/useItem'
 import { useDeleteItem } from '../../../hooks/usePublishCollection'
 import { useThumbnailEditor } from '../../../hooks/useThumbnailEditor'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -178,7 +177,7 @@ export function PropertiesPanel({
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
   // A new video must not flash the previous one's duration until its metadata loads.
   useEffect(() => setVideoDuration(null), [videoUrl])
-  const storedVideo = useItemVideo(videoHash, isVideoOpen && !draft.video)
+  const storedVideo = useItemFile(videoHash, isVideoOpen && !draft.video)
   const metrics = item.metrics
   const sizeText = useMemo(() => (size ? formatItemSize(size) : null), [size])
   const sizeExceeded = !!size && isOverSizeLimit(size)

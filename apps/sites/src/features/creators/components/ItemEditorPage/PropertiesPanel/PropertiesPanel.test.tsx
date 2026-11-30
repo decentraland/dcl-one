@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import '@/data/lib/creators/test/setup'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FeatureFlag } from '@/data/lib/creators/featureFlags'
 import { setFeatureFlags } from '@/data/lib/creators/test/featureFlags'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BodyShape } from '@dcl/schemas'
 import { Providers } from '../../CollectionDetailPage/SellItemFlow/testUtils'
-import { ItemType, type Item } from '@/data/lib/creators/items'
+import { ItemType, VIDEO_PATH, type Item } from '@/data/lib/creators/items'
+import type { Session } from '@/data/lib/creators/auth'
+import { useWallet } from '../../../store/wallet'
 import { useItemForm } from '../useItemForm'
 import type { ItemFileChange } from '@/data/lib/creators/itemDraft'
 import type { ItemSize } from '@/data/lib/creators/itemSize'
@@ -26,10 +28,10 @@ vi.mock('../ChangeFileModal', () => ({
     />
   )
 }))
-const builder = vi.hoisted(() => ({ fetchItemContents: vi.fn() }))
+const builder = vi.hoisted(() => ({ fetchItemContents: vi.fn(), fetchContent: vi.fn() }))
 vi.mock('@/data/lib/creators/builder', async () => ({
   ...(await vi.importActual<typeof import('@/data/lib/creators/builder')>('@/data/lib/creators/builder')),
-  fetchContent: () => Promise.resolve(new Blob()),
+  fetchContent: builder.fetchContent,
   fetchItemContents: builder.fetchItemContents
 }))
 
@@ -45,6 +47,7 @@ vi.mock('@/data/lib/creators/featureFlags', async () => {
 beforeEach(() => {
   setFeatureFlags(FeatureFlag.WEARABLE_UTILITY, FeatureFlag.VRM_OPTOUT)
   campaign.current = null
+  builder.fetchContent.mockReset().mockResolvedValue(new Blob())
   // jsdom's createObjectURL only accepts its own Blob class.
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:thumbnail')
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
@@ -336,5 +339,29 @@ describe('PropertiesPanel', () => {
     campaign.current = { name: 'Summer Fest', mainTag: 'summer' }
     render(<Harness editable={false} />, { wrapper: Providers })
     expect(screen.queryByTestId('properties-panel-campaign-hint')).not.toBeInTheDocument()
+  })
+
+  describe("when the creator opens a draft smart wearable's stored video", () => {
+    let smartWithVideo: Item
+
+    beforeEach(async () => {
+      smartWithVideo = {
+        ...item,
+        contents: { ...item.contents, 'bin/game.js': 'bafygame', [VIDEO_PATH]: 'bafyvideo' }
+      }
+      useWallet.setState({ session: { address: '0xabc' } as unknown as Session, restored: true })
+      render(<Harness subject={smartWithVideo} />, { wrapper: Providers })
+      await userEvent.click(await screen.findByTestId('properties-panel-video-preview'))
+      await screen.findByTestId('video-modal')
+    })
+
+    afterEach(() => {
+      useWallet.setState({ session: null, restored: false })
+    })
+
+    it('should download it once for both the poster and the player', () => {
+      const videoReads = builder.fetchContent.mock.calls.filter(([hash]) => hash === 'bafyvideo')
+      expect(videoReads).toHaveLength(1)
+    })
   })
 })
