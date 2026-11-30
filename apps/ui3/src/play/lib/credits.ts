@@ -18,9 +18,14 @@ export const credits: HostCredits | null = inShell
         }
       },
       onChange(fn) {
-        // A purchase that succeeded spent Credits.
+        // A purchase that succeeded spent Credits: once for each, however often the shell repeats its event, and
+        // not for a NAME's rehearsal, which spends none.
+        const spent = new Set<string>()
         const stopSpent = onShellMessage(SHOP_EVENT, (m) => {
-          if (parseOperationEvent(m)?.state === 'succeeded') fn()
+          const op = parseOperationEvent(m)
+          if (op?.state !== 'succeeded' || (op.name !== undefined && op.mode === 'simulation') || spent.has(op.operation)) return
+          spent.add(op.operation)
+          fn()
         })
         // Credits bought on the site's page, in another tab, show once the player is back on this one.
         const back = (): void => {

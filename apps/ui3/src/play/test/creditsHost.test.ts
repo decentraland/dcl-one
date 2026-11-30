@@ -52,8 +52,23 @@ describe("/play's Credits balance", () => {
     expect(changed).not.toHaveBeenCalled()
     post(operation('succeeded'))
     expect(changed).toHaveBeenCalledTimes(1)
+    // the shell repeats an operation's event (its success dialog's choice): it is one purchase
+    post({ ...operation('succeeded'), next: 'backpack' })
+    expect(changed).toHaveBeenCalledTimes(1)
+    post({ ...operation('succeeded'), operation: 'op2' })
+    expect(changed).toHaveBeenCalledTimes(2)
     stop()
     expect(shell.handlers.has(SHOP_EVENT)).toBe(false)
+  })
+
+  it('does not change for a NAME’s rehearsal, which spends nothing', () => {
+    const changed = vi.fn()
+    credits.onChange(changed)
+    const post = shell.handlers.get(SHOP_EVENT)!
+    post({ type: SHOP_EVENT, v: SHOP_PROTOCOL, operation: 'name1', buyer: BUYER, state: 'succeeded', items: [], name: 'somename', mode: 'simulation' })
+    expect(changed).not.toHaveBeenCalled()
+    post({ type: SHOP_EVENT, v: SHOP_PROTOCOL, operation: 'name2', buyer: BUYER, state: 'succeeded', items: [], name: 'somename', mode: 'live' })
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 
   it('changes when the page shows again (Credits bought in another tab), and not as it is hidden', () => {

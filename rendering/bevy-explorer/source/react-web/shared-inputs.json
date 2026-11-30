@@ -13481,7 +13481,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/useCredits.ts",
-      "sha256": "9e5d1e702461483f123ec07e0628e784e962bf6650e20362e6bf8f6b9b1536a4"
+      "sha256": "884530981b5f4a1e0b04fad39f4493b2a9fab91a1a11ec964b2f7b96e04771b6"
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.module.css",
@@ -14653,7 +14653,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/credits.test.tsx",
-      "sha256": "f93141aa891a4ebce81d9e8a8138af07b8ff3641c565c9fd91f5e872176404e4"
+      "sha256": "ddd0ef6b7ac85e5f5ee10228dca316f2457bb7718dbcd9af87eca9273643ec61"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",

@@ -77,20 +77,45 @@ describe('the Credits balance', () => {
     expect(balance).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps the answer of the last read asked when two overlap, whichever answers last', async () => {
+  it('reads one at a time: changes while a read is on its way are read once more after it, never alongside', async () => {
     const answers: Array<(credits: number) => void> = []
     balance.mockImplementation(() => new Promise<number>((resolve) => answers.push(resolve)))
     const view = renderHook(() => useCredits(true))
     act(() => changed())
+    act(() => changed())
+    act(() => changed())
+    expect(answers).toHaveLength(1)
+    await act(async () => answers[0]!(1250))
+    expect(view.result.current).toBe(1250)
+    // the three changes come to one more read, whose answer is the one kept
     expect(answers).toHaveLength(2)
-    // the read asked last answers first, and the older one after it
     await act(async () => answers[1]!(900))
     expect(view.result.current).toBe(900)
-    await act(async () => answers[0]!(1250))
-    expect(view.result.current).toBe(900)
+    await settle()
+    expect(answers).toHaveLength(2)
   })
 
-  it('shows nothing for a guest or a failed read (the host answers neither a balance), or where no host reads one', async () => {
+  it('keeps the amount shown when a later read answers none, or the host throws', async () => {
+    const view = renderHook(() => useCredits(true))
+    await settle()
+    expect(view.result.current).toBe(1250)
+    // the host's answer for a read that failed
+    balance.mockResolvedValue(null)
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(1250)
+    balance.mockRejectedValue(new Error('a host that throws'))
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(1250)
+    // and the next good answer replaces it
+    balance.mockResolvedValue(7)
+    act(() => changed())
+    await settle()
+    expect(view.result.current).toBe(7)
+  })
+
+  it('shows nothing where the first read answers none (a guest, a read that failed), or where no host reads one', async () => {
     balance.mockResolvedValue(null)
     const guest = renderHook(() => useCredits(true))
     await settle()

@@ -16,9 +16,10 @@ export function openCreditsPage(): void {
 
 /**
  * The signed-in account's whole Credits while `shown`, or undefined where there is none to show: no host that can
- * read it, a guest, a failed read, and until the first answer. Read as the surface shows and again whenever the
- * host says the balance may have changed; the last answer stays while it is read again, and goes with the account
- * it was read for. Of reads that overlap, only the last one asked is kept.
+ * read it, a guest, and until the first answer. Read as the surface shows and again whenever the host says the
+ * balance may have changed, one read at a time: a change while one is on its way is read once more after it. An
+ * amount already shown stays while it is read again and when that read answers none (the host's answer for a read
+ * that failed too), and goes with the account it was read for.
  */
 export function useCredits(shown: boolean): number | undefined {
   const account = useOptionalSession()?.login.account ?? ''
@@ -26,18 +27,35 @@ export function useCredits(shown: boolean): number | undefined {
   useEffect(() => {
     const host = credits
     if (!host || !shown) return
-    let asked = 0
+    let live = true
+    let reading = false
+    let again = false
     const read = (): void => {
-      const mine = ++asked
-      void host.balance().then((amount) => {
-        if (mine === asked) setBalance({ account, credits: amount })
-      })
+      if (reading) {
+        again = true
+        return
+      }
+      reading = true
+      void host
+        .balance()
+        .then((amount) => {
+          if (live) setBalance((had) => (amount == null && had?.account === account && had.credits != null ? had : { account, credits: amount }))
+        })
+        // The contract answers none on a failure; a host that throws instead leaves what is shown as it is.
+        .catch(() => undefined)
+        .finally(() => {
+          reading = false
+          if (live && again) {
+            again = false
+            read()
+          }
+        })
     }
     read()
     const stop = host.onChange(read)
     return () => {
       // An answer still on its way is for a surface that is gone, or for another account.
-      asked = -1
+      live = false
       stop()
     }
   }, [shown, account])
