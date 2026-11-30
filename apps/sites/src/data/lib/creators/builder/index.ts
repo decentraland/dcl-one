@@ -3,6 +3,7 @@ export {
   BuilderServerError,
   boundRefusal,
   COLLECTION_LOCKED_STATUS,
+  isOutOfReach,
   isRefusedRequest,
   type BoundRefusal
 } from './transport'

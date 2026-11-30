@@ -2,7 +2,7 @@
 import '../test/setup'
 import { rejection } from '../test/rejection'
 import { describe, it, expect, afterEach, beforeEach, vi, type Mock } from 'vitest'
-import { BuilderServerError, baseUrl, boundRefusal, isRefusedRequest, request } from './transport'
+import { BuilderServerError, baseUrl, boundRefusal, isOutOfReach, isRefusedRequest, request } from './transport'
 
 vi.mock('../auth', () => ({
   signedFetch: vi.fn()
@@ -121,6 +121,33 @@ describe('isRefusedRequest', () => {
     expect(isRefusedRequest(new BuilderServerError('gone', 404))).toBe(true)
     expect(isRefusedRequest(new BuilderServerError('down', 503))).toBe(false)
     expect(isRefusedRequest(new Error('offline'))).toBe(false)
+  })
+})
+
+describe('isOutOfReach', () => {
+  describe.each([
+    ['the node refuses a known signer', 403],
+    ['upstream builder-server refuses the same signer', 401],
+    ['the resource is gone', 404]
+  ])('when %s', (_case, status) => {
+    it('should read as hidden from the signer', () => {
+      expect(isOutOfReach(new BuilderServerError('no', status))).toBe(true)
+    })
+  })
+
+  describe.each([
+    ['the node is unavailable', 503],
+    ['the request conflicts with the collection state', 409]
+  ])('when %s', (_case, status) => {
+    it('should read as a failure to show, not a missing resource', () => {
+      expect(isOutOfReach(new BuilderServerError('no', status))).toBe(false)
+    })
+  })
+
+  describe('when the request never reached the server', () => {
+    it('should read as a failure to show, not a missing resource', () => {
+      expect(isOutOfReach(new Error('offline'))).toBe(false)
+    })
   })
 })
 

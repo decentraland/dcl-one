@@ -67,6 +67,13 @@ export function isRefusedRequest(error: unknown): boolean {
   return error instanceof BuilderServerError && error.status >= 400 && error.status < 500
 }
 
+const OUT_OF_REACH_STATUSES = [401, 403, 404]
+
+/** A refusal that hides the resource from its signer: 404, the node's 403, or upstream builder-server's 401. */
+export function isOutOfReach(error: unknown): boolean {
+  return error instanceof BuilderServerError && OUT_OF_REACH_STATUSES.includes(error.status)
+}
+
 /** The builder-api: the environment's on a Decentraland host, else that of the node serving the page. */
 export const baseUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? config.get('BUILDER_SERVER_URL') : `${catalystUrl()}/builder-api/v1`
