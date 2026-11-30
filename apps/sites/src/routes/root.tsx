@@ -78,11 +78,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // A response a shared cache may store names no visitor: the nav reads the account on the client after hydration.
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
-  // Only the Creator Hub reads the committee seat: other pages do not ask the node for the curation committee.
-  const about = followsNodeNetwork(requestUrl.host) ? await nodeAbout() : undefined;
-  const committee = wallet && isCreatorPath(requestUrl.pathname)
-    ? await isCommitteeMember(wallet, request.signal).catch(() => false)
-    : false;
+  const [about, committee] = await Promise.all([
+    followsNodeNetwork(requestUrl.host) ? nodeAbout() : undefined,
+    wallet && isCreatorPath(requestUrl.pathname)
+      ? isCommitteeMember(wallet, request.signal).catch(() => false)
+      : false
+  ]);
   return {
     thirdwebClientId,
     walletConnectProjectId,
