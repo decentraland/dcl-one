@@ -153,4 +153,31 @@ describe('erc721BaseUri', () => {
       expect(erc721BaseUri('decentraland.zone')).toBe(`https://peer.decentraland.zone${ERC721_PATH}`)
     })
   })
+
+  describe('when the node published the address it serves lambdas at', () => {
+    afterEach(() => {
+      delete (window as Window & { __DCL_PUBLIC__?: { nodeLambdasUrl?: string } }).__DCL_PUBLIC__
+      delete (window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__
+    })
+
+    const publish = (nodeLambdasUrl: string) => {
+      ;(window as Window & { __DCL_PUBLIC__?: { nodeLambdasUrl?: string } }).__DCL_PUBLIC__ = { nodeLambdasUrl }
+    }
+
+    it("should be the token metadata route under that address, not under the page's own host", () => {
+      ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = 'https://create.dcl.live'
+      publish('https://node.example.org/lambdas')
+      expect(erc721BaseUri('create.dcl.live')).toBe(`https://node.example.org${ERC721_PATH}`)
+    })
+
+    it('should not double the separator when the address ends in one', () => {
+      publish('https://node.example.org/lambdas/')
+      expect(erc721BaseUri('create.dcl.live')).toBe(`https://node.example.org${ERC721_PATH}`)
+    })
+
+    it("should still be the environment's base URI on a Decentraland host", () => {
+      publish('https://node.example.org/lambdas')
+      expect(erc721BaseUri('decentraland.zone')).toBe(`https://peer.decentraland.zone${ERC721_PATH}`)
+    })
+  })
 })

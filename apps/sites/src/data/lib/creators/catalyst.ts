@@ -10,14 +10,21 @@ import { getBaseWearableName, type BaseWearable } from './avatar'
 export const peerUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host) ? config.get('PEER_URL') : catalystUrl()
 
+function nodeLambdasBase(): string {
+  const published = typeof window === 'undefined' ? '' : (window.__DCL_PUBLIC__?.nodeLambdasUrl ?? '')
+  return published ? published.replace(/\/+$/, '') : `${catalystUrl()}/lambdas`
+}
+
 /**
- * The token metadata base a standard collection is initialized with: the environment's on a Decentraland
- * host, else the node's `/lambdas/collections/standard/erc721/`.
+ * The token metadata base a standard collection is initialized with.
+ * @returns the environment's on a Decentraland host; elsewhere the token metadata route under the address the
+ *   node publishes as its lambdas (`/about`), which is the only one besides the network's its builder accepts,
+ *   falling back to the page's own node base while the node has published none
  */
 export const erc721BaseUri = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   isDecentralandHost(host)
     ? config.get('ERC721_COLLECTION_BASE_URI')
-    : `${catalystUrl()}/lambdas/collections/standard/erc721/`
+    : `${nodeLambdasBase()}/collections/standard/erc721/`
 
 const contentUrl = () => `${peerUrl()}/content`
 

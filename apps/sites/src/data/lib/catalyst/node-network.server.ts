@@ -2,24 +2,31 @@ import { z } from "zod";
 
 import { getJSON } from "./client";
 
-const About = z.object({ configurations: z.object({ networkId: z.number() }) });
+const About = z.object({
+  configurations: z.object({ networkId: z.number() }),
+  lambdas: z.object({ publicUrl: z.string().optional() }).optional(),
+});
 
 const READ_TIMEOUT_MS = 3000;
 const FAILURE_TTL_MS = 10_000;
 
-let known: number | undefined;
+/** What the page needs from its node's `/about`: the chain it works on and the address it serves lambdas at. */
+export type NodeAbout = { networkId: number; lambdasUrl?: string };
+
+let known: NodeAbout | undefined;
 let failedAt = 0;
-let reading: Promise<number | undefined> | undefined;
+let reading: Promise<NodeAbout | undefined> | undefined;
 
 /**
- * The Ethereum network the node works on, as its `/about` answers it.
- * @returns 1 for mainnet, 11155111 for sepolia, kept once read; undefined while the node can't tell. Requests
- *   arriving while a read is out wait for that read instead of starting their own.
+ * What the node says about itself in `/about`.
+ * @returns `networkId` 1 for mainnet, 11155111 for sepolia, and the `lambdas.publicUrl` it publishes, kept once
+ *   read; undefined while the node can't tell. Requests arriving while a read is out wait for that read instead
+ *   of starting their own.
  */
-export async function nodeNetworkId(): Promise<number | undefined> {
+export async function nodeAbout(): Promise<NodeAbout | undefined> {
   if (known !== undefined || Date.now() - failedAt < FAILURE_TTL_MS) return known;
   if (!reading) {
-    reading = readNetworkId();
+    reading = readAbout();
     void reading.finally(() => {
       reading = undefined;
     });
@@ -27,10 +34,11 @@ export async function nodeNetworkId(): Promise<number | undefined> {
   return reading;
 }
 
-async function readNetworkId(): Promise<number | undefined> {
+async function readAbout(): Promise<NodeAbout | undefined> {
   try {
-    const about = await getJSON("/about", { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-    known = About.parse(about).configurations.networkId;
+    const answer = await getJSON("/about", { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    const about = About.parse(answer);
+    known = { networkId: about.configurations.networkId, lambdasUrl: about.lambdas?.publicUrl };
   } catch {
     failedAt = Date.now();
   }

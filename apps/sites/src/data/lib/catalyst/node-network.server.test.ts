@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-let nodeNetworkId: typeof import("./node-network.server").nodeNetworkId;
+let nodeAbout: typeof import("./node-network.server").nodeAbout;
 let about: () => Response;
 let reads: number;
 
@@ -15,7 +15,7 @@ beforeEach(async () => {
       return about();
     }),
   );
-  ({ nodeNetworkId } = await import("./node-network.server"));
+  ({ nodeAbout } = await import("./node-network.server"));
 });
 
 afterEach(() => {
@@ -23,36 +23,52 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const answering = (networkId: number) => () =>
-  new Response(JSON.stringify({ configurations: { networkId } }), { headers: { "content-type": "application/json" } });
+const answering = (networkId: number, lambdas?: unknown) => () =>
+  new Response(JSON.stringify({ configurations: { networkId }, ...(lambdas === undefined ? {} : { lambdas }) }), {
+    headers: { "content-type": "application/json" },
+  });
 
-describe("when the server asks the node for its network", () => {
+describe("when the server asks the node about itself", () => {
   describe("and the node answers", () => {
     beforeEach(() => {
-      about = answering(11155111);
+      about = answering(11155111, { publicUrl: "https://node.example.org/lambdas" });
     });
 
     it("should give the network id of its about answer", async () => {
-      await expect(nodeNetworkId()).resolves.toBe(11155111);
+      await expect(nodeAbout()).resolves.toMatchObject({ networkId: 11155111 });
+    });
+
+    it("should give the lambdas address it publishes, which its builder accepts as its own", async () => {
+      await expect(nodeAbout()).resolves.toMatchObject({ lambdasUrl: "https://node.example.org/lambdas" });
     });
 
     it("should ask the node only once", async () => {
-      await nodeNetworkId();
-      await nodeNetworkId();
+      await nodeAbout();
+      await nodeAbout();
       expect(reads).toBe(1);
     });
   });
 
+  describe("and the node publishes no lambdas address", () => {
+    beforeEach(() => {
+      about = answering(1);
+    });
+
+    it("should still give its network, with no address", async () => {
+      await expect(nodeAbout()).resolves.toEqual({ networkId: 1, lambdasUrl: undefined });
+    });
+  });
+
   describe("and two requests ask before the node has answered", () => {
-    let answers: Promise<(number | undefined)[]>;
+    let answers: Promise<unknown[]>;
 
     beforeEach(() => {
       about = answering(1);
-      answers = Promise.all([nodeNetworkId(), nodeNetworkId()]);
+      answers = Promise.all([nodeAbout(), nodeAbout()]);
     });
 
     it("should answer both with the node's network", async () => {
-      await expect(answers).resolves.toEqual([1, 1]);
+      await expect(answers).resolves.toEqual([{ networkId: 1, lambdasUrl: undefined }, { networkId: 1, lambdasUrl: undefined }]);
     });
 
     it("should read the node once, not once per request", async () => {
@@ -66,18 +82,18 @@ describe("when the server asks the node for its network", () => {
       about = () => new Response("down", { status: 503 });
     });
 
-    it("should give no network", async () => {
-      await expect(nodeNetworkId()).resolves.toBeUndefined();
+    it("should give nothing", async () => {
+      await expect(nodeAbout()).resolves.toBeUndefined();
     });
 
     it("should not ask again for ten seconds, then learn the network once the node answers", async () => {
-      await nodeNetworkId();
+      await nodeAbout();
       const failedReads = reads;
       about = answering(1);
-      await expect(nodeNetworkId()).resolves.toBeUndefined();
+      await expect(nodeAbout()).resolves.toBeUndefined();
       expect(reads).toBe(failedReads);
       vi.advanceTimersByTime(10_000);
-      await expect(nodeNetworkId()).resolves.toBe(1);
+      await expect(nodeAbout()).resolves.toMatchObject({ networkId: 1 });
     });
   });
 });

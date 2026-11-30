@@ -13,6 +13,7 @@ declare global {
       commitHash?: string;
       pulseServer?: string;
       nodeNetworkId?: number;
+      nodeLambdasUrl?: string;
     };
   }
 }
