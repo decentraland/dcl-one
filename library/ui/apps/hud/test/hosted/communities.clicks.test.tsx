@@ -173,6 +173,43 @@ describe('communities page clicks', () => {
     expect(vi.mocked(communities.loadBrowse)).toHaveBeenCalledWith('')
   })
 
+  it('says nothing matches a search with no results in the shared empty state', () => {
+    renderPage([], { browse: { search: 'zzzz' } })
+    const title = screen.getByText('No Communities match your search terms.')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
+  })
+
+  it('says no community is streaming when the Streaming filter hides every community', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    const title = screen.getByText('No communities streaming')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says no community is streaming when a search finds communities but none is live', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
+    renderPage([], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('You haven’t joined any communities yet.')).toBeNull()
+  })
+
+  it('keeps showing a live community when the Streaming filter is on', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('Builders')).toBeInTheDocument()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
+  })
+
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
     renderPage([], { browse: { failed: true, total: 0 } })
     expect(screen.getByText('Browse Communities')).toBeInTheDocument()
