@@ -925,8 +925,12 @@ mod tests {
         .await;
         let row = |body: serde_json::Value| crate::tests::support::graph_answering(body);
         let unnamed = row(serde_json::json!({ "data": { "collections": [{}] } })).await;
+        // `curations` answers too, so only the unnamed row can make it fail.
         let half_named = row(serde_json::json!({
-            "data": { "collections": [{ "id": "0x00000000000000000000000000000000000000c1" }, {}] }
+            "data": {
+                "collections": [{ "id": "0x00000000000000000000000000000000000000c1" }, {}],
+                "curations": []
+            }
         }))
         .await;
         let orphan_curation = row(serde_json::json!({

@@ -133,6 +133,22 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
             assert!(vars.contains_key(mirrored_url), "{key}");
             assert!(!vars.contains_key(owned_url), "{key}");
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
+            // Both networks listed explicitly: the bounded one still keeps its
+            // mirror and source, so the posture's own defaults start.
+            let explicit = [
+                (ENV, "mirror"),
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic,ethereum"),
+                (key.as_str(), "26000000"),
+            ];
+            let vars = expanded(Posture::Mirror, &explicit);
+            assert_eq!(
+                vars["MARKETPLACE_MIRRORS_ENABLED"], "true",
+                "explicit {key}"
+            );
+            assert!(vars.contains_key(mirrored_url), "explicit {key}");
+            assert!(!vars.contains_key(owned_url), "explicit {key}");
+            check(&parsed(&explicit), &lookup(&env(&explicit))).unwrap();
         }
     }
 }
@@ -301,9 +317,9 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     ])
     .unwrap();
     for named in [
-        "MARKETPLACE_SUBGRAPH_URL (set in the environment)",
-        "MATIC_COLLECTIONS_SUBGRAPH_URL (set in the environment)",
-        "MARKETPLACE_MIRRORS_ENABLED (set in the environment",
+        "MARKETPLACE_SUBGRAPH_URL (set explicitly (environment or arguments))",
+        "MATIC_COLLECTIONS_SUBGRAPH_URL (set explicitly (environment or arguments))",
+        "MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)",
     ] {
         assert!(inherited.contains(named), "{inherited}");
     }
@@ -327,9 +343,35 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     )])
     .unwrap();
     assert!(
-        registry.contains("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set in the environment)"),
+        registry.contains(
+            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set explicitly (environment or arguments))"
+        ),
         "{registry}"
     );
+    // An explicitly owned network with a replay bound keeps its mirror.
+    let bounded = line(&[
+        ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic,ethereum"),
+        ("MARKETPLACE_INDEX_START_BLOCK_ETHEREUM", "26000000"),
+    ])
+    .unwrap();
+    assert!(
+        bounded.contains(
+            "ETH_COLLECTIONS_SUBGRAPH_URL (the collections mirror fills the ethereum catalogue)"
+        ),
+        "{bounded}"
+    );
+    // A mainnet node that projects no catalogue doesn't claim it reads its
+    // own indexes.
+    let island = subgraph_fallbacks_line(&parsed(&[
+        (ENV, "island"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+    ]))
+    .unwrap();
+    assert!(
+        island.starts_with("mainnet subgraph fallbacks: none set;"),
+        "{island}"
+    );
+    assert!(!island.contains("reads its own indexes"), "{island}");
     assert!(line(&[("ETH_NETWORK", "sepolia")]).is_none());
 }
 
@@ -352,7 +394,7 @@ fn explicit_mirrors_on_both_networks_owned_still_start() {
     check(&config, &lookup(&env(&pairs))).unwrap();
     let line = subgraph_fallbacks_line(&config).unwrap();
     assert!(
-        line.contains("MARKETPLACE_MIRRORS_ENABLED (set in the environment"),
+        line.contains("MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)"),
         "{line}"
     );
 }
@@ -383,6 +425,19 @@ fn a_cli_creator_plane_without_its_readers_is_refused() {
         ],
     );
     check(&config, &lookup(&env(&env_pairs))).unwrap();
+    // A URL set blank in the environment is the operator's choice: the flag
+    // starts with it, as the switch in the environment does.
+    let blank = [
+        (ENV, "mirror"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+        ("ETH_COLLECTIONS_SUBGRAPH_URL", ""),
+        (
+            "MATIC_COLLECTIONS_SUBGRAPH_URL",
+            "https://subgraph.decentraland.org/collections-matic-mainnet",
+        ),
+    ];
+    let config = parsed_with_flags(&blank, &["--create-writes-enabled=true"]);
+    check(&config, &lookup(&env(&blank))).unwrap();
     let pairs = [
         (ENV, "mirror"),
         ("DATABASE_URL", "postgres:///catalyst"),

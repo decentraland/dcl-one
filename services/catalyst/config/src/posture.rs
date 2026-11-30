@@ -199,11 +199,14 @@ fn can_default_to_projection(lookup: &Lookup, network: CollectionsNetwork) -> bo
         && set(lookup, network.replay_stop).is_none()
 }
 
-/// Whether the collections index owns `network` here: it walks mainnet
-/// collections and `MARKETPLACE_COLLECTIONS_INDEX_OWNS` (expanded before the
-/// rows that ask) names the network.
+/// Whether the collections index owns `network` for the posture's mirror
+/// defaults: it walks mainnet collections unbounded on that network (no
+/// replay start or stop block, as the default ownership list requires) and
+/// `MARKETPLACE_COLLECTIONS_INDEX_OWNS` (expanded before the rows that ask)
+/// names the network. A bounded network listed explicitly keeps its mirror
+/// and source, which its bounded projection needs.
 fn collections_owned(lookup: &Lookup, network: CollectionsNetwork) -> bool {
-    walks_mainnet_collections(lookup)
+    can_default_to_projection(lookup, network)
         && lookup("MARKETPLACE_COLLECTIONS_INDEX_OWNS")
             .is_some_and(|owns| owns_collections(&owns, network.names))
 }
@@ -890,9 +893,11 @@ pub fn startup_line(config: &Config) -> String {
 /// The mirror posture sets a mainnet collections subgraph only while the
 /// collections index leaves that network to the mirror, or for the Builder
 /// on the creator plane; it sets no marketplace or registry subgraph and no
-/// mirror over owned networks. Anything else on was set in the environment
-/// (or the arguments). `None` off mainnet, where the subgraphs are the
-/// sources.
+/// mirror over owned networks. Anything else on was set explicitly, in the
+/// environment or the arguments. A node that does not project the mainnet
+/// catalogue (another posture, or the index off) says so rather than that the
+/// marketplace reads its own indexes. `None` off mainnet, where the subgraphs
+/// are the sources.
 pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     if ChainPair::from_eth_network(&config.node.eth_network) != Some(ChainPair::Mainnet) {
         return None;
@@ -901,8 +906,20 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     let projects = market.marketplace_collections_index_enabled
         && market.marketplace_index_chain_id_ethereum == 1
         && market.marketplace_index_chain_id_matic == 137;
+    let bounded = |network: CollectionsNetwork| {
+        if network.names == ETH_COLLECTIONS.names {
+            market.marketplace_index_start_block_ethereum.is_some()
+                || market.marketplace_index_stop_block_ethereum.is_some()
+        } else {
+            market.marketplace_index_start_block_matic.is_some()
+                || market.marketplace_index_stop_block_matic.is_some()
+        }
+    };
+    // As the posture's defaults count it: a bounded network keeps its mirror.
     let owned = |network: CollectionsNetwork| {
-        projects && owns_collections(&market.marketplace_collections_index_owns, network.names)
+        projects
+            && !bounded(network)
+            && owns_collections(&market.marketplace_collections_index_owns, network.names)
     };
     let upstreams = &config.market_upstreams;
     let mut kept: Vec<String> = Vec::new();
@@ -935,7 +952,7 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
                 network.names[0]
             )
         } else {
-            "set in the environment".to_string()
+            "set explicitly (environment or arguments)".to_string()
         };
         kept.push(format!("{key} ({why})"));
     }
@@ -950,19 +967,23 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
         ),
     ] {
         if Config::non_empty(url).is_some() {
-            kept.push(format!("{key} (set in the environment)"));
+            kept.push(format!("{key} (set explicitly (environment or arguments))"));
         }
     }
     if market.marketplace_mirrors_enabled
         && [ETH_COLLECTIONS, MATIC_COLLECTIONS].into_iter().all(owned)
     {
         kept.push(
-            "MARKETPLACE_MIRRORS_ENABLED (set in the environment: the collections index owns both networks)"
+            "MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments): the collections index owns both networks)"
                 .to_string(),
         );
     }
-    Some(if kept.is_empty() {
+    Some(if kept.is_empty() && projects {
         "mainnet subgraph fallbacks: none; the marketplace reads its own indexes".to_string()
+    } else if kept.is_empty() {
+        "mainnet subgraph fallbacks: none set; the collections index is not enabled for the \
+         mainnet chain pair, so the routes that need it answer 503"
+            .to_string()
     } else {
         format!("mainnet subgraph fallbacks on: {}", kept.join("; "))
     })
@@ -1173,12 +1194,20 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
     // plane enabled on the command line alone would leave the routes no
     // reader on an owned network.
     let creator_from_args = config.create.create_writes_enabled && !builder_reads_collections(env);
+    // A URL set explicitly, even blank, is the operator's choice, as it is
+    // with the switch in the environment: only one the posture left out counts.
     let readers_missing = [
-        &upstreams.eth_collections_subgraph_url,
-        &upstreams.matic_collections_subgraph_url,
+        (
+            "ETH_COLLECTIONS_SUBGRAPH_URL",
+            &upstreams.eth_collections_subgraph_url,
+        ),
+        (
+            "MATIC_COLLECTIONS_SUBGRAPH_URL",
+            &upstreams.matic_collections_subgraph_url,
+        ),
     ]
     .into_iter()
-    .any(|url| Config::non_empty(url).is_none());
+    .any(|(key, url)| Config::non_empty(url).is_none() && env(key).is_none());
     if creator_from_args && readers_missing {
         anyhow::bail!(
             "{ENV}=mirror expanded from an environment without CREATE_WRITES_ENABLED, so it left \
