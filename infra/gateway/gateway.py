@@ -499,10 +499,11 @@ http {{
     geo $admin_gate {{ default ""; {admin_geo} }}
     map $http_upgrade $connection_keepalive {{ default upgrade; "" ""; }}
     # The sign-in relay controls CORS on both the auth-api host and path.
-    map "$uri|$upstream_http_access_control_allow_origin" $cors_fallback {{
+    map "$uri|$upstream_status|$upstream_http_access_control_allow_origin" $cors_fallback {{
         "~^/auth-api(/|[|])" "";
+        "~[|][|]$" "*";
         "~^/builder-api/" "";
-        "~^/v1/(addresses|collections|committee|curations|drafts|info|newsletter|published-collections|rarities|storage|thirdParties|validator)(/|[|])" "";
+        "~^/v1/(addresses|collections|committee|curations|drafts|info|items|newsletter|published-collections|rarities|storage|thirdParties|validator)(/|[|])" "";
         "~^/v1/0x[0-9a-fA-F]{{40}}/(collections|items)[|]" "";
         "~[|]$" "*";
         default "";
