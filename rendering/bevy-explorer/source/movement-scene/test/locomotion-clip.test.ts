@@ -6,6 +6,8 @@ import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
 import { GaitKey, initParameters, jogSpeed, keyGait, sprintSpeed, walkSpeed } from '../src/parameters'
 import { PBInputModifier_StandardInput } from '@dcl/sdk/ecs'
+import { replyVelocity } from '../src/horizontal'
+import { EXTERNAL_ENV_DRAG, EXTERNAL_GROUND_FRICTION } from '../src/constants'
 
 const DT = 1 / 60
 const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')
@@ -111,4 +113,27 @@ test('a gait the input modifier disables gives way to another, whose clip and ti
   // every gait disabled: no move
   assert.deepEqual(moving({ disableAll: true }, 'none'), ['idle', 0, 'Idle', 1, 'Jump_Start'])
   initParameters(undefined, undefined)
+})
+
+test('a scene\'s push against the jog leaves the jog\'s clip: the movement blend reads the move alone', () => {
+  const p = new AnimationParameters()
+  const jog = (ez: number) => {
+    const reply = replyVelocity(0, 8, 0, ez, null, null)
+    return [reply.z, name(p.update(model({ gait: 'jog', horizontalSpeed: reply.moveSpeed }), DT).locomotion.src)]
+  }
+  for (let i = 0; i < 120; i++) jog(0)
+  // a push of 10 m/s backward, damped on the ground as the model damps it: the reply slows, stops and moves back
+  const replies: number[] = []
+  const clips = new Set<string>()
+  for (let i = 0, ez = -10; i < 60; i++, ez *= Math.exp(-(EXTERNAL_ENV_DRAG + EXTERNAL_GROUND_FRICTION) * DT)) {
+    const [z, clip] = jog(ez)
+    replies.push(z as number)
+    clips.add(clip as string)
+  }
+  assert.ok(Math.min(...replies) < 0, 'the push moves the avatar back')
+  assert.deepEqual([...clips], ['Jog'])
+  // a wall cuts the move as it cuts the reply: 45 degrees into it, the jog keeps 1 - cos 45 of its speed
+  const wall = replyVelocity(8 * Math.SQRT1_2, 8 * Math.SQRT1_2, 0, 0, null, { x: 0, z: -1 })
+  assert.ok(Math.abs(wall.moveSpeed - 8 * (1 - Math.SQRT1_2)) < 1e-9)
+  assert.ok(Math.abs(wall.moveSpeed - Math.hypot(wall.x, wall.z)) < 1e-9)
 })

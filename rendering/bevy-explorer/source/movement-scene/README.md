@@ -32,9 +32,11 @@ imports, by esbuild, a development dependency pinned to the version the SDK's `s
 builds the scene with. The SDK's runtime entry (`@dcl/sdk`) and the engine's `~system/*` modules
 exist only inside the engine, so the bundle replaces them with empty modules. A test reaches the
 scene's logic through its exported functions: the vertical model's state and step
-(`src/vertical.ts`), the animator and its state machine (`src/animator.ts`,
-`src/character-animator.ts`), and the animator's parameters as the scene derives them from the
-movement model, with the jump, glide and emote rules (`src/animation-parameters.ts`).
+(`src/vertical.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
+reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
+animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), and the
+animator's parameters as the scene derives them from the movement model, with the jump, glide and
+emote rules (`src/animation-parameters.ts`).
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

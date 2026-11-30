@@ -21,7 +21,7 @@ export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested e
 // The movement model's state at the end of a tick, as the animation reads it.
 export type ModelState = {
   gait: Gait; // the gait the keys ask for; idle without movement input
-  horizontalSpeed: number; // m/s
+  horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
   verticalSpeed: number; // m/s, of the published velocity
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them
