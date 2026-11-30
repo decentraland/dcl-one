@@ -600,8 +600,17 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   Nothing shows for a guest, for nobody, on a failed read, or until the first answer.
 - **When it is read:** as its surface shows (the panel opening, the lobby mounting), and again when the host says
   it may have changed. The last answer stays while it is read again, and goes with the sign-in it was read for.
-- Tests: `library/ui/apps/hud/test/credits.test.tsx`, `shopPanel.test.tsx`; the `/play` host's side in
-  `apps/ui3/src/play/test/creditsHost.test.ts`. Both surfaces show in `?mock=1`.
+- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per sign-in, so the press itself knows), else the credits page of the
+  site in a new tab (`useBuyCredits`). The mock host cannot buy, so `?mock=1` opens the page.
+- **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
+  (`apps/ui3/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
+  order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
+  links to the payment page; CLOSE takes the panel away and stops nothing. An order's Credits being granted is a
+  change of the balance (`bevy-shell:credits`).
+- Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
+  side in `apps/ui3/src/play/test/creditsHost.test.ts` and `creditsTopUp.test.ts`. The balance shows in `?mock=1`;
+  the panel is drawn by the `/play` shell, so it has no visual baseline.
 
 ## Map
 
