@@ -637,10 +637,11 @@ async fn collection_sales(
 /// [`collection_sales`] for the sales after `from` (unix seconds), read on
 /// `read`'s own snapshot every time. Nothing is memoized, so the counts are
 /// exactly what that snapshot's sales publications and catalogue hold: the
-/// read costs 6 to 17 ms per network on a production-shaped year, and the
-/// suggest runs it only when it shows a collection. The sales publications
-/// are checked first, so a withdrawn or stale publication drops the
-/// tiebreak, and the same `from` bounds the read. A dropped tiebreak is
+/// read of both networks' 90 days, trades included, costs 8 to 10 ms on a
+/// production-shaped year, and the suggest runs it only when it shows a
+/// collection. The sales publications are checked first, so a withdrawn or
+/// stale publication drops the tiebreak, and the same `from` bounds the
+/// read. A dropped tiebreak is
 /// logged unless its refusal was expected or already logged
 /// ([`dropped_tiebreak`]). It reads under a savepoint, so a failed read
 /// leaves the snapshot usable.

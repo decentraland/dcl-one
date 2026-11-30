@@ -8855,7 +8855,8 @@ async fn a_trending_answer_refuses_once_its_publication_expires() {
 /// Where the node serves the mainnet sales index the trending readers take
 /// the published sales history; elsewhere (the index off, or a testnet) they
 /// keep the collections subgraphs' `sales`, which need both readers, as
-/// before. The history holds one sale of the item; each subgraph reader
+/// before. The history holds two sales of the item, a store sale and a
+/// trade's primary sale, which no subgraph indexed; each subgraph reader
 /// (both on one fake) answers three, six in all, so `trendingSales` says
 /// which signal answered.
 #[tokio::test]
@@ -8865,6 +8866,17 @@ async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
         return;
     };
     let now_s = chrono::Utc::now().timestamp();
+    let mut trade = signal_sale(
+        super::chain_walk::ChainNet::Matic,
+        2,
+        now_s - 1800,
+        "trade",
+        &polygon,
+        "0",
+        "1000000000000000000",
+    );
+    trade.kind = "mint";
+    append_sales(&pool, super::chain_walk::ChainNet::Matic, &[trade], 100).await;
     up.set(
         "sales",
         (1..=3)
@@ -8910,7 +8922,7 @@ async fn the_trending_signal_is_native_only_where_the_sales_index_serves() {
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
     }
     let (_, body) = get(market_router(native.clone()), routes[1]).await;
-    assert_eq!(trending_sales(&body), Some(1), "{body}");
+    assert_eq!(trending_sales(&body), Some(2), "{body}");
     assert_eq!(sales_asked(), 0);
 
     // The sales index off: the subgraph reader, on every route.

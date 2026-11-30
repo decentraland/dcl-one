@@ -329,10 +329,120 @@ async fn the_trending_readers_answer_the_subgraph_goldens() {
     panic!("two runs crossed midnight UTC");
 }
 
+/// Trades move only what they sold. Over the captured fixtures, a trade's
+/// primary sale, a resale and an accepted bid today of an item by the
+/// 30-day ranking's last creator, which sold nothing that day:
+/// - put it at the top of the day's trending page with three sales, the
+///   goldens' items following in their order, with their answers;
+/// - add their count and volume to its creator's 30-day sales, the other
+///   creators keeping the goldens' answers, ranked by volume as before.
+#[tokio::test]
+async fn trades_move_only_what_they_sold_on_the_captured_fixtures() {
+    use super::sale_fold::test_support::Sale;
+    const PRICE: u128 = 5_000_000_000_000_000_000;
+    let goldens: Value =
+        serde_json::from_str(include_str!("fixtures/trending/trending-goldens.json")).unwrap();
+    let day = ROUTES[3];
+    let creators = ROUTES[4];
+    let body = |uri: &str| {
+        goldens["routes"][uri]["body"]["data"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let (listed, ranked) = (body(day), body(creators));
+    let creator = ranked.last().unwrap()["id"].as_str().unwrap().to_string();
+    let sold = fixture_sales()
+        .into_iter()
+        .find(|s| s.net == ChainNet::Matic && s.creator == creator)
+        .unwrap();
+    let (contract, item) = (sold.contract, sold.item);
+    assert!(
+        listed.iter().all(|i| i["creator"] != json!(creator)),
+        "the creator sold nothing that day"
+    );
+    let trades = |top: i64| {
+        let now = chrono::Utc::now().timestamp() - 120;
+        [("mint", None), ("order", Some(2)), ("bid", Some(3))]
+            .into_iter()
+            .zip(1..)
+            .map(|((kind, token), n)| Sale {
+                net: ChainNet::Matic,
+                block: top + n,
+                log: 0,
+                ordinal: 0,
+                time: now + n,
+                execution: "trade",
+                kind,
+                contract: contract.clone(),
+                item_id: Some(item.clone()),
+                token_id: token.map(|t: i64| t.to_string()),
+                price: PRICE.to_string(),
+                currency: None,
+                buyer: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                seller: Some("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            })
+            .collect::<Vec<_>>()
+    };
+    let today = || chrono::Utc::now().timestamp().div_euclid(86_400);
+    for _ in 0..2 {
+        let started = today();
+        let Some(got) = fixtures_run(trades).await else {
+            return;
+        };
+        if today() != started {
+            continue;
+        }
+        assert_eq!(got[day]["status"], 200, "{}", got[day]);
+        let page = got[day]["body"]["data"].as_array().unwrap();
+        let top = &page[0];
+        assert_eq!(
+            (&top["contractAddress"], &top["itemId"], &top["creator"]),
+            (&json!(contract), &json!(item), &json!(creator)),
+            "{top}"
+        );
+        assert_eq!(top["trendingSales"], 3, "{top}");
+        assert_eq!(page[1..], listed[..]);
+
+        let mut expected = ranked.clone();
+        let creator = expected
+            .iter_mut()
+            .find(|c| c["id"] == json!(creator))
+            .unwrap();
+        for count in ["sales", "totalSales"] {
+            creator[count] = json!(creator[count].as_i64().unwrap() + 3);
+        }
+        let volume: u128 = creator["volumeWei"].as_str().unwrap().parse().unwrap();
+        creator["volumeWei"] = json!((volume + 3 * PRICE).to_string());
+        let wei = |c: &Value| c["volumeWei"].as_str().unwrap().parse::<u128>().unwrap();
+        expected.sort_by(|a, b| {
+            wei(b)
+                .cmp(&wei(a))
+                .then(a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        assert_eq!(got[creators]["status"], 200, "{}", got[creators]);
+        assert_eq!(got[creators]["body"]["data"], json!(expected));
+        return;
+    }
+    panic!("two runs crossed midnight UTC");
+}
+
 async fn goldens_run() -> Option<Value> {
+    fixtures_run(|_| Vec::new()).await
+}
+
+/// The routes' answers over the captured fixtures and `extra(top)`, sales
+/// written above the fixtures' highest block `top`.
+async fn fixtures_run(
+    extra: impl FnOnce(i64) -> Vec<super::sale_fold::test_support::Sale>,
+) -> Option<Value> {
     let pool = crate::db::scratch::isolated_pool(4).await?;
     seed_catalogue(&pool).await;
-    let top = insert_fixture_sales(&pool, &fixture_sales()).await;
+    let mut top = insert_fixture_sales(&pool, &fixture_sales()).await;
+    for sale in extra(top) {
+        super::sale_fold::test_support::insert(&pool, &sale).await;
+        top = top.max(sale.block);
+    }
     for net in ChainNet::ALL {
         assert_eq!(
             super::sale_fold::test_support::publish(&pool, net, top).await,

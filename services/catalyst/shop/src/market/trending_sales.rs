@@ -2,13 +2,19 @@
 //! read from the published sales history (`shop.sale_execution`,
 //! `shop.sale_asset`) on the caller's own snapshot.
 //!
-//! The rows are those the collections subgraphs' `sales` held, read their
-//! way: a sale of a catalogue item (no LAND, estate or NAME) at a positive
-//! MANA price, through the CollectionStore (`mint`), a legacy marketplace
-//! order or a bid; the window starts after midnight UTC `days` ago; each
-//! network gives its newest [`TRENDING_SALES_LIMIT`], latest log first
-//! within a block, Ethereum's before Polygon's. The off-chain marketplace's
-//! trades, which those subgraphs never indexed, are left out.
+//! A sale counts when it sold a catalogue item (no LAND, estate or NAME) at
+//! a positive price in the network's MANA, through the CollectionStore
+//! (`mint`), a legacy marketplace order or bid, or a trade on the off-chain
+//! marketplace: an item's primary sale, an NFT's resale or an accepted bid.
+//! The fold prices a trade's asset only when it is the trade's single asset
+//! and the other side is MANA, plain or a USD-pegged leg the receipt proves
+//! was converted, so bundles, zero-price trades and unconverted USD legs
+//! stay out. The window starts after midnight UTC `days` ago; each network
+//! gives its newest [`TRENDING_SALES_LIMIT`], latest log first within a
+//! block, Ethereum's before Polygon's.
+//!
+//! Those are the collections subgraphs' `sales`, read their way, plus the
+//! trades, which those subgraphs never indexed.
 //!
 //! An Ethereum v1 resale carries a token ID, not an item ID, in the ledger.
 //! Its item is the chain-1 catalogue item named by the token's latest
@@ -22,8 +28,8 @@
 //! That is the signal of a node that serves the mainnet sales index
 //! ([`native`]). Elsewhere (a testnet, or the index off) the routes keep the
 //! collections subgraphs' `sales` ([`subgraph_sales`]: both readers needed,
-//! 10 min, the same window, cap and order), read with no connection held
-//! before their page's read, as before.
+//! 10 min, the same window, cap and order, no trades), read with no
+//! connection held before their page's read, as before.
 
 use axum::response::Response;
 use chrono::{DateTime, Utc};
@@ -75,7 +81,7 @@ const RECENT_SALES: &str = "SELECT a.contract_address, coalesce(a.item_id, v1.it
      LEFT JOIN shop.items v1 ON (v1.network, v1.contract_address) = (a.network, a.contract_address) \
        AND v1.chain_id = $5 AND v1.urn = co.urn || ':' || issue.detail \
      WHERE e.network = $1 AND e.block_number <= $2 AND e.block_time > $3 \
-       AND e.kind IN ('store', 'order', 'bid') \
+       AND e.kind IN ('store', 'order', 'bid', 'trade') \
        AND coalesce(a.item_id, v1.item_id) IS NOT NULL AND a.price > 0 AND a.currency = $4 \
      ORDER BY e.block_time DESC, e.block_number DESC, e.log_index DESC, a.ordinal DESC \
      LIMIT $6";
@@ -416,26 +422,44 @@ mod tests {
         pool.close().await;
     }
 
-    /// Only what the collections subgraphs held: a trade or a NAME fee, a
-    /// zero or non-MANA price, a sale with no item (LAND), a sale past the
-    /// published block and one at the window's start are left out; a primary
-    /// mint, an order and a bid count, each network's under its MANA.
+    /// What the signal takes: a store sale, a legacy order and bid, and a
+    /// trade's primary sale, resale and accepted bid count, each network's
+    /// under its MANA. Left out: a NAME fee, a zero or non-MANA price, a sale
+    /// with no item (LAND), a sale past the published block, one at the
+    /// window's start, and the trades the fold leaves unpriced (a zero-price
+    /// trade, a bundle's assets, an unconverted USD leg).
     #[tokio::test]
-    async fn the_signal_takes_only_what_the_subgraphs_held() {
+    async fn the_signal_takes_priced_catalogue_sales_and_trades() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         let from = super::super::items::midnight_days_ago(7);
         let now = Utc::now().timestamp() - 60;
+        let trade = |block, time, kind, item| {
+            let mut s = sale(ChainNet::Matic, block, 0, time, "trade", item);
+            s.kind = kind;
+            s
+        };
         let counted = [
             sale(ChainNet::Matic, 1, 0, now, "store", "1"),
             sale(ChainNet::Matic, 2, 0, now - 10, "order", "2"),
             sale(ChainNet::Matic, 3, 0, now - 20, "bid", "3"),
             sale(ChainNet::Matic, 4, 0, from + 1, "store", "4"),
             sale(ChainNet::Ethereum, 1, 0, now, "order", "5"),
+            trade(10, now - 30, "mint", "14"),
+            trade(11, now - 40, "order", "15"),
+            trade(12, now - 50, "bid", "16"),
         ];
-        let mut trade = sale(ChainNet::Matic, 5, 0, now, "trade", "6");
-        trade.kind = "mint";
+        // The fold writes these trades with no price: a zero-price primary,
+        // a bundle of two items, and a resale paid in an unconverted USD leg.
+        let mut bundled = trade(14, now, "mint", "18");
+        bundled.ordinal = 1;
+        let unpriced = [
+            trade(13, now, "mint", "17"),
+            trade(14, now, "mint", "19"),
+            bundled,
+            trade(15, now, "order", "20"),
+        ];
         let mut zero = sale(ChainNet::Matic, 6, 0, now, "store", "7");
         zero.price = "0".into();
         let mut foreign = sale(ChainNet::Matic, 7, 0, now, "order", "8");
@@ -445,7 +469,6 @@ mod tests {
         let mut eth_mana_on_polygon = sale(ChainNet::Matic, 8, 0, now, "order", "10");
         eth_mana_on_polygon.currency = listings::mana_token(1).map(str::to_string);
         let left_out = [
-            trade,
             sale(ChainNet::Ethereum, 3, 0, now, "name_fee", "11"),
             zero,
             foreign,
@@ -454,16 +477,23 @@ mod tests {
             sale(ChainNet::Matic, 9, 0, from, "store", "12"),
             sale(ChainNet::Matic, 101, 0, now, "store", "13"),
         ];
-        for s in counted.iter().chain(&left_out) {
+        for s in counted.iter().chain(&left_out).chain(&unpriced) {
             insert(&pool, s).await;
         }
+        sqlx::query(
+            "UPDATE shop.sale_asset SET price = NULL, currency = NULL \
+             WHERE network = 'matic' AND block_number BETWEEN 13 AND 15",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         for net in ChainNet::ALL {
             publish(&pool, net, 100).await;
         }
         add_item(&pool, ChainNet::Matic, &counted[0].contract, "1", SELLER).await;
         let got = read(&state(&pool, true), &pool, from).await.unwrap();
         let items: Vec<&str> = got.iter().map(|s| s.item_id.as_str()).collect();
-        assert_eq!(items, ["5", "1", "2", "3", "4"]);
+        assert_eq!(items, ["5", "1", "2", "3", "14", "15", "16", "4"]);
         assert_eq!(
             got[1].creator.as_deref(),
             Some(SELLER),
