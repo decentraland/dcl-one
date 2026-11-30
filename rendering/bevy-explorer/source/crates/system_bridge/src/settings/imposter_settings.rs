@@ -145,6 +145,12 @@ mod tests {
         }
         assert_eq!(config.scene_imposter_distances, IMPOSTER_DISTANCES_ULTRA);
 
+        // a list no setting wrote makes the ring inactive until the level is set again
+        config.scene_imposter_distances = vec![150.0, 300.0, 5000.0];
+        assert!(ImposterRingSetting::is_disabled(&config));
+        ImposterSetting::High.save(&mut config);
+        assert!(!ImposterRingSetting::is_disabled(&config));
+
         // while off, the ring is kept and no tiles come back
         ImposterSetting::Off.save(&mut config);
         ImposterRingSetting::from_int(30).save(&mut config);

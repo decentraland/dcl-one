@@ -898,7 +898,7 @@ impl AppConfig {
 
     /// How many scenes may load or show a far LOD (the asset pipeline's simplified mesh) at once,
     /// in view and behind the camera together, as [`Self::near_lods_cap`] counts near LODs: none
-    /// while Distant Scene Rendering is off. Where far LODs end ([`Self::far_lod_edge`]) gives
+    /// while Distant Scene Rendering is off. Where far LODs end (`far_lod_edge`) gives
     /// it, not the far ring alone, so a ring past the edge adds none: 100, 200 and 400 at 12,
     /// 18 and 30 parcels, linear between.
     pub fn far_lods_cap(&self) -> usize {
@@ -922,8 +922,7 @@ impl AppConfig {
             |value: u16, range: RangeInclusive<u16>| value.clamp(*range.start(), *range.end());
         let imposter_was = self.imposter_ring;
         // a list given by hand or by `--impost`, not one a setting wrote, is left as it is
-        let from_settings = self.scene_imposter_distances
-            == Self::imposters_within(self.imposter_level(), imposter_was);
+        let from_settings = self.imposters_from_settings();
         match ring {
             SceneRing::Live => self.live_scene_ring = value,
             SceneRing::Near => self.near_lod_ring = value,
@@ -959,6 +958,14 @@ impl AppConfig {
         if self.imposter_ring != imposter_was && from_settings {
             self.set_imposters(self.imposter_level());
         }
+    }
+
+    /// Whether the imposter distances are the ones the settings write: the level's list ended at
+    /// the imposter ring. A list given by hand, `--impost` or `/impost_distance` is not, and the
+    /// imposter ring leaves it alone until Distant Scene Rendering is set again.
+    pub fn imposters_from_settings(&self) -> bool {
+        self.scene_imposter_distances
+            == Self::imposters_within(self.imposter_level(), self.imposter_ring)
     }
 
     /// The imposter distances of Distant Scene Rendering's level, or none while it is off.
@@ -3634,9 +3641,13 @@ mod tests {
             scene_imposter_distances: vec![150.0, 300.0, 5000.0],
             ..Default::default()
         };
+        assert!(!config.imposters_from_settings());
         config.set_scene_ring(SceneRing::Imposter, 40);
         assert_eq!(config.imposter_ring, 40);
         assert_eq!(config.scene_imposter_distances, [150.0, 300.0, 5000.0]);
+        // setting the level again puts the settings back in charge
+        config.set_imposters(&IMPOSTER_DISTANCES_NORMAL);
+        assert!(config.imposters_from_settings());
     }
 
     #[test]

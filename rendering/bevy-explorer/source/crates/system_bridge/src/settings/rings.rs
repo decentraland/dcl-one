@@ -218,7 +218,7 @@ impl AppSetting for ImposterRingSetting {
     }
 
     fn description(&self) -> String {
-        "Imposter Ring\n\nHow many parcels away the imposter tiles (flat pictures of the scenes past the far LODs) are drawn. The highest value has no limit: they reach the horizon. The Graphics Preset sets it. While Distant Scene Rendering is off there are no imposters and this value is kept. Moving it moves the other rings along where they would cross.".to_string()
+        "Imposter Ring\n\nHow many parcels away the imposter tiles (flat pictures of the scenes past the far LODs) are drawn. The highest value has no limit: they reach the horizon. The Graphics Preset sets it. While Distant Scene Rendering is off there are no imposters and this value is kept. It is also inactive while the imposter distances were set by a launch option or console command; set Distant Scene Rendering again to give them back to this ring. Moving it moves the other rings along where they would cross.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -233,7 +233,8 @@ impl AppSetting for ImposterRingSetting {
     }
 
     fn is_disabled(config: &AppConfig) -> bool {
-        config.distant_scenes_off()
+        // a custom distance list is not the ring's to cut
+        config.distant_scenes_off() || !config.imposters_from_settings()
     }
 
     fn apply(
