@@ -643,9 +643,14 @@ async fn collection_sales(
 /// directory, they are a display aggregate that may lag the catalogue and
 /// appended sales by up to ten minutes. An ownership change, a replaced or
 /// corrected sales history, or a window that moves past midnight UTC reads
-/// them again. A failed read is not filed, and a dropped tiebreak is logged
-/// unless the sales history is merely unavailable ([`dropped_tiebreak`]). It
-/// reads under a savepoint, so a failed read leaves the snapshot usable.
+/// them again. Each entry records the published height it was read at on
+/// every network ([`SalesMemo`]), and a request reuses it only when none of
+/// those heights is past its own snapshot's: a request on an older snapshot
+/// never counts a sale appended after it. It counts on its own snapshot
+/// instead and leaves the newer entry in place. A failed read is not filed,
+/// and a dropped tiebreak is logged unless its refusal was expected or
+/// already logged ([`dropped_tiebreak`]). It reads under a savepoint, so a
+/// failed read leaves the snapshot usable.
 pub(super) async fn collection_sales_since(
     state: &MarketplaceState,
     read: &mut CatalogueRead,
@@ -669,11 +674,16 @@ pub(super) async fn collection_sales_since(
         }
     };
     let key = suggest_sales_key(&sources, &published, from);
-    if let Some(memo) = state.readers.fresh(Ttl::M10, &key)
-        && let Ok(sales) = serde_json::from_value(memo.as_ref().clone())
+    let heights = published.heights();
+    let filed = state
+        .readers
+        .fresh(Ttl::M10, &key)
+        .and_then(|memo| serde_json::from_value::<SalesMemo>(memo.as_ref().clone()).ok());
+    if let Some(memo) = &filed
+        && memo.within(&heights)
     {
         let _ = savepoint.rollback().await;
-        return sales;
+        return memo.sales.clone();
     }
     match published.sales_since(&mut savepoint, from).await {
         Ok(sales) => {
@@ -681,8 +691,16 @@ pub(super) async fn collection_sales_since(
                 *out.entry(sale.contract_address).or_default() += 1;
             }
             let _ = savepoint.commit().await;
-            if let Ok(value) = serde_json::to_value(&out) {
-                state.readers.put(Ttl::M10, &key, Arc::new(value));
+            // An entry read past this snapshot stays for the requests that
+            // reach it.
+            if filed.is_none() {
+                let memo = SalesMemo {
+                    heights,
+                    sales: out.clone(),
+                };
+                if let Ok(value) = serde_json::to_value(&memo) {
+                    state.readers.put(Ttl::M10, &key, Arc::new(value));
+                }
             }
         }
         Err(refusal) => {
@@ -691,6 +709,26 @@ pub(super) async fn collection_sales_since(
         }
     }
     out
+}
+
+/// A memoized suggest tiebreak: the counts per collection and the published
+/// height, per network, of the snapshot they were read on.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct SalesMemo {
+    pub(super) heights: std::collections::BTreeMap<String, i64>,
+    pub(super) sales: HashMap<String, i64>,
+}
+
+impl SalesMemo {
+    /// Whether a request whose publications stand at `heights` may reuse
+    /// these counts: they were read at or below its height on every network,
+    /// so they hold no sale past its snapshot.
+    fn within(&self, heights: &std::collections::BTreeMap<String, i64>) -> bool {
+        self.heights.len() == heights.len()
+            && heights
+                .iter()
+                .all(|(net, at)| self.heights.get(net).is_some_and(|read| read <= at))
+    }
 }
 
 /// The memo key of [`collection_sales_since`]: which source serves each
@@ -722,9 +760,11 @@ async fn note_dropped_tiebreak(stage: &'static str, refusal: Response) {
 }
 
 /// The status and source of a refusal that dropped the suggest tiebreak and
-/// deserves a log, or `None` for the expected `503 sales-index` (a history
-/// withdrawn, stale or not yet published, which the strict readers report).
-/// A statement timeout, a database fault or any other refusal is `Some`.
+/// deserves a log. `None` for the expected `503 sales-index` (a history
+/// withdrawn, stale or not yet published, which the strict readers report)
+/// and for a `500`, which was logged where it was built
+/// (`readers::index_read_error`, `trending_sales`' publication error). A
+/// statement timeout or any other refusal is `Some`.
 pub(super) async fn dropped_tiebreak(
     refusal: Response,
 ) -> Option<(axum::http::StatusCode, Option<String>)> {
@@ -734,8 +774,9 @@ pub(super) async fn dropped_tiebreak(
         .ok()
         .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
         .and_then(|body| body.get("source")?.as_str().map(str::to_string));
-    let expected = status == axum::http::StatusCode::SERVICE_UNAVAILABLE
-        && source.as_deref() == Some(super::Source::SalesIndex.name());
+    let expected = status == axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        || (status == axum::http::StatusCode::SERVICE_UNAVAILABLE
+            && source.as_deref() == Some(super::Source::SalesIndex.name()));
     (!expected).then_some((status, source))
 }
 
@@ -843,8 +884,9 @@ pub async fn get_search_suggest(
         ("first".to_string(), items_first.to_string()),
     ];
     let items_page = items::catalog_items_page(&state, &mut read, &item_pairs, rate).await;
-    // The sales tiebreak only for collections the answer shows: a query
-    // that matches none reads no sales.
+    // On the native signal the sales are read only for collections the
+    // answer shows, so a query that matches none reads no sales. The
+    // subgraph's were fetched above, before the read opened.
     let collections = match collection_hits(&mut read.tx, &search, &directory).await {
         Ok(hits) if hits.is_empty() || collections_first == 0 => Ok(Vec::new()),
         Ok(hits) => {

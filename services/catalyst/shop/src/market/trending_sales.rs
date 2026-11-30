@@ -111,6 +111,15 @@ impl Published {
             .join(",")
     }
 
+    /// Each network's published height (`through`) as this snapshot took
+    /// it, by the network's database name.
+    pub fn heights(&self) -> std::collections::BTreeMap<String, i64> {
+        self.nets
+            .iter()
+            .map(|(net, p)| (net.db_name().to_string(), p.through))
+            .collect()
+    }
+
     /// `503 sales-index` once a publication this snapshot took has expired:
     /// a route checks it when it answers, after everything it read on the
     /// signal, a memoized answer included.

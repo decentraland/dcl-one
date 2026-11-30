@@ -9121,9 +9121,92 @@ async fn the_suggest_tiebreak_is_memoized_in_the_bounded_cache() {
     pool.close().await;
 }
 
+/// A request on an older snapshot never reuses counts read past its own
+/// publication (Auditor 2's probe). After an append that keeps the
+/// generation, a newer snapshot fills the memo with two sales. The older
+/// snapshot, whose publication holds one, reads its own count and leaves the
+/// newer entry in place for the requests that reach its height.
+#[tokio::test]
+async fn an_older_snapshot_never_reuses_counts_read_past_its_height() {
+    use super::chain_walk::ChainNet;
+    use super::readers::Ttl;
+    let up = FakeGraph::new();
+    let Some((pool, state, polygon)) = owned_polygon_market(&up).await else {
+        return;
+    };
+    let from = super::items::midnight_days_ago(super::search::COLLECTION_SALES_WINDOW_DAYS);
+    let mut older = super::items::priced_preflight(&state, None).await.unwrap();
+    let old_pub = super::trending_sales::published(&state, &mut older.tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        old_pub
+            .sales_since(&mut older.tx, from)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let added = signal_sale(
+        ChainNet::Matic,
+        110,
+        chrono::Utc::now().timestamp() - 30,
+        "store",
+        &polygon,
+        "0",
+        "1000000000000000000",
+    );
+    append_sales(&pool, ChainNet::Matic, &[added], 120).await;
+    let mut newer = super::items::priced_preflight(&state, None).await.unwrap();
+    let new_pub = super::trending_sales::published(&state, &mut newer.tx)
+        .await
+        .unwrap();
+    assert_ne!(new_pub.key(), old_pub.key());
+    assert_eq!(new_pub.generations(), old_pub.generations());
+    let key = super::search::suggest_sales_key(&newer.sources(), &new_pub, from);
+    assert_eq!(
+        key,
+        super::search::suggest_sales_key(&older.sources(), &old_pub, from),
+        "one memo key for both snapshots"
+    );
+    let counted = super::search::collection_sales_since(&state, &mut newer, from).await;
+    assert_eq!(counted.get(&polygon), Some(&2));
+    drop(newer);
+
+    assert_eq!(
+        old_pub
+            .sales_since(&mut older.tx, from)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let counted = super::search::collection_sales_since(&state, &mut older, from).await;
+    assert_eq!(
+        counted.get(&polygon),
+        Some(&1),
+        "the older snapshot counts no sale past its height"
+    );
+    drop(older);
+    let filed: super::search::SalesMemo = serde_json::from_value(
+        state
+            .readers
+            .fresh(Ttl::M10, &key)
+            .unwrap()
+            .as_ref()
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(filed.heights, new_pub.heights(), "the newer entry stays");
+    assert_eq!(filed.sales.get(&polygon), Some(&2));
+    drop(state);
+    pool.close().await;
+}
+
 /// Only an unexpected refusal is logged when the suggest drops its sales
-/// tiebreak: the `503 sales-index` of a withdrawn, stale or unpublished
-/// history is not, while a statement timeout or a database fault is.
+/// tiebreak. The `503 sales-index` of a withdrawn, stale or unpublished
+/// history is not, nor is a 500, already logged where it was built. A
+/// statement timeout or another index's refusal is.
 #[tokio::test]
 async fn only_an_unexpected_refusal_logs_a_dropped_tiebreak() {
     use super::search::dropped_tiebreak;
@@ -9135,10 +9218,11 @@ async fn only_an_unexpected_refusal_logs_a_dropped_tiebreak() {
         .await
         .expect("a timeout is logged");
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let (status, _) = dropped_tiebreak(super::internal_server_error())
-        .await
-        .expect("a fault is logged");
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        dropped_tiebreak(super::internal_server_error()).await,
+        None,
+        "a 500 was logged where it was built"
+    );
     let (_, source) = dropped_tiebreak(super::unavailable(
         super::Source::CollectionsIndex,
         "not the sales history",
