@@ -34,6 +34,7 @@ CAMERA_REEL_ALIAS = "^~ /camera-reel/"
 BUILDER_VIDEO_CAP = "251048576"
 BUILDER_VIDEO_IDLE = "30s"
 BUILDER_LARGE_BODY_CAP = "2m"
+BUILDER_VERDICT_CAP = "5m"
 # The content server's `POST /entities` route limit at the default
 # `MAX_UPLOAD_*` values (`max_deployment_body_bytes`: 2 GiB of files and
 # fields plus multipart framing), rounded up, so its own 413 is the one a
@@ -395,6 +396,8 @@ def render(table, cfg, mime):
         f"limit_conn badge_asset_uploads {DEPLOY_CONNECTIONS_PER_ADDRESS};"))
     locations += location("~ ^(/builder-api)?/v1/collections/[^/]+(/(tos|publish))?/*$",
                           proxy("apis", f"client_max_body_size {BUILDER_LARGE_BODY_CAP};"))
+    locations += location("~ ^(/builder-api)?/v1/collections/[^/]+/validation-result/*$",
+                          proxy("apis", f"client_max_body_size {BUILDER_VERDICT_CAP};"))
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/files/*$",
                           proxy("apis", f"client_max_body_size 21m; {uploads}"))
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/videos/*$", proxy("apis",

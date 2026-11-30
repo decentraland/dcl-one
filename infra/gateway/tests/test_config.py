@@ -450,6 +450,25 @@ class ConfigurationTest(unittest.TestCase):
                 self.assertFalse(any(f"client_max_body_size {gateway.BUILDER_LARGE_BODY_CAP};" in body
                                      for regex, body in regexes if regex.search(path)))
 
+    def test_a_validators_verdict_reaches_the_node_under_the_body_it_accepts(self):
+        source = (Path(__file__).parents[3] / "services/catalyst/builder/src/handlers/validator.rs").read_text()
+        expr = re.search(r"pub const VERDICT_BODY: usize = ([^;]+);", source)[1]
+        self.assertRegex(expr, r"^[\d\s<]+$")
+        self.assertEqual(gateway.BUILDER_VERDICT_CAP, f"{eval(expr) // (1024 * 1024)}m")
+        _, regexes = self.worlds_locations()
+        collection = "6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55"
+        for path in [f"/v1/collections/{collection}/validation-result",
+                     f"/builder-api/v1/collections/{collection}/validation-result"]:
+            with self.subTest(path=path):
+                body = next(body for regex, body in regexes if regex.search(path))
+                self.assertIn("proxy_pass http://apis;", body)
+                self.assertIn(f"client_max_body_size {gateway.BUILDER_VERDICT_CAP};", body)
+        for path in [f"/v1/collections/{collection}", f"/x/v1/collections/{collection}/validation-result",
+                     f"/v1/collections/{collection}/validation-result/x"]:
+            with self.subTest(path=path):
+                self.assertFalse(any(f"client_max_body_size {gateway.BUILDER_VERDICT_CAP};" in body
+                                     for regex, body in regexes if regex.search(path)))
+
     def test_item_files_are_capped_per_address_like_every_upload(self):
         _, regexes = self.worlds_locations()
         for path in ["/v1/items/6f1b4f8a-6a1e-4c2f-9b3d-0d9a2c7b1e55/files",
