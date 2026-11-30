@@ -46,18 +46,27 @@ test('the ground clip and the jump\'s take-off come from one gait classification
   assert.deepEqual(groundAndTakeOff('run', 10), ['Run', 'Run_Jump_Start'])
 })
 
-test('the locomotion clip plays at the rate of its tree, whatever the ground speed', () => {
-  const at = (gait: ModelState['gait'], horizontalSpeed: number) => {
-    const p = new AnimationParameters()
-    let tick = p.update(model({ gait, horizontalSpeed }), DT)
-    for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed }), DT)
-    return [name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6)]
-  }
-  assert.deepEqual(at('walk', 1.5), ['Walk', 1])
-  assert.deepEqual(at('walk', 4), ['Walk', 1])
-  assert.deepEqual(at('jog', 8), ['Jog', 1])
+// Holds a gait at a ground speed for 2 s; the locomotion clip and its rate.
+function held(gait: ModelState['gait'], horizontalSpeed: number): [string?, number?] {
+  const p = new AnimationParameters()
+  let tick = p.update(model({ gait, horizontalSpeed }), DT)
+  for (let i = 0; i < 120; i++) tick = p.update(model({ gait, horizontalSpeed }), DT)
+  return [name(tick.locomotion.src), +tick.locomotion.speed.toFixed(6)]
+}
+
+test('up to its gait\'s default speed the locomotion clip plays at the rate of its tree', () => {
+  assert.deepEqual(held('walk', 1.5), ['Walk', 1])
+  assert.deepEqual(held('jog', 8), ['Jog', 1])
+  assert.deepEqual(held('run', 10), ['Run', 1])
   // between children the tree's cycle is their lengths weighted by the blend: Walk (1 s) and Jog (2/3 s) at 1.25
-  assert.deepEqual(at('jog', 5), ['Walk', +(1 / (0.75 * 1 + 0.25 * 2 / 3)).toFixed(6)])
+  assert.deepEqual(held('jog', 5), ['Walk', +(1 / (0.75 * 1 + 0.25 * 2 / 3)).toFixed(6)])
+})
+
+test('a gait a scene makes faster plays its clip faster by its speed over the default', () => {
+  // a scene's walk of 7.5 m/s: the movement blend stays at the walk's 1, and Walk plays 5 times as fast
+  assert.deepEqual(held('walk', 7.5), ['Walk', 5])
+  assert.deepEqual(held('walk', 4), ['Walk', +(4 / 1.5).toFixed(6)])
+  assert.deepEqual(held('run', 12), ['Run', 1.2])
 })
 
 test('a stop eases through the slower gaits\' clips as the movement blend falls', () => {

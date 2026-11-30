@@ -80,18 +80,27 @@ export class AnimationParameters {
       IsGliding: gliderOpen(m.glideProp),
     };
     const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
-    return { params, jumpingOrFalling, newJump, locomotion: locomotionClip(this.moveBlend, moving) };
+    const locomotion = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    return { params, jumpingOrFalling, newJump, locomotion };
   }
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
   // whatever the speed.
   private updateMoveBlend(gait: Gait, horizontalSpeed: number, dt: number) {
-    const kind = gait === 'walk' ? 1 : gait === 'jog' ? 2 : gait === 'run' ? 3 : 0;
-    const clipSpeed = [WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][kind - 1];
-    const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / clipSpeed) * kind;
+    const kind = gaitIndex(gait);
+    const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / gaitClipSpeed(gait)) * kind;
     this.moveBlend = moveTowards(this.moveBlend, target, dt * MOVE_BLEND_RATE * Math.max(Math.abs(this.moveBlend - target), 1));
     if (this.moveBlend < 0.01) this.moveBlend = 0;
   }
+}
+
+function gaitIndex(gait: Gait): number {
+  return gait === 'walk' ? 1 : gait === 'jog' ? 2 : gait === 'run' ? 3 : 0;
+}
+
+// The ground speed at which the movement blend reaches the gait's index; 0 for idle.
+function gaitClipSpeed(gait: Gait): number {
+  return [0, WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][gaitIndex(gait)];
 }
 
 function moveTowards(from: number, to: number, maxDelta: number): number {
@@ -100,15 +109,20 @@ function moveTowards(from: number, to: number, maxDelta: number): number {
 
 // The clip the Movement state plays: the locomotion tree's dominant child at the movement blend, the same pick as the
 // jump states' tiers, at the rate the tree plays it. The tree's children share their normalized time, so one cycle
-// lasts their lengths weighted by the blend, whatever the ground speed.
+// lasts their lengths weighted by the blend.
+// Up to the clip speed of the keys' `gait` the blend follows the ground speed and the tree's rate stands. Above it, a
+// gait a scene makes faster, the blend stays at the gait's index, and the rate grows by the ground speed over that clip
+// speed: a walk of 7.5 m/s plays Walk 5 times as fast.
 // An avatar `moving` under its keys plays at least the walk: below a blend of 0.5 (a slow walk, the first ticks of a
 // start) the dominant child is Idle, which would stand the avatar still while it moves. The jump tiers start at the
 // walk, so the floor keeps the ground and the jump states on one pick.
-export function locomotionClip(moveBlend: number, moving: boolean): LocomotionClip {
+export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, horizontalSpeed: number): LocomotionClip {
   const p = { MovementBlend: moveBlend };
   let { clip } = dominant(MOVEMENT_TREE, p);
   if (moving && clip === LOCOMOTION.idle) clip = LOCOMOTION.walk;
-  return { src: clip, speed: CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR) };
+  const treeRate = CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR);
+  const raised = gait === 'idle' ? 1 : Math.max(1, horizontalSpeed / gaitClipSpeed(gait));
+  return { src: clip, speed: treeRate * raised };
 }
 
 // A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air
