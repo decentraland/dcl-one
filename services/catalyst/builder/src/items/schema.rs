@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 
 use crate::content::JsJson;
 use crate::http::ApiError;
+use crate::shared::casts::ApproxF64;
 
 type Fields = Vec<(String, JsJson)>;
 
@@ -345,8 +346,8 @@ fn closed(fields: &mut Fields, keys: &[&str], required: &[&str]) -> bool {
 fn number(value: &JsJson) -> Option<f64> {
     match value {
         JsJson::Number(n) => Some(*n),
-        JsJson::Signed(n) => Some(*n as f64),
-        JsJson::Unsigned(n) => Some(*n as f64),
+        JsJson::Signed(n) => Some(n.approx_f64()),
+        JsJson::Unsigned(n) => Some(n.approx_f64()),
         _ => None,
     }
 }

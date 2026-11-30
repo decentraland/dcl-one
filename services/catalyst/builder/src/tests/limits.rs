@@ -5,6 +5,12 @@
 //! the body is validated and before the database is asked; another caller is
 //! unaffected; the same caller is served again once the window refills.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 use std::time::Duration as Window;
 

@@ -5,6 +5,11 @@
 //! every DB-backed test runs at its end (rows are uuid-scoped, the scratch
 //! database is shared with the other lib tests).
 
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

@@ -32,6 +32,11 @@ use crate::http::ApiError;
 use crate::kept::{FETCH_TIMEOUT, Kept, Since};
 
 /// The most members a read accepts: one page of The Graph.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "THE_GRAPH_PAGE_SIZE is the constant 1000"
+)]
 pub const MAX_MEMBERS: usize = THE_GRAPH_PAGE_SIZE as usize;
 
 const QUERY: &str = "query getCommitteeAccounts($first: Int!, $skip: Int!) {\
@@ -149,7 +154,7 @@ async fn read(market: Option<Arc<ChainIndex>>, url: Option<String>) -> Result<Ve
         if members.len() > MAX_MEMBERS {
             return Err(format!("committee longer than {MAX_MEMBERS} members"));
         }
-        if page.len() < THE_GRAPH_PAGE_SIZE as usize {
+        if page.len() < MAX_MEMBERS {
             return Ok(members);
         }
     }

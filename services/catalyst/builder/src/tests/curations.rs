@@ -2,6 +2,11 @@
 //! collection's review events and the slot cheques of a third-party
 //! publication, and what each table refuses by itself.
 
+#![allow(
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
