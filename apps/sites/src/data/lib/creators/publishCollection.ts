@@ -423,16 +423,15 @@ const CONSOLIDATE_RETRY_DELAY_MS = 5000
 const CONSOLIDATE_RETRIES = (60 * 60 * 1000) / CONSOLIDATE_RETRY_DELAY_MS
 
 const NOT_PUBLISHED = 'The collection is not published.'
+const CHAIN_UNKNOWN = "The collection's chain state is not available. Try again later."
 
 const isNotIndexedYet = (error: unknown): boolean =>
   error instanceof BuilderServerError &&
-  (error.status === 503 || (error.status === 409 && error.message === NOT_PUBLISHED))
+  (error.status === 401 ||
+    (error.status === 503 && error.message === CHAIN_UNKNOWN) ||
+    (error.status === 409 && error.message === NOT_PUBLISHED))
 
-/**
- * Asks builder-server to sync a published collection with the chain (item token ids). The server
- * answers 409 "The collection is not published." until the chain copy or its RPC holds the collection,
- * and 503 while it can't tell, so both are retried.
- */
+/** Syncs a published collection's item token ids, polling `POST /collections/:id/publish` while `isNotIndexedYet`. */
 export async function syncPublishedItems(
   collectionId: string,
   deps: SyncDeps,

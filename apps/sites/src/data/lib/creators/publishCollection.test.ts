@@ -43,6 +43,7 @@ import {
 } from './publishCollection'
 
 const NOT_PUBLISHED = 'The collection is not published.'
+const CHAIN_UNKNOWN = "The collection's chain state is not available. Try again later."
 
 const CHAIN_ID = 80002
 const ADDRESS = '0x00000000000000000000000000000000000000aa'
@@ -780,17 +781,20 @@ describe('syncPublishedItems', () => {
     vi.useRealTimers()
   })
 
-  it('should retry while the node cannot tell whether the chain holds the collection', async () => {
-    const publish = vi
-      .fn()
-      .mockRejectedValueOnce(new BuilderServerError('Try again later.', 503))
-      .mockResolvedValueOnce({})
+  it.each([
+    ['the node cannot tell whether the chain holds the collection', new BuilderServerError(CHAIN_UNKNOWN, 503)],
+    ['upstream builder-server answers 401 for the same wait', new BuilderServerError('Unauthorized', 401)]
+  ])('should retry while %s', async (_case, refusal) => {
+    const publish = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce({})
     await syncPublishedItems('col-1', { publishCollectionItems: publish }, 3, 0)
     expect(publish).toHaveBeenCalledTimes(2)
   })
 
   it.each([
-    ['a refused signature', new BuilderServerError('Unauthenticated', 401)],
+    [
+      'a node whose creator writes are off',
+      new BuilderServerError('creator writes are disabled on this node (CREATE_WRITES_ENABLED=false)', 503)
+    ],
     ['an item the chain does not hold', new BuilderServerError('The item is not published.', 409)]
   ])('should stop at %s', async (_case, refusal) => {
     const publish = vi.fn().mockRejectedValue(refusal)

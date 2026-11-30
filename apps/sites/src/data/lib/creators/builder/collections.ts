@@ -123,12 +123,7 @@ export async function syncCollectionOwner(address: string, collectionId: string)
   return fromRemoteCollection(remote)
 }
 
-/**
- * Consolidates a published collection with the chain: POST /collections/{id}/publish. builder-server
- * reads the collection from the subgraph and assigns every item its on-chain id; it answers 409 "The
- * collection is not published." while the graph hasn't indexed the transaction yet and 503 while it can't
- * tell, so callers retry on those.
- */
+/** Consolidates a published collection with the chain: POST /collections/{id}/publish, which gives every item its on-chain id. */
 export async function publishCollectionItems(
   address: string,
   collectionId: string
