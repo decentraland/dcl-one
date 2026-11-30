@@ -97,7 +97,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     }
     res.setHeader('Content-Type', 'text/javascript')
     if (path === '/engine/pkg/sandbox_worker.bundle.js') return res.end(sandbox)
-    const modules = ['/engine/sandbox_host.js', '/service_worker.js', '/preview_realm.js']
+    const modules = ['/engine/sandbox_host.js', '/engine/scene_fetch.js', '/service_worker.js', '/preview_realm.js']
     if (!modules.includes(path)) return res.writeHead(404).end()
     res.end(await readFile(new URL(path.slice(1), web)))
   })
