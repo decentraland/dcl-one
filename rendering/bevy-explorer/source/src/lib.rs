@@ -631,11 +631,7 @@ impl DecentralandApp {
             && !arguments.test_mode()
             && !arguments.client.autopilot
         {
-            app.add_systems(
-                Update,
-                add_flagged_portables
-                    .run_if(resource_exists::<common::feature_flags::FeatureFlags>),
-            );
+            app.add_systems(Update, add_flagged_portables);
         }
 
         if !startup_scenes.is_empty() {

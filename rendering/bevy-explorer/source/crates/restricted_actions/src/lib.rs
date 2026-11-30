@@ -2761,16 +2761,13 @@ fn portable_names(csv: &str) -> Vec<String> {
 /// preview, tests and the autopilot (`src/lib.rs`).
 pub fn add_flagged_portables(
     flags: Res<FeatureFlags>,
-    startup_scenes: Option<ResMut<StartupScenes>>,
+    mut startup_scenes: ResMut<StartupScenes>,
     mut done: Local<bool>,
 ) {
     if *done || flags.source() == FlagsSource::Pending {
         return;
     }
     *done = true;
-    let Some(mut startup_scenes) = startup_scenes else {
-        return;
-    };
     for source in flagged_portables(&flags) {
         if startup_scenes
             .scenes
