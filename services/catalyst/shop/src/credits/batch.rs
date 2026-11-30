@@ -1165,7 +1165,7 @@ pub async fn authorize_group(
     };
     let reserved = match state
         .credits
-        .reserve_credit_group(&group, idempotency_key, request_digest)
+        .reserve_credit_group(&group, idempotency_key, request_digest, None)
         .await?
     {
         Ok(reserved) => reserved,

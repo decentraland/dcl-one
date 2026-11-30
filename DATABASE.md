@@ -3679,6 +3679,18 @@ chain, the manager and the call), and its key is derived from the signer, that
 hash and the signed request's timestamp, so the same signed request finds its
 row and answers the same credit.
 
+One draft holds one pledge. Under the same wallet lock, before that insert,
+the reservation reads the wallet's live `authorized` pledge whose line names
+`publication_fee` on this collection (`(address, status, expires_at)`, then
+its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
+holds this request's `amount_wei` and `usd_cents` and expires after the call
+it would co-sign is answered again, and its `request_digest` is set to this
+call's hash: the second writer of that column, and the only one that writes
+it outside the insert. One that no longer fits is `retired` there and a fresh
+pledge reserved. Two first requests for one draft therefore reserve once, and
+a request whose own row was bound to a later call is answered from that
+pledge rather than refused.
+
 The relay reads the row by primary key before it relays a `useCredits` whose
 call is `createCollection` (`publication::guard_relayed`): one `EXISTS` over
 the authorization by `id` and its line by `(authorization_id, position)`'s

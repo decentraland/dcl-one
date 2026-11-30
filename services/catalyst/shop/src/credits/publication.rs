@@ -20,7 +20,11 @@
 //!
 //! The authorization keeps the hash the co-signature covers
 //! (`request_digest`), and the relay accepts a `useCredits` whose call is
-//! `createCollection` only for it ([`guard_relayed`]).
+//! `createCollection` only for it ([`guard_relayed`]). One draft holds one
+//! pledge: the reservation takes the live pledge of the collection the call
+//! publishes, binds it to this call and answers it again, so a retry with a
+//! fresh `externalCall` holds the fee once. A request whose own row was
+//! bound to a later call since is answered the same way, from that pledge.
 
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolCall, sol};
@@ -55,15 +59,22 @@ pub const ASSET_KIND: &str = "collection";
 pub const SOURCE: &str = "credits-publication";
 pub const SIGNER_CONFIGURE: &str = "CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE";
 
+/// How far a client's clock may run ahead of the node's and still have its
+/// call taken: the app asks for a window well inside the bound, and this
+/// keeps the two from meeting at its edge.
+const CALL_CLOCK_SKEW: u64 = 60;
+
 /// How far ahead a co-signed `createCollection` may expire: the life of the
 /// credit it is issued with, and never less than the default credit life, so
-/// a node that shortens its credits still takes the call the app sends. A
-/// co-signature cannot be revoked, and past the credit's expiry it would only
-/// serve to pair the call with another credit this node issued.
+/// a node that shortens its credits still takes the call the app sends, plus
+/// [`CALL_CLOCK_SKEW`]. A co-signature cannot be revoked, and past the
+/// credit's expiry it would only serve to pair the call with another credit
+/// this node issued.
 fn call_window(settings: &super::Settings) -> u64 {
     settings
         .credit_ttl_seconds
         .max(super::batch::DEFAULT_TTL_SECONDS)
+        + CALL_CLOCK_SKEW
 }
 
 /// What a `createCollection` call publishes and costs.
@@ -321,6 +332,11 @@ pub async fn authorize(
             "The external call outlives the credit it is co-signed with",
         ));
     }
+    let call_expiry = i64::try_from(request.expires_at)
+        .ok()
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .ok_or_else(|| ApiError::Internal("the call's expiry is out of range".into()))?
+        .naive_utc();
     let call = ExternalCallIdentity {
         sender: buyer.address(),
         chain_id: chain_id.0,
@@ -338,10 +354,8 @@ pub async fn authorize(
         .credits
         .authorization_for_key(&key, signer.as_str())
         .await?
+        && prior.request_digest.as_deref() == Some(call_hash.as_str())
     {
-        if prior.request_digest.as_deref() != Some(call_hash.as_str()) {
-            return Err(AuthorizeError::OperationReused);
-        }
         return replay(state, &prior.id, &wallet, &co_signer, &call).await;
     }
 
@@ -406,17 +420,6 @@ pub async fn authorize(
     let recorded_rate = sizing.recorded_rate();
 
     let collection = quote.contract.to_string();
-    if let Some(open) = state
-        .credits
-        .live_publication_pledge(signer.as_str(), SALE_KIND, &collection)
-        .await?
-    {
-        state
-            .credits
-            .rebind_request(&open, signer.as_str(), &call_hash)
-            .await?;
-        return replay(state, &open, &wallet, &co_signer, &call).await;
-    }
     let salt = B256::from_slice(
         &super::batch::getrandom_32()
             .ok_or_else(|| ApiError::Internal("CSPRNG unavailable".into()))?,
@@ -449,7 +452,7 @@ pub async fn authorize(
         asset_item_id: None,
         asset_token_id: None,
         trade_id: None,
-        contract_address: Some(collection),
+        contract_address: Some(collection.clone()),
         item_id: None,
         registered_name: None,
     }];
@@ -472,7 +475,17 @@ pub async fn authorize(
     };
     let reserved = match state
         .credits
-        .reserve_credit_group(&group, &key, Some(&call_hash))
+        .reserve_credit_group(
+            &group,
+            &key,
+            Some(&call_hash),
+            Some(&super::authorize::PledgeReuse {
+                sale_kind: SALE_KIND,
+                asset_contract: &collection,
+                live_until: call_expiry,
+                request_digest: &call_hash,
+            }),
+        )
         .await?
     {
         Ok(reserved) => reserved,

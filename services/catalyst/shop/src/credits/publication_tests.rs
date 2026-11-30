@@ -53,6 +53,10 @@ fn collection_of(data: &[u8]) -> EvmAddress {
     EvmAddress::parse(&format!("0x{}", hex::encode(&digest[12..]))).unwrap()
 }
 
+/// The node's default credit life and the clock skew it allows a call.
+const CREDIT_TTL_SECS: i64 = 300;
+const CLOCK_SKEW_SECS: i64 = 60;
+
 /// The shared upstream manager the mainnet mirror posture defaults to.
 const SHARED_MANAGER: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
 
@@ -372,6 +376,7 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
     assert_eq!(again, v, "the same signed request replays its credit");
     assert_eq!(authorizations(&lane.pool).await, 1);
 
+    let request_again = request.clone();
     let retried = with(
         request,
         &["externalCall", "salt"],
@@ -420,6 +425,166 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
         format!("{:#x}", again_sent.hash()),
         "the pledge now answers for the call the relay will carry"
     );
+
+    let (status, _, replayed) = send(
+        &lane.app,
+        "POST",
+        LEGACY,
+        signed_headers(&lane.creator, "post", LEGACY).await,
+        Some(request_again),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(
+        (
+            replayed["credit"]["id"].clone(),
+            authorizations(&lane.pool).await
+        ),
+        (v["credit"]["id"].clone(), 1),
+        "the earlier signed request, replayed after the pledge moved on, gets its credit"
+    );
+    assert_eq!(
+        recover_credit_signer(
+            sent.hash(),
+            replayed["externalCallSignature"].as_str().unwrap()
+        ),
+        Some(lane.co_signer),
+        "co-signed for its own call again"
+    );
+}
+
+/// Two first requests for one draft, signed apart and arriving together,
+/// reserve one pledge: the second takes what the first left under the
+/// wallet's lock.
+#[tokio::test]
+async fn two_first_requests_for_one_draft_hold_the_fee_once() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let request = body(&lane.creator.address);
+    let other = with(
+        request.clone(),
+        &["externalCall", "salt"],
+        json!(format!("0x{}", "11".repeat(32))),
+    );
+    let (first, second) = tokio::join!(
+        call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(request)),
+        call(
+            &lane.app,
+            &lane.creator,
+            "post",
+            CANONICAL,
+            &[],
+            Some(other)
+        )
+    );
+    assert_eq!(
+        (first.0, second.0),
+        (StatusCode::OK, StatusCode::OK),
+        "{first:?} {second:?}"
+    );
+    assert_eq!(
+        (
+            first.1["credit"]["id"].clone(),
+            authorizations(&lane.pool).await
+        ),
+        (second.1["credit"]["id"].clone(), 1),
+        "one pledge, one credit"
+    );
+}
+
+/// A live pledge whose credit no longer answers for the request, or that
+/// ends before the call it would co-sign, is retired and a fresh one
+/// reserved.
+#[tokio::test]
+async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let held = first["credit"]["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE credits.authorizations SET expires_at = $2 WHERE id = $1")
+        .bind(&held)
+        .bind(chrono::Utc::now().naive_utc() + chrono::Duration::seconds(30))
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+
+    let (status, fresh) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_ne!(
+        fresh["credit"]["id"], first["credit"]["id"],
+        "a pledge ending before the call is not taken"
+    );
+    let retired: String =
+        sqlx::query_scalar("SELECT status FROM credits.authorizations WHERE id = $1")
+            .bind(&held)
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(retired, "retired", "and it is given up");
+    assert_eq!(authorizations(&lane.pool).await, 2);
+}
+
+/// The window a co-signed call may live in: the credit's life and the clock
+/// skew the node allows, and not a second more.
+#[tokio::test]
+async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let at = |seconds: i64| {
+        with(
+            body(&lane.creator.address),
+            &["externalCall", "expiresAt"],
+            json!(chrono::Utc::now().timestamp() + seconds),
+        )
+    };
+    let edge = CREDIT_TTL_SECS + CLOCK_SKEW_SECS;
+    let (status, past) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(at(edge + 2)),
+    )
+    .await;
+    assert_eq!(
+        (status, past["error"].as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("The external call outlives the credit it is co-signed with")
+        ),
+        "{past}"
+    );
+    let (status, taken) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(at(edge)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "at the edge: {taken}");
 }
 
 #[tokio::test]
