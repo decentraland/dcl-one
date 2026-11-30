@@ -450,6 +450,7 @@ async fn a_verdict_naming_the_content_the_item_holds_now_is_still_a_stale_review
     let reviewed = one["data"]["items"][0]["contentHash"].clone();
     resave(&node, id, items[0], 0, &second).await;
     advance(crate::validator::LEASE + Duration::seconds(1));
+    super::support::copy_pass_at(&node.pool, clock()).await;
     let (_, two) = claim(&node).await;
     assert_ne!(
         two["data"]["items"][0]["contentHash"], reviewed,
