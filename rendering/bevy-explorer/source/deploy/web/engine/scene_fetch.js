@@ -123,10 +123,10 @@ export function createSceneFetch(nativeFetch, sceneRoutes = () => null, origin =
     }
   }
 
-  // What is sent is built here and only here, whatever the route made of the request. Scenes
-  // never send or store cookies, never read or fill the HTTP cache, and never reach the service
-  // worker's content cache (X-IPFS). Passing an init to fetch resets the referrer unless it is
-  // given again, and Chromium only reads its local-network annotation from fetch's init.
+  // Direct and routed requests omit cookies and bypass the HTTP cache. Strip X-IPFS for
+  // pages still controlled by an older service worker that uses it for content caching.
+  // Passing an init to fetch resets the referrer unless it is given again, and Chromium
+  // only reads its local-network annotation from fetch's init.
   function send(request, addressSpace) {
     const init = {
       __proto__: null,

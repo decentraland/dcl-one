@@ -52,14 +52,15 @@ anything secret: it must not be in the app process at all.
 
 **Scenes reach no origin storage**, on native or web, system scenes included: no
 `sessionStorage`, IndexedDB, Cache Storage, OPFS or file system. A scene's `localStorage` is the
-engine's, kept apart for each scene, not the browser's. On web, before scene code runs,
+engine's, scoped to the scene and the signed-in player. On web, before scene code runs,
 `sandbox_worker.js` removes the native `fetch`, `WebTransport` and `FontFace` from the whole
 prototype chain, and `scene_global.js` deletes the storage APIs, `XMLHttpRequest`, `EventSource`,
 `importScripts`, `Notification` and the granted-device APIs (`navigator.usb`, `hid`, `serial`).
 `createSceneFetch` builds every request it sends, direct or routed through the node, in one
-place: with `credentials: "omit"` and `cache: "no-store"`, and without the `X-IPFS` header the
-service worker's content cache answers. That path, its routing and its five-send limit use only
-functions captured at load, and its inits have a null prototype, so scene code that replaces
+place, using `credentials: "omit"` and `cache: "no-store"`. It strips the `X-IPFS` header for pages
+still controlled by an older service worker that uses it for content caching. Request building,
+routing and the five-send limit use functions captured at load. Request options have a null
+prototype, so scene code that replaces
 built-ins or pollutes `Object.prototype` changes none of them. `WebSocket` and `WebSocketStream` stay outside it, and their
 handshake carries the target host's cookies. A dynamic `import()` does not go through it
 either, and a same-origin one carries the origin's cookies. On native the runtime registers no
