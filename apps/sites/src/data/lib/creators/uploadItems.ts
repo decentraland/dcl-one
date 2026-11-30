@@ -155,7 +155,8 @@ async function checkOperationSize(operation: UploadOperation, measure: MeasureDe
 
 /**
  * Uploads the operations sequentially. A locked/published collection aborts the rest (retrying
- * can never succeed); any other failure moves on to the next operation.
+ * can never succeed); any other failure moves on to the next operation. The reason and the
+ * refusal reported are the one failure shown, so its words never describe another operation's.
  */
 export async function executeUpload(
   address: string,
@@ -175,8 +176,12 @@ export async function executeUpload(
       savedDraftIds.push(...operation.draftIds)
     } catch (error) {
       const reason = toFailureReason(error)
-      if (failureReason === null || reason !== 'generic') failureReason = reason
-      refusal = boundRefusal(error) ?? refusal
+      const bound = boundRefusal(error)
+      const shown = failureReason === null || reason !== 'generic' || (bound !== null && refusal === null)
+      if (shown) {
+        failureReason = reason
+        refusal = bound
+      }
       failedDraftIds.push(...operation.draftIds)
       if (ABORTING_REASONS.includes(reason)) {
         for (const remaining of operations.slice(i + 1)) {

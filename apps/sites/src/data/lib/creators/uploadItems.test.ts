@@ -204,6 +204,24 @@ describe('executeUpload', () => {
     })
   })
 
+  describe('and a later operation is refused for a reason of its own', () => {
+    const reason = 'Too many file uploads of this wallet in progress'
+
+    beforeEach(() => {
+      saveItemMock
+        .mockRejectedValueOnce(new BuilderServerError(reason, 429, {}, { reason, retryAfterSecs: 30 }))
+        .mockRejectedValueOnce(new BuilderServerError('The collection is locked.', 423))
+    })
+
+    it('should show that reason without the earlier refusal’s words', async () => {
+      const result = await executeUpload('0xowner', await planUpload([draft('a'), draft('b')], []))
+      expect({ failureReason: result.failureReason, refusal: result.refusal }).toEqual({
+        failureReason: 'locked',
+        refusal: null
+      })
+    })
+  })
+
   it("keeps the node's words of the failure it shows when a later operation fails for another reason", async () => {
     const reason = 'The upload is too large'
     saveItemMock
