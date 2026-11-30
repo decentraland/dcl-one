@@ -197,6 +197,16 @@ fn actor(curator: &Curator) -> Actor {
 
 /// Asks the table as the curator stands; a refusal only the committee
 /// lifts admits the signer as the committee when it is on it.
+/// The refusals the decision before the transaction leaves to the one
+/// inside it: a move the committee alone makes, which the caller may still
+/// be admitted for once the locked rows name the status to decide from.
+fn settled_in_the_transaction(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::StatusIsCommittees | Refusal::AssigneeIsCommittees
+    )
+}
+
 async fn admitted(
     state: &SharedState,
     curator: Curator,
@@ -382,10 +392,10 @@ pub async fn update_collection(
         assignee: update.assignee.is_some(),
     };
     let from = newest_status(state, &curator).await?;
-    let curator = admitted(state, curator, Curation::Collection, from, request).await?;
     let id = curator.collection();
     if let Err(refusal) = transitions::decide(Curation::Collection, from, request, actor(&curator))
         && refusal != Refusal::NoCuration
+        && !settled_in_the_transaction(refusal)
     {
         return Err(refused(refusal, id));
     }
@@ -402,10 +412,11 @@ pub async fn update_collection(
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
     let view = chain_state::for_decision(&mut tx).await?;
-    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
-    unassignable(state, assignee_of, id).await?;
     let previous = rows::newest_of_collection(&mut tx, id).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
+    let curator = admitted(state, curator, Curation::Collection, from, request).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    unassignable(state, assignee_of, id).await?;
     transitions::decide(Curation::Collection, from, request, actor(&curator))
         .map_err(|r| refused(r, id))?;
     let previous = previous.ok_or_else(|| refused(Refusal::NoCuration, id))?;
@@ -543,10 +554,12 @@ pub async fn open_collection(
         assignee: open.assignee.is_some(),
     };
     let from = newest_status(state, &curator).await?;
-    let curator = admitted(state, curator, Curation::Collection, from, request).await?;
     let id = curator.collection();
-    transitions::decide(Curation::Collection, from, request, actor(&curator))
-        .map_err(|r| refused(r, id))?;
+    if let Err(refusal) = transitions::decide(Curation::Collection, from, request, actor(&curator))
+        && !settled_in_the_transaction(refusal)
+    {
+        return Err(refused(refusal, id));
+    }
     let assignee_of = open.assignee.as_deref();
     if let Some(assignee) = assignee_of
         && !access::assignable(state, assignee).await?
@@ -560,10 +573,11 @@ pub async fn open_collection(
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
     let view = chain_state::for_decision(&mut tx).await?;
-    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
-    unassignable(state, assignee_of, id).await?;
     let previous = rows::newest_of_collection(&mut tx, id).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
+    let curator = admitted(state, curator, Curation::Collection, from, request).await?;
+    let curated = access::confirm_curator(&mut tx, &view, state, &curator).await?;
+    unassignable(state, assignee_of, id).await?;
     transitions::decide(Curation::Collection, from, request, actor(&curator))
         .map_err(|r| refused(r, id))?;
     let notice = match &open.assignee {
@@ -693,10 +707,12 @@ pub async fn update_item(
         assignee: update.assignee.is_some(),
     };
     let from = newest_status(state, &curator).await?;
-    let curator = admitted(state, curator, Curation::Item, from, request).await?;
     let item = subject(&curator);
-    transitions::decide(Curation::Item, from, request, actor(&curator))
-        .map_err(|r| refused(r, item))?;
+    if let Err(refusal) = transitions::decide(Curation::Item, from, request, actor(&curator))
+        && !settled_in_the_transaction(refusal)
+    {
+        return Err(refused(refusal, item));
+    }
     let approved = update.status == Some(Status::Approved);
     if approved && update.content_hash.is_none() {
         return Err(
@@ -707,9 +723,10 @@ pub async fn update_item(
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, curator.collection()).await?;
     let view = chain_state::for_decision(&mut tx).await?;
-    access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let previous = rows::newest_of_item(&mut tx, item).await?;
     let from = previous.as_ref().and_then(|k| Status::parse(&k.status));
+    let curator = admitted(state, curator, Curation::Item, from, request).await?;
+    access::confirm_curator(&mut tx, &view, state, &curator).await?;
     let Change::Update { status, .. } =
         transitions::decide(Curation::Item, from, request, actor(&curator))
             .map_err(|r| refused(r, item))?
