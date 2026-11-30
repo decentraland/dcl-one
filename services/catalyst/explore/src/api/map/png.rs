@@ -243,17 +243,7 @@ where
 }
 
 fn renderer_busy() -> Box<Response> {
-    Box::new(
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [
-                (header::RETRY_AFTER, "5"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            "map renderer busy",
-        )
-            .into_response(),
-    )
+    Box::new(super::busy("map renderer busy"))
 }
 
 /// The render cache's key of `key` on `grid`: a body rendered from one grid

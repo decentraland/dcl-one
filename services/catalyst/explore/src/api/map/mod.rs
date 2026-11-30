@@ -24,6 +24,7 @@ pub mod png;
 pub use png::FAMILIES;
 pub mod render;
 pub mod tiles;
+pub use tiles::FAMILIES as TILE_FAMILIES;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -33,7 +34,8 @@ use std::time::{Duration, Instant};
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use chrono::NaiveDateTime;
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -86,6 +88,19 @@ pub(super) fn shared_body(body: Arc<Vec<u8>>) -> bytes::Bytes {
         }
     }
     bytes::Bytes::from_owner(Held(body))
+}
+
+/// The answer to a miss that could not start its render or build in time.
+pub(crate) fn busy(what: &'static str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (axum::http::header::RETRY_AFTER, "5"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        what,
+    )
+        .into_response()
 }
 
 pub struct Grid {
@@ -325,6 +340,8 @@ pub struct MapState {
     png_cache: ResponseCache,
     tiles_cache: ResponseCache,
     tiles_flights: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The tile bodies being built ([`tiles::MAX_CONCURRENT_BUILDS`]).
+    tile_builds: tokio::sync::Semaphore,
     #[cfg(test)]
     tiles_builds: std::sync::atomic::AtomicUsize,
     /// Awaited by the next [`watch_marks`] right after it reads the cursor:
@@ -357,6 +374,7 @@ impl MapState {
                 TILES_CACHE_BYTES,
             ),
             tiles_flights: Default::default(),
+            tile_builds: tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS),
             #[cfg(test)]
             tiles_builds: Default::default(),
             #[cfg(test)]
@@ -411,6 +429,11 @@ impl MapState {
             axum::http::HeaderValue::from_static("no-store"),
         );
         resp
+    }
+
+    /// The slots a tiles miss builds its body in.
+    pub(super) fn tile_builds(&self) -> &tokio::sync::Semaphore {
+        &self.tile_builds
     }
 
     /// The lock a tiles miss holds while building `key`'s body.

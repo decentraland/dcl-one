@@ -27,9 +27,11 @@
 //! is never served from a stale tile. Decoded regions sit in a byte-budgeted
 //! LRU (`SATELLITE_SOURCE_BUDGET_MB`), encoded tiles in an entry-bounded one
 //! (`SATELLITE_OUTPUT_ENTRIES`), and one decode per region runs at a time.
-//! At most [`MAX_CONCURRENT_RENDERS`] tiles render at once, each painting its
-//! regions in batches of [`RENDER_BATCH_BYTES`], so the regions in flight
-//! stay bounded whatever a tile overlaps.
+//! At most `MAX_CONCURRENT_RENDERS` tiles render at once, one render per tile,
+//! and a render paints its regions in batches of `RENDER_BATCH_BYTES`; a miss
+//! that cannot start within `RENDER_QUEUE_WAIT` answers 503. Past the source
+//! budget, the renders in flight hold at most `MAX_CONCURRENT_RENDERS` times a
+//! batch, one region and one decode.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -63,16 +65,37 @@ const MANIFEST_CAP: usize = 1 << 20;
 const MANIFEST_MAX_REGIONS: usize = 16_384;
 const REGION_CAP: usize = 32 << 20;
 /// The most a region may decode to (RGBA). A region is 17 parcels a side and
-/// the deepest zoom draws a parcel 256 px wide, so 4352 px a side (76 MiB)
+/// the deepest zoom draws a parcel 256 px wide, so 4352 px a side (72 MiB)
 /// is all a tile can show; a PNG of [`REGION_CAP`] bytes can declare far more.
+/// Decoding a PNG that is not RGBA holds its own pixels beside the RGBA ones,
+/// up to 1.75 times this for a moment.
 const REGION_DECODED_CAP: u64 = 128 << 20;
-/// Tiles rendered at once, each with the regions it is painting and at most
-/// one region being decoded.
+/// Tiles rendered at once. A render holds its slot from its first region
+/// read to its encoded tile, so past the source budget each holds at most a
+/// batch ([`RENDER_BATCH_BYTES`]), the region that closed it
+/// ([`REGION_DECODED_CAP`]) and one decode: about 420 MiB a render in the
+/// worst case, 1.7 GiB across them.
 const MAX_CONCURRENT_RENDERS: usize = 4;
-/// Decoded bytes one render holds before it paints them and lets them go: a
-/// low zoom overlaps every region, far past the source budget when the
-/// thumbnails are absent.
+/// Decoded bytes one render holds before it paints them and drops its own
+/// references: a low zoom overlaps every region, far past the source budget
+/// when the thumbnails are absent. A region the source LRU still holds stays
+/// in memory under that budget.
 const RENDER_BATCH_BYTES: usize = 64 << 20;
+/// How long a miss waits for its tile's render and a render slot, together,
+/// before it answers 503.
+const RENDER_QUEUE_WAIT: Duration = Duration::from_secs(10);
+
+/// A miss that could not start rendering within [`RENDER_QUEUE_WAIT`].
+#[derive(Debug)]
+pub struct RenderBusy;
+
+impl std::fmt::Display for RenderBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("satellite renderer busy")
+    }
+}
+
+impl std::error::Error for RenderBusy {}
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
 const REGION_TIMEOUT: Duration = Duration::from_secs(300);
 const COORD_BOUND: i32 = 512;
@@ -268,7 +291,10 @@ pub struct SatelliteState {
     sources: Mutex<Lru<String, Arc<Region>>>,
     decoding: crate::keyed_locks::KeyedLocks<String>,
     output: Mutex<Lru<TileKey, CachedTile>>,
+    /// One render per tile at a time: concurrent misses share its result.
+    rendering: crate::keyed_locks::KeyedLocks<TileKey>,
     renders: tokio::sync::Semaphore,
+    render_batch_bytes: usize,
     empty_png: Bytes,
     #[cfg(test)]
     overlap_scans: std::sync::atomic::AtomicUsize,
@@ -284,7 +310,9 @@ impl SatelliteState {
             sources: Mutex::new(Lru::new(source_budget_bytes)),
             decoding: crate::keyed_locks::KeyedLocks::default(),
             output: Mutex::new(Lru::new(output_entries)),
+            rendering: crate::keyed_locks::KeyedLocks::default(),
             renders: tokio::sync::Semaphore::new(MAX_CONCURRENT_RENDERS),
+            render_batch_bytes: RENDER_BATCH_BYTES,
             empty_png: Bytes::from(empty),
             #[cfg(test)]
             overlap_scans: std::sync::atomic::AtomicUsize::new(0),
@@ -352,7 +380,8 @@ impl SatelliteState {
 
     /// The PNG of tile `z/x/y`, `None` outside the pyramid. Regions whose
     /// blob is missing from the store are skipped (logged), as the old
-    /// renderer skipped an unreadable file.
+    /// renderer skipped an unreadable file. A miss that cannot start its
+    /// render in time is a [`RenderBusy`] error.
     pub async fn tile_png(
         &self,
         storage: &Storage,
@@ -407,18 +436,24 @@ impl SatelliteState {
         let bytes = if overlap.is_empty() && base.is_none() {
             self.empty_png.clone()
         } else {
-            let _slot = self
-                .renders
-                .acquire()
-                .await
-                .context("satellite render limit closed")?;
-            // Another request may have rendered this tile while this one waited.
+            // One deadline for both waits: a miss behind another render of
+            // its tile does not start a second wait when that one gives up.
+            let deadline = tokio::time::Instant::now() + RENDER_QUEUE_WAIT;
+            let flight = self.rendering.claim(&key);
+            let Ok(_rendering) = tokio::time::timeout_at(deadline, flight.lock()).await else {
+                return Err(RenderBusy.into());
+            };
+            // The render this one waited behind may have stored the tile.
             if let Some(hit) = self.output.lock().get(&key)
                 && hit.generation == index.generation
                 && hit.base_tag == base_tag
             {
                 return Ok(Some(hit.bytes));
             }
+            let Ok(slot) = tokio::time::timeout_at(deadline, self.renders.acquire()).await else {
+                return Err(RenderBusy.into());
+            };
+            let _slot = slot.context("satellite render limit closed")?;
             let mut canvas: Option<Vec<u8>> = None;
             let mut regions = Vec::new();
             let mut held = 0usize;
@@ -435,7 +470,7 @@ impl SatelliteState {
                         tracing::warn!(cx, cy, blob = %cid, error = %format!("{e:#}"), "satellite region unreadable; skipped")
                     }
                 }
-                if held >= RENDER_BATCH_BYTES {
+                if held >= self.render_batch_bytes {
                     let (batch, base) = (std::mem::take(&mut regions), base.clone());
                     held = 0;
                     canvas = Some(
@@ -511,9 +546,11 @@ impl SatelliteState {
 fn decode_region(raw: &[u8]) -> anyhow::Result<Region> {
     // The declared size is checked before the decoder allocates for it.
     let (w, h) = png_dimensions(raw).context("region is not a PNG")?;
-    let decoded = u64::from(w) * u64::from(h) * 4;
+    let decoded = u64::from(w)
+        .checked_mul(u64::from(h))
+        .and_then(|pixels| pixels.checked_mul(4));
     anyhow::ensure!(
-        decoded <= REGION_DECODED_CAP,
+        decoded.is_some_and(|bytes| bytes <= REGION_DECODED_CAP),
         "region is {w}x{h}, which decodes past {REGION_DECODED_CAP} bytes"
     );
     let pm = Pixmap::decode_png(raw)
@@ -730,6 +767,7 @@ pub async fn tile(
             resp
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) if e.is::<RenderBusy>() => super::map::busy("satellite renderer busy"),
         Err(e) => super::internal_error("rendering the satellite tile", format!("{e:#}")),
     }
 }
@@ -1455,21 +1493,111 @@ mod tests {
     }
 
     #[test]
+    fn a_region_whose_declared_size_overflows_is_refused() {
+        let mut png = void_region_with_white_origin();
+        // 2^31 x 2^31 x 4 is 2^64: the product must not wrap to a small size.
+        png[16..20].copy_from_slice(&(1u32 << 31).to_be_bytes());
+        png[20..24].copy_from_slice(&(1u32 << 31).to_be_bytes());
+        let refused = decode_region(&png).err().expect("an oversized region");
+        assert!(refused.to_string().contains("decodes past"), "{refused}");
+    }
+
+    /// A region of one opaque colour, 4 px a parcel.
+    fn solid_region(color: tiny_skia::Color) -> Vec<u8> {
+        let mut pm = Pixmap::new(17 * 4, 17 * 4).unwrap();
+        pm.fill(color);
+        pm.encode_png().unwrap()
+    }
+
+    /// Two regions that overlap on parcels 0..=8: the later one paints over
+    /// the earlier, so their order shows in the tile.
+    fn overlapping_regions() -> [(i32, i32, Vec<u8>); 2] {
+        [
+            (
+                0,
+                0,
+                solid_region(tiny_skia::Color::from_rgba8(200, 0, 0, 255)),
+            ),
+            (
+                8,
+                0,
+                solid_region(tiny_skia::Color::from_rgba8(0, 0, 200, 255)),
+            ),
+        ]
+    }
+
+    #[test]
     fn regions_painted_in_batches_match_one_pass() {
-        let region = Arc::new(decode_region(&void_region_with_white_origin()).unwrap());
-        let regions = [(0, 0, region.clone()), (17, 0, region)];
+        let regions = overlapping_regions()
+            .map(|(cx, cy, png)| (cx, cy, Arc::new(decode_region(&png).unwrap())));
         let base = grid(&[(0, 0, "road"), (17, 0, "plaza")], 1);
         let (z, x, y) = (4, 8, 7);
 
         let mut whole = new_canvas(z, x, y, Some(&base));
-        let untouched = whole.clone();
         paint_regions(&mut whole, z, x, y, &regions);
-        assert_ne!(whole, untouched, "the regions paint this tile");
 
         let mut batched = new_canvas(z, x, y, Some(&base));
         paint_regions(&mut batched, z, x, y, &regions[..1]);
         paint_regions(&mut batched, z, x, y, &regions[1..]);
         assert_eq!(batched, whole);
+
+        let mut reversed = new_canvas(z, x, y, Some(&base));
+        paint_regions(&mut reversed, z, x, y, &regions[1..]);
+        paint_regions(&mut reversed, z, x, y, &regions[..1]);
+        assert_ne!(reversed, whole, "the overlap shows the paint order");
+    }
+
+    #[tokio::test]
+    async fn a_tile_rendered_in_several_batches_is_the_tile_rendered_in_one() {
+        let (store, _tmp) = storage().await;
+        let mut rows = Vec::new();
+        for (cx, cy, png) in overlapping_regions() {
+            let cid = crate::auth::hash::hash_bytes_v1(&png);
+            store.store(&cid, Bytes::from(png)).await.unwrap();
+            rows.push((cx, cy, Variant::Full, cid));
+        }
+        let base = grid(&[(0, 0, "road")], 1);
+
+        let one = SatelliteState::new(1 << 20, 64);
+        one.install(rows.clone());
+        let whole = one
+            .tile_png(&store, 5, 16, 15, Some(base.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Every region closes a batch.
+        let mut several = SatelliteState::new(1 << 20, 64);
+        several.render_batch_bytes = 1;
+        several.install(rows);
+        let batched = several
+            .tile_png(&store, 5, 16, 15, Some(base))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(batched, whole);
+        assert_eq!(pixel(&whole, 4, 250), [0, 0, 200, 255], "the later region");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_miss_with_every_render_slot_taken_answers_busy_at_the_deadline() {
+        let (store, _tmp) = storage().await;
+        let st = SatelliteState::new(1 << 20, 64);
+        // The blob is never read: the miss gives up before its first region.
+        st.install(vec![(0, 0, Variant::Full, "absent".to_string())]);
+        let _taken = st
+            .renders
+            .acquire_many(u32::try_from(MAX_CONCURRENT_RENDERS).unwrap())
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        // Three misses on one tile wait behind each other and one deadline.
+        let misses =
+            futures::future::join_all((0..3).map(|_| st.tile_png(&store, 9, 256, 255, None)));
+        for miss in misses.await {
+            assert!(miss.expect_err("a busy renderer").is::<RenderBusy>());
+        }
+        assert_eq!(started.elapsed(), RENDER_QUEUE_WAIT);
     }
 
     #[test]
