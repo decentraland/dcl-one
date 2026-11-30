@@ -13,7 +13,10 @@
 //! it: a first transaction may have reverted.
 //!
 //! The fee is what the collection manager charges: each item's rarity price
-//! in USD ([`crate::rarities`]), summed and rounded up to a cent.
+//! in USD ([`crate::rarities`]), summed and rounded up to a cent. A rarity
+//! the chain doesn't know refuses the call (400); a rarity whose price the
+//! chain gave is not a number answers 503, since the node, not the caller,
+//! cannot tell the fee.
 
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolCall;
@@ -123,11 +126,16 @@ pub async fn for_call(
     let rarities = state.rarities.all(state).await?;
     let mut usd = U256::ZERO;
     for item in &call.items {
-        let price = rarities
+        let rarity = rarities
             .iter()
             .find(|rarity| rarity.name == item.rarity)
-            .and_then(|rarity| U256::from_str_radix(&rarity.prices.usd, 10).ok())
             .ok_or_else(|| ApiError::bad_request(format!("Unknown rarity {}", item.rarity)))?;
+        let price = U256::from_str_radix(&rarity.prices.usd, 10).map_err(|_| {
+            ApiError::service_unavailable(format!(
+                "The price of the rarity {} is not a number. Try again later.",
+                item.rarity
+            ))
+        })?;
         usd = usd
             .checked_add(price)
             .ok_or_else(|| ApiError::bad_request("The publication fee is out of range"))?;
