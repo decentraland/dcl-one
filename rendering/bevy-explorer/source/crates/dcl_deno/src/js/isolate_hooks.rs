@@ -5,9 +5,10 @@
 //! isolate terminates. Settling a compile result still reads `then` on it, as any promise
 //! resolution does.
 
-use std::fmt::Write as _;
-
-use deno_core::v8;
+use deno_core::{
+    error::{format_frame, JsStackFrame, NoAnsiColors},
+    v8,
+};
 
 /// Installs the hooks below, replacing deno_core's.
 pub fn install(isolate: &mut v8::Isolate) {
@@ -49,11 +50,11 @@ fn prepare_stack_trace<'s, 'i>(
         else {
             break;
         };
-        let Some(frame) = Frame::read(scope, callsite) else {
+        let Some(frame) = read_frame(scope, callsite) else {
             break;
         };
         stack.push_str("\n    at ");
-        frame.format(&mut stack);
+        stack.push_str(&format_frame::<NoAnsiColors>(&frame, None));
     }
     v8::String::new(scope, &stack)
         .map(Into::into)
@@ -147,7 +148,7 @@ fn own_symbol_field<'s>(
         let Ok(named) = v8::Local::<v8::String>::try_from(symbol.description(scope)) else {
             continue;
         };
-        // The only expected descriptions are the ASCII names of the two fields above.
+        // Only the ASCII field names 'message' and 'name' are requested here.
         if named.length() != description.len() || named.to_rust_string_lossy(scope) != description {
             continue;
         }
@@ -184,161 +185,60 @@ fn bounded_string(
 
 /// The parts of a V8 call site that deno_core's formatter reads.
 #[derive(Default)]
-struct Frame {
-    file_name: Option<String>,
-    line: Option<i64>,
-    column: Option<i64>,
-    eval_origin: Option<String>,
-    type_name: Option<String>,
-    function_name: Option<String>,
-    method_name: Option<String>,
-    is_top_level: bool,
-    is_eval: bool,
-    is_native: bool,
-    is_constructor: bool,
-    is_async: bool,
-    is_promise_all: bool,
-    promise_index: Option<i64>,
-}
-
-impl Frame {
-    fn read<'s>(scope: &v8::PinScope<'s, '_>, callsite: v8::Local<'s, v8::Object>) -> Option<Self> {
-        let call = |name: &str| -> Option<v8::Local<'s, v8::Value>> {
-            let method = data_property(scope, callsite, name)?;
-            let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-            method.call(scope, callsite.into(), &[])
-        };
-        let file_name = call("getFileName")?;
-        let line = call("getLineNumber")?;
-        let column = call("getColumnNumber")?;
-        let eval_origin = call("getEvalOrigin")?;
-        let type_name = call("getTypeName")?;
-        let function_name = call("getFunctionName")?;
-        let method_name = call("getMethodName")?;
-        let is_top_level = call("isToplevel")?;
-        let is_eval = call("isEval")?;
-        let is_native = call("isNative")?;
-        let is_constructor = call("isConstructor")?;
-        let is_async = call("isAsync")?;
-        let is_promise_all = call("isPromiseAll")?;
-        let promise_index = call("getPromiseIndex")?;
-        let number =
-            |v: v8::Local<v8::Value>| v.is_number().then(|| v.integer_value(scope)).flatten();
-        let line = number(line);
-        let column = number(column);
-        let promise_index = number(promise_index);
-        Some(Self {
-            file_name: bounded_string(scope, file_name, MAX_FRAME_PART_UNITS),
-            line,
-            column,
-            eval_origin: bounded_string(scope, eval_origin, MAX_FRAME_PART_UNITS),
-            type_name: bounded_string(scope, type_name, MAX_FRAME_PART_UNITS),
-            function_name: bounded_string(scope, function_name, MAX_FRAME_PART_UNITS),
-            method_name: bounded_string(scope, method_name, MAX_FRAME_PART_UNITS),
-            is_top_level: is_top_level.is_true(),
-            is_eval: is_eval.is_true(),
-            is_native: is_native.is_true(),
-            is_constructor: is_constructor.is_true(),
-            is_async: is_async.is_true(),
-            is_promise_all: is_promise_all.is_true(),
-            promise_index,
-        })
-    }
-
-    /// deno_core's `format_frame` without colours.
-    fn format(&self, out: &mut String) {
-        if self.is_async {
-            out.push_str("async ");
-        }
-        if self.is_promise_all {
-            let _ = write!(
-                out,
-                "Promise.all (index {})",
-                self.promise_index.unwrap_or(0)
-            );
-            return;
-        }
-        let function_name = self.function_name.as_deref().filter(|f| !f.is_empty());
-        if !(self.is_top_level || self.is_constructor) {
-            match function_name {
-                Some(function_name) => {
-                    if let Some(type_name) = &self.type_name {
-                        if !function_name.starts_with(type_name.as_str()) {
-                            let _ = write!(out, "{type_name}.");
-                        }
-                    }
-                    out.push_str(function_name);
-                    if let Some(method_name) = &self.method_name {
-                        if !function_name.ends_with(method_name.as_str()) {
-                            let _ = write!(out, " [as {method_name}]");
-                        }
-                    }
-                }
-                None => {
-                    if let Some(type_name) = &self.type_name {
-                        let _ = write!(out, "{type_name}.");
-                    }
-                    out.push_str(self.method_name.as_deref().unwrap_or("<anonymous>"));
-                }
-            }
-        } else if self.is_constructor {
-            out.push_str("new ");
-            out.push_str(function_name.unwrap_or("<anonymous>"));
-        } else if let Some(function_name) = function_name {
-            out.push_str(function_name);
-        } else {
-            self.format_location(out);
-            return;
-        }
-        out.push_str(" (");
-        self.format_location(out);
-        out.push(')');
-    }
-
-    fn format_location(&self, out: &mut String) {
-        if self.is_native {
-            out.push_str("native");
-            return;
-        }
-        match self.file_name.as_deref().filter(|f| !f.is_empty()) {
-            Some(file_name) => {
-                let parts = deno_core::error::format_file_name(file_name, None);
-                if let Some(dir) = parts.working_dir_path {
-                    out.push_str(&dir);
-                }
-                out.push_str(&parts.file_name);
-            }
-            None => {
-                if let Some(origin) = self.eval_origin.as_deref().filter(|_| self.is_eval) {
-                    let _ = write!(out, "{origin}, ");
-                }
-                out.push_str("<anonymous>");
-            }
-        }
-        let is_wasm = self
-            .file_name
-            .as_deref()
-            .is_some_and(|f| f.starts_with("wasm://"));
-        if is_wasm {
-            // V8 reports a wasm frame's function index (1-based) as its line and its byte offset
-            // (1-based) as its column; deno_core prints them as the WebAssembly Web API does
-            if let Some(line) = self.line {
-                let _ = write!(out, ":wasm-function[{}]", line.saturating_sub(1));
-            }
-            if let Some(column) = self.column {
-                let _ = write!(out, ":0x{:x}", column.saturating_sub(1));
-            }
-        } else if let Some(line) = self.line {
-            let _ = write!(out, ":{line}");
-            if let Some(column) = self.column {
-                let _ = write!(out, ":{column}");
-            }
-        }
-    }
+fn read_frame<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    callsite: v8::Local<'s, v8::Object>,
+) -> Option<JsStackFrame> {
+    let call = |name: &str| -> Option<v8::Local<'s, v8::Value>> {
+        let method = data_property(scope, callsite, name)?;
+        let method = v8::Local::<v8::Function>::try_from(method).ok()?;
+        method.call(scope, callsite.into(), &[])
+    };
+    let file_name = call("getFileName")?;
+    let line = call("getLineNumber")?;
+    let column = call("getColumnNumber")?;
+    let eval_origin = call("getEvalOrigin")?;
+    let type_name = call("getTypeName")?;
+    let function_name = call("getFunctionName")?;
+    let method_name = call("getMethodName")?;
+    let is_top_level = call("isToplevel")?;
+    let is_eval = call("isEval")?;
+    let is_native = call("isNative")?;
+    let is_constructor = call("isConstructor")?;
+    let is_async = call("isAsync")?;
+    let is_promise_all = call("isPromiseAll")?;
+    let promise_index = call("getPromiseIndex")?;
+    let number = |v: v8::Local<v8::Value>| v.is_number().then(|| v.integer_value(scope)).flatten();
+    let file_name =
+        bounded_string(scope, file_name, MAX_FRAME_PART_UNITS).filter(|name| !name.is_empty());
+    let eval_origin = bounded_string(scope, eval_origin, MAX_FRAME_PART_UNITS);
+    let is_wasm = file_name
+        .as_deref()
+        .is_some_and(|name| name.starts_with("wasm://"));
+    // deno_core subtracts one from the 1-based Wasm coordinates.
+    let position = |value| number(value).filter(|value| !is_wasm || *value > 0);
+    Some(JsStackFrame {
+        file_name,
+        line_number: position(line),
+        column_number: position(column),
+        is_eval: is_eval.is_true() && eval_origin.is_some(),
+        eval_origin,
+        type_name: bounded_string(scope, type_name, MAX_FRAME_PART_UNITS),
+        function_name: bounded_string(scope, function_name, MAX_FRAME_PART_UNITS)
+            .filter(|name| !name.is_empty()),
+        method_name: bounded_string(scope, method_name, MAX_FRAME_PART_UNITS),
+        is_top_level: Some(is_top_level.is_true()),
+        is_native: is_native.is_true(),
+        is_constructor: is_constructor.is_true(),
+        is_async: is_async.is_true(),
+        is_promise_all: is_promise_all.is_true(),
+        is_wasm,
+        promise_index: number(promise_index),
+    })
 }
 
 /// Settles an asynchronous WebAssembly compile; the promise may already be unusable when the
-/// isolate is terminating.
+/// isolate is terminating. Remove this override once the runtime includes the fix from\n/// denoland/deno#37235.
 extern "C" fn settle_wasm_compilation(
     _isolate: v8::UnsafeRawIsolatePtr,
     context: v8::Local<v8::Context>,

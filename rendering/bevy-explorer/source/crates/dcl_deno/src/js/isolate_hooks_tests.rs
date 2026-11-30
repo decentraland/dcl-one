@@ -114,6 +114,21 @@ fn long_error_strings_are_cut() {
 }
 
 #[test]
+fn a_named_function_stack_keeps_its_frame_and_header() {
+    let (mut runtime, _) = scene();
+    let stack = eval(
+        &mut runtime,
+        "function example() { return new Error('example message').stack; } example()",
+    )
+    .unwrap();
+    let mut lines = stack.lines();
+    assert_eq!(lines.next(), Some("Error: example message"));
+    assert!(lines
+        .next()
+        .is_some_and(|frame| frame.starts_with("    at example (<test>:1:")));
+}
+
+#[test]
 fn a_scene_cannot_end_the_process_without_an_error_global() {
     passes_in_own_process("stacks_format_without_the_error_global");
 }
@@ -212,7 +227,8 @@ fn failed_dynamic_import() {
         "#,
     )
     .unwrap();
-    assert!(drive(&mut runtime, |runtime| eval(runtime, "out").unwrap() != "pending"));
+    assert!(drive(&mut runtime, |runtime| eval(runtime, "out").unwrap()
+        != "pending"));
     assert_eq!(eval(&mut runtime, "out").unwrap(), "rejected");
 }
 
