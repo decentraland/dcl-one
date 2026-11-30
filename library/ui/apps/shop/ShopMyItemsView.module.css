@@ -1,124 +1,43 @@
-/* from: shop@2d3bf62:app/src/styles/index.css (.page), app/src/components/EmptyState/EmptyState.styles.ts. */
-
-/* Hosts that have not loaded the spacing foundation keep the existing My Items dimensions. */
+/* Page width and insets follow the Shop My Assets surface. */
 .root {
   box-sizing: border-box;
   width: 100%;
   max-width: 1760px;
   margin: 0 auto;
   padding: 28px 54px 80px;
-  /* As upstream's .page: the page fills the first viewport below the nav, so the footer of a short (empty)
-     list sits below the fold. */
   min-height: calc(100vh - var(--shop-nav-h, 92px));
-  color: var(--dcl-neutrals-snow, #fcfcfc);
-  font-family:
-    'Inter',
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    Roboto,
-    Helvetica,
-    Arial,
-    sans-serif;
+  color: var(--dcl-neutrals-snow);
 }
 
-.centered {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--dcl-space-16, 16px);
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.signInGate {
+  --es-screen-h: auto;
+  --es-pad: var(--dcl-space-16, 16px) var(--dcl-space-32, 32px);
   min-height: 618px;
 }
-.signInGate {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--dcl-space-24, 24px);
-  width: 100%;
-  flex: 1;
-  max-width: 100%;
-  margin: 0 auto;
-  padding: var(--dcl-space-16, 16px) var(--dcl-space-32, 32px);
-  border-radius: var(--dcl-radius-lg, 16px);
-  text-align: center;
-  background: color-mix(in srgb, var(--dcl-neutrals-black, #000) 20%, transparent);
-  color: var(--dcl-neutrals-snow, #fcfcfc);
-}
+
 .art {
-  width: 138px;
-  height: 138px;
-}
-.text {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--dcl-space-12, 12px);
-  padding-bottom: var(--dcl-space-16, 16px);
-}
-.text:last-child {
-  padding-bottom: var(--dcl-space-32, 32px);
-}
-.title,
-.body {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 400;
-  line-height: 1.6;
-}
-.title {
-  font-size: 20px;
-  font-weight: 700;
-}
-.body {
-  max-width: 540px;
-}
-.cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 310px;
-  max-width: 100%;
-  height: 52px;
-  margin-bottom: var(--dcl-space-16, 16px);
-  padding: 0 var(--dcl-space-12, 12px);
-  border: 0;
-  border-radius: var(--dcl-radius-md, 12px);
-  background: var(--dcl-neutrals-snow, #fcfcfc);
-  color: #242129;
-  font: inherit;
-  font-weight: 600;
-  font-size: 15px;
-  line-height: 24px;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.cta:hover,
-.cta:active {
-  background: #f5f5f5;
-}
-.cta:active {
-  transform: translateY(1px);
-}
-.cta:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow, #fcfcfc);
-  outline-offset: 2px;
+  width: 100%;
+  height: auto;
 }
 
 @media (max-width: 768px) {
   .root {
     padding: var(--dcl-space-16, 16px) var(--dcl-space-16, 16px) 56px;
   }
-  .centered {
+
+  .signInGate {
     min-height: 0;
-  }
-  .art {
-    width: 110px;
-    height: 110px;
   }
 }

@@ -12,7 +12,7 @@ describe('ShopMyItemsView', () => {
       </ShopMyItemsView>
     )
 
-    expect(screen.getByRole('heading', { name: 'My items' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'My items', level: 1 })).toBeInTheDocument()
     expect(screen.getByText('Owned wearables')).toBeVisible()
     expect(screen.queryByTestId('shop-signin-gate')).not.toBeInTheDocument()
   })
@@ -29,7 +29,9 @@ describe('ShopMyItemsView', () => {
   it('shows the sign-in explanation when the host has no sign-in action', () => {
     render(<ShopMyItemsView signedIn={false} signInArt="/sign-in.svg" />)
 
-    expect(screen.getByText('Sign In to view your items')).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Sign In to view your items', level: 2 })
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 })

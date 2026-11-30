@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react'
 
+import { Button } from '../../components/Button/Button'
+import { EmptyState } from '../../components/EmptyState/EmptyState'
+
 import styles from './ShopMyItemsView.module.css'
 
 type ShopMyItemsViewProps =
@@ -9,24 +12,27 @@ type ShopMyItemsViewProps =
 export function ShopMyItemsView(props: ShopMyItemsViewProps) {
   return (
     <section className={styles.root} data-testid="my-items">
-      <h1 className="u-sr-only">My items</h1>
+      <h1 className={styles.srOnly}>My items</h1>
       {props.signedIn ? (
         props.children
       ) : (
-        <div className={styles.centered}>
-          <div className={styles.signInGate} data-testid="shop-signin-gate">
-            <img className={styles.art} src={props.signInArt} alt="" aria-hidden />
-            <div className={styles.text}>
-              <p className={styles.title}>Sign In to view your items</p>
-              <p className={styles.body}>Sign in to see the items you own and manage them.</p>
-            </div>
-            {props.onSignIn && (
-              <button type="button" className={styles.cta} onClick={() => props.onSignIn?.()}>
+        <EmptyState
+          className={styles.signInGate}
+          appearance="shop"
+          titleAs="h2"
+          variant="screen"
+          icon={<img className={styles.art} src={props.signInArt} alt="" />}
+          title="Sign In to view your items"
+          subtitle="Sign in to see the items you own and manage them."
+          actions={
+            props.onSignIn && (
+              <Button size="md" onClick={() => props.onSignIn?.()}>
                 Sign in
-              </button>
-            )}
-          </div>
-        </div>
+              </Button>
+            )
+          }
+          data-testid="shop-signin-gate"
+        />
       )}
     </section>
   )
