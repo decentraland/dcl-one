@@ -836,6 +836,163 @@ mod tests {
         pool.close().await;
     }
 
+    /// Publishes a committee of one, `member`, as the committee index does.
+    async fn publish_committee(pool: &sqlx::PgPool, member: &str) {
+        sqlx::query(
+            "INSERT INTO shop.committee_event (network, block_number, log_index, block_time, contract_address, member, is_member) \
+             VALUES ('matic', 10, 0, 10, '0xaeec95a8aa671a6d3fec56594827d7804964fa70', $1, true)",
+        )
+        .bind(member)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, fold_through, folded_at, full_history, chain_id) \
+             VALUES ('committee', 'matic', 0, 100, 100, 100, timezone('UTC', now()), true, 137)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A node that does not read both collections subgraphs (a mainnet node
+    /// off the creator plane) still answers the curation route's committee,
+    /// which Sites reads for the Creator Hub curator seat, with
+    /// `collections: null`: never an empty queue, which would read as nothing
+    /// under review.
+    #[tokio::test]
+    async fn a_node_without_both_readers_answers_the_committee_with_collections_null() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let admin = address_of(OWNER_KEY);
+        let member = "0x00000000000000000000000000000000000000bb";
+        publish_committee(&pool, member).await;
+        for market in [
+            None,
+            Some(crate::tests::support::market_reading(
+                None,
+                Some("http://127.0.0.1:9/".to_string()),
+            )),
+        ] {
+            let app = crate::router(
+                state_reading(
+                    pool.clone(),
+                    crate::Settings {
+                        admin_addresses: vec![admin.clone()],
+                        committee_index_walked: true,
+                        ..Default::default()
+                    },
+                    market,
+                )
+                .await,
+            );
+            let (status, body) = get(&app, "/v1/collections/curation", Some(OWNER_KEY)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                body["data"]["committee"][0]["address"], member,
+                "the committee is listed: {body}"
+            );
+            assert!(
+                body["data"]
+                    .as_object()
+                    .is_some_and(|data| data.contains_key("collections"))
+                    && body["data"]["collections"].is_null(),
+                "an explicit null, never [] or a missing key: {body}"
+            );
+        }
+        pool.close().await;
+    }
+
+    /// The creator plane whose collections subgraphs can't be read (refused,
+    /// or answering without the lists the query asked for) still answers the
+    /// committee, with `collections: null`: a failed queue is unknown, not
+    /// empty.
+    #[tokio::test]
+    async fn an_unavailable_queue_still_answers_the_committee_with_collections_null() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let admin = address_of(OWNER_KEY);
+        let member = "0x00000000000000000000000000000000000000bb";
+        publish_committee(&pool, member).await;
+        let refused = "http://127.0.0.1:9/".to_string();
+        let listless = crate::tests::support::graph_answering(
+            serde_json::json!({ "data": { "collections": null, "curations": null } }),
+        )
+        .await;
+        for (case, url) in [("refused", refused), ("no lists", listless)] {
+            let app = crate::router(
+                state_reading(
+                    pool.clone(),
+                    crate::Settings {
+                        admin_addresses: vec![admin.clone()],
+                        committee_index_walked: true,
+                        ..Default::default()
+                    },
+                    Some(crate::tests::support::market_reading(
+                        Some(url.clone()),
+                        Some(url),
+                    )),
+                )
+                .await,
+            );
+            let (status, body) = get(&app, "/v1/collections/curation", Some(OWNER_KEY)).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {body}");
+            assert_eq!(
+                body["data"]["committee"][0]["address"], member,
+                "{case}: the committee is listed: {body}"
+            );
+            assert!(
+                body["data"]
+                    .as_object()
+                    .is_some_and(|data| data.contains_key("collections"))
+                    && body["data"]["collections"].is_null(),
+                "{case}: an explicit null, never []: {body}"
+            );
+        }
+        pool.close().await;
+    }
+
+    /// The creator plane reads both collections subgraphs and answers the
+    /// curation route's committee and its queue (here empty, as a list).
+    #[tokio::test]
+    async fn the_creator_plane_answers_the_committee_and_the_queue() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let admin = address_of(OWNER_KEY);
+        let member = "0x00000000000000000000000000000000000000bb";
+        publish_committee(&pool, member).await;
+        let (graph, hits) = empty_review_queue().await;
+        let app = crate::router(
+            state_reading(
+                pool.clone(),
+                crate::Settings {
+                    admin_addresses: vec![admin.clone()],
+                    committee_index_walked: true,
+                    ..Default::default()
+                },
+                Some(graph),
+            )
+            .await,
+        );
+        let (status, body) = get(&app, "/v1/collections/curation", Some(OWNER_KEY)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["committee"][0]["address"], member, "{body}");
+        assert_eq!(body["data"]["collections"], serde_json::json!([]), "{body}");
+        for (net, hits) in ["ethereum", "polygon"].iter().zip(&hits) {
+            assert!(
+                hits.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                "the {net} queue was read"
+            );
+        }
+        pool.close().await;
+    }
+
     /// On a deployment that walks the committee index, the curation console
     /// lists the published index's current members, and answers 503 while
     /// the publication is missing or stale (never an empty committee) and

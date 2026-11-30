@@ -9,12 +9,12 @@ use crate::auth::{authorize_admin, signed_path};
 use crate::http::{ApiData, ApiError};
 use crate::onchain::{self, CommitteeMemberOut, ReviewRowOut};
 
-/// `data` payload of `GET /v1/collections/curation`.
+/// `data` payload of `GET /v1/collections/curation`. `collections` is `null`
+/// on a node that cannot list the queue (it does not read both collections
+/// subgraphs), never an empty queue there; `committee` is always listed.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "builder/"))]
 pub struct CurationCollectionsOut {
-    /// `null` on a node that cannot list the queue (it does not read both
-    /// collections subgraphs), never an empty queue there.
     pub collections: Option<Vec<ReviewRowOut>>,
     pub committee: Vec<CommitteeMemberOut>,
 }
@@ -78,8 +78,9 @@ fn parse_uuid(raw: &str) -> Result<Uuid, ApiError> {
 /// The curation queue: the committee's current members from the Polygon
 /// committee index, and the collections under review from the collections
 /// subgraphs. A node that does not read both collections subgraphs
-/// ([`onchain::configured`]) cannot list the queue: it answers its committee
-/// with `collections: null`, never an empty queue. The committee stays
+/// ([`onchain::configured`]), or whose read of them fails, cannot list the
+/// queue: it answers its committee with `collections: null`, never an empty
+/// queue. The committee stays
 /// readable there, since Sites reads it from this route to grant the Creator
 /// Hub curator seat. A current committee publication is
 /// listed whichever process maintains it. Without one, a deployment that
@@ -112,8 +113,16 @@ pub async fn get_curation_collections(
             return Err(ApiError::http(503, "committee unavailable"));
         }
     };
+    // Once the committee is known it is answered: a queue that can't be read
+    // here (no reader, or an upstream failure) is `null`, never `[]`.
     let collections = match reader {
-        Some(market) => Some(onchain::collections_under_review(market).await?),
+        Some(market) => match onchain::collections_under_review(market).await {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                tracing::warn!(%error, "curation queue unavailable: answering the committee alone");
+                None
+            }
+        },
         None => None,
     };
 

@@ -382,6 +382,15 @@ fn list<'a>(data: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
         .flatten()
 }
 
+/// `data[key]` as the array the query asked for: a missing or non-array
+/// field is an upstream failure, never an empty list, so a queue built from
+/// it is known.
+fn required_list<'a>(data: &'a Value, key: &str) -> Result<&'a Vec<Value>, ApiError> {
+    data.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| upstream(format!("the collections subgraph answered no `{key}` list")))
+}
+
 /// The address's published collections across the configured networks,
 /// newest first, at most [`MAX_ROWS`].
 pub async fn collections_for_address(
@@ -484,7 +493,8 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
         )
         .await
         .map_err(upstream)?;
-        let collections: Vec<DbCollection> = list(&data, "collections")
+        let collections: Vec<DbCollection> = required_list(&data, "collections")?
+            .iter()
             .filter_map(|v| parse_collection(v, reader))
             .collect();
         let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
@@ -498,7 +508,7 @@ pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewR
             )
             .await
             .map_err(upstream)?;
-            for cur in list(&data, "curations") {
+            for cur in required_list(&data, "curations")? {
                 let Some(collection) = cur
                     .get("collection")
                     .and_then(|c| c.get("id"))

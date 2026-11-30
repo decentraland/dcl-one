@@ -183,6 +183,23 @@ pub fn market_reading(
     market
 }
 
+/// A subgraph answering every query with `body`. Answers its URL.
+pub async fn graph_answering(body: serde_json::Value) -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let graph = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || {
+            let body = body.clone();
+            async move { axum::Json(body) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
+    url
+}
+
 /// A collections subgraph with no rows for any query, counting the queries
 /// it gets in `hits`. Answers its URL.
 pub async fn empty_collections_graph(hits: Arc<std::sync::atomic::AtomicUsize>) -> String {
