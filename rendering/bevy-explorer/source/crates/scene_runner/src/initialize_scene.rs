@@ -39,8 +39,8 @@ use dcl_types::{
     SceneElapsedTime, SceneId, SceneResponse, SceneResponseSender, SceneWake,
 };
 use ipfs::{
-    ipfs_path::IpfsPath, ActiveEntityTask, ActiveScenesTask, EntityDefinition, IpfsAssetServer,
-    RealmInitialLocation, SceneIpfsLocation,
+    bevy_variants::VariantEntityKind, ipfs_path::IpfsPath, ActiveEntityTask, ActiveScenesTask,
+    EntityDefinition, IpfsAssetServer, RealmInitialLocation, SceneIpfsLocation,
 };
 use scene_material::{BoundRegion, SceneBounds, FIXED_SCENE_HEIGHT};
 use system_bridge::{LiveSceneInfo, SystemApi, SystemBridge};
@@ -221,7 +221,9 @@ pub(crate) fn load_scene_entity(
         // the scene's Bevy variants manifest, alongside its entity file rather than after it:
         // the entity id is all it needs (`load_urn` has registered a urn's own content server)
         if let Some(id) = id {
-            ipfas.ipfs().request_bevy_variants(&id);
+            ipfas
+                .ipfs()
+                .request_bevy_variants(&id, VariantEntityKind::Scene);
         }
 
         commands.try_insert((
@@ -1010,6 +1012,28 @@ impl Default for ScenePointers {
     }
 }
 
+/// A parcel's occupancy for the landscape: outside the realm's bounds empty, then its resolved
+/// pointer, then empty when every scene is known, else unknown.
+fn landscape_occupancy(
+    pointers: &HashMap<IVec2, PointerResult>,
+    realm_bounds: (IVec2, IVec2),
+    all_scenes_known: bool,
+    parcel: IVec2,
+) -> Occupancy {
+    if realm_bounds.0.cmpgt(realm_bounds.1).any() {
+        return Occupancy::Unknown;
+    }
+    if parcel.cmplt(realm_bounds.0).any() || parcel.cmpgt(realm_bounds.1).any() {
+        return Occupancy::Empty;
+    }
+    match pointers.get(&parcel) {
+        Some(PointerResult::Exists { .. }) => Occupancy::Occupied,
+        Some(PointerResult::Nothing) => Occupancy::Empty,
+        None if all_scenes_known => Occupancy::Empty,
+        None => Occupancy::Unknown,
+    }
+}
+
 impl ScenePointers {
     pub fn is_full(&self) -> bool {
         if self.realm_bounds.0.cmpgt(self.realm_bounds.1).any() {
@@ -1032,6 +1056,39 @@ impl ScenePointers {
         self.pointers
             .get(parcel)
             .or_else(|| self.all_scenes_known.then_some(&PointerResult::NOTHING))
+    }
+
+    /// A parcel's occupancy for the landscape (terrain and trees): its resolved pointer when there
+    /// is one, else unknown.
+    pub fn occupancy(&self, parcel: IVec2) -> Occupancy {
+        landscape_occupancy(
+            &self.pointers,
+            self.realm_bounds,
+            self.all_scenes_known,
+            parcel,
+        )
+    }
+
+    /// The hash of the scene on `parcel`, or why the parcel has none (yet). A scene refused to
+    /// the player is still the parcel's scene here: [`Self::admitted_hash`] tells those apart.
+    pub(crate) fn scene_hash(&self, parcel: IVec2) -> Result<&str, NoParcelScene> {
+        match self.get(parcel) {
+            Some(PointerResult::Exists { hash, .. }) => Ok(hash),
+            Some(PointerResult::Nothing) => Err(NoParcelScene::Empty),
+            None => Err(NoParcelScene::Unresolved),
+        }
+    }
+
+    /// The hash of the scene on `parcel` that the local player is let into, or why there is
+    /// none (yet): [`Self::scene_hash`], with a scene `bans` refuses the player answered as
+    /// [`NoParcelScene::Refused`]. A refused scene has no live root and gets none, so the
+    /// teleport's release of the player and the settling commands (`util::settle`) both read
+    /// this and wait for no scene there.
+    pub fn admitted_hash(&self, parcel: IVec2, bans: &SceneBanGate) -> Result<&str, NoParcelScene> {
+        match self.scene_hash(parcel) {
+            Ok(hash) if bans.is_banned(hash) => Err(NoParcelScene::Refused),
+            other => other,
+        }
     }
 
     /// The realm's scenes are all placed: parcels none of them covers are empty from now on.
@@ -1090,22 +1147,10 @@ impl ScenePointers {
             all_scenes_known,
             ..
         } = self;
-        let (realm_bounds, all_scenes_known) = (*realm_bounds, *all_scenes_known);
+        let (pointers, realm_bounds, all_scenes_known) =
+            (&*pointers, *realm_bounds, *all_scenes_known);
         terrain.resolve(
-            |parcel| {
-                if realm_bounds.0.cmpgt(realm_bounds.1).any() {
-                    return Occupancy::Unknown;
-                }
-                if parcel.cmplt(realm_bounds.0).any() || parcel.cmpgt(realm_bounds.1).any() {
-                    return Occupancy::Empty;
-                }
-                match pointers.get(&parcel) {
-                    Some(PointerResult::Exists { .. }) => Occupancy::Occupied,
-                    Some(PointerResult::Nothing) => Occupancy::Empty,
-                    None if all_scenes_known => Occupancy::Empty,
-                    None => Occupancy::Unknown,
-                }
-            },
+            |parcel| landscape_occupancy(pointers, realm_bounds, all_scenes_known, parcel),
             pointers.iter().filter_map(|(parcel, result)| {
                 matches!(result, PointerResult::Exists { .. }).then_some(*parcel)
             }),
@@ -1167,7 +1212,7 @@ impl ScenePointers {
     /// Changes whenever what `get` answers may have changed, so a reader can keep what it worked
     /// out from the pointers until then. Change detection on the resource cannot tell, since
     /// `crc` and the terrain take it mutably.
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 
@@ -1251,6 +1296,33 @@ pub enum PointerResult {
 
 impl PointerResult {
     const NOTHING: Self = Self::Nothing;
+}
+
+/// Why a parcel has no live scene (yet): what the parcel lookups ([`ScenePointers::scene_hash`],
+/// [`ScenePointers::admitted_hash`], `ContainingScene::parcel_scene`) answer instead of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoParcelScene {
+    /// The parcel's pointer has not resolved.
+    Unresolved,
+    /// The parcel has no scene.
+    Empty,
+    /// The parcel's scene refuses the local player (a scene or world ban): it is not loaded
+    /// for them. Only the lookups that take the ban gate answer this.
+    Refused,
+    /// The parcel's scene is known and has not spawned.
+    NotSpawned,
+}
+
+impl NoParcelScene {
+    /// The reason, as the scene readouts print it.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Unresolved => "Waiting for the parcel's scene definition.",
+            Self::Empty => "There is no scene on this parcel.",
+            Self::Refused => "The scene on this parcel refuses this player.",
+            Self::NotSpawned => "Waiting for the parcel scene to load.",
+        }
+    }
 }
 
 impl PointerResult {
