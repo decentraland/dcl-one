@@ -850,9 +850,11 @@ fn leak(s: String) -> &'static str {
         "primary_mint" => "primary_mint",
         "primary_name_registration" => "primary_name_registration",
         "secondary" => "secondary",
+        "publication_fee" => "publication_fee",
         "wearable" => "wearable",
         "emote" => "emote",
         "name" => "name",
+        "collection" => "collection",
         _ => "other",
     }
 }
