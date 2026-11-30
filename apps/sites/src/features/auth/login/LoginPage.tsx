@@ -345,7 +345,10 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "validating", detail: null, pairing: null });
+      // Closing the wait, or starting another way in, moves the attempt on: this check's answer is then dropped.
+      const mine = attempt.current;
       void checkClockSync(authApiUrl).then((inSync) => {
+        if (attempt.current !== mine) return;
         if (inSync) {
           goOn(identity);
           return;

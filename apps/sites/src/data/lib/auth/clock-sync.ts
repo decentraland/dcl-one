@@ -1,14 +1,16 @@
-// from: auth@e081cc6:src/shared/utils/clockSync.ts (the asymmetric tolerance and the fail-open check),
+// from: auth@e081cc6:src/shared/utils/clockSync.ts (the tolerance and the fail-open check),
 //       src/shared/auth/httpClient.ts (checkHealth: GET /health/live, `{ timestamp }` in milliseconds)
 // decentraland/auth is Apache-2.0.
 // Whether this device's clock agrees with the sign-in relay's. A signed fetch (ADR-44) carries the device's time, and
-// the relay refuses one more than 60 s in its past, so a clock running behind fails every signed request after sign-in
-// with nothing to say why. The sign-in page checks once a session is made and warns, as upstream's does.
+// the relay refuses one dated more than 60 s in its past or in its future (library/dcl-auth's signed fetch,
+// MAX_FUTURE_SKEW_SECS), so a clock off either way fails every signed request after sign-in with nothing to say why.
+// The sign-in page checks once a session is made and warns, as upstream's does. Upstream allows five minutes ahead,
+// because its relay doesn't refuse a future date; this one does, so the margin is the same on both sides.
 
-/** How far the device may lag the server: half the relay's 60 s window, leaving the rest to the request's latency. */
+/** How far the device may lag the server: half the relay's 60 s limit, leaving the rest to the request's latency. */
 export const MAX_CLOCK_BEHIND_MS = 30 * 1000;
-/** How far it may run ahead: a future timestamp isn't refused by the signed-fetch check, so this is upstream's slack. */
-export const MAX_CLOCK_AHEAD_MS = 5 * 60 * 1000;
+/** How far it may run ahead: half the relay's 60 s limit on future dates, for the same reason. */
+export const MAX_CLOCK_AHEAD_MS = 30 * 1000;
 
 export function isClockSynchronized(serverTimestamp: number, now: number = Date.now()): boolean {
   const drift = now - serverTimestamp; // negative when the device is behind
@@ -23,9 +25,13 @@ export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch
   try {
     const res = await fetchImpl(`${authApiUrl.replace(/\/+$/, "")}/health/live`, {
       cache: "no-store",
-      signal: AbortSignal.timeout(5_000),
+      // Safari before 16 has no AbortSignal.timeout: the check still runs there, without a deadline.
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(5_000) : undefined,
     });
-    if (!res.ok) return true;
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      return true;
+    }
     const body = (await res.json().catch(() => null)) as { timestamp?: unknown } | null;
     return typeof body?.timestamp === "number" && Number.isFinite(body.timestamp) ? isClockSynchronized(body.timestamp) : true;
   } catch {
