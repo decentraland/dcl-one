@@ -59,7 +59,17 @@ function startupScene() {
   }
   return async () => {
     await new Promise(resolve => globalThis.setTimeout(resolve, 0))
-    Deno.core.ops.op_report_surface([...names].sort(), fetchOwners, new TextEncoder().encode('ok').length)
+    globalThis.sceneValue = 42
+    const encoded = globalThis.btoa('ok')
+    const decoded = globalThis.atob(encoded)
+    const cloned = globalThis.structuredClone({ decoded })
+    const queued = await new Promise(resolve => globalThis.queueMicrotask(() => resolve(cloned.decoded)))
+    Deno.core.ops.op_report_surface([...names].sort(), fetchOwners, {
+      textBytes: new TextEncoder().encode('ok').length,
+      sceneValue: globalThis.sceneValue,
+      encoded,
+      queued,
+    })
   }
 }
 
@@ -80,12 +90,12 @@ async function bundleSandbox(startup = false) {
       export default () => ({ memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }) })
       const reply = self.postMessage.bind(self)
       const workerNavigator = self.navigator
-      export const op_report_surface = (_, names, fetchOwners, textBytes) => {
+      export const op_report_surface = (_, names, fetchOwners, scopeChecks) => {
         const navigatorNames = new Set()
         for (let owner = workerNavigator; owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
           for (const name of Reflect.ownKeys(owner)) navigatorNames.add(String(name))
         }
-        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], textBytes } })
+        reply({ type: 'SCRUB_RESULT', capabilities: { names, fetchOwners, navigatorNames: [...navigatorNames], scopeChecks } })
       }
       export const is_super = () => false
       export const builtin_module = () => ''
@@ -300,7 +310,12 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
     ])
     assert.deepEqual(capabilities.fetchOwners, ['worker'])
     assert.deepEqual(capabilities.navigatorNames, [])
-    assert.equal(capabilities.textBytes, 2)
+    assert.deepEqual(capabilities.scopeChecks, {
+      textBytes: 2,
+      sceneValue: 42,
+      encoded: 'b2s=',
+      queued: 'ok',
+    })
   })
 
   const ids = Array.from({ length: 40 }, (_, i) => String(i))

@@ -64,14 +64,23 @@ const ECMA_GLOBALS = [
   "WebAssembly",
 ];
 
-const TIMERS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval"];
+const WORKER_METHODS = [
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "atob",
+  "btoa",
+  "queueMicrotask",
+  "structuredClone",
+];
 
 // The worker and the scoped scene share one explicit list. Worker-only entries support
 // the WebAssembly runtime and the shared EventTarget prototype. Context entries are
 // supplied by the sandbox.
 const SCENE_GLOBALS = [
   ...ECMA_GLOBALS,
-  ...TIMERS,
+  ...WORKER_METHODS,
   "AbortController",
   "AbortSignal",
   "Blob",
@@ -88,11 +97,7 @@ const SCENE_GLOBALS = [
   "URL",
   "URLSearchParams",
   "WebSocket",
-  "atob",
-  "btoa",
   "performance",
-  "queueMicrotask",
-  "structuredClone",
 ];
 const WORKER_GLOBALS = [
   ...SCENE_GLOBALS,
@@ -113,9 +118,12 @@ const workerNames = new Set(WORKER_GLOBALS);
 const legacyConstants = new Map([["TEMPORARY", 0], ["PERSISTENT", 1]]);
 
 export function createSceneScope(context, worker = self) {
-  // WebIDL timers need the real worker as their receiver.
-  for (const name of TIMERS) {
-    Object.defineProperty(context, name, { configurable: false, writable: true, value: worker[name].bind(worker) });
+  // WebIDL methods need the real worker as their receiver.
+  for (const name of WORKER_METHODS) {
+    const method = worker[name];
+    if (typeof method === "function") {
+      Object.defineProperty(context, name, { configurable: false, writable: true, value: method.bind(worker) });
+    }
   }
   const proxy = new Proxy(context, {
     has() {
@@ -123,8 +131,8 @@ export function createSceneScope(context, worker = self) {
     },
     get(_target, key) {
       if (key === "globalThis" || key === "global") return proxy;
-      if (!sceneNames.has(key)) return undefined;
-      return Object.hasOwn(context, key) ? context[key] : worker[key];
+      if (Object.hasOwn(context, key)) return context[key];
+      return sceneNames.has(key) ? worker[key] : undefined;
     },
   });
 
