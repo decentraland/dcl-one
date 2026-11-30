@@ -18,6 +18,7 @@
 use bevy::prelude::*;
 
 use crate::structs::{AppConfig, PermissionType, PermissionValue};
+pub use system_api_types::launch_options::AUTOPILOT_MAX_AVATARS;
 
 /// Real-time seconds the autopilot measures: standing at spawn, or walking in with
 /// `--autopilot-walk-to` (`src/autopilot/walk.rs`).

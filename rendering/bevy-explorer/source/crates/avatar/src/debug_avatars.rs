@@ -2,7 +2,7 @@ use alloy_core::primitives::Address;
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use collectibles::base_wearables;
-use common::autopilot::{AutopilotCrowd, AutopilotPhase};
+use common::autopilot::{AutopilotCrowd, AutopilotPhase, AUTOPILOT_MAX_AVATARS};
 use common::structs::{
     AppConfig, AttachPoints, AvatarDynamicState, EmoteCommand, EmoteMask, PrimaryUser,
     SessionGraphics,
@@ -10,13 +10,13 @@ use common::structs::{
 use comms::profile::{name_color::name_color, ProfileManager, UserProfile};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::proto_components::sdk::components::PbAvatarShape;
-use rand::{rngs::StdRng, seq::IteratorRandom, Rng, SeedableRng};
+use rand::{seq::IteratorRandom, Rng};
 use serde_json::json;
 
 use crate::{nametag::NametagContent, AvatarProcessed, AvatarSelection, AvatarShape};
 
-/// Enough to find where frame time breaks down, well past the Max Avatars setting's range (1 to 100).
-const MAX_DEMOS: usize = 1024;
+/// The demo population's ceiling: the benchmark crowd's bound, so the crowd always fits.
+const MAX_DEMOS: usize = AUTOPILOT_MAX_AVATARS;
 /// The highest number `/avatar_demo cap` takes: every demo avatar and the player.
 const MAX_CAP: usize = MAX_DEMOS + 1;
 const DEMO_LAYOUTS: &[(&str, &str)] = &[("Grid", "grid"), ("Around", "around")];
@@ -279,25 +279,46 @@ fn look_seed(seed: u64, index: u64) -> u64 {
     seed ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// Eight random wearables: from the catalog when it has any, else the base ones.
-fn random_wearables(rng: &mut impl Rng, catalog: &[String]) -> Vec<String> {
-    if catalog.is_empty() {
-        base_wearables::base_wearable_urns()
-            .iter()
-            .skip(2)
-            .choose_multiple(rng, 8)
-            .into_iter()
-            .map(ToString::to_string)
-            .collect()
-    } else {
-        catalog.iter().cloned().choose_multiple(rng, 8)
+/// SplitMix64: its sequence is fixed by this algorithm, not by a `rand` version, so a seeded look
+/// is the same in every build.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 }
 
-/// A random demo avatar's look: whether it is male, and eight wearables.
-fn random_look(rng: &mut impl Rng, male_only: bool, catalog: &[String]) -> (bool, Vec<String>) {
-    let male = male_only || rng.gen_bool(0.5);
-    (male, random_wearables(rng, catalog))
+/// Eight distinct random wearables (fewer when the catalog holds fewer): from the catalog when it
+/// has any, else the base ones.
+fn random_wearables(rng: &mut SplitMix64, catalog: &[String]) -> Vec<String> {
+    let mut pool: Vec<String> = if catalog.is_empty() {
+        base_wearables::base_wearable_urns()
+            .iter()
+            .skip(2)
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        catalog.to_vec()
+    };
+    let mut wearables = Vec::with_capacity(8);
+    while wearables.len() < 8 && !pool.is_empty() {
+        let pick = (rng.next() % pool.len() as u64) as usize;
+        wearables.push(pool.swap_remove(pick));
+    }
+    wearables
+}
+
+/// The demo avatar look `seed` names: whether it is male, and eight wearables. `male_only` does
+/// not change the wearables.
+fn random_look(seed: u64, male_only: bool, catalog: &[String]) -> (bool, Vec<String>) {
+    let mut rng = SplitMix64(seed);
+    let male = rng.next() & 1 == 0 || male_only;
+    (male, random_wearables(&mut rng, catalog))
 }
 
 /// Create local rendered avatars, configure their look or remove only the test population.
@@ -420,7 +441,8 @@ fn demo_command(
         }
         Some(DemoAction::Randomize) => {
             for (_, mut selection) in &mut demos {
-                selection.shape.0.wearables = random_wearables(&mut rng, &creator.catalog);
+                selection.shape.0.wearables =
+                    random_wearables(&mut SplitMix64(rng.gen()), &creator.catalog);
             }
         }
         Some(action @ (DemoAction::Spawn { .. } | DemoAction::Male | DemoAction::Female)) => {
@@ -440,14 +462,10 @@ fn demo_command(
                 let index = creator.next;
                 creator.next += 1;
                 let (male, wearables) = if matches!(action, DemoAction::Spawn { .. }) {
-                    match creator.seed {
-                        Some(seed) => random_look(
-                            &mut StdRng::seed_from_u64(look_seed(seed, index)),
-                            creator.male_only,
-                            &creator.catalog,
-                        ),
-                        None => random_look(&mut rng, creator.male_only, &creator.catalog),
-                    }
+                    let seed = creator
+                        .seed
+                        .map_or_else(|| rng.gen(), |seed| look_seed(seed, index));
+                    random_look(seed, creator.male_only, &creator.catalog)
                 } else {
                     (
                         matches!(action, DemoAction::Male),
@@ -554,43 +572,19 @@ fn spawn_demo(
     }
 }
 
-/// The seed of the benchmark crowd's looks.
+/// The seed of the benchmark crowd's looks: the crowd is `/avatar_demo seed 1` then
+/// `spawn <count>` with no catalog and male-only off, as the avatar sweep's defaults are.
 const AUTOPILOT_CROWD_SEED: u64 = 1;
-
-/// The benchmark crowd's look at `index`: whether it is male and eight base wearables, drawn by
-/// SplitMix64 rather than a `rand` generator, whose algorithm a version bump may change: the
-/// change and base builds of a comparison must dress the same crowd.
-fn crowd_look(index: u64) -> (bool, Vec<String>) {
-    let mut state = look_seed(AUTOPILOT_CROWD_SEED, index);
-    let mut next = move || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
-    let male = next() & 1 == 0;
-    let mut catalog: Vec<_> = base_wearables::base_wearable_urns()
-        .into_iter()
-        .skip(2)
-        .collect();
-    let mut wearables = Vec::with_capacity(8);
-    while wearables.len() < 8 && !catalog.is_empty() {
-        let pick = (next() % catalog.len() as u64) as usize;
-        wearables.push(catalog.swap_remove(pick).to_string());
-    }
-    (male, wearables)
-}
 
 /// The benchmark crowd ([`AutopilotCrowd`]): on the first `Measuring` frame, `count` demo avatars
 /// with seeded looks in the grid in front of where the player faces, and no Max Avatars cap for
 /// the session, so every one of them is built and drawn (and every other avatar in the realm is
-/// shown too). The resource goes once they are spawned, which ends the system. A crowd past the
-/// demo population's ceiling fails the run instead of measuring a smaller one.
+/// shown too). The resource goes once they are spawned, which ends the system. The app assembly
+/// checks `count` against [`AUTOPILOT_MAX_AVATARS`] before inserting it.
 fn spawn_autopilot_crowd(
     mut commands: Commands,
     crowd: Res<AutopilotCrowd>,
-    mut phase: ResMut<AutopilotPhase>,
+    phase: Res<AutopilotPhase>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
     mut session: ResMut<SessionGraphics>,
 ) {
@@ -601,21 +595,13 @@ fn spawn_autopilot_crowd(
         return;
     };
     commands.remove_resource::<AutopilotCrowd>();
-    if crowd.count > MAX_DEMOS {
-        error!(
-            target: common::autopilot::LOG_TARGET,
-            "a crowd of {} is more than the {MAX_DEMOS} demo avatars", crowd.count
-        );
-        *phase = AutopilotPhase::Ending { exit_code: 1 };
-        return;
-    }
     session.max_avatars = Some(SessionGraphics::NO_AVATAR_CAP);
     // the grid stands in front of where the player faces, so the camera sees it whatever the
     // realm's spawn heading
     let (yaw, _, _) = player.rotation().to_euler(EulerRot::YXZ);
     let facing = Quat::from_rotation_y(yaw);
     for index in 0..crowd.count as u64 {
-        let (male, wearables) = crowd_look(index);
+        let (male, wearables) = random_look(look_seed(AUTOPILOT_CROWD_SEED, index), false, &[]);
         spawn_demo(
             &mut commands,
             index,
@@ -626,25 +612,6 @@ fn spawn_autopilot_crowd(
         );
     }
     info!(target: common::autopilot::LOG_TARGET, "spawned a crowd of {} demo avatars", crowd.count);
-}
-
-#[cfg(test)]
-mod crowd_tests {
-    use super::*;
-
-    #[test]
-    fn a_crowd_look_is_the_same_every_time_and_wears_distinct_base_wearables() {
-        for index in [0, 1, 511, 1023] {
-            let (male, wearables) = crowd_look(index);
-            assert_eq!(crowd_look(index), (male, wearables.clone()));
-            assert_eq!(wearables.len(), 8);
-            let mut distinct = wearables.clone();
-            distinct.sort();
-            distinct.dedup();
-            assert_eq!(distinct.len(), 8, "{wearables:?}");
-        }
-        assert_ne!(crowd_look(0), crowd_look(1));
-    }
 }
 
 /// Temporarily render a fetched profile's appearance on the local player.
@@ -758,11 +725,28 @@ mod tests {
 
     #[test]
     fn a_seed_gives_each_index_the_same_look() {
-        let look = |seed: u64| random_look(&mut StdRng::seed_from_u64(seed), false, &[]);
+        let look = |seed: u64| random_look(seed, false, &[]);
         assert_eq!(look(7), look(7));
-        assert_eq!(look(7).1.len(), 8);
         // and different indexes differ
         assert!((0..20).any(|index| look(index) != look(7)));
+        for index in [0, 1, 511, 1023] {
+            let mut wearables = look(look_seed(AUTOPILOT_CROWD_SEED, index)).1;
+            assert_eq!(wearables.len(), 8);
+            wearables.sort();
+            wearables.dedup();
+            assert_eq!(wearables.len(), 8, "distinct wearables");
+        }
+        // male-only changes the body, never the wearables
+        assert_eq!(random_look(7, true, &[]).1, look(7).1);
+    }
+
+    #[test]
+    fn the_look_generator_is_splitmix64() {
+        // the reference sequence for seed 0: a seeded look survives a dependency bump
+        let mut rng = SplitMix64(0);
+        assert_eq!(rng.next(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(rng.next(), 0x6E78_9E6A_A1B9_65F4);
+        assert_eq!(rng.next(), 0x06C4_5D18_8009_454F);
     }
 
     #[test]

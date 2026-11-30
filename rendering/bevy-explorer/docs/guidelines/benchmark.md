@@ -320,9 +320,9 @@ leaves no CSV counts as crashed.
 A walk-in measures content that loads during play instead of behind the loading backdrop:
 - **How it moves:** with `--autopilot-walk-to <x,y>` (`?autopilotWalkTo=<x,y>` on the web), once
   measuring starts the player moves in a straight line from where it arrived to the centre of
-  that parcel at 6 m/s, facing it, then stands there for the rest of the 90 s. A web value that
-  is not a parcel as `x,y` fails the run (exit code 1) instead of standing still; natively the
-  flag refuses it.
+  that parcel at 6 m/s, facing it, then stands there for the rest of the 90 s. It is read as
+  `--position` is (`IVec2Arg`); a value that is not a parcel fails the run (exit code 1) instead
+  of standing still.
 - **Where to start:** arrive with `--position` more than the load distance from the target scene,
   so it loads on the way. Walking never raises the backdrop; only a teleport or a realm change
   does.
@@ -341,7 +341,8 @@ A walk-in measures content that loads during play instead of behind the loading 
 A crowd measures avatars: with `--autopilot-avatars <n>` (`?autopilotAvatars=<n>` on the web),
 on the first measured frame the run spawns `n` demo avatars (at most 1024) in the grid that
 `/avatar_demo` uses, turned to stand in front of where the player faces, each with the same
-seeded look in every run and build (SplitMix64, independent of the `rand` version), and
+seeded look in every run and build (SplitMix64, independent of the `rand` version): the looks
+`/avatar_demo seed 1` then `spawn <n>` gives, as the avatar sweep's defaults do. It also
 lifts the Max Avatars cap for the session, so every one is built and drawn, as is every other
 avatar in the realm. A count of 0 or over 1024 is refused natively and fails a web run (exit
 code 1); a web value that is not a number fails the page's launch of the engine instead. The measured 90 s

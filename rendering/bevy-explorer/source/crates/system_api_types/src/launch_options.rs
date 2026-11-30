@@ -144,7 +144,6 @@ pub struct ClientOptions {
         long,
         value_name = "x,y",
         allow_hyphen_values = true,
-        value_parser = parse_parcel,
         help_heading = DEBUG
     )]
     pub autopilot_walk_to: Option<String>,
@@ -190,15 +189,10 @@ pub struct ClientOptions {
     pub deep_link: Option<String>,
 }
 
-/// A parcel written `x,y`: two integers.
-pub fn parcel(value: &str) -> Option<(i32, i32)> {
-    let (x, y) = value.split_once(',')?;
-    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-}
-
-/// The most demo avatars `--autopilot-avatars` spawns: the demo population's ceiling
-/// (`MAX_DEMOS` in the avatar crate, whose crowd fails the run past its own).
-const AUTOPILOT_MAX_AVATARS: usize = 1024;
+/// The most demo avatars `--autopilot-avatars` spawns, and the ceiling of the avatar crate's demo
+/// population (`MAX_DEMOS`): enough to find where frame time breaks down, well past the Max
+/// Avatars setting's range (1 to 100).
+pub const AUTOPILOT_MAX_AVATARS: usize = 1024;
 
 /// A crowd of 1 to [`AUTOPILOT_MAX_AVATARS`] avatars.
 pub fn crowd(count: usize) -> Result<usize, String> {
@@ -217,13 +211,6 @@ fn parse_crowd(value: &str) -> Result<usize, String> {
         .parse::<usize>()
         .map_err(|_| format!("expected a number of avatars, got '{value}'"))
         .and_then(crowd)
-}
-
-/// `--autopilot-walk-to`'s check: a [`parcel`], kept as the text it was given.
-fn parse_parcel(value: &str) -> Result<String, String> {
-    parcel(value)
-        .map(|_| value.to_string())
-        .ok_or_else(|| format!("expected a parcel as x,y, got '{value}'"))
 }
 
 /// The web page's `engine_run` options: both structs as ONE flat object, which is also what the
@@ -337,17 +324,9 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_target_is_a_parcel() {
+    fn the_walk_target_takes_a_negative_x() {
         let cli = Cli::try_parse_from(["x", "--autopilot-walk-to", "-3,5"]).unwrap();
         assert_eq!(cli.client.autopilot_walk_to.as_deref(), Some("-3,5"));
-        assert_eq!(parcel("-3,5"), Some((-3, 5)));
-        for bad in ["3", "3,", "a,5", "3,5,1", ""] {
-            assert_eq!(parcel(bad), None, "{bad}");
-            assert!(
-                Cli::try_parse_from(["x", "--autopilot-walk-to", bad]).is_err(),
-                "{bad}"
-            );
-        }
     }
 
     #[test]

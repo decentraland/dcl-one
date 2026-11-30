@@ -648,18 +648,15 @@ impl DecentralandApp {
                 .init_resource::<common::autopilot::AutopilotPhase>()
                 .add_plugins(autopilot::AutopilotPlugin);
             match arguments.client.autopilot_walk_to.as_deref() {
-                Some(to) if measure => match system_api_types::launch_options::parcel(to) {
-                    Some((x, y)) => {
-                        app.insert_resource(autopilot::walk::AutopilotWalk {
-                            to: IVec2::new(x, y),
-                        });
+                Some(to) if measure => match IVec2Arg::from_str(to) {
+                    Ok(IVec2Arg(to)) => {
+                        app.insert_resource(autopilot::walk::AutopilotWalk { to });
                     }
-                    // the web's value skips the native flag's check; a run that stood still
-                    // instead would be measured as the walk
-                    None => {
+                    // a run that stood still instead would be measured as the walk
+                    Err(e) => {
                         error!(
                             target: common::autopilot::LOG_TARGET,
-                            "autopilot walk target '{to}' is not a parcel as x,y"
+                            "autopilot walk target '{to}' is not a parcel as x,y: {e}"
                         );
                         app.insert_resource(common::autopilot::AutopilotPhase::Ending {
                             exit_code: 1,
