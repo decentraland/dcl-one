@@ -31,8 +31,8 @@ use crate::world_state::WorldState;
 
 pub(crate) mod walk;
 
-/// Added only when [`Autopilot`] exists. It reads the player's [`Arrivals`], so the app needs
-/// `WorldStatePlugin`, which the client adds in every run.
+/// Added only when [`Autopilot`] exists. It reads the player's [`Arrivals`], which
+/// `scene_runner::load_timing::ArrivalsPlugin` counts; `SceneRunnerPlugin` adds it in every run.
 pub struct AutopilotPlugin;
 
 impl Plugin for AutopilotPlugin {
