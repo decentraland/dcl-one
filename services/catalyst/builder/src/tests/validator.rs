@@ -1320,6 +1320,16 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
     retryable["reason"] = json!("render server crashed");
     assert_eq!(verdict(&node, other, &retryable).await, (204, Value::Null));
     assert_eq!(
+        verdict(&node, other, &result_of(&retaken, "passed")).await,
+        (204, Value::Null),
+        "a second verdict from the claim the retryable error ended"
+    );
+    assert_eq!(
+        requests(&node.pool, other).await[0].4,
+        None,
+        "the claim a retryable error ended settles nothing"
+    );
+    assert_eq!(
         claim(&node).await.0,
         204,
         "a retryable error holds the request back"

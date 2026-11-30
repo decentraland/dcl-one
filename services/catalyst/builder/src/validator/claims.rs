@@ -342,8 +342,9 @@ fn backoff(claims: i16) -> TimeDelta {
 }
 
 /// Settles the request `verdict` names with its outcome when it comes from
-/// the request's current claim; a retryable error ends the lease instead,
-/// so the request can be claimed again. With the review flow on, the
+/// the request's current claim; a retryable error instead frees the request
+/// after a backoff and replaces its claim id with one no validator holds, so
+/// no further verdict of the ended claim settles anything. With the review flow on, the
 /// verdict also acts on the review in the same transaction
 /// ([`crate::review::on_verdict`]). 400 for a verdict about another
 /// collection than `path_id` or an item its request didn't name. Everything
@@ -425,7 +426,9 @@ pub async fn settle(
     let retry =
         verdict.verdict == Outcome::Error && verdict.retryable == Some(true) && !handed_over;
     if retry {
-        sqlx::query("UPDATE builder.validation_requests SET lease_until = $2 WHERE id = $1")
+        sqlx::query(
+            "UPDATE builder.validation_requests SET lease_until = $2, claim_id = gen_random_uuid() WHERE id = $1",
+        )
             .bind(validation)
             .bind((now + backoff(claims)).naive_utc())
             .execute(&mut **tx)
