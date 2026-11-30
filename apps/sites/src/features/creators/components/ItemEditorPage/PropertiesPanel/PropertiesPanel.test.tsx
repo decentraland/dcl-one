@@ -367,6 +367,12 @@ describe('PropertiesPanel', () => {
       expect(screen.queryByTestId('properties-panel-video-dropzone')).not.toBeInTheDocument()
     })
 
+    it('should keep the poster and the duration out until it is opened, the price of not reading it', () => {
+      const preview = screen.getByTestId('properties-panel-video-preview')
+      expect(preview.querySelector('video')).toBeNull()
+      expect(within(preview).getByTestId('properties-panel-video-loading')).toBeInTheDocument()
+    })
+
     describe('and the creator opens it', () => {
       beforeEach(async () => {
         await userEvent.click(screen.getByTestId('properties-panel-video-preview'))
