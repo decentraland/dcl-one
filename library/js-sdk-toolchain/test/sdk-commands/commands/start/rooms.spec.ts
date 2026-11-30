@@ -33,9 +33,11 @@ class FakeSocket {
     this.closed = true
   }
 
+  // As with the `ws` library, closing starts the closing handshake; the 'close' event comes
+  // later, when the test emits it.
   close() {
     this.closed = true
-    this.emit('close')
+    this.readyState = 2
   }
 
   receive(packet: WsPacket) {
@@ -105,9 +107,12 @@ describe('preview comms rooms', () => {
     const bob = join(rooms, '0xb')
 
     join(rooms, '0xa')
-
     expect(first.cases()).toContain('peerKicked')
     expect(first.closed).toBe(true)
+
+    // The replaced socket's 'close' arrives after the new session is registered.
+    first.emit('close')
+
     expect(bob.cases().filter((c) => c === 'peerLeaveMessage')).toHaveLength(1)
     expect(rooms.isAddressConnected('0xa')).toBe(true)
   })
