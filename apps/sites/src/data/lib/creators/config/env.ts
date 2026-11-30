@@ -36,16 +36,26 @@ export function isProductionHost(host: string): boolean {
 }
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]']
+const PRIVATE_IPV4 = /^(?:10|127)\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\./
+const PRIVATE_IPV6 = /^\[(?:fe[89ab]|f[cd])/
+
+/** Whether `host`, port and trailing dot already off, is a name only this machine or its network answers. */
+function isLocalName(name: string): boolean {
+  if (!name || LOCAL_HOSTS.includes(name) || name.endsWith('.localhost') || name.endsWith('.local')) return true
+  if (name.startsWith('[')) return PRIVATE_IPV6.test(name)
+  return !name.includes('.') || PRIVATE_IPV4.test(name)
+}
 
 /**
  * Whether the page served at `host` takes its environment from the network its node answers.
- * @returns false for Decentraland's own hosts, which carry their environment in the domain, for a local host,
- *   where the services are picked by hand, and for no host at all; true for every other host, which reaches the
- *   builder, the relay and the marketplace of the node that served it
+ * @returns false for Decentraland's own hosts, which carry their environment in the domain, for a local, private
+ *   or link-local address, an mDNS name and a single-label name, where the services are picked by hand, and for
+ *   no host at all; true for every other host, which reaches the builder, the relay and the marketplace of the
+ *   node that served it
  */
 export function followsNodeNetwork(host: string): boolean {
   const name = host.replace(/:\d+$/, '').toLowerCase().replace(/\.$/, '')
-  if (!name || LOCAL_HOSTS.includes(name) || name.endsWith('.localhost')) return false
+  if (isLocalName(name)) return false
   return !isDecentralandHost(host)
 }
 

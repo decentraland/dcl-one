@@ -70,17 +70,46 @@ describe('when the page is on a host served by a node', () => {
 describe('when the page is on a host that serves no node', () => {
   const SEPOLIA = 11155111
 
-  it.each(['localhost:5212', '127.0.0.1:5212', 'app.localhost', 'decentraland.org', 'decentraland.zone', undefined])(
+  it.each([
+    'localhost:5212',
+    '127.0.0.1:5212',
+    'app.localhost',
+    '192.168.1.24:5212',
+    'node-host.local:5212',
+    'dev-box:5212',
+    'decentraland.org',
+    'decentraland.zone',
+    undefined
+  ])(
     'should never report the environment as unknown on %s',
     host => {
       expect(isNodeEnvUnknown(host === undefined ? undefined : { host }, undefined)).toBe(false)
     }
   )
 
-  it.each(['localhost:5212', '127.0.0.1:5212', 'app.localhost'])('should not follow the node on %s', host => {
+  it.each([
+    'localhost:5212',
+    '127.0.0.1:5212',
+    'app.localhost',
+    '192.168.1.24:5212',
+    '10.0.0.7:5212',
+    '172.16.3.9:5212',
+    '172.31.255.1',
+    '169.254.10.3:5212',
+    '[fe80::1]:5212',
+    'node-host.local:5212',
+    'dev-box:5212'
+  ])('should not follow the node on %s', host => {
     expect(resolveEnv({ host, search: '' }, Env.PRODUCTION, SEPOLIA)).toBe(Env.PRODUCTION)
     expect(resolveEnv({ host, search: '?env=stg' }, Env.PRODUCTION, SEPOLIA)).toBe(Env.STAGING)
   })
+
+  it.each(['172.15.0.1:5212', '172.32.0.1:5212', '11.0.0.1:5212'])(
+    'should still follow the node on the public address %s',
+    host => {
+      expect(resolveEnv({ host, search: '?env=stg' }, Env.PRODUCTION, SEPOLIA)).toBe(Env.DEVELOPMENT)
+    }
+  )
 
   it("should not follow the node on Decentraland's own hosts", () => {
     expect(resolveEnv({ host: 'decentraland.org', search: '' }, Env.STAGING, SEPOLIA)).toBe(Env.PRODUCTION)
