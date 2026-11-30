@@ -15047,7 +15047,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "3280a91b35cdc13b8a05f7e7b73908a1ef52ffbc698d1c590d1aa37139bc1c5a"
+      "sha256": "fcc631d81926ff079e0131386f86aa18ac4c197e8683ba5fbc755acf196f3955"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
