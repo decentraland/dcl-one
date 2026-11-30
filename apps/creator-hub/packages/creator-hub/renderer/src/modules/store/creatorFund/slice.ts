@@ -10,7 +10,6 @@ import type {
   CreatorFundBanner,
   CreatorFundCycles,
   CreatorFundNews,
-  CreatorFundPayouts,
   CreatorFundPlace,
   CreatorFundTerms,
   Cycle,
@@ -20,7 +19,6 @@ import type {
   Enrollment,
   EnrollmentRequest,
   Leaderboard,
-  LeaderboardCycle,
   MyPlaces,
   PayoutWallet,
   PayoutWalletRequest,
@@ -35,6 +33,7 @@ import { accountChanged } from '/@/modules/store/account';
 import { FeatureFlag, getCreatorFundStart } from '/@/modules/store/featureFlags';
 import { createAsyncThunk as createAppAsyncThunk } from '/@/modules/store/thunk';
 
+import { cyclePayout, type CyclePayout } from './payouts';
 import { formatCycleLabel } from './utils';
 
 /** A failed response, kept whole so the UI can render its status and body. */
@@ -101,18 +100,11 @@ export const fetchCycles = createAsyncThunk(
   async (_: void, { rejectWithValue }) => settle(await api.getCycles(), rejectWithValue),
 );
 
-/**
- * `GET /leaderboard` for a closed cycle, or `'all'`. The answer is stamped with the cycle asked
- * for: the tab matches on it, and the service may echo it in another form (`"3"`, or `null` for
- * `all`), which would leave the tab waiting forever.
- */
+/** `GET /cycles/{id}/leaderboard` for a closed cycle. */
 export const fetchLeaderboard = createAsyncThunk(
   'creatorFund/fetchLeaderboard',
-  async (cycle: LeaderboardCycle, { rejectWithValue }) => {
-    const response = await api.getLeaderboard(cycle);
-    if (!response.ok) return rejectWithValue(response);
-    return { ...response.data, cycle_id: cycle };
-  },
+  async (cycle: number, { rejectWithValue }) =>
+    settle(await api.getLeaderboard(cycle), rejectWithValue),
 );
 
 /** `GET /places?cycle=`: the user's places for a cycle, no paging; with no cycle the service picks one. */
@@ -170,16 +162,37 @@ export const fetchNews = createAsyncThunk(
   async (_: void, { rejectWithValue }) => settle(await api.getNews(), rejectWithValue),
 );
 
-/** `GET /banner`; `null` data when there is none. */
+/** `GET /banner`; `null` data when there is none, or when the service has no banner route. */
 export const fetchBanner = createAsyncThunk(
   'creatorFund/fetchBanner',
-  async (_: void, { rejectWithValue }) => settle(await api.getBanner(), rejectWithValue),
+  async (_: void, { rejectWithValue }) => {
+    const response = await api.getBanner();
+    if (!response.ok && response.status === 404) return null;
+    return settle(response, rejectWithValue);
+  },
 );
 
-/** `GET /payouts`. */
+/** Each closed cycle's payout, newest first, from `GET /places?cycle=` for every closed cycle. */
 export const fetchPayouts = createAsyncThunk(
   'creatorFund/fetchPayouts',
-  async (_: void, { rejectWithValue }) => settle(await api.getPayouts(), rejectWithValue),
+  async (_: void, { dispatch, getState, rejectWithValue }) => {
+    if (getState().creatorFund.cycles.status !== 'succeeded') await dispatch(fetchCycles());
+    const { cycles } = getState().creatorFund;
+    if (cycles.status !== 'succeeded') {
+      return rejectWithValue(
+        cycles.failure ?? { ok: false, status: 0, error: cycles.error ?? 'cycles unavailable' },
+      );
+    }
+    const closed = getSortedCycles(getState()).filter(cycle => cycle.status === 'closed');
+    const responses = await Promise.all(closed.map(cycle => api.getPlaces(cycle.id)));
+    const failure = responses.find(response => !response.ok);
+    if (failure && !failure.ok) return rejectWithValue(failure);
+    return closed.flatMap((cycle, index) => {
+      const response = responses[index];
+      if (!response.ok) return [];
+      return cyclePayout(response.data.cycle ?? cycle, response.data.places) ?? [];
+    });
+  },
 );
 
 /** `GET /payout-wallet`; a 404 resolves to `null` (no wallet yet). */
@@ -225,7 +238,7 @@ type Resources = {
   placeMetrics: Resource<PlaceMetrics>;
   news: Resource<CreatorFundNews>;
   banner: Resource<CreatorFundBanner>;
-  payouts: Resource<CreatorFundPayouts>;
+  payouts: Resource<CyclePayout[]>;
   payoutWallet: Resource<PayoutWallet>;
   payoutWalletSave: Resource<PayoutWallet>;
   emailVerification: Resource<EmailVerification & { email?: string }>;
@@ -375,10 +388,15 @@ const getSortedCycles = createSelector([getCycles, getCreatorFundStart], (cycles
     .sort((a, b) => b.start_at.localeCompare(a.start_at)),
 );
 
-/** The newest closed cycle, the leaderboard's default; `null` before any cycle closes. */
+/** The newest closed cycle; `null` before any cycle closes. */
 const getLatestClosedCycle = createSelector(
   getSortedCycles,
   cycles => cycles.find(cycle => cycle.status === 'closed') ?? null,
+);
+
+/** The closed cycles whose leaderboard is published, newest first; the first is the leaderboard's default. */
+const getLeaderboardCycles = createSelector(getSortedCycles, cycles =>
+  cycles.filter(cycle => cycle.status === 'closed' && cycle.leaderboard_published_at),
 );
 
 /** The first cycle, the one that starts earliest; `null` while none is listed. */
@@ -438,6 +456,7 @@ export const selectors = {
   needsReaccept,
   getSortedCycles,
   getLatestClosedCycle,
+  getLeaderboardCycles,
   getFirstCycle,
   getMyPlacesCycles,
   getDefaultPlacesCycle,

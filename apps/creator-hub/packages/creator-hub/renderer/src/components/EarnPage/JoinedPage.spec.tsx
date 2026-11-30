@@ -22,7 +22,6 @@ vi.mock('/@/lib/creatorFundApi', () => ({
   getEnrollment: vi.fn(),
   getTerms: vi.fn(),
   getCycles: vi.fn(),
-  getPayouts: vi.fn(),
   getPayoutWallet: vi.fn(),
   getPlaces: vi.fn(),
 }));
@@ -125,7 +124,6 @@ describe('JoinedPage', () => {
     vi.mocked(api.getEnrollment).mockResolvedValue({ ok: true, status: 200, data: JOINED });
     vi.mocked(api.getTerms).mockReturnValue(new Promise(() => {}));
     vi.mocked(api.getCycles).mockResolvedValue(ok(CYCLES));
-    vi.mocked(api.getPayouts).mockReturnValue(new Promise(() => {}));
     vi.mocked(api.getPayoutWallet).mockReturnValue(new Promise(() => {}));
   });
 
@@ -155,7 +153,6 @@ describe('JoinedPage', () => {
         }),
       ).toBeTruthy();
       expect(within(container).queryByText('payouts panel')).toBeNull();
-      expect(api.getPayouts).not.toHaveBeenCalled();
       expect(api.getPayoutWallet).not.toHaveBeenCalled();
     });
   });
@@ -168,7 +165,6 @@ describe('JoinedPage', () => {
         within(within(container).getByRole('tabpanel')).getByText('payouts panel'),
       ).toBeTruthy();
       expect(within(container).queryByText(PAYOUTS_LOCKED)).toBeNull();
-      expect(api.getPayouts).toHaveBeenCalled();
       expect(api.getPayoutWallet).toHaveBeenCalled();
     });
   });

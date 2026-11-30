@@ -63,8 +63,7 @@ export function JoinedPage({
   const fillsWindow = useSelector(state =>
     tab === 'leaderboard'
       ? state.creatorFund.cycles.status === 'succeeded' && !selectors.getLatestClosedCycle(state)
-      : tab === 'payouts' &&
-        (!payoutEnabled || state.creatorFund.payouts.data?.payouts.length === 0),
+      : tab === 'payouts' && (!payoutEnabled || state.creatorFund.payouts.data?.length === 0),
   );
   const viewTab = (next: JoinedTab) => {
     void analytics.track('Creator Fund Tab Viewed', {

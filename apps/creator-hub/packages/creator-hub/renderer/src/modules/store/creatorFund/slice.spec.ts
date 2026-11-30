@@ -23,7 +23,6 @@ vi.mock('../../../lib/creatorFundApi', () => ({
   getPlaces: vi.fn(),
   getNews: vi.fn(),
   getBanner: vi.fn(),
-  getPayouts: vi.fn(),
   getPayoutWallet: vi.fn(),
   putPayoutWallet: vi.fn(),
   postEmailVerification: vi.fn(),
@@ -46,6 +45,8 @@ const cycle = (id: number, start: string, end: string, status: Cycle['status']):
   start_at: `${start}T00:00:00Z`,
   end_at: `${end}T00:00:00Z`,
   pool_usdc: 10000,
+  payout_at: null,
+  leaderboard_published_at: status === 'closed' ? `${end}T12:00:00Z` : null,
   status,
 });
 
@@ -83,6 +84,7 @@ const place = (id: string, overrides: Partial<CreatorFundPlace> = {}): CreatorFu
   role: 'owner',
   status: 'in_program',
   reasons: [],
+  payout: null,
   ...overrides,
 });
 
@@ -235,6 +237,19 @@ describe('creatorFund slice', () => {
 
     it('should pick the newest closed cycle as the latest closed one', () => {
       expect(selectors.getLatestClosedCycle(store.getState())?.id).toBe(CLOSED_NEW.id);
+    });
+
+    it('should offer only the closed cycles with a published leaderboard, newest first', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(
+        ok({
+          cycles: [CLOSED_OLD, RUNNING, { ...CLOSED_NEW, leaderboard_published_at: null }],
+        }),
+      );
+      await store.dispatch(actions.fetchCycles());
+
+      expect(selectors.getLeaderboardCycles(store.getState()).map(entry => entry.id)).toEqual([
+        CLOSED_OLD.id,
+      ]);
     });
 
     it('should list My Places cycles with the running one first, then the closed newest first, never an upcoming one', () => {
@@ -504,8 +519,11 @@ describe('creatorFund slice', () => {
   });
 
   describe('when there is no banner', () => {
-    it('should succeed with no banner', async () => {
-      vi.mocked(api.getBanner).mockResolvedValue(ok(null, 204));
+    it.each([
+      ['answers 204', ok(null, 204)],
+      ['has no banner route', fail(404)],
+    ])('should succeed with no banner when the service %s', async (_, response) => {
+      vi.mocked(api.getBanner).mockResolvedValue(response as never);
 
       await store.dispatch(actions.fetchBanner());
 
@@ -513,6 +531,75 @@ describe('creatorFund slice', () => {
         data: null,
         status: 'succeeded',
       });
+    });
+  });
+
+  describe('when fetching the payouts', () => {
+    const PAID = {
+      amount_usdc: 12.5,
+      tx_url: 'https://etherscan.io/tx/0x01',
+      recorded_at: '2026-11-14T00:00:00Z',
+    };
+
+    beforeEach(() => {
+      vi.mocked(api.getCycles).mockResolvedValue(ok({ cycles: [CLOSED_OLD, RUNNING, CLOSED_NEW] }));
+    });
+
+    it("should build one payout per closed cycle from that cycle's places, newest first", async () => {
+      const fresh = { ...CLOSED_NEW, leaderboard_published_at: null };
+      vi.mocked(api.getPlaces).mockImplementation(async id =>
+        id === CLOSED_NEW.id
+          ? ok(places(fresh, [place('a')]))
+          : ok(places(CLOSED_OLD, [place('b', { payout: PAID })])),
+      );
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(api.getPlaces).toHaveBeenCalledTimes(2);
+      expect(
+        store
+          .getState()
+          .creatorFund.payouts.data?.map(entry => [entry.cycle, entry.status, entry.amount_usdc]),
+      ).toEqual([
+        [fresh, 'processing', null],
+        [CLOSED_OLD, 'paid', 12.5],
+      ]);
+    });
+
+    it('should leave out a cycle none of whose places was in the program', async () => {
+      vi.mocked(api.getPlaces).mockImplementation(async id =>
+        ok(
+          places(
+            id === CLOSED_NEW.id ? CLOSED_NEW : CLOSED_OLD,
+            id === CLOSED_NEW.id ? [] : [place('b')],
+          ),
+        ),
+      );
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(store.getState().creatorFund.payouts.data?.map(entry => entry.cycle.id)).toEqual([
+        CLOSED_OLD.id,
+      ]);
+    });
+
+    it("should fail when a cycle's places fail", async () => {
+      vi.mocked(api.getPlaces).mockImplementation(async id =>
+        id === CLOSED_OLD.id ? (fail(500) as never) : ok(places(CLOSED_NEW, [])),
+      );
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(store.getState().creatorFund.payouts.status).toBe('failed');
+    });
+
+    it('should fail when the cycles fail', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(fail(500) as never);
+
+      await store.dispatch(actions.fetchPayouts());
+
+      expect(store.getState().creatorFund.payouts.status).toBe('failed');
+      expect(api.getPlaces).not.toHaveBeenCalled();
     });
   });
 
@@ -624,7 +711,7 @@ describe('creatorFund slice', () => {
 
   describe('when signing out or switching accounts', () => {
     it('should forget the payouts, the wallet and the verification', async () => {
-      vi.mocked(api.getPayouts).mockResolvedValue(ok({ payouts: [] }));
+      vi.mocked(api.getCycles).mockResolvedValue(ok({ cycles: [] }));
       vi.mocked(api.getPayoutWallet).mockResolvedValue(
         ok({ address: '0x0000000000000000000000000000000000000002', updated_at: 'x' }),
       );

@@ -1894,12 +1894,10 @@
       },
       "filter": {
         "cycle": "Ciclo",
-        "all_cycles": "Todos los ciclos",
         "current_cycle": "Ciclo actual"
       },
       "leaderboard": {
         "sentence": "Los 20 lugares con los pagos más altos de este ciclo",
-        "sentence_all": "Los 20 lugares con mayores pagos en todos los ciclos",
         "rank": "Puesto",
         "place": "Lugar",
         "earned": "Ganado",

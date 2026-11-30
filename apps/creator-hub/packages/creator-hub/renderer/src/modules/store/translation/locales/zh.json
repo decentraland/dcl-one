@@ -1894,12 +1894,10 @@
       },
       "filter": {
         "cycle": "周期",
-        "all_cycles": "所有周期",
         "current_cycle": "当前周期"
       },
       "leaderboard": {
         "sentence": "本周期收益最高的前 20 个地点",
-        "sentence_all": "所有周期中收益最高的前 20 个地点",
         "rank": "排名",
         "place": "地点",
         "earned": "收益",

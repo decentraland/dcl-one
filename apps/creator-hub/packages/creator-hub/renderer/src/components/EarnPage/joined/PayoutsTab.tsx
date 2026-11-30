@@ -117,7 +117,7 @@ export function PayoutsTab({
     loadedWhenSettled(requests);
   };
 
-  const empty = loaded && !failed && payouts.data?.payouts.length === 0;
+  const empty = loaded && !failed && payouts.data?.length === 0;
   const emailVerified = !!enrollment.data?.email_verified_at;
   let walletLock: WalletLock | null = null;
   if (!emailVerified) walletLock = 'unverified_email';
@@ -137,7 +137,7 @@ export function PayoutsTab({
   } else {
     let list: React.ReactNode = <ListState kind="loading" />;
     if (empty) list = <PayoutsEmpty />;
-    else if (payouts.data) list = <PayoutsTable payouts={payouts.data.payouts} />;
+    else if (payouts.data) list = <PayoutsTable payouts={payouts.data} />;
     body = (
       <>
         <div className={styles.cardsRow}>
