@@ -70,8 +70,8 @@ use perf_output::{
     gpu::GpuTimePlugin,
 };
 use platform::default_camera_components;
-use restricted_actions::process_startup_scenes;
 use restricted_actions::RestrictedActionsPlugin;
+use restricted_actions::{add_flagged_portables, process_startup_scenes};
 use scene_inspector::SceneInspectorPlugin;
 use scene_material::SceneBoundPlugin;
 use scene_runner::{
@@ -378,10 +378,10 @@ impl DecentralandArguments {
             .map(|parcel| parcel.0)
     }
 
-    /// `--portables` / `?portables=`, else the default set (the editor and a preview run no quests).
+    /// `--portables` / `?portables=`, else the default set.
     pub fn startup_scenes(&self) -> Vec<StartupScene> {
         self.launch
-            .portable_sources(self.client.editor || self.launch.preview)
+            .portable_sources()
             .map(|source| StartupScene {
                 source: source.to_owned(),
                 super_user: false,
@@ -617,6 +617,20 @@ impl DecentralandApp {
                 chat: false,
                 loading_scene: false,
             });
+        }
+
+        // the global portables the flag lists join a session that names no portables of its own,
+        // outside the editor and a preview, so no quest runs while building a scene
+        let arguments = &decentraland_app_config.arguments;
+        if arguments.launch.portables.is_none()
+            && !arguments.client.editor
+            && !arguments.launch.preview
+        {
+            app.add_systems(
+                Update,
+                add_flagged_portables
+                    .run_if(resource_exists::<common::feature_flags::FeatureFlags>),
+            );
         }
 
         if !startup_scenes.is_empty() {

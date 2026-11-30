@@ -444,7 +444,7 @@ fn main() -> AppExit {
             .insert_resource(StartupScenes {
                 scenes: args
                     .launch
-                    .portable_sources(args.launch.preview)
+                    .portable_sources()
                     .map(|source| StartupScene {
                         source: source.to_owned(),
                         super_user: false,

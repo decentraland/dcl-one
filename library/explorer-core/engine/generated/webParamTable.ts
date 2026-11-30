@@ -210,7 +210,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "portables",
     "kind": "string",
     "delivery": "launch",
-    "doc": "`;`-separated portable/startup scene sources; absent = `movecontroller.dcl.eth;globalpx.dcl.eth` (DEFAULT_PORTABLES), or only `movecontroller.dcl.eth` in the editor or a preview"
+    "doc": "`;`-separated portable/startup scene sources; absent = `movecontroller.dcl.eth` (DEFAULT_PORTABLES)"
   },
   {
     "name": "contentServer",
