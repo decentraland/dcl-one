@@ -917,6 +917,30 @@ async fn the_sixth_request_of_a_utc_day_for_one_collection_is_not_recorded() {
         (6, "changes", None),
         "a new UTC day takes requests again"
     );
+    let (status, body) = call(
+        &node.app,
+        Some(OWNER_KEY),
+        "POST",
+        &format!("/v1/collections/{id}/curation"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("There is already an ongoing review request")),
+        "a second submission waits for a curator, so a day's notices are bounded by its decisions"
+    );
+    node.state.notices.settled().await;
+    assert_eq!(
+        node.slack
+            .texts()
+            .iter()
+            .filter(|text| text.contains("its automated reviews for the day are spent"))
+            .count(),
+        1,
+        "{:?}",
+        node.slack.texts()
+    );
 }
 
 #[tokio::test]
