@@ -721,9 +721,6 @@ pub async fn update_item(
         return Err(refused(refusal, item));
     }
     let approved = update.status == Some(Status::Approved);
-    if approved && update.content_hash.is_none() {
-        return Err(approval_names_content(item));
-    }
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, curator.collection()).await?;
     let view = chain_state::for_decision(&mut tx).await?;
@@ -737,6 +734,9 @@ pub async fn update_item(
     else {
         return Err(refused(Refusal::NoCuration, item));
     };
+    if approved && update.content_hash.is_none() {
+        return Err(approval_names_content(item));
+    }
     let previous = previous.ok_or_else(|| refused(Refusal::NoCuration, item))?;
     let approves = update.content_hash.as_deref().filter(|_| approved);
     let (updated, hash) = set_item_curation(
