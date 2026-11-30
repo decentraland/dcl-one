@@ -71,9 +71,9 @@ export const relayUrl = (host = typeof window === 'undefined' ? '' : window.loca
 
 /**
  * Sends the call and resolves with the transaction hash (not the receipt). It goes through the relayer, which pays
- * the gas. When the relayer refuses it, the wallet is offered the contract's chain and sends it itself; a creator
- * who declines that gets the relayer's refusal. An email or social account only signs typed data, so it is offered
- * nothing.
+ * the gas. Only an answer that proves the relayer signed nothing (`RelayRefusedError`) offers the wallet the
+ * contract's chain to send it itself; a creator who declines that, and a wallet whose estimate says the call would
+ * revert, get the relayer's refusal. An email or social account only signs typed data, so it is offered nothing.
  */
 export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
   try {
@@ -83,7 +83,10 @@ export async function sendContractTransaction(session: Session, call: ContractCa
     try {
       return (await sendWalletTransaction(session, call)).hash
     } catch (error) {
-      throw isWalletRejection(error) ? refusal : error
+      if (isWalletRejection(error)) throw refusal
+      if (!(error instanceof GasEstimateError)) throw error
+      if (refusal.cause === undefined) refusal.cause = error.cause
+      throw refusal
     }
   }
 }
@@ -134,7 +137,14 @@ function metaTransactionWallet(
   }
 }
 
-// Estimated before sending, so a call that would revert fails here instead of reaching the wallet prompt.
+/** The estimate the wallet runs before it prompts, so a call that would revert never reaches the prompt. */
+class GasEstimateError extends Error {
+  constructor(public cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.name = 'GasEstimateError'
+  }
+}
+
 async function sendFromWallet(session: Session, chainId: number, call: ContractCall): Promise<Hash> {
   const wallet = walletClientOf(session.provider, session.address)
   const request = {
@@ -142,7 +152,9 @@ async function sendFromWallet(session: Session, chainId: number, call: ContractC
     data: encodeContractCall(call) as Hex,
     ...gasOverrides(chainId)
   }
-  const gas = await estimateGas(wallet, { ...request, prepare: false })
+  const gas = await estimateGas(wallet, { ...request, prepare: false }).catch((error: unknown) => {
+    throw new GasEstimateError(error)
+  })
   return wallet.sendTransaction({ ...request, gas, chain: null })
 }
 

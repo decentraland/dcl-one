@@ -364,6 +364,18 @@ describe('when a call is sent through the relayer', () => {
       }
     )
   })
+
+  describe("and the relayer refuses it, then the wallet's estimate says the call would revert", () => {
+    const REFUSAL = { ok: false, message: 'Max limit reached', code: 'user_limit_reached', not_sent: true }
+
+    it('should fail with the refusal that tells the creator what to do, the revert kept as its cause', async () => {
+      nodeAndRelayer(REFUSAL)
+      const { session } = walletOn(80002, 'reverts')
+      const error = await rejection(sendContractTransaction(session, transfer))
+      expect(error).toMatchObject({ message: 'Max limit reached', code: 'user_limit_reached' })
+      expect(String((error as { cause?: unknown }).cause)).toContain('execution reverted')
+    })
+  })
 })
 
 describe('when signing typed data', () => {
