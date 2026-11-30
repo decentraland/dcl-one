@@ -37,7 +37,11 @@ to their channel.
   the claim, and posts its verdict with the claim id
   (`POST /v1/collections/{id}/validation-result`). Only the current claim's
   verdict settles the request. A lapsed lease makes the request claimable
-  again; after its third claim lapses the request is abandoned. A request
+  again; an error verdict the validator calls retryable ends the lease a
+  minute from now, doubled for each claim the request has taken, so an
+  outage doesn't spend its claims at once. An error that names a review a
+  curator must take (`reason: unsupported`) settles the request whatever it
+  says of retrying. After its third claim lapses the request is abandoned. A request
   unsettled for seven days expires. Both tell the curators. The leased job
   `builder-validation-requests` abandons, expires and deletes settled
   requests after 30 days.

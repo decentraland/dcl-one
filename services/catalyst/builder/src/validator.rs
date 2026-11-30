@@ -58,6 +58,10 @@ pub const LEASE: TimeDelta = TimeDelta::minutes(30);
 pub const LEASE_LIMIT: TimeDelta = TimeDelta::hours(2);
 /// How many claims a request takes before it is abandoned.
 pub const MAX_CLAIMS: i16 = 3;
+/// The wait a retryable error puts on a request before it is claimable
+/// again, doubled for each claim it has taken and never past [`LEASE`], so a
+/// validator that is down for a moment doesn't spend every claim at once.
+pub const RETRY_BACKOFF: TimeDelta = TimeDelta::minutes(1);
 /// How long a request may stay unsettled before it expires.
 pub const UNSETTLED_FOR: TimeDelta = TimeDelta::days(7);
 /// How long a settled request is kept.

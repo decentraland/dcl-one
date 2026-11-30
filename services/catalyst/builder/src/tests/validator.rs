@@ -1304,6 +1304,12 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
     retryable["retryable"] = json!(true);
     retryable["reason"] = json!("render server crashed");
     assert_eq!(verdict(&node, other, &retryable).await, (204, Value::Null));
+    assert_eq!(
+        claim(&node).await.0,
+        204,
+        "a retryable error holds the request back"
+    );
+    advance(crate::validator::RETRY_BACKOFF * 2 + Duration::milliseconds(1));
     let (status, third) = claim(&node).await;
     assert_eq!(
         (
@@ -1312,7 +1318,7 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
             requests(&node.pool, other).await[0].3
         ),
         (200, retaken["data"]["validationId"].clone(), 3),
-        "a retryable error frees the request at once"
+        "and frees it after the backoff"
     );
     assert_eq!(
         verdict(&node, other, &result_of(&third, "passed")).await,
@@ -1322,6 +1328,27 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
         requests(&node.pool, other).await[0].4.as_deref(),
         Some("passed")
     );
+}
+
+#[tokio::test]
+async fn an_unsupported_verdict_settles_the_request_though_it_calls_itself_retryable() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Unsupported", 1).await;
+    let (_, claimed) = claim(&node).await;
+    let mut handed_over = result_of(&claimed, "error");
+    handed_over["retryable"] = json!(true);
+    handed_over["reason"] = json!(crate::validator::claims::UNSUPPORTED);
+    handed_over["items"][0]["unsupported"] = json!(true);
+    assert_eq!(verdict(&node, id, &handed_over).await, (204, Value::Null));
+    assert_eq!(
+        requests(&node.pool, id).await[0].4.as_deref(),
+        Some("error"),
+        "a review a curator must take is settled, not left open"
+    );
+    advance(crate::validator::LEASE + Duration::seconds(1));
+    assert_eq!(claim(&node).await.0, 204, "and never claimed again");
 }
 
 /// A verdict names its request and its items by the ids the claim gave, in

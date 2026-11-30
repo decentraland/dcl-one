@@ -755,7 +755,7 @@ pub(crate) async fn on_verdict(
                     "items": items,
                 })
             };
-            if field("reason").as_str() == Some("unsupported") {
+            if field("reason").as_str() == Some(crate::validator::claims::UNSUPPORTED) {
                 let unsupported: Vec<Value> = field("items")
                     .as_array()
                     .into_iter()

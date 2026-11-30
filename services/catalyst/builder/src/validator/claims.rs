@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{LEASE, LEASE_LIMIT, MAX_CLAIMS, MAX_ITEMS, saved_items};
+use super::{LEASE, LEASE_LIMIT, MAX_CLAIMS, MAX_ITEMS, RETRY_BACKOFF, saved_items};
 use crate::State;
 use crate::access::LOCK_HOLDS;
 use crate::content::{JsJson, js_stringify};
@@ -307,6 +307,17 @@ fn another_collection(data: Value) -> ApiError {
     ApiError::bad_request("The result belongs to another collection").with_data(data)
 }
 
+/// The `reason` of an error verdict that hands the review to a curator
+/// instead of asking the validator again ([`crate::review::on_verdict`]).
+pub const UNSUPPORTED: &str = "unsupported";
+
+/// How long a request a retryable error freed waits before it is claimable
+/// again, after `claims` claims.
+fn backoff(claims: i16) -> TimeDelta {
+    let doubling = u32::try_from(claims).unwrap_or(1).clamp(1, 8) - 1;
+    (RETRY_BACKOFF * (1 << doubling)).min(LEASE)
+}
+
 /// Settles the request `verdict` names with its outcome when it comes from
 /// the request's current claim; a retryable error ends the lease instead,
 /// so the request can be claimed again. With the review flow on, the
@@ -349,15 +360,17 @@ pub async fn settle(
         Option<chrono::NaiveDateTime>,
         bool,
         chrono::NaiveDateTime,
+        i16,
     );
     let request: Option<RequestRow> = sqlx::query_as(
-        "SELECT collection_id, item_ids, claim_id, lease_until, settled_at IS NOT NULL, created_at \
+        "SELECT collection_id, item_ids, claim_id, lease_until, settled_at IS NOT NULL, created_at, claims \
          FROM builder.validation_requests WHERE id = $1 FOR UPDATE",
     )
     .bind(validation)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((collection, item_ids, claim, lease_until, settled, requested_at)) = request else {
+    let Some((collection, item_ids, claim, lease_until, settled, requested_at, claims)) = request
+    else {
         tracing::info!(%validation, "builder validation: a verdict for no request");
         return Ok(());
     };
@@ -381,11 +394,12 @@ pub async fn settle(
         tracing::info!(%validation, %collection, claim = %verdict.claim_id, "builder validation: a verdict from a claim that isn't current settles nothing");
         return Ok(());
     }
-    let retry = verdict.verdict == Outcome::Error && verdict.retryable == Some(true);
+    let handed_over = verdict.reason.as_deref() == Some(UNSUPPORTED);
+    let retry = verdict.verdict == Outcome::Error && verdict.retryable == Some(true) && !handed_over;
     if retry {
         sqlx::query("UPDATE builder.validation_requests SET lease_until = $2 WHERE id = $1")
             .bind(validation)
-            .bind((now - TimeDelta::microseconds(1)).naive_utc())
+            .bind((now + backoff(claims)).naive_utc())
             .execute(&mut *tx)
             .await?;
     } else {
