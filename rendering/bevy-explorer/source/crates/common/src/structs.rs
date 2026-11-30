@@ -961,7 +961,7 @@ impl AppConfig {
     }
 
     /// Whether the imposter distances are the ones the settings write: the level's list ended at
-    /// the imposter ring. A list given by hand, `--impost` or `/impost_distance` is not, and the
+    /// the imposter ring. A list given by hand, `--impost` or `/impost` is not, and the
     /// imposter ring leaves it alone until Distant Scene Rendering is set again.
     pub fn imposters_from_settings(&self) -> bool {
         self.scene_imposter_distances
