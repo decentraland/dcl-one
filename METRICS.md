@@ -444,6 +444,39 @@ These single-execution SQL timings reflect the local cache state.
 Primary, secondary, and mixed rails returned byte-identical pairs of
 15 rows in both plan modes, including listing counts and prices.
 
+## Legacy catalogue listing sorts
+
+The reconstructed two-network fixture held 12,432 items, 5.50M NFTs,
+1.17M legacy orders and 70,648 live orders. The Rust builders ran on it
+in read-only snapshots at a fixed clock. Each request compared the
+previous full query with the per-item rank and the page details. Rows and
+exact totals matched for all 60 combinations: six filter sets, offsets
+0, 24, 37, 500 and 20,000, and both networks or Polygon alone.
+
+The full query checks NFT ownership for every live order. The rank checks
+each item's orders in sort order until one passes, and the details check
+every order of the 24 selected items:
+
+| Wearable or emote page, both networks | NFT lookups before | NFT lookups after |
+| --- | ---: | ---: |
+| Wearables, recently listed, on sale | 70,648 | 20,053 |
+| Wearables, recently sold, on sale | 70,648 | 936 |
+| Emotes, recently listed, on sale | 70,648 | 5,262 |
+
+| First page, both networks | Warm median before | Warm median after |
+| --- | ---: | ---: |
+| Wearables, recently listed, on sale | 231 ms | 212 ms |
+| Wearables, cheapest, on sale | 231 ms | 215 ms |
+| Wearables, recently sold, on sale | 226 ms | 97 ms |
+| Wearables, recently listed | 233 ms | 206 ms |
+| Emotes, recently listed, on sale | 212 ms | 106 ms |
+
+Each median uses four alternating executions per variant. Without the
+fence on the live Polygon orders, the emote rank reached orders per
+candidate through the contract index and filtered 575,718 rows. That
+page took 473 ms against 267 ms before. With the fence, every rank reads
+the 69,712 live Polygon orders once and joins them by hash.
+
 ## Unscoped legacy catalogue price ranking
 
 The two-network fixture added 438 Ethereum items, 217,358 NFTs, and
