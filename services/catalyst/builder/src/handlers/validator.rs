@@ -19,7 +19,9 @@
 //! Each route runs in one transaction, which the seen-signature record joins:
 //! a call the node refuses rolls it back, so the validator may make the same
 //! signed call again, and only a call whose work committed spends its
-//! signature.
+//! signature. The exception is the `builder` flag being off: the signature
+//! verified, so it is kept and the call can't be made again once the flag
+//! turns on.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, OriginalUri, Path, State};
@@ -120,17 +122,26 @@ fn signed(state: &SharedState, called: &Called, body: &[u8]) -> Result<Signed, A
     Ok(Signed { mac, expires })
 }
 
+/// What an authenticated call may do next.
+enum Admission {
+    /// The signature verified, was fresh, and the area is on.
+    Verified(Verified),
+    /// The call is refused with its signature already recorded, so the same
+    /// signed call can't be made again inside its window.
+    Spent(ApiError),
+}
+
 /// Records `signed` on the call's own transaction, so a call the node
-/// refuses rolls its signature back with everything else it wrote.
+/// refuses rolls its signature back with everything else it wrote. The one
+/// refusal that keeps it is the area being off: the signature verified, and
+/// letting the call be made again would only hold it for the moment the
+/// area turns on.
 async fn authenticate(
     conn: &mut sqlx::PgConnection,
     state: &SharedState,
     signed: Signed,
     path: &str,
-) -> Result<Verified, ApiError> {
-    if !validator::enabled(&mut *conn, state).await? {
-        return Err(unauthorized());
-    }
+) -> Result<Admission, ApiError> {
     let fresh = sqlx::query(
         "INSERT INTO builder.validator_seen_signatures (signature, expires_at) VALUES ($1, $2) \
          ON CONFLICT (signature) DO NOTHING",
@@ -145,7 +156,11 @@ async fn authenticate(
         tracing::info!(%path, "builder validation: a signature seen before is refused");
         return Err(unauthorized());
     }
-    Ok(Verified(()))
+    if !validator::enabled(&mut *conn, state).await? {
+        tracing::info!(%path, "builder validation: the automated review is off; the signature is spent");
+        return Ok(Admission::Spent(unauthorized()));
+    }
+    Ok(Admission::Verified(Verified(())))
 }
 
 fn invalid_body() -> ApiError {
@@ -171,12 +186,20 @@ pub async fn claim(
 ) -> Result<Response, ApiError> {
     let signature = signed(&state, &called, &body)?;
     let mut tx = state.items.pool().begin().await?;
-    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
-        Err(refusal) => Err(refusal),
-        Ok(_) => match serde_json::from_slice::<ClaimBody>(&body) {
-            Err(_) => Err(invalid_body()),
-            Ok(ClaimBody {}) => claims::claim(&mut tx, &state).await,
-        },
+    match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+        Ok(Admission::Spent(refusal)) => {
+            tx.commit().await?;
+            return Err(refusal);
+        }
+        Ok(Admission::Verified(_)) => {}
+    }
+    let answer = match serde_json::from_slice::<ClaimBody>(&body) {
+        Err(_) => Err(invalid_body()),
+        Ok(ClaimBody {}) => claims::claim(&mut tx, &state).await,
     };
     let claimed = match answer {
         Ok(claimed) => claimed,
@@ -202,16 +225,22 @@ pub async fn lease(
 ) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
     let signature = signed(&state, &called, &body)?;
     let mut tx = state.items.pool().begin().await?;
-    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
-        Err(refusal) => Err(refusal),
-        Ok(_) => match serde_json::from_slice::<LeaseBody>(&body) {
-            Err(_) => Err(invalid_body()),
-            Ok(LeaseBody { claim_id }) => match Uuid::parse_str(&validation) {
-                Err(_) => Ok(None),
-                Ok(validation) => {
-                    claims::extend(&mut tx, state.as_ref(), validation, claim_id).await
-                }
-            },
+    match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+        Ok(Admission::Spent(refusal)) => {
+            tx.commit().await?;
+            return Err(refusal);
+        }
+        Ok(Admission::Verified(_)) => {}
+    }
+    let answer = match serde_json::from_slice::<LeaseBody>(&body) {
+        Err(_) => Err(invalid_body()),
+        Ok(LeaseBody { claim_id }) => match Uuid::parse_str(&validation) {
+            Err(_) => Ok(None),
+            Ok(validation) => claims::extend(&mut tx, state.as_ref(), validation, claim_id).await,
         },
     };
     let until = match answer {
@@ -238,12 +267,20 @@ pub async fn verdict(
 ) -> Result<StatusCode, ApiError> {
     let signature = signed(&state, &called, &body)?;
     let mut tx = state.items.pool().begin().await?;
-    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
+    let verified = match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+        Ok(Admission::Spent(refusal)) => {
+            tx.commit().await?;
+            return Err(refusal);
+        }
+        Ok(Admission::Verified(verified)) => verified,
+    };
+    let answer = match claims::Verdict::parse(&body) {
         Err(refusal) => Err(refusal),
-        Ok(verified) => match claims::Verdict::parse(&body) {
-            Err(refusal) => Err(refusal),
-            Ok(parsed) => claims::settle(&mut tx, &state, &id, parsed, &verified).await,
-        },
+        Ok(parsed) => claims::settle(&mut tx, &state, &id, parsed, &verified).await,
     };
     let told = match answer {
         Ok(told) => told,

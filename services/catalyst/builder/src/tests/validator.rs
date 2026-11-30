@@ -1392,6 +1392,42 @@ async fn a_signed_call_the_node_refused_may_be_made_again_and_a_taken_one_may_no
 }
 
 #[tokio::test]
+async fn a_call_refused_while_the_automated_review_is_off_is_not_made_again_once_it_is_on() {
+    let Some(node) = node().await else {
+        return;
+    };
+    published(&node, "Switched", 1).await;
+    set_local_flag(&node.pool, Some(false)).await;
+    let refused = validator_request("POST", CLAIMS, "{}", &Signing::default());
+    let headers = refused.headers().clone();
+    let again = || {
+        let mut repeat = Request::builder()
+            .method("POST")
+            .uri(CLAIMS)
+            .body(Body::from("{}"))
+            .unwrap();
+        *repeat.headers_mut() = headers.clone();
+        repeat
+    };
+    assert_eq!(
+        send(&node.app, refused).await,
+        (401, UNAUTHORIZED.to_string())
+    );
+    set_local_flag(&node.pool, Some(true)).await;
+    assert_eq!(
+        send(&node.app, again()).await,
+        (401, UNAUTHORIZED.to_string()),
+        "the signature it verified while the review was off is spent"
+    );
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM builder.validator_seen_signatures")
+        .fetch_one(&node.pool)
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    assert_eq!(claim(&node).await.0, 200, "a call signed afresh is taken");
+}
+
+#[tokio::test]
 async fn an_unsupported_verdict_settles_the_request_though_it_calls_itself_retryable() {
     let Some(node) = node().await else {
         return;
