@@ -732,8 +732,14 @@ pub(crate) async fn on_third_party_publish(
 /// recover hands the review to a curator. The curators' notices to send
 /// after the commit.
 /// `payload` when it fits [`MAX_VERDICT_PAYLOAD`], else the same object with
-/// each judged item cut to [`KEPT_ITEM_FIELDS`] and `truncated` set.
+/// each judged item cut to [`KEPT_ITEM_FIELDS`] and `truncated` set, and
+/// past the bound again only the verdict, the validation it answers, the
+/// rules it ran and how many items it named, so the timeline never keeps
+/// more than the bound for one verdict.
 fn within_payload_bound(payload: Box<RawValue>) -> Result<Box<RawValue>, ApiError> {
+    let raw = |value: &Value| {
+        to_raw_value(value).map_err(|e| ApiError::internal(format!("verdict payload: {e}")))
+    };
     if payload.get().len() <= MAX_VERDICT_PAYLOAD {
         return Ok(payload);
     }
@@ -742,13 +748,30 @@ fn within_payload_bound(payload: Box<RawValue>) -> Result<Box<RawValue>, ApiErro
     let Some(object) = value.as_object_mut() else {
         return Ok(payload);
     };
+    let counted = object
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     if let Some(items) = object.get_mut("items").and_then(Value::as_array_mut) {
         for item in items.iter_mut().filter_map(Value::as_object_mut) {
             item.retain(|field, _| KEPT_ITEM_FIELDS.contains(&field.as_str()));
         }
     }
     object.insert("truncated".into(), Value::Bool(true));
-    to_raw_value(&value).map_err(|e| ApiError::internal(format!("verdict payload: {e}")))
+    let named = |field: &str| object.get(field).cloned().unwrap_or(Value::Null);
+    let minimal = json!({
+        "verdict": named("verdict"),
+        "validationId": named("validationId"),
+        "rulesVersion": named("rulesVersion"),
+        "items": [],
+        "itemCount": counted,
+        "truncated": true,
+    });
+    let cut = raw(&value)?;
+    if cut.get().len() <= MAX_VERDICT_PAYLOAD {
+        return Ok(cut);
+    }
+    raw(&minimal)
 }
 
 pub(crate) async fn on_verdict(
@@ -988,6 +1011,42 @@ async fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verdict_the_timeline_cannot_hold_keeps_only_what_names_it() {
+        let item = |n: usize| {
+            json!({
+                "itemId": "x".repeat(4_000) + &n.to_string(),
+                "contentHash": "a".repeat(64),
+                "passed": true,
+                "findings": [{ "message": "y".repeat(10_000) }],
+            })
+        };
+        let whole = to_raw_value(&json!({
+            "verdict": "passed",
+            "validationId": "3f1d0b36-6a1e-4c2f-9b3d-0d9a2c7b1e55",
+            "rulesVersion": "1.4.0",
+            "items": (0..50).map(item).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        assert!(whole.get().len() > MAX_VERDICT_PAYLOAD);
+        let kept = within_payload_bound(whole).unwrap();
+        assert!(
+            kept.get().len() <= MAX_VERDICT_PAYLOAD,
+            "the timeline kept {} bytes",
+            kept.get().len()
+        );
+        let value: Value = serde_json::from_str(kept.get()).unwrap();
+        assert_eq!(
+            (
+                value["truncated"].clone(),
+                value["itemCount"].clone(),
+                value["items"].clone(),
+                value["rulesVersion"].clone()
+            ),
+            (json!(true), json!(50), json!([]), json!("1.4.0"))
+        );
+    }
 
     #[test]
     fn a_page_and_its_length_are_read_as_builder_server_reads_them() {
