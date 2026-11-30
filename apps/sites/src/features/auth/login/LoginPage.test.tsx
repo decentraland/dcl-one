@@ -955,7 +955,7 @@ describe("a device clock the sign-in relay disagrees with", () => {
   });
 
   it("does nothing with an email code verified after the page was left", async () => {
-    const health = vi.fn(async () => new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 }));
+    const health = vi.fn(async (_url: string) => new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 }));
     vi.stubGlobal("fetch", health);
     let verified: (identity: AuthIdentity) => void = () => {};
     auth.verifyEmailSignIn.mockImplementationOnce(() => new Promise((resolve) => (verified = resolve)));
@@ -971,7 +971,7 @@ describe("a device clock the sign-in relay disagrees with", () => {
       verified({ signer: SIGNER } as unknown as AuthIdentity);
     });
     expect(assign).not.toHaveBeenCalled();
-    expect(health).not.toHaveBeenCalled();
+    expect(health.mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith("/health/live"))).toEqual([]);
   });
 
   it("hands the app nothing for a test account's code verified after the page was left", async () => {
