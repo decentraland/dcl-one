@@ -210,7 +210,8 @@ fn answer(
             id: bytes32_hex(credit.salt),
             amount: amount.clone(),
             available_amount: amount,
-            expires_at: credit.expires_at as i64,
+            expires_at: i64::try_from(credit.expires_at)
+                .map_err(|_| ApiError::Internal("credit expiry is past i64".into()))?,
             signature,
             contract: format!("{:#x}", credit.manager),
         },
@@ -262,7 +263,12 @@ pub async fn authorize(
     })?;
     let buyer = EvmAddress::parse(signer.as_str())
         .map_err(|_| ApiError::bad_request("Invalid or missing signed-fetch authentication"))?;
-    let chain_id = ChainId(settings.usage.chain_id as u64);
+    let chain_id = ChainId(u64::try_from(settings.usage.chain_id).map_err(|_| {
+        ApiError::Internal(format!(
+            "invalid usage chain id {}",
+            settings.usage.chain_id
+        ))
+    })?);
     let manager = EvmAddress::parse(contract).map_err(|_| {
         ApiError::Internal("CREDITS_MANAGER_CONTRACT is not an address".to_string())
     })?;
@@ -287,7 +293,9 @@ pub async fn authorize(
         ));
     }
     let now = chrono::Utc::now();
-    if request.expires_at <= now.timestamp() as u64 {
+    let now_s = u64::try_from(now.timestamp())
+        .map_err(|_| ApiError::Internal("the clock is before 1970".into()))?;
+    if request.expires_at <= now_s {
         return Err(bad_request("The external call has expired"));
     }
     let call = ExternalCallIdentity {
@@ -379,8 +387,12 @@ pub async fn authorize(
             .ok_or_else(|| ApiError::Internal("CSPRNG unavailable".into()))?,
     );
     let salt_hex = bytes32_hex(salt);
-    let expires_at_s = now.timestamp() as u64 + settings.credit_ttl_seconds;
-    let expires_at = chrono::DateTime::from_timestamp(expires_at_s as i64, 0)
+    let expires_at_s = now_s
+        .checked_add(settings.credit_ttl_seconds)
+        .ok_or_else(|| ApiError::Internal("expiry out of range".into()))?;
+    let expires_at = i64::try_from(expires_at_s)
+        .ok()
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .ok_or_else(|| ApiError::Internal("expiry out of range".into()))?
         .naive_utc();
     let credit = CreditIdentity {
@@ -397,7 +409,8 @@ pub async fn authorize(
         charged_cents: charged.get(),
         sale_kind: SALE_KIND,
         asset_kind: ASSET_KIND,
-        asset_chain_id: chain_id.0 as i64,
+        asset_chain_id: crate::types::chain_id_column(chain_id.0)
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
         asset_contract: collection.clone(),
         asset_item_id: None,
         asset_token_id: None,
@@ -410,7 +423,8 @@ pub async fn authorize(
     let group = NewGroup {
         id: &salt_hex,
         address: signer.as_str(),
-        chain_id: chain_id.0 as i64,
+        chain_id: crate::types::chain_id_column(chain_id.0)
+            .map_err(|e| ApiError::Internal(e.to_string()))?,
         contract: &manager.to_string(),
         credit_hash: &bytes32_hex(credit.credit_hash()),
         quoted_cents: quoted.get(),
@@ -473,14 +487,14 @@ async fn replay(
     let stored = || ApiError::Internal("a replayed publication authorization is incomplete".into());
     let credit = CreditIdentity {
         sender: call.sender,
-        chain_id: row.chain_id.ok_or_else(stored)? as u64,
+        chain_id: u64::try_from(row.chain_id.ok_or_else(stored)?).map_err(|_| stored())?,
         manager: row
             .contract
             .as_deref()
             .and_then(|contract| contract.parse().ok())
             .ok_or_else(stored)?,
         value: U256::from_str_radix(&row.amount_wei, 10).map_err(|_| stored())?,
-        expires_at: row.expires_at.and_utc().timestamp() as u64,
+        expires_at: u64::try_from(row.expires_at.and_utc().timestamp()).map_err(|_| stored())?,
         salt: parse_bytes32(&row.id).ok_or_else(stored)?,
     };
     answer(
@@ -547,7 +561,7 @@ pub async fn guard_relayed(
     )
     .bind(bytes32_hex(B256::from(credit.salt)))
     .bind(sender.to_string())
-    .bind(chain_id.0 as i64)
+    .bind(crate::types::chain_id_column::<i64>(chain_id.0).map_err(|e| e.to_string())?)
     .bind(format!("{manager:#x}"))
     .bind(credit.value.get().to_string())
     .bind(expires_at)

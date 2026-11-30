@@ -4,6 +4,14 @@
 //! or signed, the relay's acceptance of exactly the authorized call, and the
 //! ledger line's settlement and expiry.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use alloy::signers::local::PrivateKeySigner;
