@@ -1210,7 +1210,7 @@ async fn an_acceptance_is_stored_without_a_warehouse_and_attempts_are_bounded() 
 }
 
 #[tokio::test]
-async fn an_acceptance_the_warehouse_refuses_is_never_sent_again_and_a_throttled_one_is() {
+async fn an_acceptance_the_warehouse_refuses_is_never_sent_again_and_a_misconfigured_forward_is() {
     let warehouse = FakeWarehouse::default();
     let Some(pool) = own_pool(6).await else {
         return;
@@ -1225,9 +1225,12 @@ async fn an_acceptance_the_warehouse_refuses_is_never_sent_again_and_a_throttled
     .await;
     for (status, retried) in [
         (400, false),
-        (401, false),
-        (403, false),
-        (404, false),
+        (413, false),
+        (422, false),
+        (301, true),
+        (401, true),
+        (403, true),
+        (404, true),
         (408, true),
         (429, true),
         (502, true),

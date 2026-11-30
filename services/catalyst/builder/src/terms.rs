@@ -5,13 +5,15 @@
 //! `{context, event, body}`. The acceptance is stored first; the forward is
 //! tried once right after, through the guarded client that follows no
 //! redirect, and then by [`forward_due`] (the leased `builder-terms-forward`
-//! job) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute. A
-//! delivery the warehouse answers with a 5xx, 408 or 429 status, or that
-//! fails on the way, is retried; any other refusal ends its attempts. One it
-//! received but whose answer was lost is sent again. No route answers the
-//! stored rows, and a signer's acceptance replaces its earlier one of the
-//! same collection and event, so they stay one per collection, signer and
-//! event, each naming at most as many hashes as the collection has items.
+//! job) at most [`MAX_ATTEMPTS`] times, doubling the wait from a minute.
+//! Only a status that refuses the body ([`BODY_REFUSED`]) ends its attempts;
+//! every other answer, and a failure on the way, is retried, so a rotated
+//! token or a moved address costs nothing that is fixed within the attempts.
+//! One the warehouse received but whose answer was lost is sent again. No
+//! route answers the stored rows, and a signer's acceptance replaces its
+//! earlier one of the same collection and event, so they stay one per
+//! collection, signer and event, each naming at most as many hashes as the
+//! collection has items.
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -24,6 +26,11 @@ use crate::newsletter::is_valid_email;
 
 /// The most attempts an acceptance's forward gets.
 pub const MAX_ATTEMPTS: i32 = 6;
+/// The statuses that end a forward's attempts: the warehouse refused the
+/// body it was sent, and sending it again would be refused the same way.
+/// Every other answer is a setting to fix or a failure to wait out, both of
+/// which the attempts that are left may still get through.
+const BODY_REFUSED: [u16; 3] = [400, 413, 422];
 /// The most due acceptances one pass forwards.
 pub const PASS_LIMIT: i64 = 50;
 /// The most hashes an acceptance names (builder-server's bound).
@@ -278,19 +285,13 @@ async fn send(state: &State, event: &str, body: &Value) -> Sent {
         .await;
     match sent.map(|response| response.status()) {
         Ok(status) if status.is_success() => Sent::Delivered,
-        Ok(status)
-            if status.is_server_error()
-                || matches!(
-                    status,
-                    reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
-                ) =>
-        {
-            tracing::warn!(%status, event, "warehouse could not take a terms acceptance; it is retried");
-            Sent::Retried
-        }
-        Ok(status) => {
+        Ok(status) if BODY_REFUSED.contains(&status.as_u16()) => {
             tracing::error!(%status, event, "warehouse refused a terms acceptance; it is not sent again");
             Sent::Refused
+        }
+        Ok(status) => {
+            tracing::warn!(%status, event, "warehouse could not take a terms acceptance; it is retried");
+            Sent::Retried
         }
         Err(error) => {
             tracing::warn!(
