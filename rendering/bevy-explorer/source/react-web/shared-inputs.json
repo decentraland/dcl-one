@@ -11176,7 +11176,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "a98d9181e4cd7bb217bb5456a806d1189d4be711b1a0c48a78948d72afd2b8fc"
+      "sha256": "a4ab1a89c68bc886d464efcb4abc3e531743f3556b405739853772f7feb6bcdb"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -11240,7 +11240,7 @@
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "89db23c68b7c9c5e1f0995da9dc8c311cda29b5cff0c0157c68cfc9b9eba5a1a"
+      "sha256": "67fe3dfbaf1b9f862b4d91b09b9f4005d9e01769194fc4dd99fb485854c20624"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -11456,7 +11456,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "1178156b37965075aac9e572df61555214b4fae6e6bc9d11eb1e3a7a5ed43dab"
+      "sha256": "218da52c628e995537f6b8717586a4a2a31455d0051a79f61d1cc3a250360a01"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -11592,7 +11592,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "70e950795a06bdebd208daf570a581d8ca57386724f0148251b19d6299916a04"
+      "sha256": "0c7a40630a2a5d1ee23b57b25f8c1633384ad6290801a6e04ff8c96ae0f96e57"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
