@@ -474,7 +474,7 @@
       "anchors": []
     },
     "review-text-bounds": {
-      "text": "POST /v1/collections/:id/comments and .../curation/appeal: a collection takes at most 200 comments and 5 appeals in a UTC day and a wallet writes at most 200 comments and 20 appeals in a UTC day across collections (an appeal recorded by a changes submission counts too); beyond, 429 {ok:false, data:{id, retryAt}} with the next UTC day. Upstream bounds only the rate per wallet.",
+      "text": "POST /v1/collections/:id/comments and .../curation/appeal: a collection takes at most 200 comments from each side, the creators' and the curators', and 5 appeals in a UTC day, and a wallet writes at most 200 comments and 20 appeals in a UTC day across collections (an appeal recorded by a changes submission counts too); beyond, 429 {ok:false, data:{id, retryAt}} with the next UTC day. Upstream bounds only the rate per wallet.",
       "captures": [],
       "anchors": []
     },

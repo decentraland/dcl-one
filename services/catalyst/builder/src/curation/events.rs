@@ -291,11 +291,12 @@ pub async fn started_at(
     Ok(at.unwrap_or(fallback))
 }
 
-/// How many events of `kind` were written in `[from, to)`: on `collection`,
-/// and by `address` on any collection.
+/// How many events of `kind` were written in `[from, to)`: on `collection`
+/// by `actor`'s side, and by `address` on any collection.
 pub async fn written(
     conn: &mut PgConnection,
     kind: &str,
+    actor: Actor,
     collection: Uuid,
     address: &str,
     from: NaiveDateTime,
@@ -304,7 +305,7 @@ pub async fn written(
     Ok(sqlx::query_as(
         "SELECT \
            (SELECT count(*) FROM builder.collection_events WHERE collection_id = $2 AND type = $1 \
-              AND created_at >= $4 AND created_at < $5), \
+              AND actor = $6 AND created_at >= $4 AND created_at < $5), \
            (SELECT count(*) FROM builder.collection_events WHERE actor_address = $3 AND type = $1 \
               AND created_at >= $4 AND created_at < $5 \
               AND type IN ('review.comment', 'review.appeal_requested'))",
@@ -314,6 +315,7 @@ pub async fn written(
     .bind(address)
     .bind(from)
     .bind(to)
+    .bind(actor.as_str())
     .fetch_one(conn)
     .await?)
 }

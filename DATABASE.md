@@ -2481,7 +2481,8 @@ Writers, each under the collection's row lock in its own transaction:
   request writer does.
 - A comment and an appeal take a transaction advisory lock on the writing
   wallet, count that wallet's comments or appeals of the UTC day across
-  collections and the collection's own, and insert one event.
+  collections and the collection's own of the writer's `actor` side, and
+  insert one event.
 - The leased `builder-validation-requests` job writes the give-up error of
   each request it abandons or expires in the statement that settles it.
 - A third-party publication writes its curator hand-off once.
@@ -2493,15 +2494,17 @@ Readers: a timeline page (a count and at most 200 rows newest first, by
 `collection_events_collection_created_idx`); the newest start, a
 validation's verdict, a curator decision after a start, the newest event
 that isn't a comment and the judged content hashes of the last 50 verdicts,
-each over the collection's events; the wallet's daily count over the
+each over the collection's events; the collection's daily count over its
+events of the writer's `actor`; the wallet's daily count over the
 partial index `collection_events_creator_text_idx (actor_address,
 created_at)` on comments and appeals.
 
 Invariants:
 
 - One verdict event per validation and reason.
-- A collection takes at most 200 comments and five appeals in a UTC day; a
-  wallet writes at most 200 comments and 20 appeals in a UTC day.
+- A collection takes at most 200 comments from each side, the creators' and
+  the curators', and five appeals in a UTC day; a wallet writes at most 200
+  comments and 20 appeals in a UTC day.
 - The validator's curation writes set `reviewed_by = 'validator'` and are
   audited in `ops.admin_audit` with the actor `validator`.
 

@@ -1481,8 +1481,11 @@ async fn creator_text_is_bounded_per_collection_and_per_caller_each_utc_day() {
         (status, body["error"].clone()),
         (429, json!("The daily limit of comments was reached"))
     );
-    let (status, _) = post(&node, CURATOR_KEY, first, "comments", comment.clone()).await;
-    assert_eq!(status, 429, "the collection's bound holds for everyone");
+    let (status, body) = post(&node, CURATOR_KEY, first, "comments", comment.clone()).await;
+    assert_eq!(
+        status, 200,
+        "the curators keep their own share of the collection's day: {body}"
+    );
     let caller_left = crate::review::COMMENTS_PER_CALLER - crate::review::COMMENTS_PER_COLLECTION;
     for _ in 0..caller_left {
         assert_eq!(

@@ -39,7 +39,8 @@ use crate::{SharedState, State};
 /// The feature whose flag (`builder-auto-curation-review-flow`) turns the
 /// review flow on.
 pub const FEATURE: &str = "auto-curation-review-flow";
-/// The most comments one collection takes in a UTC day.
+/// The most comments one collection takes in a UTC day from each side, the
+/// creators' and the curators'.
 pub const COMMENTS_PER_COLLECTION: usize = 200;
 /// The most comments one wallet writes in a UTC day.
 pub const COMMENTS_PER_CALLER: usize = 200;
@@ -187,13 +188,15 @@ pub async fn timeline(
     })
 }
 
-/// Refuses a creator's text past the day's bound for its collection or its
-/// writer, with the writer's texts serialized while the caller's
-/// transaction holds them.
+/// Refuses a text past the day's bound for its collection and `actor`'s
+/// side, or for its writer, with the writer's texts serialized while the
+/// caller's transaction holds them. The sides are bounded apart so one
+/// creator cannot spend a collection's day for the curators.
 async fn bounded(
     conn: &mut PgConnection,
     state: &State,
     kind: &str,
+    actor: Actor,
     collection: Uuid,
     address: &str,
     (per_collection, per_caller): (usize, usize),
@@ -206,7 +209,7 @@ async fn bounded(
     let at = now(state);
     let from = at.date().and_time(NaiveTime::MIN);
     let (on_collection, by_caller) =
-        events::written(conn, kind, collection, address, from, next_day(at)).await?;
+        events::written(conn, kind, actor, collection, address, from, next_day(at)).await?;
     if on_collection >= crate::shared::casts::len_i64(per_collection)
         || by_caller >= crate::shared::casts::len_i64(per_caller)
     {
@@ -257,10 +260,16 @@ pub async fn comment(
             );
         }
     }
+    let actor = if curator.committee() {
+        Actor::Curator
+    } else {
+        Actor::Creator
+    };
     bounded(
         &mut tx,
         state,
         "review.comment",
+        actor,
         id,
         curator.signer(),
         (COMMENTS_PER_COLLECTION, COMMENTS_PER_CALLER),
@@ -271,11 +280,6 @@ pub async fn comment(
     if let Some(item) = item {
         payload["itemId"] = json!(item);
     }
-    let actor = if curator.committee() {
-        Actor::Curator
-    } else {
-        Actor::Creator
-    };
     let event = events::record(
         &mut tx,
         id,
@@ -416,6 +420,7 @@ async fn appeal_event(
         conn,
         state,
         APPEAL_REQUESTED,
+        Actor::Creator,
         collection,
         signer,
         (APPEALS_PER_COLLECTION, APPEALS_PER_CALLER),
