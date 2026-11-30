@@ -227,16 +227,17 @@ const rangeCount = (r: TileRange): number => (r.i1 - r.i0 + 1) * (r.j1 - r.j0 + 
 
 /**
  * The detail tiles a view needs: the level `levelFor` picks, stepped down until the rect covers at
- * most `MAX_DETAIL_TILES`. Level 3 is the base chunks' own imagery, so it yields no tiles.
+ * most `MAX_DETAIL_TILES`. Level 3 spans the same 8×8 grid as the base chunks but is a newer
+ * capture, so it is drawn over them at every zoom; the whole grid at level 3 is 64 tiles.
  */
 export function planDetail(rect: ParcelRect, screenPxPerParcel: number): { level: number; tiles: TileId[] } {
   let level = levelFor(screenPxPerParcel)
-  let range = level > DETAIL_BASE_LEVEL ? tileRange(rect, level) : null
+  let range = tileRange(rect, level)
   while (range != null && level > DETAIL_BASE_LEVEL && rangeCount(range) > MAX_DETAIL_TILES) {
     level--
-    range = level > DETAIL_BASE_LEVEL ? tileRange(rect, level) : null
+    range = tileRange(rect, level)
   }
-  if (range == null || level <= DETAIL_BASE_LEVEL) return { level, tiles: [] }
+  if (range == null) return { level, tiles: [] }
   const tiles: TileId[] = []
   for (let j = range.j0; j <= range.j1; j++) {
     for (let i = range.i0; i <= range.i1; i++) tiles.push({ level, i, j })

@@ -172,8 +172,17 @@ describe('planDetail', () => {
   const BASE_PX_PARCEL_MAX = BASE_PX_PER_PARCEL * 32
   const around = (x: number, y: number, half: number) => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
 
-  it('asks for no tiles at the base level', () => {
-    expect(planDetail(around(0, 0, 20), BASE_PX_PER_PARCEL)).toEqual({ level: 3, tiles: [] })
+  it('lists the level-3 tiles at the base zoom, which cover the stale base chunks', () => {
+    // 40 parcels across the origin: chunk columns and rows 3 and 4
+    expect(planDetail(around(0, 0, 20), BASE_PX_PER_PARCEL)).toEqual({
+      level: 3,
+      tiles: [
+        { level: 3, i: 3, j: 3 },
+        { level: 3, i: 4, j: 3 },
+        { level: 3, i: 3, j: 4 },
+        { level: 3, i: 4, j: 4 }
+      ]
+    })
   })
 
   it('lists the tiles of the chosen level', () => {
@@ -191,8 +200,10 @@ describe('planDetail', () => {
     expect(plan.tiles.length).toBeLessThanOrEqual(MAX_DETAIL_TILES)
   })
 
-  it('falls back to the base imagery when even level 4 is too many tiles', () => {
-    expect(planDetail(around(0, 0, 150), BASE_PX_PARCEL_MAX)).toEqual({ level: 3, tiles: [] })
+  it('steps down to level 3 when even level 4 is too many tiles', () => {
+    const plan = planDetail(around(0, 0, 150), BASE_PX_PARCEL_MAX)
+    expect(plan.level).toBe(3)
+    expect(plan.tiles).toHaveLength(MAX_DETAIL_TILES)
   })
 
   it('has nothing to ask for off the grid', () => {
