@@ -35,10 +35,13 @@ pub struct Claimed {
 
 type ClaimableRow = (Uuid, Uuid, Vec<Uuid>, Option<String>);
 
-/// Claims the oldest claimable request; `None` when there is none.
-pub async fn claim(state: &State) -> Result<Option<Claimed>, ApiError> {
+/// Claims the oldest claimable request on the caller's transaction, which
+/// the caller commits; `None` when there is none.
+pub async fn claim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &State,
+) -> Result<Option<Claimed>, ApiError> {
     let now = (state.now)();
-    let mut tx = state.items.pool().begin().await?;
     loop {
         let claimable: Option<ClaimableRow> = sqlx::query_as(
             "SELECT r.id, r.collection_id, r.item_ids, c.contract_address \
@@ -50,14 +53,13 @@ pub async fn claim(state: &State) -> Result<Option<Claimed>, ApiError> {
         .bind(now.naive_utc())
         .bind(MAX_CLAIMS)
         .bind((now - LOCK_HOLDS).naive_utc())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let Some((validation_id, collection_id, item_ids, contract)) = claimable else {
-            tx.commit().await?;
             return Ok(None);
         };
         let items = match &contract {
-            Some(_) => saved_items(&mut tx, collection_id, Some(&item_ids)).await?,
+            Some(_) => saved_items(&mut **tx, collection_id, Some(&item_ids)).await?,
             None => Vec::new(),
         };
         let Some(contract) = contract.filter(|_| !items.is_empty()) else {
@@ -66,7 +68,7 @@ pub async fn claim(state: &State) -> Result<Option<Claimed>, ApiError> {
             )
             .bind(validation_id)
             .bind(now.naive_utc())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             tracing::info!(validation = %validation_id, collection = %collection_id, "builder validation: its items are gone");
             continue;
@@ -101,9 +103,8 @@ pub async fn claim(state: &State) -> Result<Option<Claimed>, ApiError> {
         .bind(now.naive_utc())
         .bind(lease_until.naive_utc())
         .bind(Value::Object(hashes))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-        tx.commit().await?;
         tracing::info!(validation = %validation_id, collection = %collection_id, claim = %claim_id, items = manifest.len(), "builder validation claimed");
         return Ok(Some(Claimed {
             validation_id,
@@ -119,6 +120,7 @@ pub async fn claim(state: &State) -> Result<Option<Claimed>, ApiError> {
 /// most [`LEASE_LIMIT`] after the claim; `None` when the claim isn't
 /// current.
 pub async fn extend(
+    conn: &mut sqlx::PgConnection,
     state: &State,
     validation: Uuid,
     claim: Uuid,
@@ -134,7 +136,7 @@ pub async fn extend(
     .bind(now.naive_utc())
     .bind((now + LEASE).naive_utc())
     .bind(LEASE_LIMIT)
-    .fetch_optional(state.items.pool())
+    .fetch_optional(conn)
     .await?;
     if until.is_none() {
         tracing::info!(%validation, %claim, "builder validation: lease refused, the claim is not current");
@@ -303,6 +305,27 @@ fn one_line(text: &str) -> String {
     }
 }
 
+/// What the curators are told once a verdict's transaction commits.
+#[derive(Default)]
+pub struct Told {
+    collection: Option<Uuid>,
+    name: String,
+    notices: Vec<crate::curation::slack::Notice>,
+}
+
+impl Told {
+    pub fn send(self, state: &State) {
+        let Some(collection) = self.collection else {
+            return;
+        };
+        for notice in self.notices {
+            state
+                .notices
+                .send(&state.guarded, collection, &self.name, "", notice);
+        }
+    }
+}
+
 fn another_collection(data: Value) -> ApiError {
     ApiError::bad_request("The result belongs to another collection").with_data(data)
 }
@@ -324,14 +347,16 @@ fn backoff(claims: i16) -> TimeDelta {
 /// verdict also acts on the review in the same transaction
 /// ([`crate::review::on_verdict`]). 400 for a verdict about another
 /// collection than `path_id` or an item its request didn't name. Everything
-/// the answer needs is read before the commit, so a verdict is either taken
+/// the answer needs is read on the caller's transaction, which the caller
+/// commits before sending the [`Told`] notices, so a verdict is either taken
 /// whole, with its curator notices, or not taken at all.
 pub async fn settle(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &State,
     path_id: &str,
     verdict: Verdict,
     verified: &crate::handlers::validator::Verified,
-) -> Result<(), ApiError> {
+) -> Result<Told, ApiError> {
     if verdict.collection_id != path_id {
         return Err(another_collection(
             json!({ "id": path_id, "collectionId": verdict.collection_id }),
@@ -341,16 +366,15 @@ pub async fn settle(
         return Err(ApiError::bad_request("Invalid request body"));
     };
     let now = (state.now)();
-    let mut tx = state.items.pool().begin().await?;
     let named: Option<Uuid> =
         sqlx::query_scalar("SELECT collection_id FROM builder.validation_requests WHERE id = $1")
             .bind(validation)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?;
     if let Some(collection) = named {
         sqlx::query("SELECT 1 FROM builder.collections WHERE id = $1 FOR UPDATE")
             .bind(collection)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
     type RequestRow = (
@@ -369,13 +393,13 @@ pub async fn settle(
          FROM builder.validation_requests WHERE id = $1 FOR UPDATE",
     )
     .bind(validation)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some((collection, item_ids, claim, lease_until, settled, requested_at, claims, handed)) =
         request
     else {
         tracing::info!(%validation, "builder validation: a verdict for no request");
-        return Ok(());
+        return Ok(Told::default());
     };
     if collection.to_string() != path_id {
         return Err(another_collection(json!({ "id": path_id })));
@@ -395,7 +419,7 @@ pub async fn settle(
         && lease_until.is_some_and(|until| until.and_utc() >= now);
     if !current {
         tracing::info!(%validation, %collection, claim = %verdict.claim_id, "builder validation: a verdict from a claim that isn't current settles nothing");
-        return Ok(());
+        return Ok(Told::default());
     }
     let handed_over = verdict.reason.as_deref() == Some(UNSUPPORTED);
     let retry = verdict.verdict == Outcome::Error && verdict.retryable == Some(true) && !handed_over;
@@ -403,7 +427,7 @@ pub async fn settle(
         sqlx::query("UPDATE builder.validation_requests SET lease_until = $2 WHERE id = $1")
             .bind(validation)
             .bind((now + backoff(claims)).naive_utc())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     } else {
         sqlx::query(
@@ -412,7 +436,7 @@ pub async fn settle(
         .bind(validation)
         .bind(now.naive_utc())
         .bind(verdict.verdict.as_str())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
     let current_hashes: std::collections::HashMap<String, String> =
@@ -420,10 +444,10 @@ pub async fn settle(
             "SELECT contract_address FROM builder.collections WHERE id = $1",
         )
         .bind(collection)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
         {
-            Some(contract) => saved_items(&mut tx, collection, Some(&item_ids))
+            Some(contract) => saved_items(&mut **tx, collection, Some(&item_ids))
                 .await?
                 .iter()
                 .map(|item| {
@@ -449,9 +473,9 @@ pub async fn settle(
         })
         .map(|item| item.item_id.as_str())
         .collect();
-    let notices = if crate::review::enabled(&mut tx, state).await? {
+    let notices = if crate::review::enabled(&mut **tx, state).await? {
         crate::review::on_verdict(
-            &mut tx,
+            &mut **tx,
             state,
             &crate::access::validator_verdict(verified, collection),
             validation,
@@ -468,15 +492,9 @@ pub async fn settle(
     } else {
         sqlx::query_scalar("SELECT name FROM builder.collections WHERE id = $1")
             .bind(collection)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?
     };
-    tx.commit().await?;
-    for notice in notices {
-        state
-            .notices
-            .send(&state.guarded, collection, &name, "", notice);
-    }
     let items: Vec<String> = verdict
         .items
         .iter()
@@ -496,5 +514,9 @@ pub async fn settle(
         stale = %stale.join(" "),
         "builder validation verdict"
     );
-    Ok(())
+    Ok(Told {
+        collection: Some(collection),
+        name,
+        notices,
+    })
 }

@@ -2411,9 +2411,10 @@ Writers and readers:
   days ago (`validation_requests_settled_idx`) and seen signatures whose
   window has passed (`validator_seen_signatures_expires_idx`).
 - Each validator call whose signature verifies inserts its signature
-  (`ON CONFLICT DO NOTHING` on the primary key); a call that inserts nothing
-  is a replay. A call the node answers with an error deletes its own
-  signature by primary key, so the same signed call may be made again.
+  (`ON CONFLICT DO NOTHING` on the primary key) on the call's own
+  transaction, which also carries its claim, lease or verdict; a call that
+  inserts nothing is a replay, and a call the node refuses rolls the row
+  back with the rest of its work.
 
 A changes submission also reads `shop.items.content_hash` for the
 collection's contract on `matic`, by the copy's `(network,

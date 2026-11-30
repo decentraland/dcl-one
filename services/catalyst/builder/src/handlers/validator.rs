@@ -11,9 +11,10 @@
 //! them reads the database before the signature verifies. Then the body is
 //! parsed.
 //!
-//! A call that answers an error changed nothing, so its signature is given
-//! back and the validator may make the same signed call again; only a call
-//! that answered is spent.
+//! Each route runs in one transaction, which the seen-signature record joins:
+//! a call the node refuses rolls it back, so the validator may make the same
+//! signed call again, and only a call whose work committed spends its
+//! signature.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, OriginalUri, Path, State};
@@ -79,46 +80,18 @@ fn unauthorized() -> ApiError {
 
 /// A validator call whose signature verified, fresh and never seen before:
 /// made only here, the proof `access::validator_verdict` takes.
-pub struct Verified(String);
+#[derive(Debug)]
+pub struct Verified(());
 
-impl std::fmt::Debug for Verified {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Verified")
-    }
+/// The verified signature of a validator call and the end of its window:
+/// reached without reading the database, so a forgery is refused before any
+/// connection is taken.
+struct Signed {
+    mac: String,
+    expires: DateTime<chrono::Utc>,
 }
 
-impl Verified {
-    /// Gives back the signature a refused call spent, so the validator may
-    /// make the same signed call again: a call that answered an error
-    /// changed nothing.
-    async fn release(self, state: &SharedState) {
-        if let Err(error) =
-            sqlx::query("DELETE FROM builder.validator_seen_signatures WHERE signature = $1")
-                .bind(&self.0)
-                .execute(state.items.pool())
-                .await
-        {
-            tracing::warn!(%error, "builder validation: a refused call kept its signature");
-        }
-    }
-}
-
-async fn answered<T>(
-    state: &SharedState,
-    verified: Verified,
-    answer: Result<T, ApiError>,
-) -> Result<T, ApiError> {
-    if answer.is_err() {
-        verified.release(state).await;
-    }
-    answer
-}
-
-async fn authenticate(
-    state: &SharedState,
-    called: &Called,
-    body: &[u8],
-) -> Result<Verified, ApiError> {
+fn signed(state: &SharedState, called: &Called, body: &[u8]) -> Result<Signed, ApiError> {
     let secret = state
         .settings
         .validator_secret
@@ -136,28 +109,38 @@ async fn authenticate(
         (state.now)().timestamp_millis(),
     )
     .ok_or_else(unauthorized)?;
-    let mut conn = state.items.pool().acquire().await?;
-    if !validator::enabled(&mut conn, state).await? {
-        return Err(unauthorized());
-    }
     let expires = timestamp_ms(timestamp)
         .and_then(|sent| DateTime::from_timestamp_millis(sent + WINDOW_MS))
         .ok_or_else(unauthorized)?;
+    Ok(Signed { mac, expires })
+}
+
+/// Records `signed` on the call's own transaction, so a call the node
+/// refuses rolls its signature back with everything else it wrote.
+async fn authenticate(
+    conn: &mut sqlx::PgConnection,
+    state: &SharedState,
+    signed: Signed,
+    path: &str,
+) -> Result<Verified, ApiError> {
+    if !validator::enabled(&mut *conn, state).await? {
+        return Err(unauthorized());
+    }
     let fresh = sqlx::query(
         "INSERT INTO builder.validator_seen_signatures (signature, expires_at) VALUES ($1, $2) \
          ON CONFLICT (signature) DO NOTHING",
     )
-    .bind(&mac)
-    .bind(expires.naive_utc())
+    .bind(&signed.mac)
+    .bind(signed.expires.naive_utc())
     .execute(&mut *conn)
     .await?
     .rows_affected()
         == 1;
     if !fresh {
-        tracing::info!(path = %called.path.request, "builder validation: a signature seen before is refused");
+        tracing::info!(%path, "builder validation: a signature seen before is refused");
         return Err(unauthorized());
     }
-    Ok(Verified(mac))
+    Ok(Verified(()))
 }
 
 fn invalid_body() -> ApiError {
@@ -181,16 +164,27 @@ pub async fn claim(
     called: Called,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let verified = authenticate(&state, &called, &body).await?;
-    let answer = async {
-        serde_json::from_slice::<ClaimBody>(&body).map_err(|_| invalid_body())?;
-        Ok(match claims::claim(&state).await? {
-            Some(claimed) => Json(ApiData::ok(claimed)).into_response(),
-            None => StatusCode::NO_CONTENT.into_response(),
-        })
-    }
-    .await;
-    answered(&state, verified, answer).await
+    let signature = signed(&state, &called, &body)?;
+    let mut tx = state.items.pool().begin().await?;
+    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => Err(refusal),
+        Ok(_) => match serde_json::from_slice::<ClaimBody>(&body) {
+            Err(_) => Err(invalid_body()),
+            Ok(ClaimBody {}) => claims::claim(&mut tx, &state).await,
+        },
+    };
+    let claimed = match answer {
+        Ok(claimed) => claimed,
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+    };
+    tx.commit().await?;
+    Ok(match claimed {
+        Some(claimed) => Json(ApiData::ok(claimed)).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
 }
 
 /// `POST /v1/validator/claims/:validationId/lease` (body `{"claimId"}`):
@@ -201,20 +195,32 @@ pub async fn lease(
     Path(validation): Path<String>,
     body: Bytes,
 ) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
-    let verified = authenticate(&state, &called, &body).await?;
-    let answer = async {
-        let LeaseBody { claim_id } = serde_json::from_slice(&body).map_err(|_| invalid_body())?;
-        let until = match Uuid::parse_str(&validation) {
-            Ok(validation) => claims::extend(&state, validation, claim_id).await?,
-            Err(_) => None,
-        };
-        match until {
-            Some(until) => Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) })))),
-            None => Err(ApiError::conflict("The claim is not current")),
+    let signature = signed(&state, &called, &body)?;
+    let mut tx = state.items.pool().begin().await?;
+    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => Err(refusal),
+        Ok(_) => match serde_json::from_slice::<LeaseBody>(&body) {
+            Err(_) => Err(invalid_body()),
+            Ok(LeaseBody { claim_id }) => match Uuid::parse_str(&validation) {
+                Err(_) => Ok(None),
+                Ok(validation) => {
+                    claims::extend(&mut tx, state.as_ref(), validation, claim_id).await
+                }
+            },
+        },
+    };
+    let until = match answer {
+        Ok(Some(until)) => until,
+        other => {
+            let _ = tx.rollback().await;
+            return Err(match other {
+                Err(refusal) => refusal,
+                _ => ApiError::conflict("The claim is not current"),
+            });
         }
-    }
-    .await;
-    answered(&state, verified, answer).await
+    };
+    tx.commit().await?;
+    Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) }))))
 }
 
 /// `POST /v1/collections/:id/validation-result`: 204 once the verdict is
@@ -225,12 +231,23 @@ pub async fn verdict(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let verified = authenticate(&state, &called, &body).await?;
-    let answer = match claims::Verdict::parse(&body) {
+    let signature = signed(&state, &called, &body)?;
+    let mut tx = state.items.pool().begin().await?;
+    let answer = match authenticate(&mut tx, &state, signature, &called.path.request).await {
         Err(refusal) => Err(refusal),
-        Ok(parsed) => claims::settle(&state, &id, parsed, &verified)
-            .await
-            .map(|()| StatusCode::NO_CONTENT),
+        Ok(verified) => match claims::Verdict::parse(&body) {
+            Err(refusal) => Err(refusal),
+            Ok(parsed) => claims::settle(&mut tx, &state, &id, parsed, &verified).await,
+        },
     };
-    answered(&state, verified, answer).await
+    let told = match answer {
+        Ok(told) => told,
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+    };
+    tx.commit().await?;
+    told.send(&state);
+    Ok(StatusCode::NO_CONTENT)
 }

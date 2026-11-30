@@ -1331,35 +1331,57 @@ async fn a_verdict_from_the_current_claim_settles_the_request_and_changes_no_cur
 }
 
 #[tokio::test]
-async fn a_signed_call_the_node_refused_may_be_made_again() {
+async fn a_signed_call_the_node_refused_may_be_made_again_and_a_taken_one_may_not() {
     let Some(node) = node().await else {
         return;
     };
     let (id, _) = published(&node, "Refused", 1).await;
+    let (_, claimed) = claim(&node).await;
     let path = format!("/v1/collections/{id}/validation-result");
-    let body = json!({ "nothing": true }).to_string();
-    let refused = validator_request("POST", &path, &body, &Signing::default());
-    let headers = refused.headers().clone();
-    let again = || {
-        let mut repeat = Request::builder()
-            .method("POST")
-            .uri(&path)
-            .body(Body::from(body.clone()))
-            .unwrap();
-        *repeat.headers_mut() = headers.clone();
-        repeat
+    let mut elsewhere = result_of(&claimed, "passed");
+    elsewhere["collectionId"] = json!(Uuid::new_v4());
+    let repeatable = |body: String| -> Box<dyn Fn() -> Request<Body>> {
+        let signed = validator_request("POST", &path, &body, &Signing::default());
+        let headers = signed.headers().clone();
+        let path = path.clone();
+        Box::new(move || {
+            let mut repeat = Request::builder()
+                .method("POST")
+                .uri(&path)
+                .body(Body::from(body.clone()))
+                .unwrap();
+            *repeat.headers_mut() = headers.clone();
+            repeat
+        })
     };
-    assert_eq!(send(&node.app, refused).await.0, 400);
+    let seen = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM builder.validator_seen_signatures")
+            .fetch_one(&node.pool)
+            .await
+            .unwrap()
+    };
+    for (label, body) in [
+        ("a body the node cannot read", json!({ "nothing": true }).to_string()),
+        ("a verdict of another collection", elsewhere.to_string()),
+    ] {
+        let again = repeatable(body);
+        assert_eq!(send(&node.app, again()).await.0, 400, "{label}");
+        assert_eq!(
+            send(&node.app, again()).await.0,
+            400,
+            "{label}: a refusal rolls its signature back with everything else"
+        );
+        assert_eq!(seen().await, 1, "{label}: only the claim's signature is kept");
+    }
+
+    let taken = repeatable(result_of(&claimed, "passed").to_string());
+    assert_eq!(send(&node.app, taken()).await.0, 204);
     assert_eq!(
-        send(&node.app, again()).await.0,
-        400,
-        "a refusal spends no signature"
+        send(&node.app, taken()).await,
+        (401, UNAUTHORIZED.to_string()),
+        "a verdict the node took keeps its signature"
     );
-    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM builder.validator_seen_signatures")
-        .fetch_one(&node.pool)
-        .await
-        .unwrap();
-    assert_eq!(seen, 0);
+    assert_eq!(seen().await, 2, "the claim's and the verdict's");
 }
 
 #[tokio::test]
