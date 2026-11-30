@@ -83,10 +83,25 @@ the intended storage origin explicitly. The authentication page and public Reels
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
 
+The web client takes the same gateway as `?gateway=<url>`. Both HUD hosts route their own requests
+with the segments from the engine's service table (`library/explorer-core/lib/gateway.ts`) and
+hand the gateway to the engine; both sign the paths a `gateway.` host forwards. A link with any
+gateway other than `https://gateway.<base>`, with no port or path, for a
+session on `decentraland.org` or `decentraland.zone`, stops on the untrusted-launch prompt; on
+`/play`, the page's own origin outside those domains is trusted too. A gateway with a path is never trusted,
+since a node proxies other hosts under `/_scene/<host>`. A `decentraland://` link selects one with
+`gateway=<url>`. The native client accepts from a link only such a gateway of its base domain,
+since a link reaches it without a prompt, and refuses to start with any other. An explicit `--gateway` takes precedence over the link's.
+A gateway also carries feature flags, as `--gateway` does: its `/feature-flags` is one document
+for everyone, so a session with a gateway has no per-player A/B or rollout group. `/play` without
+`?gateway=` reads the flags service directly, keeping them; pass `--feature-flags` (or
+`?featureFlags=`) to keep them with a gateway.
+
 With Python 3 and Node.js 24 installed, run
 `cargo test --locked -p common gateway_routes_match_deployment -- --ignored` from the
 Explorer workspace to compare its resolved routes with the HUD resolver and the rendered nginx maps.
-This also checks signature paths and the intentionally separate RPC and storage defaults.
+This also checks signature paths, the intentionally separate RPC and storage defaults, and that
+the HUD's `?gateway=` resolves to the same endpoints as `--gateway`.
 
 To package, follow the [desktop workflow](../../../../.github/workflows/bevy-explorer-desktop.yml):
 pinned Rust, protoc, CEF and platform libraries, including `CEF_PATH`. With those installed:
@@ -233,7 +248,7 @@ State, in every build:
 - `/world_state`: JSON with `inWorld` and its parts (signed in, world hold, realm connected, out
   of world), the position, and `arrivals`, the player's returns to the world. Every teleport and
   realm change takes the player out of world first, so a test reads `arrivals` before one and
-  waits for it to grow with `inWorld`. `keyboardClaimed` is whether a text field (the HUD's or a
+  waits for it to grow with `inWorld` (`/teleport --wait` waits for the landing and the scene). `keyboardClaimed` is whether a text field (the HUD's or a
   scene's) holds the keyboard: while it is true keys are typed and resolve no action, so a test
   waits for it to turn true after filling a field and false after leaving one (null where the
   client takes no input).
@@ -242,6 +257,45 @@ State, in every build:
   to start one), and `last`, the `name` the player's last such landing looked for with `found`,
   whether its scene had a spawn point of that name. `/teleport <x> <y> [realm] --spawn <name>`
   asks for such a landing.
+- `/teleport x y [realm] --wait [--timeout-seconds S]`: teleports, then answers JSON once the
+  player has landed (`arrived`) and the parcel's scene is ready and drawn: `sceneReady`,
+  `sceneHash`, `title`, `sceneState`, `ticksWaited` (scene ticks during the wait),
+  `renderedFrames` (frames drawn since the scene was ready: 2 when it settled on a ready scene,
+  the first of them presented; 0 otherwise), `settleMs`, `settled` and, while the scene is
+  blocked, `blocked` (what holds it, sorted: `frozen`, `gltfs loading`).
+  A parcel with no scene settles on landing (`sceneState:"none"`, a `warning`), and so does a
+  parcel whose scene refuses the player, a scene or world ban, since that scene is not loaded for
+  them (`sceneState:"refused"`, no `sceneHash`, a `warning`); a failed or broken scene ends the
+  wait at once with `settled:false` and a `warning` naming its state, and so does a frozen one
+  once its glTFs have loaded; the timeout (60 s by default, at most 300, counted from the command, a
+  realm change included) answers `settled:false` with a `warning` naming what it waited for; one
+  that expires before the teleport request is answered (during a realm change, say) has no
+  `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
+  error.
+- `/reload --current --wait [--timeout-seconds S]` (or `/reload <hash> --wait`): reloads the scene
+  and answers once the new instance runs, shows its content and a frame with it was presented:
+  `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a
+  `hint` that the scene starts from scratch (its counters and scene-UI ids are new), and a
+  `warning` when the wait expired or the new instance failed, broke or froze (`the scene is
+  frozen; it will not become ready`), with `settled:false`. A ready scene is `running`: past tick 5 with nothing blocking it (its
+  glTFs loaded), which is when its content replaces its stand-ins and a teleport releases the
+  player; until then it is `starting` or `blocked`. A teleport also releases the player onto a
+  scene that will load no further (broken, or frozen with its glTFs loaded), which is the scene a
+  wait gives up on. `/reload` with neither a hash nor `--current` reloads every scene and
+  takes no `--wait`.
+- `/scene_loading_state`: JSON of how scene loading stands. Of the parcel scene under the player:
+  `playerParcel`, `outOfWorld` (the player has not landed; the scene under them loads first),
+  `sceneHash` (known once the parcel's pointer has resolved, before the scene spawns; null on an
+  empty parcel or one whose scene refuses the player), `stage` (its load stage, or why there is
+  none), `state` (`loading`, `failed`, `starting`, `blocked`, `broken`, `running`, `none` on an
+  empty parcel, or `refused` when the parcel's scene refuses the player; `stage` and `state` name
+  one classification), `blockedBy` (what holds it: `frozen`, `gltfs loading`) and `isReady`
+  (`state` is `running`), the scene readiness the two `--wait` commands above wait for; a
+  teleport's wait also needs the player landed. Every `null` has its reason in `unavailable`. Of
+  every scene: counts by load stage (`spawned`, `definition`, `crdt`, `javascript`, `failed`,
+  `running`, `blocked`, `broken`), `gltf`, `preloads`, `texturePreloads`, `current` and
+  `settleWaits` (the `--wait` commands still waiting). The scene's title (`name`), SDK version
+  and tick are in `/current_scene_state`, which reads the scene once the player has landed.
 - `/avatar_state [all|<address>]`: avatars as selected (body shape, wearables, emotes, forced
   slots), as rendered (built or not, wearables by category, hidden categories), the files it
   could not be built from (`loadFailures`: bodies and wearables its builds leave out, `noBody`
@@ -363,7 +417,10 @@ State, in every build:
   why, waiting for the endpoint flag, or waiting for the GPU's texture formats), `formats` (the
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
-  wearable or emote), `served` (variants downloaded and read from the cache), `servedByFormat`
+  wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
+  (per scene, wearable and emote: the textures and `.glb` models whose latest read a variant
+  answered, of all such files, each counted once and with variants off too, where `served`
+  counts every serve, reloads included), `servedByFormat`
   (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
@@ -481,9 +538,19 @@ State, in every build:
   as `--deep-link` does at launch, and answers once the realm or the teleport is set. Sign-in links
   are not handled.
 
-- `/tree_wind [true|false]`: whether the landscape's trees and bushes sway in the wind. Still,
-  they stand in their rest pose, so two frames of them agree whenever they were taken; the visual
-  scenarios hold them still for their frames.
+- `/tree_wind [true|false]`: whether the landscape's trees, bushes, grass, flowers and reeds sway
+  in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
+  were taken; the visual scenarios hold them still for their frames. The debug panel's
+  "Landscape" section toggles it ("Tree wind").
+- `/landscape [ground|trees|grass] [true|false]`: the landscape layers as JSON:
+  `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
+  reeds), `treeCount`, `grassParcels` (empty parcels carrying grass), `grassTufts` (grass tufts in
+  their meshes), `loadDistance` (the scene load distance), `landscapeDistance` (how far the
+  landscape reaches, in m), `treeWind` (whether the landscape sways, as `/tree_wind` sets it) and
+  `groundTextures` (`loading`, `loaded` or `failed`: the ground, sand and cliff textures; until
+  one loads, or if it fails, its part of the ground or cliffs is drawn in a flat colour). With a
+  layer and a value it shows or hides that layer, in preview mode only. The debug panel's
+  "Landscape" section binds it.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the

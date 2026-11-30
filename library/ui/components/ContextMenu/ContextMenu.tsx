@@ -239,23 +239,28 @@ function clipEdges(element: HTMLElement): { right: number; bottom: number } {
 
 /**
  * A menu row that opens a list beside it, on hover or click. A click from the keyboard also moves the focus to
- * the list's first item. The list opens to the right and down, and flips left or up where that side has no room.
+ * the list's first item; a pointer click leaves the focus on neither, so a later key press (in the Explorer HUD, the
+ * game's) rings nothing. The list opens to the right and down, and flips left or up where that side has no room.
  */
 export function Submenu({ label, icon, children, className, whileOpen }: SubmenuProps) {
   const inMenu = useContext(InMenu)
   const [open, setOpen] = useState(false)
-  const [flip, setFlip] = useState({ left: false, up: false })
+  // Null until the open list is measured.
+  const [flip, setFlip] = useState<{ left: boolean; up: boolean } | null>(null)
   const [focusFirst, setFocusFirst] = useState(false)
   const flyout = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLButtonElement>(null)
+  // Whether the keyboard opened the list: only then does closing it return the focus to the row.
+  const fromKeyboard = useRef(false)
   const listId = useId()
   const opened = useRef(whileOpen)
   useEffect(() => {
     opened.current = whileOpen
   })
+  // Measured once per opening: measured again once flipped, the list would find room and flip back.
   useLayoutEffect(() => {
     if (!open) {
-      setFlip({ left: false, up: false })
+      setFlip(null)
       return
     }
     const element = flyout.current
@@ -263,25 +268,30 @@ export function Submenu({ label, icon, children, className, whileOpen }: Submenu
     const rect = element.getBoundingClientRect()
     const edges = clipEdges(element)
     setFlip({ left: rect.right > edges.right, up: rect.bottom > edges.bottom })
-    if (focusFirst) {
-      element
-        .querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)')
-        ?.focus()
-      setFocusFirst(false)
-    }
-  }, [open, focusFirst])
-  // The host's close (Cancel) shuts the list first and returns the focus to the row.
+  }, [open])
+  // Once the list is placed, so the focus does not scroll a clipping ancestor towards where it would have been.
+  useLayoutEffect(() => {
+    if (flip == null || !focusFirst) return
+    flyout.current
+      ?.querySelector<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)')
+      ?.focus()
+    setFocusFirst(false)
+  }, [flip, focusFirst])
+  // The host's close (Cancel) shuts the list first, and returns the focus to the row if the keyboard opened it.
   useEffect(() => {
     if (!open) return
     return opened.current?.(() => {
       setOpen(false)
-      row.current?.focus()
+      if (fromKeyboard.current) row.current?.focus()
     })
   }, [open])
   return (
     <div
       className={styles.subWrap}
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => {
+        if (!open) fromKeyboard.current = false
+        setOpen(true)
+      }}
       onMouseLeave={() => setOpen(false)}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false)
@@ -295,9 +305,11 @@ export function Submenu({ label, icon, children, className, whileOpen }: Submenu
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        // A click from the keyboard (detail 0) also focuses the list.
+        // A click from the keyboard (detail 0) also focuses the list; a pointer click drops the row's focus.
         onClick={(event) => {
-          if (event.detail === 0) setFocusFirst(true)
+          fromKeyboard.current = event.detail === 0
+          if (fromKeyboard.current) setFocusFirst(true)
+          else event.currentTarget.blur()
           setOpen(true)
         }}
       >
@@ -319,7 +331,7 @@ export function Submenu({ label, icon, children, className, whileOpen }: Submenu
         <div
           id={listId}
           ref={flyout}
-          className={classes(styles.flyout, flip.left && styles.flyoutLeft, flip.up && styles.flyoutUp)}
+          className={classes(styles.flyout, flip?.left && styles.flyoutLeft, flip?.up && styles.flyoutUp)}
         >
           {children}
         </div>
