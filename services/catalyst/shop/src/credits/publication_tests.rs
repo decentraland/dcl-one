@@ -204,8 +204,9 @@ fn create_collection(creator: &str, name: &str) -> Vec<u8> {
         .to_vec()
 }
 
-fn in_a_day() -> u64 {
-    chrono::Utc::now().timestamp() as u64 + 86_400
+/// Inside the window a co-signed call gets, which is the credit's life.
+fn in_four_minutes() -> u64 {
+    chrono::Utc::now().timestamp() as u64 + 240
 }
 
 fn body(creator: &str) -> Value {
@@ -217,7 +218,7 @@ fn body(creator: &str) -> Value {
             "target": COLLECTION_MANAGER,
             "selector": "0x35a629c2",
             "data": format!("0x{}", hex::encode(create_collection(creator, "Publication"))),
-            "expiresAt": in_a_day(),
+            "expiresAt": in_four_minutes(),
             "salt": format!("0x{}", "07".repeat(32)),
         },
     })
@@ -415,6 +416,16 @@ async fn a_request_the_rules_refuse_reserves_and_signs_nothing() {
             with(own(), &["externalCall", "expiresAt"], json!(1)),
             400,
             "The external call has expired",
+        ),
+        (
+            "an expiry in milliseconds",
+            with(
+                own(),
+                &["externalCall", "expiresAt"],
+                json!(chrono::Utc::now().timestamp_millis()),
+            ),
+            400,
+            "The external call outlives the credit it is co-signed with",
         ),
         (
             "a property the schema lacks",

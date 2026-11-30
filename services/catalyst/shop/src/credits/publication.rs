@@ -55,6 +55,17 @@ pub const ASSET_KIND: &str = "collection";
 pub const SOURCE: &str = "credits-publication";
 pub const SIGNER_CONFIGURE: &str = "CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE";
 
+/// How far ahead a co-signed `createCollection` may expire: the life of the
+/// credit it is issued with, and never less than the default credit life, so
+/// a node that shortens its credits still takes the call the app sends. A
+/// co-signature cannot be revoked, and past the credit's expiry it would only
+/// serve to pair the call with another credit this node issued.
+fn call_window(settings: &super::Settings) -> u64 {
+    settings
+        .credit_ttl_seconds
+        .max(super::batch::DEFAULT_TTL_SECONDS)
+}
+
 /// What a `createCollection` call publishes and costs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationQuote {
@@ -297,6 +308,11 @@ pub async fn authorize(
         .map_err(|_| ApiError::Internal("the clock is before 1970".into()))?;
     if request.expires_at <= now_s {
         return Err(bad_request("The external call has expired"));
+    }
+    if request.expires_at > now_s + call_window(settings) {
+        return Err(bad_request(
+            "The external call outlives the credit it is co-signed with",
+        ));
     }
     let call = ExternalCallIdentity {
         sender: buyer.address(),
