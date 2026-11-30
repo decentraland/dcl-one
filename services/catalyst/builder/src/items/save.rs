@@ -627,7 +627,11 @@ impl ItemsComponent {
         let state = access::confirm_item_change(&mut tx, &view, change).await?;
         let third_party = state.third_party && state.urn.is_some();
         if state.pending {
-            return Err(ApiError::locked(Subject::Item, &id.to_string(), "deleted"));
+            return Err(ApiError::locked_subject(
+                Subject::Item,
+                &id.to_string(),
+                "deleted",
+            ));
         }
         if third_party && state.submitted {
             return Err(ApiError::conflict(
@@ -642,7 +646,11 @@ impl ItemsComponent {
             );
         }
         if state.locked {
-            return Err(ApiError::locked(Subject::Item, &id.to_string(), "deleted"));
+            return Err(ApiError::locked_subject(
+                Subject::Item,
+                &id.to_string(),
+                "deleted",
+            ));
         }
         lock_contents(&mut tx, id, &[]).await?;
         let mut hashes: Vec<String> = sqlx::query_scalar(

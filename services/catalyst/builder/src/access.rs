@@ -1470,7 +1470,7 @@ pub(crate) async fn confirm_item_save(
             );
         }
         if c.pending {
-            return Err(ApiError::locked(Subject::Item, "", UPSERT)
+            return Err(ApiError::locked_subject(Subject::Item, "", UPSERT)
                 .with_data(with_id(intent.path_id.as_deref(), json!({}))));
         }
         let UrnField::ThirdParty(urn) = &intent.urn else {
@@ -1560,7 +1560,7 @@ pub(crate) async fn confirm_item_save(
             }
             keep_video = stored.smart;
         } else if c.pending || c.locked(save.at) {
-            return Err(ApiError::locked(Subject::Item, "", UPSERT)
+            return Err(ApiError::locked_subject(Subject::Item, "", UPSERT)
                 .with_data(with_id(intent.path_id.as_deref(), json!({}))));
         }
     }
@@ -1573,7 +1573,7 @@ pub(crate) async fn confirm_item_save(
                 return Err(published("inserted"));
             }
         } else if c.pending || c.locked(save.at) {
-            return Err(ApiError::locked(Subject::Item, "", UPSERT)
+            return Err(ApiError::locked_subject(Subject::Item, "", UPSERT)
                 .with_data(with_id(intent.path_id.as_deref(), json!({}))));
         }
     }

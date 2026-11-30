@@ -208,15 +208,21 @@ impl ApiError {
         Self::conflict(error).with_data(json!({ "id": id }))
     }
 
-    /// 423 for a write to a locked collection or one of its items.
-    pub fn locked(subject: Subject, id: &str, action: &str) -> Self {
+    /// [`Refusal::Locked`].
+    pub fn locked(error: impl Into<String>) -> Self {
+        Self::refused(Refusal::Locked, error)
+    }
+
+    /// 423 for a write to a locked collection or one of its items, worded as
+    /// upstream words each.
+    pub fn locked_subject(subject: Subject, id: &str, action: &str) -> Self {
         let error = match subject {
             Subject::Collection => format!("The collection is locked. It can't be {action}."),
             Subject::Item => {
                 format!("The collection for the item is locked. The item can't be {action}.")
             }
         };
-        Self::refused(Refusal::Locked, error).with_data(json!({ "id": id }))
+        Self::locked(error).with_data(json!({ "id": id }))
     }
 
     /// `GET /v1/items/:collectionAddress/:itemId/contents` for an item no
@@ -453,14 +459,24 @@ mod tests {
             )
         );
         assert_eq!(
-            wire(ApiError::locked(Subject::Collection, "c1", "deleted")).await,
+            wire(ApiError::locked_subject(
+                Subject::Collection,
+                "c1",
+                "deleted"
+            ))
+            .await,
             (
                 StatusCode::LOCKED,
                 json!({ "ok": false, "data": { "id": "c1" }, "error": "The collection is locked. It can't be deleted." })
             )
         );
         assert_eq!(
-            wire(ApiError::locked(Subject::Item, "i1", "inserted or updated")).await,
+            wire(ApiError::locked_subject(
+                Subject::Item,
+                "i1",
+                "inserted or updated"
+            ))
+            .await,
             (
                 StatusCode::LOCKED,
                 json!({ "ok": false, "data": { "id": "i1" }, "error": "The collection for the item is locked. The item can't be inserted or updated." })
@@ -479,7 +495,7 @@ mod tests {
             (ApiError::timed_out("late"), 408),
             (ApiError::conflict("conflict"), 409),
             (ApiError::too_large("large"), 413),
-            (ApiError::refused(Refusal::Locked, "locked"), 423),
+            (ApiError::locked("locked"), 423),
             (ApiError::too_many("many"), 429),
             (ApiError::failed("failed"), 500),
             (ApiError::bad_gateway("gateway"), 502),

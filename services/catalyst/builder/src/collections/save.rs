@@ -440,7 +440,7 @@ impl ItemsComponent {
             }
         }
         if state.pending || state.locked {
-            return Err(ApiError::locked(
+            return Err(ApiError::locked_subject(
                 crate::http::Subject::Collection,
                 &id.to_string(),
                 "updated",
