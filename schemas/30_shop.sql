@@ -17952,6 +17952,34 @@ CREATE INDEX collection_event_creatorship_position_idx
 CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, contract_address, block_number, log_index)
     WHERE kind <> 'issue';
 
+-- The events that can be a committee curation, in chain order: the gate's
+-- backfill of their transactions.
+CREATE INDEX collection_event_curation_idx ON shop.collection_event (network, block_number, log_index)
+    WHERE kind IN ('set_approved', 'rescue_item');
+
+-- The transaction behind each Polygon event that can be a committee curation
+-- (`set_approved`, `rescue_item`), as the collections subgraph reads it: the
+-- walk keeps the log's hash with the event, and the gate resolves the
+-- curator from the transaction (`tx.from` for a direct `manageCollection`,
+-- else the meta-transaction's signer), NULL when the input is no committee
+-- call. An event that predates the table gets its row from the gate's
+-- backfill. A rewind removes a row with its event.
+CREATE TABLE shop.collection_event_tx (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    tx_hash text NOT NULL,
+    resolved boolean NOT NULL DEFAULT false,
+    curator varchar(42),
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT collection_event_tx_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE,
+    CONSTRAINT collection_event_tx_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT collection_event_tx_curator CHECK (curator IS NULL OR (resolved AND curator ~ '^0x[0-9a-f]{40}$'))
+);
+CREATE INDEX collection_event_tx_unresolved_idx
+    ON shop.collection_event_tx (network, block_number) WHERE NOT resolved;
+
 -- The collections each factory lists (`collections(i)` at index `idx`), read
 -- by the collections index's gate before each attempt: the walk's address
 -- filter, a superset of the collections a window can create (a hint is not

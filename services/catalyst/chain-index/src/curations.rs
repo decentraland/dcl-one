@@ -1,0 +1,276 @@
+//! The committee curations of the Polygon collections, as the collections
+//! subgraph records them (`Curation`), read from the collections index's log
+//! (`shop.collection_event`) and the transactions behind it
+//! (`shop.collection_event_tx`).
+//!
+//! The subgraph records a curation for a committee transaction in two ways:
+//!
+//! - a `SetApproved` before the block where item rescues started
+//!   ([`rescue_start`]), approved or not as the event sets it;
+//! - from that block on, a `RescueItem` of new content: the item exists and
+//!   its content hash, as its last earlier `AddItem` or `RescueItem` left it,
+//!   differs from the event's. Every `RescueItem` at that exact block
+//!   counts. Either one is an approval.
+//!
+//! The transaction must call the committee ([`curator_of`]). The curator is
+//! its sender for a direct `manageCollection`, else the meta-transaction's
+//! signer. The id is `collection-txHash-logIndex`, and the time is the block's.
+//!
+//! The walk keeps each `SetApproved` and `RescueItem` log's transaction hash
+//! with the event. The collections gate resolves the curator from the
+//! transaction, and backfills the hashes of events walked before the table
+//! existed. A read answers only once every such event it covers is resolved
+//! ([`latest_curations`]).
+
+use std::collections::HashMap;
+
+use sqlx::{PgConnection, Row};
+
+/// The block where the subgraph switched from `SetApproved` to `RescueItem`
+/// curations on Polygon (137) and Amoy (80002). On any other chain it never
+/// switches: `i32::MAX`, as the subgraph defaults.
+pub fn rescue_start(chain_id: i64) -> i64 {
+    match chain_id {
+        137 => 20_841_775,
+        80_002 => 5_706_678,
+        _ => i64::from(i32::MAX),
+    }
+}
+
+/// The committee calls a curation's transaction may make, by selector:
+/// `forwardMetaTx`, `sponsoredCallV2`, `manageCollection` and
+/// `executeMetaTransaction`.
+pub const COMMITTEE_SELECTORS: [&str; 4] = ["0x07bd3522", "0xad718d2a", "0x81c9308e", "0x0c53c51c"];
+
+/// `manageCollection(address,address,address,bytes[])`: the committee member
+/// sends it directly.
+const MANAGE_COLLECTION: &str = "0x81c9308e";
+
+/// `executeMetaTransaction(address,bytes,bytes32,bytes32,uint8)`, whose first
+/// argument is the signer, as it appears in the input's hex.
+const EXECUTE_META_TRANSACTION: &str = "0c53c51c";
+
+/// The curator the subgraph names for a curation in a transaction sent by
+/// `from` with `input`, both hex. `None` when the input calls none of the
+/// [`COMMITTEE_SELECTORS`] (no curation), or when the subgraph's rule would
+/// not yield an address.
+///
+/// A direct `manageCollection` names its sender. Any other committee call
+/// names the 20 bytes the subgraph reads 32 hex digits after the first
+/// `0c53c51c` in the input: `executeMetaTransaction`'s signer, also inside a
+/// forwarded or sponsored call. The subgraph takes those 40 digits even when
+/// the marker is missing (from index 31); this does the same.
+pub fn curator_of(from: &str, input: &str) -> Option<String> {
+    let input = input.to_ascii_lowercase();
+    if !COMMITTEE_SELECTORS.iter().any(|s| input.starts_with(s)) {
+        return None;
+    }
+    let curator = if input.starts_with(MANAGE_COLLECTION) {
+        from.to_ascii_lowercase()
+    } else {
+        let start = input
+            .find(EXECUTE_META_TRANSACTION)
+            .map_or(31, |at| at + 32);
+        format!("0x{}", input.get(start..start + 40)?)
+    };
+    is_address(&curator).then_some(curator)
+}
+
+fn is_address(s: &str) -> bool {
+    s.len() == 42
+        && s.starts_with("0x")
+        && s[2..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The kinds whose transactions the walk keeps and the gate resolves.
+pub const TX_KINDS: [&str; 2] = ["set_approved", "rescue_item"];
+
+/// One collection's newest curation, in the subgraph's terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Curation {
+    /// `collection-txHash-logIndex`.
+    pub id: String,
+    pub collection: String,
+    pub curator: String,
+    pub is_approved: bool,
+    /// The block's time, in seconds.
+    pub timestamp: i64,
+}
+
+/// The curations of the collections in `$2`, at or below block `$3`, by the
+/// rules above (`$1` is [`rescue_start`]), each collection's newest first in
+/// the subgraph's order.
+const CURATIONS_SQL: &str = "\
+    WITH candidates AS ( \
+        SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.flag AS is_approved \
+        FROM shop.collection_event e \
+        WHERE e.network = 'matic' AND e.kind = 'set_approved' AND e.block_number < $1 \
+          AND e.contract_address = ANY($2) AND e.block_number <= $3 \
+        UNION ALL \
+        SELECT r.block_number, r.log_index, r.contract_address, r.block_time, true \
+        FROM ( \
+            SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.kind, e.content_hash, \
+                   lag(e.content_hash) OVER item AS previous_hash, \
+                   lag(e.kind) OVER item AS previous_kind \
+            FROM shop.collection_event e \
+            WHERE e.network = 'matic' AND e.kind IN ('add_item', 'rescue_item') \
+              AND e.contract_address = ANY($2) AND e.block_number <= $3 \
+            WINDOW item AS (PARTITION BY e.contract_address, e.item_id ORDER BY e.block_number, e.log_index) \
+        ) r \
+        WHERE r.kind = 'rescue_item' \
+          AND (r.block_number = $1 \
+               OR (r.block_number > $1 AND r.previous_kind IS NOT NULL \
+                   AND r.previous_hash IS DISTINCT FROM r.content_hash)) \
+    ) \
+    SELECT c.contract_address, c.contract_address || '-' || x.tx_hash || '-' || c.log_index AS id, \
+           x.curator, c.is_approved, c.block_time \
+    FROM candidates c \
+    JOIN shop.collection_event_tx x \
+      ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index \
+    WHERE x.curator IS NOT NULL \
+    ORDER BY c.contract_address, c.block_time DESC, \
+             (c.contract_address || '-' || x.tx_hash || '-' || c.log_index) COLLATE \"C\" DESC";
+
+/// The `SetApproved` and `RescueItem` events of the collections in `$1`, at
+/// or below block `$2`, whose transaction is not resolved yet.
+const UNRESOLVED_SQL: &str = "\
+    SELECT count(*) FROM shop.collection_event e \
+    WHERE e.network = 'matic' AND e.kind IN ('set_approved', 'rescue_item') \
+      AND e.contract_address = ANY($1) AND e.block_number <= $2 \
+      AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                      WHERE x.network = e.network AND x.block_number = e.block_number \
+                        AND x.log_index = e.log_index AND x.resolved)";
+
+/// The curations of `collections` (lowercase) on the Polygon catalogue of
+/// chain `chain_id`, at or below block `through`, the collections index's
+/// published fold. Each collection's come newest first, as the subgraph
+/// orders a collection's curations: by time, then by id, descending and
+/// byte by byte.
+///
+/// `Ok(None)` while any `SetApproved` or `RescueItem` event of those
+/// collections at or below `through` has no resolved transaction (the gate
+/// is still reading it): its curator is unknown, so no list of them is
+/// known complete. Run it in the snapshot that read `through`.
+pub async fn curations(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    collections: &[String],
+    through: i64,
+) -> sqlx::Result<Option<Vec<Curation>>> {
+    let unresolved: i64 = sqlx::query_scalar(UNRESOLVED_SQL)
+        .bind(collections)
+        .bind(through)
+        .fetch_one(&mut *conn)
+        .await?;
+    if unresolved > 0 {
+        return Ok(None);
+    }
+    let rows = sqlx::query(CURATIONS_SQL)
+        .bind(rescue_start(chain_id))
+        .bind(collections)
+        .bind(through)
+        .fetch_all(&mut *conn)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(Curation {
+                id: row.try_get("id")?,
+                collection: row.try_get("contract_address")?,
+                curator: row.try_get("curator")?,
+                is_approved: row
+                    .try_get::<Option<bool>, _>("is_approved")?
+                    .unwrap_or(false),
+                timestamp: row.try_get("block_time")?,
+            })
+        })
+        .collect::<sqlx::Result<Vec<_>>>()
+        .map(Some)
+}
+
+/// The newest of each collection's [`curations`]: what the Builder's queue
+/// shows. `Ok(None)` as [`curations`] answers it.
+pub async fn latest_curations(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    collections: &[String],
+    through: i64,
+) -> sqlx::Result<Option<HashMap<String, Curation>>> {
+    let Some(all) = curations(conn, chain_id, collections, through).await? else {
+        return Ok(None);
+    };
+    let mut newest = HashMap::new();
+    for curation in all {
+        newest
+            .entry(curation.collection.clone())
+            .or_insert(curation);
+    }
+    Ok(Some(newest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SENDER: &str = "0xd9030810ecb1db2d614fe0981369c87f41d4c419";
+    const SIGNER: &str = "9990a41efb8a6176199ee2676cf08f5424adf0fd";
+
+    /// `executeMetaTransaction(signer, ...)`'s calldata prefix.
+    fn meta(selector_prefix: &str) -> String {
+        format!("{selector_prefix}0c53c51c000000000000000000000000{SIGNER}00000000")
+    }
+
+    #[test]
+    fn a_direct_manage_collection_names_its_sender() {
+        let input = format!("0x81c9308e{}", "00".repeat(96));
+        assert_eq!(
+            curator_of(&SENDER.to_uppercase().replace("0X", "0x"), &input),
+            Some(SENDER.to_string())
+        );
+    }
+
+    #[test]
+    fn a_meta_transaction_names_its_signer_however_it_is_relayed() {
+        for prefix in [
+            "0x",
+            "0x07bd3522000000000000000000000000aeec95a8aa671a6d3fec56594827d7804964fa70",
+            "0xad718d2a0000000000000000000000000000000000000000000000000000000000000040",
+        ] {
+            assert_eq!(
+                curator_of(SENDER, &meta(prefix)),
+                Some(format!("0x{SIGNER}")),
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_that_is_not_the_committees_is_no_curation() {
+        assert_eq!(curator_of(SENDER, "0xa9059cbb00"), None);
+        assert_eq!(curator_of(SENDER, "0x"), None);
+        assert_eq!(curator_of(SENDER, ""), None);
+    }
+
+    /// Without the marker the subgraph still reads 40 digits from index 31;
+    /// an input too short for them gives no curator.
+    #[test]
+    fn a_committee_call_without_the_marker_reads_where_the_subgraph_reads() {
+        let digits: String = (0..80)
+            .map(|i| char::from(b"0123456789abcdef"[i % 16]))
+            .collect();
+        let input = format!("0x07bd3522{digits}");
+        assert_eq!(
+            curator_of(SENDER, &input),
+            Some(format!("0x{}", &input[31..71]))
+        );
+        assert_eq!(curator_of(SENDER, "0x07bd35220000"), None);
+    }
+
+    #[test]
+    fn the_rescue_start_is_the_subgraphs_per_chain() {
+        assert_eq!(rescue_start(137), 20_841_775);
+        assert_eq!(rescue_start(80_002), 5_706_678);
+        assert_eq!(rescue_start(1), i64::from(i32::MAX));
+    }
+}
