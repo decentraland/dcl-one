@@ -4354,19 +4354,20 @@ list. Sepolia and Amoy keep both mirrors and their subgraphs. Island and
 journey leave ownership empty and their mirrors off.
 
 On mainnet the posture derives the rest from the effective ownership list:
-- A network the index owns gets no collections subgraph URL.
-- `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks.
-- A network left to the mirror gets its subgraph URL, with the mirrors on.
-- The creator plane (`CREATE_WRITES_ENABLED=true`, set in the environment)
-  keeps both URLs for the Builder's on-chain routes (`builder/src/onchain.rs`),
-  with the mirrors still off. Those routes merge both networks, so a node
-  without both URLs (any other node, including one mirroring a single
-  handed-back network) answers 503 "marketplace data unavailable" on
+- `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks,
+  and on when a network is left to the mirror. A network with a replay start
+  or stop block counts as left to the mirror, even when listed explicitly.
+- Both collections subgraph URLs stay set on every mainnet mirror node: for
+  the mirror of a network left to it, and for the Builder's on-chain routes
+  (`builder/src/onchain.rs`), which Builder and the web Shop's Sell page read,
+  until those routes read the collections index (#2806). The catalogue,
+  trending, owners, NAMEs and first-wear notifications don't read them.
+- The Builder routes merge both networks, so a node without both URLs (an
+  operator blanked one) answers 503 "marketplace data unavailable" on
   `/v1/{address}/collections` and `/v1/{address}/items`. The curation route
   still answers its committee there, which Sites reads for the Creator Hub
-  curator seat, with `collections: null` instead of the queue. It never
-  answers partial or empty data. A creator plane enabled only on the command
-  line, without both URLs, is refused at startup.
+  curator seat, with `collections: null` instead of the queue, as it does
+  when the queue read fails. It never answers partial or empty data.
 - `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
   LAND and DCL NAMEs from its own indexes.
 
@@ -4443,9 +4444,9 @@ with no URL.
    `MARKETPLACE_MIRRORS_ENABLED=true` on the mirror workers. Keep the
    subgraph URLs that supply those mirrors. Align the API readers'
    effective ownership lists with the warming settings. Under the mirror
-   posture the empty list alone turns the mirrors and both URLs on, but an
-   inherited `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides that
-   default: remove it on the mirror workers.
+   posture the empty list alone turns the mirrors on (both URLs are set
+   already), but an inherited `MARKETPLACE_MIRRORS_ENABLED=false` or blank
+   URL overrides that default: remove it on the mirror workers.
 2. Verify `shop.chain_cursor` rows for `indexer='collections'` and the
    networks being handed over. Polygon is chain 137 from block 15,202,000.
    Ethereum is chain 1 from block 8,828,687. Each cursor needs full history,
@@ -4465,9 +4466,9 @@ with no URL.
    disabled. For a two-network takeover, set it to `matic,ethereum`.
    Align readers that expect native ownership before resuming traffic
    through them. Remove the warming phase's explicit
-   `MARKETPLACE_MIRRORS_ENABLED=true` and collections subgraph URLs unless a
-   process still needs them: with both networks owned, the mainnet posture
-   leaves the mirrors and the collections subgraphs off, and the startup
+   `MARKETPLACE_MIRRORS_ENABLED=true` unless a process still needs it: with
+   both networks owned, the mainnet posture leaves the mirrors off (it keeps
+   the collections subgraph URLs for the Builder routes), and the startup
    line names anything still on. Keep the replacement writers running
    through the first publication on every network being handed over.
 4. Check ownership and publication for every network being handed over.
@@ -4582,9 +4583,9 @@ network.
   `MARKETPLACE_COLLECTIONS_INDEX_OWNS` list on every writer and standby, and
   restore its pre-cutover mirror settings on the mirror workers:
   `MARKETPLACE_MIRRORS_ENABLED=true` and the network's
-  `*_COLLECTIONS_SUBGRAPH_URL`. The mirror posture derives both from the
-  list, but an inherited `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL
-  overrides it. Keep the existing catalogue rows and mirror passes.
+  `*_COLLECTIONS_SUBGRAPH_URL`. The mirror posture derives the switch from
+  the list and keeps the URL set, but an inherited
+  `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides them. Keep the existing catalogue rows and mirror passes.
 - If `owned_at` is set and the network is returning to the mirror, follow
   the hand-back below. Keep any network staying native in the ownership
   list on every writer.
@@ -4609,8 +4610,8 @@ transactions have ended.
    network on its next publication, even with mirrors disabled. On the
    mirror workers, enable `MARKETPLACE_MIRRORS_ENABLED=true` and set the
    handed-back network's collections subgraph URL explicitly. The posture
-   derives both from the list, but an inherited
-   `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides it; with the
+   derives the switch from the list and keeps the URL set, but an inherited
+   `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL overrides them; with the
    mirrors on, a blank URL is refused at startup. Align the readers'
    effective ownership lists too, so they apply the mirror rule after
    hand-back. Keep the URLs required by direct subgraph reads on those

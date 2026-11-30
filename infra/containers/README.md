@@ -315,9 +315,9 @@ when upgrading an existing writer. During warming, set
 readers' ownership settings. Enable `MARKETPLACE_MIRRORS_ENABLED=true`
 on the mirror workers. The mirrors skip each network once its index
 publishes ownership. With both networks owned, the mainnet posture leaves
-the mirrors, the collections subgraphs and `MARKETPLACE_SUBGRAPH_URL` off,
-except that the creator plane (`CREATE_WRITES_ENABLED=true`) keeps the
-collections subgraphs for the Builder's on-chain routes. `serve` logs one
+the mirrors and `MARKETPLACE_SUBGRAPH_URL` off. It keeps both collections
+subgraphs for the Builder's on-chain routes (Builder and the web Shop's Sell
+page) until they read the collections index (#2806). `serve` logs one
 "mainnet subgraph fallbacks" line naming any still on and why. An explicit
 value wins over these defaults, including an inherited
 `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL. The runbook lists the

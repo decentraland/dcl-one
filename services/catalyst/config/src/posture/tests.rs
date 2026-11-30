@@ -129,9 +129,9 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
             assert_eq!(vars["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], owned, "{key}");
             assert_eq!(vars["MARKETPLACE_MIRRORS_ENABLED"], "true", "{key}");
             // The bounded network keeps its mirror's source; the owned one
-            // reads no subgraph.
+            // keeps its own for the Builder routes.
             assert!(vars.contains_key(mirrored_url), "{key}");
-            assert!(!vars.contains_key(owned_url), "{key}");
+            assert!(vars.contains_key(owned_url), "{key}");
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
             // Both networks listed explicitly: the bounded one still keeps its
             // mirror and source, so the posture's own defaults start.
@@ -147,7 +147,7 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
                 "explicit {key}"
             );
             assert!(vars.contains_key(mirrored_url), "explicit {key}");
-            assert!(!vars.contains_key(owned_url), "explicit {key}");
+            assert!(vars.contains_key(owned_url), "explicit {key}");
             check(&parsed(&explicit), &lookup(&env(&explicit))).unwrap();
         }
     }
@@ -178,12 +178,11 @@ fn a_parsed_replay_bound_with_ownership_and_no_mirror_is_refused() {
 }
 
 /// On mainnet the collections index owns both networks by default, so the
-/// mirror posture reads no collections subgraph and runs no mirror: the
-/// subgraphs stay settable fallbacks. A network handed back to the mirror
-/// (in the environment) gets its source and the mirror, as does a disabled
-/// projection. The creator plane (`CREATE_WRITES_ENABLED=true`) keeps both
-/// sources for the Builder's on-chain routes, with the mirror still off.
-/// A testnet chain pair reads its own subgraphs and mirrors them.
+/// mirror posture runs no mirror, but it keeps both collections subgraphs
+/// for the Builder's on-chain routes (Builder and the web Shop's Sell page)
+/// until they read the collections index (#2806). A network handed back to
+/// the mirror (in the environment) gets the mirror too, as does a disabled
+/// projection. A testnet chain pair reads its own subgraphs and mirrors them.
 #[test]
 fn the_mirror_sources_follow_the_catalogue_chain_pair() {
     const ETH_MAIN: &str = "https://subgraph.decentraland.org/collections-ethereum-mainnet";
@@ -191,8 +190,8 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
     let main = expanded(Posture::Mirror, &[]);
     assert_eq!(main["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "matic,ethereum");
     assert_eq!(main["MARKETPLACE_MIRRORS_ENABLED"], "false");
-    assert!(!main.contains_key("ETH_COLLECTIONS_SUBGRAPH_URL"));
-    assert!(!main.contains_key("MATIC_COLLECTIONS_SUBGRAPH_URL"));
+    assert_eq!(main["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(main["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
     let pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
     check(&parsed(&pairs), &lookup(&env(&pairs))).unwrap();
 
@@ -209,7 +208,7 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
     );
     assert_eq!(partial["MARKETPLACE_MIRRORS_ENABLED"], "true");
     assert_eq!(partial["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
-    assert!(!partial.contains_key("MATIC_COLLECTIONS_SUBGRAPH_URL"));
+    assert_eq!(partial["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
     let disabled = expanded(
         Posture::Mirror,
         &[("MARKETPLACE_COLLECTIONS_INDEX_ENABLED", "false")],
@@ -218,17 +217,6 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
     assert_eq!(disabled["MARKETPLACE_MIRRORS_ENABLED"], "true");
     assert_eq!(disabled["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
     assert_eq!(disabled["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
-
-    let creator = expanded(Posture::Mirror, &[("CREATE_WRITES_ENABLED", "true")]);
-    assert_eq!(creator["MARKETPLACE_MIRRORS_ENABLED"], "false");
-    assert_eq!(creator["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
-    assert_eq!(creator["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
-    let pairs = [
-        (ENV, "mirror"),
-        ("DATABASE_URL", "postgres:///catalyst"),
-        ("CREATE_WRITES_ENABLED", "true"),
-    ];
-    check(&parsed(&pairs), &lookup(&env(&pairs))).unwrap();
 
     // An explicit value wins: the fallback turned back on.
     let fallback = expanded(
@@ -266,9 +254,9 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
 }
 
 /// The startup line names each mainnet subgraph fallback still on and why:
-/// none by default, the Builder's on the creator plane, the mirror's for a
-/// network handed back, and the environment's for anything the posture
-/// would leave off. Off mainnet there is no such line.
+/// both collections subgraphs for the Builder's on-chain routes by default,
+/// the mirror's for a network handed back, and "set explicitly" for anything
+/// the posture would leave off. Off mainnet there is no such line.
 #[test]
 fn the_startup_line_names_each_subgraph_fallback_and_why() {
     let line = |pairs: &[(&str, &str)]| {
@@ -276,22 +264,20 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         all.extend_from_slice(pairs);
         subgraph_fallbacks_line(&parsed(&all))
     };
-    assert_eq!(
-        line(&[]).unwrap(),
-        "mainnet subgraph fallbacks: none; the marketplace reads its own indexes"
-    );
-    let creator = line(&[("CREATE_WRITES_ENABLED", "true")]).unwrap();
+    let default = line(&[]).unwrap();
+    for key in [
+        "ETH_COLLECTIONS_SUBGRAPH_URL",
+        "MATIC_COLLECTIONS_SUBGRAPH_URL",
+    ] {
+        assert!(
+            default.contains(&format!("{key} ({BUILDER_READS_COLLECTIONS})")),
+            "{default}"
+        );
+    }
+    assert!(!default.contains("MARKETPLACE_SUBGRAPH_URL"), "{default}");
     assert!(
-        creator.contains(&format!(
-            "ETH_COLLECTIONS_SUBGRAPH_URL ({BUILDER_READS_COLLECTIONS})"
-        )),
-        "{creator}"
-    );
-    assert!(
-        creator.contains(&format!(
-            "MATIC_COLLECTIONS_SUBGRAPH_URL ({BUILDER_READS_COLLECTIONS})"
-        )),
-        "{creator}"
+        !default.contains("MARKETPLACE_MIRRORS_ENABLED"),
+        "{default}"
     );
     let handed = line(&[("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic")]).unwrap();
     assert!(
@@ -301,7 +287,9 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         "{handed}"
     );
     assert!(
-        !handed.contains("MATIC_COLLECTIONS_SUBGRAPH_URL"),
+        handed.contains(&format!(
+            "MATIC_COLLECTIONS_SUBGRAPH_URL ({BUILDER_READS_COLLECTIONS})"
+        )),
         "{handed}"
     );
     let inherited = line(&[
@@ -318,7 +306,6 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     .unwrap();
     for named in [
         "MARKETPLACE_SUBGRAPH_URL (set explicitly (environment or arguments))",
-        "MATIC_COLLECTIONS_SUBGRAPH_URL (set explicitly (environment or arguments))",
         "MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)",
     ] {
         assert!(inherited.contains(named), "{inherited}");
@@ -397,60 +384,6 @@ fn explicit_mirrors_on_both_networks_owned_still_start() {
         line.contains("MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)"),
         "{line}"
     );
-}
-
-/// The posture keeps both collections subgraphs on the creator plane, but it
-/// expands from the environment alone. A creator plane enabled only on the
-/// command line would leave the Builder's on-chain routes no reader on the
-/// owned networks: refused, naming the way out. The switch in the
-/// environment keeps both, as does passing both URLs with the flag.
-#[test]
-fn a_cli_creator_plane_without_its_readers_is_refused() {
-    let env_pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
-    let config = parsed_with_flags(&env_pairs, &["--create-writes-enabled=true"]);
-    assert!(config.create.create_writes_enabled);
-    let error = check(&config, &lookup(&env(&env_pairs)))
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("Set CREATE_WRITES_ENABLED=true in the environment"),
-        "{error}"
-    );
-    let config = parsed_with_flags(
-        &env_pairs,
-        &[
-            "--create-writes-enabled=true",
-            "--eth-collections-subgraph-url=https://subgraph.decentraland.org/collections-ethereum-mainnet",
-            "--matic-collections-subgraph-url=https://subgraph.decentraland.org/collections-matic-mainnet",
-        ],
-    );
-    check(&config, &lookup(&env(&env_pairs))).unwrap();
-    // A URL set blank in the environment is the operator's choice: the flag
-    // starts with it, as the switch in the environment does.
-    let blank = [
-        (ENV, "mirror"),
-        ("DATABASE_URL", "postgres:///catalyst"),
-        ("ETH_COLLECTIONS_SUBGRAPH_URL", ""),
-        (
-            "MATIC_COLLECTIONS_SUBGRAPH_URL",
-            "https://subgraph.decentraland.org/collections-matic-mainnet",
-        ),
-    ];
-    let config = parsed_with_flags(&blank, &["--create-writes-enabled=true"]);
-    check(&config, &lookup(&env(&blank))).unwrap();
-    let pairs = [
-        (ENV, "mirror"),
-        ("DATABASE_URL", "postgres:///catalyst"),
-        ("CREATE_WRITES_ENABLED", "true"),
-    ];
-    let config = parsed(&pairs);
-    for url in [
-        &config.market_upstreams.eth_collections_subgraph_url,
-        &config.market_upstreams.matic_collections_subgraph_url,
-    ] {
-        assert!(Config::non_empty(url).is_some());
-    }
-    check(&config, &lookup(&env(&pairs))).unwrap();
 }
 
 /// Island and journey refuse the mirrors switched on, although the mirror

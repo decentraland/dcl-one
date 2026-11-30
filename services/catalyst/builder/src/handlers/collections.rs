@@ -855,8 +855,8 @@ mod tests {
         .unwrap();
     }
 
-    /// A node that does not read both collections subgraphs (a mainnet node
-    /// off the creator plane) still answers the curation route's committee,
+    /// A node that does not read both collections subgraphs (an operator
+    /// blanked one, or none is set) still answers the curation route's committee,
     /// which Sites reads for the Creator Hub curator seat, with
     /// `collections: null`: never an empty queue, which would read as nothing
     /// under review.
@@ -905,7 +905,7 @@ mod tests {
         pool.close().await;
     }
 
-    /// The creator plane whose collections subgraphs can't be read (refused,
+    /// A node whose collections subgraphs can't be read (refused,
     /// answering without the lists the query asked for, or with a row whose
     /// identity can't be read) still answers the committee, with
     /// `collections: null`: a failed queue is unknown, not empty.
@@ -979,10 +979,11 @@ mod tests {
         pool.close().await;
     }
 
-    /// The creator plane reads both collections subgraphs and answers the
-    /// curation route's committee and its queue (here empty, as a list).
+    /// A node reading both collections subgraphs (every mainnet mirror node by
+    /// default) answers the curation route's committee and its queue (here
+    /// empty, as a list).
     #[tokio::test]
-    async fn the_creator_plane_answers_the_committee_and_the_queue() {
+    async fn a_node_with_both_readers_answers_the_committee_and_the_queue() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;

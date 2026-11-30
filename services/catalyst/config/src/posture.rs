@@ -211,31 +211,20 @@ fn collections_owned(lookup: &Lookup, network: CollectionsNetwork) -> bool {
             .is_some_and(|owns| owns_collections(&owns, network.names))
 }
 
-/// Why this node keeps the collections subgraphs although the collections
-/// index owns both networks: the Builder's on-chain routes
-/// (`builder/src/onchain.rs`) read them, and the creator plane
-/// (`CREATE_WRITES_ENABLED=true`) is the deployment the Builder serves from.
-pub const BUILDER_READS_COLLECTIONS: &str =
-    "the Builder on-chain routes read the collections subgraphs (CREATE_WRITES_ENABLED=true)";
+/// Why a mainnet mirror node keeps the collections subgraphs although the
+/// collections index owns both networks: the Builder's on-chain routes
+/// (`builder/src/onchain.rs`) read them, for Builder and the web Shop's Sell
+/// page, until they read the collections index (#2806).
+pub const BUILDER_READS_COLLECTIONS: &str = "the Builder on-chain routes read it (Builder and the web \
+     Shop's Sell page) until they read the collections index (#2806)";
 
-fn builder_reads_collections(lookup: &Lookup) -> bool {
-    lookup("CREATE_WRITES_ENABLED").is_some_and(|value| switched_on(&value))
-}
-
-/// A mainnet collections subgraph is read while the mirror fills that
-/// network's catalogue (the collections index does not own it) or the
-/// Builder reads it; a testnet chain always reads its own.
-fn collections_source(
-    lookup: &Lookup,
-    network: CollectionsNetwork,
-    testnet: Option<&'static str>,
-    mainnet_url: &'static str,
-) -> Option<String> {
-    if let Some(testnet) = testnet {
-        return Some(testnet.into());
-    }
-    (!collections_owned(lookup, network) || builder_reads_collections(lookup))
-        .then(|| mainnet_url.into())
+/// The chain pair's collections subgraph, on every mirror node. A testnet
+/// chain reads its own. On mainnet it feeds the mirror of a network the
+/// collections index leaves to it, and the Builder's on-chain routes
+/// ([`BUILDER_READS_COLLECTIONS`]), so it stays set even when the index owns
+/// the network.
+fn collections_source(testnet: Option<&'static str>, mainnet_url: &'static str) -> Option<String> {
+    Some(testnet.unwrap_or(mainnet_url).into())
 }
 
 fn eth_collections_source(lookup: &Lookup) -> Option<String> {
@@ -243,8 +232,6 @@ fn eth_collections_source(lookup: &Lookup) -> Option<String> {
         == Some("11155111"))
     .then_some("https://subgraph.decentraland.org/collections-ethereum-sepolia");
     collections_source(
-        lookup,
-        ETH_COLLECTIONS,
         testnet,
         "https://subgraph.decentraland.org/collections-ethereum-mainnet",
     )
@@ -254,8 +241,6 @@ fn matic_collections_source(lookup: &Lookup) -> Option<String> {
     let testnet = (set(lookup, "MARKETPLACE_INDEX_CHAIN_ID_MATIC").as_deref() == Some("80002"))
         .then_some("https://subgraph.decentraland.org/collections-matic-amoy");
     collections_source(
-        lookup,
-        MATIC_COLLECTIONS,
         testnet,
         "https://subgraph.decentraland.org/collections-matic-mainnet",
     )
@@ -463,7 +448,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "ETH_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served ethereum chain; on mainnet only while the collections index leaves it to the mirror or CREATE_WRITES_ENABLED=true",
+            "collections subgraph of the served ethereum chain, for its mirror and, on mainnet, the Builder on-chain routes until #2806",
             eth_collections_source,
         ),
         Is(""),
@@ -473,7 +458,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain; on mainnet only while the collections index leaves it to the mirror or CREATE_WRITES_ENABLED=true",
+            "collections subgraph of the served matic chain, for its mirror and, on mainnet, the Builder on-chain routes until #2806",
             matic_collections_source,
         ),
         Is(""),
@@ -890,10 +875,10 @@ pub fn startup_line(config: &Config) -> String {
 
 /// The line a mainnet `serve` logs at startup about the subgraph fallbacks
 /// it still reads: each one set and why it stayed on, or that none is.
-/// The mirror posture sets a mainnet collections subgraph only while the
-/// collections index leaves that network to the mirror, or for the Builder
-/// on the creator plane; it sets no marketplace or registry subgraph and no
-/// mirror over owned networks. Anything else on was set explicitly, in the
+/// The mirror posture keeps both mainnet collections subgraphs, for the
+/// mirror of a network the collections index leaves to it and for the
+/// Builder's on-chain routes; it sets no marketplace or registry subgraph and
+/// no mirror over owned networks. Anything else on was set explicitly, in the
 /// environment or the arguments. A node that does not project the mainnet
 /// catalogue (another posture, or the index off) says so rather than that the
 /// marketplace reads its own indexes. `None` off mainnet, where the subgraphs
@@ -943,8 +928,6 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
                 "the collections mirror fills the {} catalogue",
                 network.names[0]
             )
-        } else if config.create.create_writes_enabled {
-            BUILDER_READS_COLLECTIONS.to_string()
         } else if !owned(network) {
             format!(
                 "the collections index leaves the {} catalogue to a mirror, which is off on this \
@@ -952,7 +935,7 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
                 network.names[0]
             )
         } else {
-            "set explicitly (environment or arguments)".to_string()
+            BUILDER_READS_COLLECTIONS.to_string()
         };
         kept.push(format!("{key} ({why})"));
     }
@@ -1188,34 +1171,6 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
                  MARKETPLACE_MIRRORS_ENABLED=false on a node whose catalogue another node fills"
             );
         }
-    }
-    // The creator plane keeps both collections subgraphs for the Builder's
-    // on-chain routes, but the posture only sees the environment: a creator
-    // plane enabled on the command line alone would leave the routes no
-    // reader on an owned network.
-    let creator_from_args = config.create.create_writes_enabled && !builder_reads_collections(env);
-    // A URL set explicitly, even blank, is the operator's choice, as it is
-    // with the switch in the environment: only one the posture left out counts.
-    let readers_missing = [
-        (
-            "ETH_COLLECTIONS_SUBGRAPH_URL",
-            &upstreams.eth_collections_subgraph_url,
-        ),
-        (
-            "MATIC_COLLECTIONS_SUBGRAPH_URL",
-            &upstreams.matic_collections_subgraph_url,
-        ),
-    ]
-    .into_iter()
-    .any(|(key, url)| Config::non_empty(url).is_none() && env(key).is_none());
-    if creator_from_args && readers_missing {
-        anyhow::bail!(
-            "{ENV}=mirror expanded from an environment without CREATE_WRITES_ENABLED, so it left \
-             the collections subgraph URLs of the networks the index owns unset, but the arguments \
-             enable the creator plane: the Builder's on-chain routes would have no reader. Set \
-             CREATE_WRITES_ENABLED=true in the environment instead, or also pass \
-             ETH_COLLECTIONS_SUBGRAPH_URL and MATIC_COLLECTIONS_SUBGRAPH_URL"
-        );
     }
     // The list a mirror derives from its own endpoints, or the explicit
     // one; a `_FILE` is read after this check, and

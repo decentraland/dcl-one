@@ -211,8 +211,8 @@ const READERS: [Reader; 2] = [
 
 /// Whether `market` reads both collections subgraphs. The routes merge both
 /// networks' rows (a wallet's collections and items, the curation queue), so
-/// a node with one reader, such as a mirror for a single handed-back network,
-/// would answer the other network's rows as missing: it answers 503 instead.
+/// a node with one reader (an operator blanked the other URL) would answer
+/// the other network's rows as missing: it answers 503 instead.
 pub fn configured(market: Option<&ChainIndex>) -> bool {
     market.is_some_and(|m| READERS.iter().all(|r| (r.url_of)(m).is_some()))
 }
