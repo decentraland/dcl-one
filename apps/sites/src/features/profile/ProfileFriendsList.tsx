@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { Link } from "react-router";
 
@@ -14,9 +14,11 @@ function ProfileFriendsList({
   identity,
   mutualOf,
   close,
+  count,
 }: {
   identity: AuthIdentity;
   mutualOf?: string;
+  count: number;
   close: () => void;
 }) {
   const list = useInfiniteQuery(friendsListQuery(identity, mutualOf));
@@ -30,14 +32,19 @@ function ProfileFriendsList({
   return (
     <ProfileFriendsDialog
       mutual={Boolean(mutualOf)}
+      total={list.data?.pages.at(-1)?.total ?? count}
       friends={
         list.data
-          ? addresses.map((address) => ({
-              key: address,
-              href: profileHref(address),
-              name: profiles[address]?.name || shortAddress(address),
-              picture: profiles[address]?.picture ?? undefined,
-            }))
+          ? addresses.map((address) => {
+              const addressLabel = shortAddress(address);
+              return {
+                key: address,
+                href: profileHref(address),
+                name: profiles[address]?.name || addressLabel,
+                addressLabel,
+                picture: profiles[address]?.picture ?? undefined,
+              };
+            })
           : undefined
       }
       pending={list.isPending}
@@ -57,16 +64,31 @@ export function ProfileFriendsAction({
   identity,
   count,
   mutualOf,
+  fallbackFocusRef,
 }: {
   identity: AuthIdentity;
-  count: number;
+  count?: number;
   mutualOf?: string;
+  fallbackFocusRef?: RefObject<HTMLButtonElement | null>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openCount, setOpenCount] = useState<number | null>(null);
+  const showButton = count !== undefined && (!mutualOf || count > 0);
+  const close = () => {
+    setOpenCount(null);
+    if (!showButton && fallbackFocusRef) {
+      // The list can outlive its trigger if a background refresh returns zero.
+      requestAnimationFrame(() => fallbackFocusRef.current?.focus());
+    }
+  };
+
   return (
     <>
-      <ProfileFriendsButton mutual={Boolean(mutualOf)} count={count} onOpen={() => setOpen(true)} />
-      {open ? <ProfileFriendsList identity={identity} mutualOf={mutualOf} close={() => setOpen(false)} /> : null}
+      {showButton ? (
+        <ProfileFriendsButton mutual={Boolean(mutualOf)} count={count} onOpen={() => setOpenCount(count)} />
+      ) : null}
+      {openCount !== null ? (
+        <ProfileFriendsList identity={identity} mutualOf={mutualOf} count={openCount} close={close} />
+      ) : null}
     </>
   );
 }

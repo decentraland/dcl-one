@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { ProfileMemberActionControls, type MemberActionNotice } from "@dcl/one-ui";
 
@@ -47,6 +47,7 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
   const change = useChangeFriendship(identity, address);
   const block = useSetBlocked(identity, address);
   const [notice, setNotice] = useState<MemberActionNotice | null>(null);
+  const moreActionsRef = useRef<HTMLButtonElement>(null);
 
   // The block lists decide a block either way; the friendship read only knows one without a friendship.
   const blocked = blocking.data?.blocked.includes(address) === true || friendship.data === "blocked";
@@ -85,10 +86,11 @@ export function ProfileMemberActions({ address: rawAddress, name }: { address: s
       blockingFailed={blockingFailed}
       blockListReady={blocking.data !== undefined}
       retrying={retrying}
+      moreActionsRef={moreActionsRef}
       mutualFriends={
-        identity && blocking.data && !blocked && !blockedBy && mutual !== undefined && mutual > 0
-          ? <ProfileFriendsAction identity={identity} count={mutual} mutualOf={address} />
-          : undefined
+        identity && blocking.data ? (
+          <ProfileFriendsAction identity={identity} count={mutual} mutualOf={address} fallbackFocusRef={moreActionsRef} />
+        ) : undefined
       }
       pendingAction={change.isPending ? change.variables : undefined}
       blockingPending={block.isPending}

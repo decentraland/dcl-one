@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { Button, CopyFeedback, FriendCTA, Toast, type FriendCTAStatus } from '../../../index'
 import { GeneralCheck, GeneralForbidden, MenusShare } from '../../../foundations/icons'
 
@@ -20,6 +20,7 @@ type ProfileMemberActionProps = {
   blockListReady: boolean
   retrying: boolean
   mutualFriends?: ReactNode
+  moreActionsRef?: RefObject<HTMLButtonElement | null>
   pendingAction?: FriendshipAction
   blockingPending: boolean
   shareUrl: string
@@ -39,6 +40,7 @@ export function ProfileMemberActionControls({
   blockListReady,
   retrying,
   mutualFriends,
+  moreActionsRef,
   pendingAction,
   blockingPending,
   shareUrl,
@@ -136,7 +138,7 @@ export function ProfileMemberActionControls({
   return (
     <div className={styles.root}>
       <div className={styles.controls}>
-        {mutualFriends}
+        {blocked || state === 'blocked_by' ? null : mutualFriends}
         {friend}
         {/* One Try again serves both failed reads. */}
         {signedIn && blockingFailed && !friendshipFailed ? (
@@ -153,6 +155,7 @@ export function ProfileMemberActionControls({
         >
           {(copy) => (
             <ProfileMoreActions
+              triggerRef={moreActionsRef}
               actions={[
                 ...more,
                 {

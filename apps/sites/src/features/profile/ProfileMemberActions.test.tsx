@@ -357,14 +357,14 @@ describe("mutual friends dialog", () => {
     expect(net.fetchMutualFriendsPage).not.toHaveBeenCalled();
     await user.click(trigger);
 
-    expect(await screen.findByRole("dialog", { name: "Mutual friends" })).toBeTruthy();
-    expect((await screen.findByRole("link", { name: "Friend 2222" })).getAttribute("href")).toBe("/profile/" + FIRST);
+    expect(await screen.findByRole("dialog", { name: "Mutual friends (21)" })).toBeTruthy();
+    expect((await screen.findByRole("link", { name: /Friend 2222/ })).getAttribute("href")).toBe("/profile/" + FIRST);
     await user.click(button("Load more"));
     expect(await screen.findByText("More friends could not be loaded.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Friend 2222" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Friend 2222/ })).toBeTruthy();
     await user.click(button("Try again"));
 
-    expect(await screen.findByRole("link", { name: "Friend 3333" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: /Friend 3333/ })).toBeTruthy();
     expect(net.fetchMutualFriendsPage.mock.calls.map(([signer, target, query]) => [signer, target, query])).toEqual([
       [identity, OTHER, { offset: 0, limit: 20 }],
       [identity, OTHER, { offset: 20, limit: 20 }],
@@ -373,6 +373,41 @@ describe("mutual friends dialog", () => {
     await user.click(button("Close"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("filters loaded friends by name or wallet address", async () => {
+    net.fetchMutualFriendsPage.mockResolvedValue({ addresses: [FIRST, NEXT], total: 2 });
+    const user = userEvent.setup();
+    showMember();
+
+    await user.click(await findButton("21 Mutual"));
+    const search = screen.getByRole("textbox", { name: "Search friends" });
+    expect(await screen.findByRole("link", { name: /Friend 2222/ })).toBeTruthy();
+
+    await user.type(search, "Friend 3333");
+    expect(screen.queryByRole("link", { name: /Friend 2222/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /Friend 3333/ })).toBeTruthy();
+
+    await user.clear(search);
+    await user.type(search, FIRST);
+    expect(screen.getByRole("link", { name: /Friend 2222/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Friend 3333/ })).toBeNull();
+  });
+
+  it("keeps an open dialog after a count refresh and restores focus if the count reaches zero", async () => {
+    net.fetchMutualFriendsPage.mockResolvedValue({ addresses: [FIRST], total: 1 });
+    const user = userEvent.setup();
+    showMember();
+
+    await user.click(await findButton("21 Mutual"));
+    expect(await screen.findByRole("dialog", { name: "Mutual friends (1)" })).toBeTruthy();
+
+    act(() => client.setQueryData(friendsKeys.mutualCount(ME, OTHER), 0));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "21 Mutual" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Mutual friends (1)" })).toBeTruthy();
+    await user.click(button("Close"));
+
+    await waitFor(() => expect(document.activeElement).toBe(button("More actions")));
   });
 
   it("retries a failed first page and explains an empty result", async () => {
