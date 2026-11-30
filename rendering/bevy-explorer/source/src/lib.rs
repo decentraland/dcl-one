@@ -509,8 +509,8 @@ impl DecentralandApp {
             .insert_resource(LandscapeDistance::from_config(
                 decentraland_app_config.app_config.landscape_distance,
             ))
-            .insert_resource(SceneLoadDistance {
-                load: if decentraland_app_config.arguments.launch.preview {
+            .insert_resource({
+                let load = if decentraland_app_config.arguments.launch.preview {
                     1.0
                 } else {
                     // --distance and --unload last for this run: they are never written to the
@@ -519,32 +519,31 @@ impl DecentralandApp {
                         .arguments
                         .scene_load_distance
                         .unwrap_or(decentraland_app_config.app_config.scene_load_distance)
-                },
-                unload: if decentraland_app_config.arguments.launch.preview {
-                    0.0
-                } else {
-                    decentraland_app_config
-                        .arguments
-                        .scene_unload_extra_distance
-                        .unwrap_or(
-                            decentraland_app_config
-                                .app_config
-                                .scene_unload_extra_distance,
-                        )
-                },
-                load_imposter: if decentraland_app_config.arguments.launch.preview {
-                    // preview renders no imposters; a far distance keeps the fog off the scene
-                    99999.0
-                } else {
-                    decentraland_app_config.app_config.imposter_range()
-                },
-                ring: SceneLoadDistance::ring_for(
-                    decentraland_app_config
-                        .arguments
-                        .scene_load_distance
-                        .unwrap_or(0.0),
-                    &decentraland_app_config.app_config,
-                ),
+                };
+                SceneLoadDistance {
+                    load,
+                    unload: if decentraland_app_config.arguments.launch.preview {
+                        0.0
+                    } else {
+                        decentraland_app_config
+                            .arguments
+                            .scene_unload_extra_distance
+                            .unwrap_or(
+                                decentraland_app_config
+                                    .app_config
+                                    .scene_unload_extra_distance,
+                            )
+                    },
+                    load_imposter: if decentraland_app_config.arguments.launch.preview {
+                        // preview renders no imposters; a far distance keeps the fog off the
+                        // scene
+                        99999.0
+                    } else {
+                        decentraland_app_config.app_config.imposter_range()
+                    },
+                    // from the same load distance, so the two agree
+                    ring: SceneLoadDistance::ring_for(load, &decentraland_app_config.app_config),
+                }
             })
             // the host page's analytics session (web), else one per engine run
             .insert_resource(SegmentConfig::new(
