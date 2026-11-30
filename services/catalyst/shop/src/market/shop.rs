@@ -1293,10 +1293,11 @@ pub async fn top_creators(
     let days = top_creators_clamp_days(days);
     let min_sales = top_creators_min_sales(days);
     let value = memoized_holding(state, Ttl::M15, key, held, async move |read: &mut CatalogueRead| {
-        let ranked = match sales {
-            CreatorSales::Published(published) => published_tally(state, read, from, &copy, published).await?,
-            CreatorSales::Fetched(sales) => creator_tally(sales),
+        let sales = match sales {
+            CreatorSales::Published(published) => published.sales_since(&mut read.tx, from).await?,
+            CreatorSales::Fetched(sales) => sales.to_vec(),
         };
+        let ranked = creator_tally(&sales);
         let creators: Vec<String> = ranked.iter().filter(|(_, (_, sales))| *sales >= min_sales).map(|(c, _)| c.clone()).collect();
         let catalogue: Vec<(String, i64, i64)> = sqlx::query_as(
             // A collection is its network and contract: the two networks'
@@ -1330,67 +1331,6 @@ pub async fn top_creators(
     })
     .await?;
     value.map(|value| creators_of(&value)).transpose()
-}
-
-/// The creator tally of the sales after `from` in `published`, on `read`,
-/// whose catalogue copy is `copy`: memoized 15 min in the bounded cache under
-/// [`creator_tally_key`], so rankings that differ only in `first` share one
-/// read of the window. The key names that start, that copy and each
-/// network's exact generation and height, so it means one snapshot's data:
-/// an older snapshot never takes a tally read past its own heights, and an
-/// older snapshot's fill, landing late, files under its own key and never
-/// over a newer one's.
-async fn published_tally(
-    state: &MarketplaceState,
-    read: &mut CatalogueRead,
-    from: i64,
-    copy: &str,
-    published: &trending_sales::Published,
-) -> Result<HashMap<String, (u128, i64)>, Response> {
-    let key = creator_tally_key(from, copy, published);
-    if let Some(value) = state.readers.fresh(Ttl::M15, &key) {
-        return tally_of(&value).ok_or_else(super::internal_server_error);
-    }
-    let tally = creator_tally(&published.sales_since(&mut read.tx, from).await?);
-    state
-        .readers
-        .store(Ttl::M15, &key, std::sync::Arc::new(tally_value(&tally)));
-    Ok(tally)
-}
-
-/// The memo key of [`published_tally`]: the window's start, the catalogue
-/// copy and the publications' generations and heights, nothing coarser.
-pub(crate) fn creator_tally_key(
-    from: i64,
-    copy: &str,
-    published: &trending_sales::Published,
-) -> String {
-    format!("creator-tally:{from}:{copy}:{}", published.key())
-}
-
-/// A tally as JSON: each creator's wei (a string) and sale count.
-fn tally_value(tally: &HashMap<String, (u128, i64)>) -> Value {
-    Value::Object(
-        tally
-            .iter()
-            .map(|(creator, (wei, sales))| {
-                (creator.clone(), serde_json::json!([wei.to_string(), sales]))
-            })
-            .collect(),
-    )
-}
-
-/// The tally [`tally_value`] wrote.
-fn tally_of(value: &Value) -> Option<HashMap<String, (u128, i64)>> {
-    value
-        .as_object()?
-        .iter()
-        .map(|(creator, pair)| {
-            let wei = pair.get(0)?.as_str()?.parse().ok()?;
-            let sales = pair.get(1)?.as_i64()?;
-            Some((creator.clone(), (wei, sales)))
-        })
-        .collect()
 }
 
 /// Windowed revenue (wei) and sale count per creator, lowercased: each sale
