@@ -122,6 +122,13 @@ describe("fetchCreatorPlace", () => {
     expect(await answer(new TypeError("Failed to fetch"))).toBeNull();
   });
 
+  it("lets go of a failed answer's unread body", async () => {
+    const failed = new Response("unavailable", { status: 503 });
+    const cancel = vi.spyOn(failed.body!, "cancel");
+    expect(await fetchCreatorPlace(RECIPIENT, (async () => failed) as unknown as typeof fetch)).toBeNull();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("drops a picture that isn't https, and shows the title as an untrusted label", async () => {
     const shown = await fetchCreatorPlace(RECIPIENT, (async () =>
       json({ ok: true, data: [{ ...place, title: "Gallery\u{202e}", image: "http://lan.example/x.png" }] })) as unknown as typeof fetch);
@@ -155,6 +162,15 @@ describe("fetchTokenMetadata", () => {
     await expect(
       fetchTokenMetadata(COLLECTION, 7n, POLYGON, uriAnswer("http://192.168.0.1/7"), fetchImpl as unknown as typeof fetch),
     ).rejects.toThrow(/https/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("throws, fetching nothing, when Decentraland's RPC can't read tokenURI", async () => {
+    const fetchImpl = vi.fn(async () => json({}));
+    const failing: RpcCall = vi.fn(async () => {
+      throw new Error("The RPC answered 502");
+    });
+    await expect(fetchTokenMetadata(COLLECTION, 7n, POLYGON, failing, fetchImpl as unknown as typeof fetch)).rejects.toThrow("502");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

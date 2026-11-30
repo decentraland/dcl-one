@@ -120,7 +120,10 @@ export async function fetchCreatorPlace(creator: string, fetchImpl: typeof fetch
     const res = await fetchImpl(`/places/api/places?creator_address=${creator.toLowerCase()}`, {
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const body = (await res.json()) as { ok?: unknown; data?: unknown };
     if (body.ok !== true || !Array.isArray(body.data) || body.data.length !== 1) return null;
     const place = body.data[0] as Record<string, unknown>;
