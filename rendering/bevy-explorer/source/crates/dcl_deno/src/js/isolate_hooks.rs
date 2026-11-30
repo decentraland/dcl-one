@@ -184,7 +184,6 @@ fn bounded_string(
 }
 
 /// The parts of a V8 call site that deno_core's formatter reads.
-#[derive(Default)]
 fn read_frame<'s>(
     scope: &v8::PinScope<'s, '_>,
     callsite: v8::Local<'s, v8::Object>,
