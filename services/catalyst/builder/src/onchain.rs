@@ -5,7 +5,7 @@
 //! listing merges both networks' rows, so a node that does not read both
 //! collections subgraphs lists nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -194,14 +194,14 @@ fn parse_collection(v: &Value) -> Option<DbCollection> {
     })
 }
 
-const UNDER_REVIEW_QUERY: &str = "query underReview($first: Int!) {\
-  collections(first: $first, where: { isCompleted: true, isApproved: false }, orderBy: createdAt, orderDirection: desc) {\
+const UNDER_REVIEW_QUERY: &str = "query underReview($first: Int!, $skip: Int!) {\
+  collections(first: $first, skip: $skip, where: { isCompleted: true, isApproved: false }, orderBy: createdAt, orderDirection: desc) {\
     id name creator itemsCount isCompleted isApproved createdAt reviewedAt\
   }\
 }";
 
-const LATEST_CURATIONS_QUERY: &str = "query latestCurations($ids: [String!]!, $first: Int!) {\
-  curations(first: $first, where: { collection_in: $ids }, orderBy: timestamp, orderDirection: desc) {\
+const LATEST_CURATIONS_QUERY: &str = "query latestCurations($ids: [String!]!, $first: Int!, $skip: Int!) {\
+  curations(first: $first, skip: $skip, where: { collection_in: $ids }, orderBy: timestamp, orderDirection: desc) {\
     id isApproved timestamp curator { id } collection { id }\
   }\
 }";
@@ -224,54 +224,77 @@ impl From<&crate::committee::Member> for CommitteeMemberOut {
     }
 }
 
-/// The completed, unapproved collections with their latest curation.
+/// The completed, unapproved collections, newest first and at most
+/// [`MAX_REVIEW_ROWS`] of them, each with its latest curation. Both reads
+/// page the subgraph: the collections until that bound, each chunk's
+/// curations until every collection of the chunk has one.
 pub async fn collections_under_review(market: &ChainIndex) -> Result<Vec<ReviewRowOut>, ApiError> {
     let mut rows: Vec<DbReviewRow> = Vec::new();
     for reader in &READERS {
         let Some(url) = (reader.url_of)(market) else {
             continue;
         };
-        let data = graph_query(
-            market,
-            url,
-            UNDER_REVIEW_QUERY,
-            json!({ "first": THE_GRAPH_PAGE_SIZE }),
-        )
-        .await
-        .map_err(upstream)?;
-        let collections: Vec<DbCollection> = required_list(&data, "collections")?
-            .iter()
-            .map(|v| {
-                parse_collection(v).ok_or_else(|| {
-                    upstream("the collections subgraph answered a collection without its id".into())
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
-        let mut latest: BTreeMap<String, Value> = BTreeMap::new();
-        for chunk in ids.chunks(CURATION_CHUNK) {
+        let mut collections: Vec<DbCollection> = Vec::new();
+        let mut read = 0;
+        while read < MAX_REVIEW_ROWS {
             let data = graph_query(
                 market,
                 url,
-                LATEST_CURATIONS_QUERY,
-                json!({ "ids": chunk, "first": THE_GRAPH_PAGE_SIZE }),
+                UNDER_REVIEW_QUERY,
+                json!({ "first": THE_GRAPH_PAGE_SIZE, "skip": read }),
             )
             .await
             .map_err(upstream)?;
-            for cur in required_list(&data, "curations")? {
-                let collection = cur
-                    .get("collection")
-                    .and_then(|c| c.get("id"))
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        upstream(
-                            "the collections subgraph answered a curation without its collection id"
-                                .into(),
-                        )
-                    })?;
-                latest
-                    .entry(collection.to_string())
-                    .or_insert_with(|| cur.clone());
+            let page = required_list(&data, "collections")?;
+            let full = page.len() == THE_GRAPH_PAGE_SIZE as usize;
+            read += page.len();
+            for v in page {
+                collections.push(parse_collection(v).ok_or_else(|| {
+                    upstream("the collections subgraph answered a collection without its id".into())
+                })?);
+            }
+            if !full {
+                break;
+            }
+        }
+        let ids: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
+        let mut latest: BTreeMap<String, Value> = BTreeMap::new();
+        for chunk in ids.chunks(CURATION_CHUNK) {
+            let mut skip = 0;
+            let mut named: BTreeSet<&str> = BTreeSet::new();
+            while named.len() < chunk.len() {
+                let data = graph_query(
+                    market,
+                    url,
+                    LATEST_CURATIONS_QUERY,
+                    json!({ "ids": chunk, "first": THE_GRAPH_PAGE_SIZE, "skip": skip }),
+                )
+                .await
+                .map_err(upstream)?;
+                let page = required_list(&data, "curations")?;
+                let full = page.len() == THE_GRAPH_PAGE_SIZE as usize;
+                skip += page.len();
+                for cur in page {
+                    let collection = cur
+                        .get("collection")
+                        .and_then(|c| c.get("id"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            upstream(
+                                "the collections subgraph answered a curation without its collection id"
+                                    .into(),
+                            )
+                        })?;
+                    if let Some(id) = chunk.iter().find(|id| **id == collection) {
+                        named.insert(id);
+                    }
+                    latest
+                        .entry(collection.to_string())
+                        .or_insert_with(|| cur.clone());
+                }
+                if !full {
+                    break;
+                }
             }
         }
         for c in collections {
@@ -461,6 +484,84 @@ mod tests {
             (Some(3), Some(true), Some(1_700_000_000), Some(0))
         );
         assert!(parse_collection(&json!({ "name": "no id" })).is_none());
+    }
+
+    /// A Polygon collections subgraph with `collections` collections under
+    /// review, where the first collection of every `collection_in` chunk
+    /// carries a full page of curations and each of the others one older.
+    async fn under_review_subgraph(collections: usize) -> std::sync::Arc<ChainIndex> {
+        let answer = move |axum::Json(body): axum::Json<Value>| async move {
+            let first = body["variables"]["first"].as_u64().unwrap_or(0) as usize;
+            let skip = body["variables"]["skip"].as_u64().unwrap_or(0) as usize;
+            if body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("underReview"))
+            {
+                let page: Vec<Value> = (0..collections)
+                    .skip(skip)
+                    .take(first)
+                    .map(|n| {
+                        json!({
+                            "id": format!("0xc{n:04}"), "name": format!("Collection {n}"),
+                            "creator": "0xcreator", "itemsCount": 1,
+                            "isCompleted": true, "isApproved": false,
+                            "createdAt": (2_000_000 - n).to_string(), "reviewedAt": "0",
+                        })
+                    })
+                    .collect();
+                return axum::Json(json!({ "data": { "collections": page } }));
+            }
+            let ids: Vec<String> = body["variables"]["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap().to_string())
+                .collect();
+            let mut rows: Vec<Value> = Vec::new();
+            for (n, id) in ids.iter().enumerate() {
+                let count = if n == 0 {
+                    THE_GRAPH_PAGE_SIZE as usize
+                } else {
+                    1
+                };
+                for k in 0..count {
+                    let timestamp = if n == 0 { 1_000_000 - k } else { 1_000 - n };
+                    rows.push(json!({
+                        "id": format!("cur-{id}-{k}"), "isApproved": false,
+                        "timestamp": timestamp.to_string(),
+                        "curator": { "id": "0xcurator" }, "collection": { "id": id },
+                    }));
+                }
+            }
+            let page: Vec<Value> = rows.into_iter().skip(skip).take(first).collect();
+            axum::Json(json!({ "data": { "curations": page } }))
+        };
+        let app = axum::Router::new().route("/subgraph", axum::routing::post(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let index = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
+            matic_collections_subgraph_url: Some(format!("http://{addr}/subgraph")),
+            ..crate::chain_index::IndexSettings::for_tests()
+        });
+        index.allow_loopback_for_tests();
+        index
+    }
+
+    #[tokio::test]
+    async fn the_queue_names_the_latest_curation_of_a_collection_past_the_first_page() {
+        let market = under_review_subgraph(150).await;
+        let rows = collections_under_review(&market).await.unwrap();
+        assert_eq!(rows.len(), 150);
+        let without: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.curation.is_none())
+            .map(|row| row.id.as_str())
+            .collect();
+        assert!(
+            without.is_empty(),
+            "collections read as unreviewed: {without:?}"
+        );
     }
 
     #[tokio::test]
