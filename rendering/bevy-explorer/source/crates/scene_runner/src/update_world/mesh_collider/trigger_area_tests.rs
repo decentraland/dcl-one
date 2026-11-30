@@ -127,6 +127,30 @@ fn add_scene_collider(
     scene_entity
 }
 
+/// Adds another trigger area's collider (a sensor `size` m cube) on `layers` at world `position`.
+fn add_scene_sensor(
+    world: &mut World,
+    scene: Entity,
+    id: u16,
+    layers: u32,
+    position: Vec3,
+    size: f64,
+) {
+    let scene_entity = SceneEntityId { id, generation: 0 };
+    let entity = world
+        .spawn(GlobalTransform::from_translation(position))
+        .id();
+    let id = ColliderId::new(scene_entity, None, 0);
+    let half = size / 2.0;
+    let collider = ColliderBuilder::cuboid(half, half, half)
+        .sensor(true)
+        .collision_groups(groups(layers))
+        .build();
+    let mut colliders = world.get_mut::<SceneColliderData>(scene).unwrap();
+    colliders.set_collider(&id, collider, Some(entity));
+    colliders.update_collider_transform(&id, &GlobalTransform::from_translation(position));
+}
+
 /// Adds the local player's avatar collider at world `position` and returns its id.
 fn add_local_avatar(world: &mut World, position: Vec3) -> ColliderId {
     let avatar = world
@@ -198,6 +222,21 @@ fn a_pointer_trigger_area_is_not_entered_when_another_pointer_collider_is_in_fro
     point_pointer_ray_at_area(&mut world, 8.0);
 
     assert!(results(&mut world, scene).is_empty());
+}
+
+#[test]
+fn a_pointer_trigger_area_inside_a_larger_pointer_trigger_area_is_entered() {
+    let (mut world, scene) = world_with_trigger_area(POINTER, (0, 0));
+    // a 12 m area around the 4 m one, whose surface the ray meets first
+    add_scene_sensor(&mut world, scene, 513, POINTER, AREA_CENTRE, 12.0);
+    point_pointer_ray_at_area(&mut world, 8.0);
+
+    let results = results(&mut world, scene);
+
+    assert_eq!(
+        event_types(&results),
+        [TriggerAreaEventType::TaetEnter as i32]
+    );
 }
 
 #[test]
@@ -312,7 +351,7 @@ fn a_scene_collider_entering_a_trigger_area_reports_its_layers_and_its_entitys_p
     );
     let trigger = results[0].trigger.as_ref().unwrap();
     assert_eq!(trigger.entity, entered.as_proto_u32().unwrap());
-    assert_eq!(trigger.layers, physics);
+    assert_eq!(trigger.layers, layers);
     assert_eq!(
         trigger.position,
         Some(Vector3::world_vec_from_vec3(&position))

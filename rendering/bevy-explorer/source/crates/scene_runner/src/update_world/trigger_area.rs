@@ -128,7 +128,7 @@ enum OverlapSource {
 struct TriggerReport<'a, 'w, 's> {
     transforms: &'a Query<'w, 's, &'static GlobalTransform>,
     container: &'a ContainerEntity,
-    /// the area's collision mask, which the reported layers are limited to
+    /// the area's collision mask, which an avatar's reported layers are limited to
     collision_mask: u32,
     /// the world position of the scene's origin, which reported positions are relative to
     scene_origin: Vec3,
@@ -140,11 +140,13 @@ struct TriggerReport<'a, 'w, 's> {
 }
 
 impl TriggerReport<'_, '_, '_> {
-    /// The entity that entered, stayed or left: its collider's layers that the area's mask holds,
-    /// and the transform of the entity that holds the collider, its position relative to the
-    /// scene. For a scene collider that entity is the scene entity, which for a glTF collider is
-    /// the container rather than the mesh node; for an avatar collider it is the avatar. The
-    /// pointer reports neither.
+    /// The entity that entered, stayed or left: its collider's layers, and the transform of the
+    /// entity that holds the collider, its position relative to the scene. For a scene collider
+    /// the layers are all of its own, and the entity is the scene entity, which for a glTF
+    /// collider is the container rather than the mesh node. For an avatar collider the layers are
+    /// those the area's mask holds (an avatar is on `CL_PLAYER`, and the local one also on
+    /// `CL_MAIN_PLAYER`, whatever the area asks for), and the entity is the avatar, its height
+    /// taken as is, like the player transform the scene receives. The pointer reports neither.
     ///
     /// By an exit the collider can be gone: its layers are then 0, and an avatar's transform is
     /// empty, while a scene entity that outlives its collider still reports its transform.
@@ -156,14 +158,22 @@ impl TriggerReport<'_, '_, '_> {
         collider_id: &ColliderId,
     ) -> Trigger {
         let layers = || {
-            colliders.get_collider(collider_id).map_or(0, |collider| {
-                collider.collision_groups().memberships.bits() & self.collision_mask
-            })
+            colliders
+                .get_collider(collider_id)
+                .map_or(0, |collider| collider.collision_groups().memberships.bits())
         };
-        let (layers, holder) = match source {
-            OverlapSource::Scene => (layers(), scene.bevy_entity(collider_id.entity)),
-            OverlapSource::Avatar => (layers(), colliders.get_collider_entity(collider_id)),
-            OverlapSource::Pointer => (0, None),
+        let (layers, holder, origin) = match source {
+            OverlapSource::Scene => (
+                layers(),
+                scene.bevy_entity(collider_id.entity),
+                self.scene_origin,
+            ),
+            OverlapSource::Avatar => (
+                layers() & self.collision_mask,
+                colliders.get_collider_entity(collider_id),
+                self.scene_origin * Vec3::new(1.0, 0.0, 1.0),
+            ),
+            OverlapSource::Pointer => (0, None, Vec3::ZERO),
         };
         let transform = holder
             .and_then(|entity| self.transforms.get(entity).ok())
@@ -171,8 +181,7 @@ impl TriggerReport<'_, '_, '_> {
         Trigger {
             entity: collider_id.entity.as_proto_u32().unwrap(),
             layers,
-            position: transform
-                .map(|(_, _, t)| Vector3::world_vec_from_vec3(&(t - self.scene_origin))),
+            position: transform.map(|(_, _, t)| Vector3::world_vec_from_vec3(&(t - origin))),
             rotation: transform.map(|(_, r, _)| r.into()),
             scale: transform.map(|(s, _, _)| Vector3::abs_vec_from_vec3(&s)),
         }
@@ -366,11 +375,11 @@ pub(super) fn update_triggers(
         let new_pointers = match inputs.pointer_ray {
             Some(ray) => {
                 let new_pointers = (!pointer_known).then(|| {
-                    // the pointer is in the area when the ray hits the area no farther than anything
-                    // else on the pointer layer, trigger areas included. As for hover, a collider
-                    // the ray starts inside is skipped, so an area containing the ray's origin is
-                    // not entered and does not hide other areas. An area switched off (too small)
-                    // is not entered.
+                    // the pointer is in the area when the ray hits the area no farther than any
+                    // solid collider on the pointer layer. As for hover, other trigger areas hide
+                    // nothing, and a collider the ray starts inside is skipped, so an area
+                    // containing the ray's origin is not entered. Unlike hover, the ray is not
+                    // clipped to the scene. An area switched off (too small) is not entered.
                     let direction = ray.direction.as_vec3();
                     let pointed = colliders
                         .get_collider(&collider.0)
@@ -387,7 +396,7 @@ pub(super) fn update_triggers(
                                     area_toi + RAYCAST_EPSILON as f32,
                                     POINTER_LAYER,
                                     true,
-                                    true,
+                                    false,
                                     Some(&collider.0),
                                 )
                                 .is_none_or(|hit| area_toi <= hit.toi + RAYCAST_EPSILON as f32)
