@@ -77,22 +77,43 @@ describe('the Credits balance', () => {
     expect(balance).toHaveBeenCalledTimes(2)
   })
 
-  it('shows nothing for a guest or a failed read, or where the host reads no balance', async () => {
+  it('keeps the answer of the last read asked when two overlap, whichever answers last', async () => {
+    const answers: Array<(credits: number) => void> = []
+    balance.mockImplementation(() => new Promise<number>((resolve) => answers.push(resolve)))
+    const view = renderHook(() => useCredits(true))
+    act(() => changed())
+    expect(answers).toHaveLength(2)
+    // the read asked last answers first, and the older one after it
+    await act(async () => answers[1]!(900))
+    expect(view.result.current).toBe(900)
+    await act(async () => answers[0]!(1250))
+    expect(view.result.current).toBe(900)
+  })
+
+  it('shows nothing for a guest or a failed read (the host answers neither a balance), or where no host reads one', async () => {
     balance.mockResolvedValue(null)
     const guest = renderHook(() => useCredits(true))
     await settle()
     expect(guest.result.current).toBeUndefined()
-    balance.mockRejectedValue(new Error('down'))
-    const failed = renderHook(() => useCredits(true))
-    await settle()
-    expect(failed.result.current).toBeUndefined()
     host.credits = null
     const desktop = renderHook(() => useCredits(true))
     await settle()
     expect(desktop.result.current).toBeUndefined()
   })
 
-  it('goes with the sign-in it was read for', async () => {
+  it('stays through a change of phase alone, with no new read', async () => {
+    const session = fakeSession()
+    let current = { ...session, phase: 'lobby' as typeof session.phase }
+    const view = renderHook(() => useCredits(true), { wrapper: ({ children }) => wrapper(current)({ children }) })
+    await settle()
+    current = { ...current, phase: 'world' as typeof session.phase }
+    view.rerender()
+    await settle()
+    expect(view.result.current).toBe(1250)
+    expect(balance).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes with the account it was read for', async () => {
     const session = fakeSession()
     const one = { ...session, login: { ...session.login, account: '0x' + '1'.repeat(40) } }
     const other = { ...session, login: { ...session.login, account: '0x' + '2'.repeat(40) } }

@@ -5918,6 +5918,10 @@
           "kind": "directory"
         },
         {
+          "name": "balance.ts",
+          "kind": "regular"
+        },
+        {
           "name": "capabilities.ts",
           "kind": "regular"
         },
@@ -10396,7 +10400,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/mockCredits.ts",
-      "sha256": "8a84567aa0856fd6970586f2ca6a513f18903e41d25454ab9d0bc0964fb54048"
+      "sha256": "76d874c44cb3fc08f3a3650aee02930f4c7bb1adcb01c8a73c7e8dcecf6486a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/mockGifting.ts",
@@ -13477,7 +13481,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/useCredits.ts",
-      "sha256": "f49114914fff872a6082b5984bc03a15cd47fb98c7284634ca849b2086dcbf96"
+      "sha256": "9e5d1e702461483f123ec07e0628e784e962bf6650e20362e6bf8f6b9b1536a4"
     },
     {
       "path": "library/ui/apps/hud/features/debug/DebugPanel.module.css",
@@ -13913,7 +13917,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "72f23d89b17bb5887612d677d5fbcea7ea67da193b665bb5a081bbf07d2d8f23"
+      "sha256": "a8ad3c474c0e4113d9cf4e2f5df20ab1cf02f1beded696816dc33d0013e8f488"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -14405,7 +14409,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
-      "sha256": "2d7eaf0b37c38485ce3a1b0689ed9d7c7012718dfb2fc397c7cfb73ababd3088"
+      "sha256": "e88a543b3477649c16f1b0715c1aec91609e0aa4ebd2177171142cead5caf846"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/panels/SystemPanel.tsx",
@@ -14649,7 +14653,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/credits.test.tsx",
-      "sha256": "6fa76f5ef8984aa3436e61ee64a2241bedc31cdbbba36ce459c4d98917065d82"
+      "sha256": "f93141aa891a4ebce81d9e8a8138af07b8ff3641c565c9fd91f5e872176404e4"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -27596,6 +27600,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/credits/useCredits.ts",
+      "to": "library/explorer-core/lib/utm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/useCredits.ts",
+      "to": "library/explorer-core/lib/utm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/useCredits.ts",
+      "to": "library/explorer-core/lib/utm.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/credits/useCredits.ts",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -32801,21 +32820,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
       "to": "library/ui/apps/hud/assets/lobby/cursor-rotate.png",
       "kind": "native:runtime"
     },
@@ -43132,21 +43136,6 @@
     {
       "from": "library/ui/apps/hud/features/sidebar/panels/MePanel.tsx",
       "to": "library/ui/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
-      "to": "library/explorer-core/lib/utm.ts",
       "kind": "test:runtime"
     },
     {

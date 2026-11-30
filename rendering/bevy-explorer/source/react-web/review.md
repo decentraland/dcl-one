@@ -623,9 +623,14 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   a button before Notifications (`features/credits/useCredits.ts`). Whole Credits with no thousands separator.
   Nothing shows for a guest, for nobody, on a failed read, or until the first answer.
 - **When it is read:** as its surface shows (the panel opening, the lobby mounting), and again when the host says
-  it may have changed. The last answer stays while it is read again, and goes with the sign-in it was read for.
+  it may have changed: on `/play`, a purchase in the in-world Shop succeeding, and the page becoming visible again
+  (Credits bought on the site's page in another tab). The last answer stays while it is read again, and goes with
+  the account it was read for; a change of phase alone reads nothing. Of reads that overlap, the last one asked wins.
+- **BUY CREDITS and the lobby's Credits** open the site's credits page in a new tab (`openCreditsPage`). Neither
+  reports a click: no event name for it has been checked against mobile's.
 - Tests: `library/ui/apps/hud/test/credits.test.tsx`, `shopPanel.test.tsx`; the `/play` host's side in
-  `apps/ui3/src/play/test/creditsHost.test.ts`. Both surfaces show in `?mock=1`.
+  `apps/ui3/src/play/test/creditsHost.test.ts`. Both surfaces show in `?mock=1`, whose guest is shown the fixed
+  balance all the same; the `lobby` visual baseline changes with it.
 
 ## Map
 
