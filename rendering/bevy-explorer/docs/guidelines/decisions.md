@@ -1395,6 +1395,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **The local player turns toward its heading at the same pace at every frame rate.** The
+  movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
+  (`movement-scene/src/turn.ts`), in as many steps as a frame needs, so it turns as
+  unity-explorer's does at 60 fps and faces the same way after the same time at any frame rate.
+  unity-explorer lerps by 10 × the frame time each frame: an about-turn opens 53° in one 30 fps
+  frame against 44° over two 60 fps frames, and at 10 fps or below it snaps to the heading in
+  one frame. Don't copy the per-frame share.
 
 ## Deliberate choices that look like mistakes
 
