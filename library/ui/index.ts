@@ -128,6 +128,8 @@ export type {
   SubmenuProps
 } from './components/ContextMenu/ContextMenu'
 export { KebabMenu } from './components/ContextMenu/KebabMenu'
+export { pressedWith } from './components/ContextMenu/pressedWith'
+export type { PressedWith } from './components/ContextMenu/pressedWith'
 export type { KebabMenuProps } from './components/ContextMenu/KebabMenu'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'
