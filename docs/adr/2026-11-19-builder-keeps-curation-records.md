@@ -86,7 +86,12 @@ answer as it does upstream.
   node answers 400, and when the item holds other content, saved after the
   committee read it, 409 with the current hash; either way it writes
   nothing. So an approval records only content the approver names, never an
-  edit made between the committee's `approvalData` read and its approval.
+  edit made between the committee's `approvalData` read and its approval. An
+  operator's `PATCH /v1/collections/{id}/items/{item}/status` and
+  `.../items/status` name no hash, so they approve only an item whose newest
+  curation already records the content it holds; an item saved since then
+  refuses the whole request with the same 409, and a rejection or a return to
+  pending keeps taking the item as it stands.
   The item's contents read by its contract and on-chain id stay its latest
   saved contents.
 - **Slack notices.** A publication, a review request, an assignee change

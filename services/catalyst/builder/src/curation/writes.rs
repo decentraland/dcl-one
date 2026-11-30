@@ -778,8 +778,10 @@ async fn set_item_curation(
 /// `items` in the operator's collection set to `status`, in one transaction
 /// that locks the collection and decides again, each move asked of the table
 /// as [`Actor::Operator`] and recorded in `ops.admin_audit`. An item with no
-/// curation, or of another collection, is left alone. Answers how many were
-/// set.
+/// curation, or of another collection, is left alone. An approval names the
+/// content its newest curation reviewed, so an item saved since then refuses
+/// the whole request with 409, as the committee's approval does. Answers how
+/// many were set.
 pub async fn operate_items(
     state: &SharedState,
     operator: Operator,
@@ -802,20 +804,23 @@ pub async fn operate_items(
     .bind(items)
     .fetch_all(&mut *tx)
     .await?;
+    let approves = status == Status::Approved;
     let mut set = 0;
     for item in members {
         let Some(previous) = rows::newest_of_item(&mut tx, item).await? else {
             continue;
         };
         let from = Status::parse(&previous.status);
-        let Change::Update { status, .. } =
-            transitions::decide(Curation::Item, from, request, Actor::Operator)
-                .map_err(|r| refused(r, item))?
+        let Change::Update {
+            status: decided, ..
+        } = transitions::decide(Curation::Item, from, request, Actor::Operator)
+            .map_err(|r| refused(r, item))?
         else {
             return Err(refused(Refusal::ItemStatusOnly, item));
         };
+        let reviewed = Some(previous.content_hash.as_str()).filter(|_| approves);
         let (_, hash) =
-            set_item_curation(&mut tx, collection, item, previous.id, status, None).await?;
+            set_item_curation(&mut tx, collection, item, previous.id, decided, reviewed).await?;
         let target = item.to_string();
         audit::record(
             &mut *tx,
@@ -823,7 +828,7 @@ pub async fn operate_items(
                 .target(Some(&target))
                 .detail(json!({
                     "from": previous.status,
-                    "status": status.map(Status::as_str),
+                    "status": decided.map(Status::as_str),
                     "content_hash": hash,
                 })),
         )
