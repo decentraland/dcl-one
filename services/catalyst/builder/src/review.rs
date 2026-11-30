@@ -195,8 +195,7 @@ pub async fn timeline(
 async fn bounded(
     conn: &mut PgConnection,
     state: &State,
-    kind: &str,
-    actor: Actor,
+    (kind, actor): (&str, Actor),
     collection: Uuid,
     address: &str,
     (per_collection, per_caller): (usize, usize),
@@ -268,8 +267,7 @@ pub async fn comment(
     bounded(
         &mut tx,
         state,
-        "review.comment",
-        actor,
+        ("review.comment", actor),
         id,
         curator.signer(),
         (COMMENTS_PER_COLLECTION, COMMENTS_PER_CALLER),
@@ -419,8 +417,7 @@ async fn appeal_event(
     bounded(
         conn,
         state,
-        APPEAL_REQUESTED,
-        Actor::Creator,
+        (APPEAL_REQUESTED, Actor::Creator),
         collection,
         signer,
         (APPEALS_PER_COLLECTION, APPEALS_PER_CALLER),
