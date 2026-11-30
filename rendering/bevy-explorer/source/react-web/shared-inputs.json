@@ -13359,7 +13359,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatText.tsx",
-      "sha256": "726139f4604c7521b4ad894429a74f671920b8b70614a7db89556a5f75a0e7c8"
+      "sha256": "4af3429532ad6ebf637c6fcc148b8adaaf218be28e1ee462c5222927101fe694"
     },
     {
       "path": "library/ui/apps/hud/features/chat/dmStateCopy.ts",
@@ -14739,7 +14739,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.rich.test.tsx",
-      "sha256": "4e028945b78749d2fc1713c37f3f6ebc71c36e0f63c5f3c35a96fa7be9b4b262"
+      "sha256": "b9d3eda7fd8f0e48b8ed2ecea29f7771792fa23b2ef5263411394c1204b7c765"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.test.tsx",
