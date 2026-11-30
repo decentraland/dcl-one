@@ -15,7 +15,12 @@ import { signInKindFor } from "@/data/lib/auth/signin-kind";
 import { dclLogoUrl as sitesLogo } from "@dcl/one-ui";
 
 vi.hoisted(() => {
-  Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
+  // The refresh stubs too: a test that fakes timers names `vi.useFakeTimers`, which the React plugin reads as a hook.
+  Object.assign(window, {
+    __vite_plugin_react_preamble_installed__: true,
+    $RefreshReg$: () => {},
+    $RefreshSig$: () => (type: unknown) => type,
+  });
 });
 
 const auth = vi.hoisted(() => ({
@@ -767,6 +772,117 @@ describe("the mobile app's sign-in (handoff)", () => {
     expect(onSignedIn).toHaveBeenCalledWith(expect.objectContaining({ signer: SIGNER }), { type: "web2", method: "email" });
   });
 
+  const TEST_EMAIL = "qa@test.example";
+  async function askTestCode() {
+    fireEvent.change(screen.getByPlaceholderText("Enter Your Email"), { target: { value: TEST_EMAIL } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "NEXT" }));
+    });
+  }
+  async function typeCode(code = "123456") {
+    await act(async () => {
+      fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => code } });
+    });
+  }
+
+  it("falls back to the usual email sign-in when the BFF refuses a test address", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    auth.verifyEmailSignIn.mockResolvedValueOnce(identity);
+    const onSignedIn = mobilePage();
+    await askTestCode();
+    expect(auth.startEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL);
+    await typeCode();
+    expect(auth.verifyEmailSignIn).toHaveBeenCalledWith(TEST_EMAIL, "123456", { expirationMs: NINETY_DAYS, rethrow: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onSignedIn).toHaveBeenCalledWith(identity);
+  });
+
+  it("keeps the code modal open, and hands nothing to the app, when the BFF refuses a test account's code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/send-code")
+          ? new Response("{}", { status: 200 })
+          : new Response(JSON.stringify({ error: "invalid code" }), { status: 401 }),
+      ),
+    );
+    const onSignedIn = mobilePage();
+    await askTestCode();
+    await typeCode("000000");
+    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByTestId("otp-input-0")).toBeTruthy();
+    expect(auth.verifyEmailSignIn).not.toHaveBeenCalled();
+  });
+
+  it("resends a test account's code through the BFF, which is what checks it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+      mobilePage();
+      await askTestCode();
+      // Past the modal's 90-second resend cooldown, a second at a time: each tick schedules the next one.
+      for (let second = 0; second < 91; second++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        });
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Resend Code/ }));
+      });
+      expect((fetchMock.mock.calls as unknown as [string][]).map(([url]) => url)).toEqual([
+        "https://bff.example/test-auth/send-code",
+        "https://bff.example/test-auth/send-code",
+      ]);
+      expect(auth.startEmailSignIn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a browser wallet's three-month session to the app instead of going on to the site", async () => {
+    let approve: (sig: string) => void = () => {};
+    let approved: string[] = [];
+    installWallet((req) => {
+      if (req.method === "eth_accounts") return approved;
+      if (req.method === "eth_requestAccounts") {
+        approved = [SIGNER];
+        return approved;
+      }
+      if (req.method === "personal_sign") return new Promise<string>((resolve) => (approve = resolve));
+      return null;
+    });
+    const onSignedIn = vi.fn();
+    await act(async () => {
+      mobilePage(onSignedIn, "metamask");
+    });
+    await act(async () => approve(`0x${"11".repeat(65)}`));
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    const handed = onSignedIn.mock.calls[0]![0] as AuthIdentity;
+    expect(handed.signer).toBe(SIGNER);
+    // The app's three months, not the site's month.
+    expect(Date.parse(handed.expiration) - Date.now()).toBeGreaterThan(NINETY_DAYS - 60_000);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("hands a WalletConnect sign-in, paired for the app's three months, to the app", async () => {
+    auth.connectWalletConnect.mockResolvedValueOnce({
+      uri: "wc:example",
+      qrDataUrl: "data:image/svg+xml,",
+      connected: Promise.resolve(identity),
+      cancel: vi.fn(),
+    });
+    const onSignedIn = vi.fn();
+    await act(async () => {
+      mobilePage(onSignedIn, "wallet-connect");
+    });
+    expect(auth.connectWalletConnect).toHaveBeenCalledWith(expect.objectContaining({ expirationMs: NINETY_DAYS }));
+    expect(onSignedIn).toHaveBeenCalledWith(identity);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it("carries the mobile sign-in through Magic when the app named a social provider", async () => {
     await act(async () => {
       mobilePage(vi.fn(), "google");
@@ -776,6 +892,22 @@ describe("the mobile app's sign-in (handoff)", () => {
 });
 
 describe("a device clock the sign-in relay disagrees with", () => {
+  // jsdom has no modal dialogs: opening and closing only toggle `open`, so the dialog's role shows.
+  const nativeShowModal = HTMLDialogElement.prototype.showModal;
+  const nativeClose = HTMLDialogElement.prototype.close;
+  beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false;
+    };
+  });
+  afterEach(() => {
+    HTMLDialogElement.prototype.showModal = nativeShowModal;
+    HTMLDialogElement.prototype.close = nativeClose;
+  });
+
   const behind = (minutes: number) =>
     vi.fn(async (url: string) =>
       url.endsWith("/health/live")
@@ -794,8 +926,9 @@ describe("a device clock the sign-in relay disagrees with", () => {
   it("warns once the session is made, and goes on only when the reader continues", async () => {
     vi.stubGlobal("fetch", behind(5));
     await signInWithEmail();
-    const modal = await screen.findByTestId("clock-sync-modal");
-    expect(within(modal).getByText("Device Clock Out of Sync")).toBeTruthy();
+    const modal = await screen.findByRole("dialog", { name: "Device Clock Out of Sync" });
+    // The shared dialog, not one of the page's own.
+    expect(modal.tagName).toBe("DIALOG");
     expect(assign).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(within(modal).getByRole("button", { name: "Continue to site" }));
@@ -807,7 +940,35 @@ describe("a device clock the sign-in relay disagrees with", () => {
     vi.stubGlobal("fetch", behind(0));
     await signInWithEmail();
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
-    expect(screen.queryByTestId("clock-sync-modal")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Device Clock Out of Sync" })).toBeNull();
+    cleanup();
+    assign.mockClear();
+
+    const fetchMock = behind(5);
+    vi.stubGlobal("fetch", fetchMock);
+    await signInWithEmail({ authApiUrl: undefined });
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the check's answer once the reader has closed the wait, or picked another way in", async () => {
+    for (const inSync of [true, false]) {
+      let answer: (res: Response) => void = () => {};
+      vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+      await signInWithEmail();
+      expect(screen.getByTestId("connection-status").textContent).toBe(
+        "Just a moment, we're verifying your login credentials...",
+      );
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("connection-modal")).getByRole("button", { name: "close" }));
+      });
+      await act(async () => {
+        answer(new Response(JSON.stringify({ timestamp: Date.now() + (inSync ? 0 : 5 * 60_000) }), { status: 200 }));
+      });
+      expect(assign, `in sync: ${inSync}`).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog", { name: "Device Clock Out of Sync" })).toBeNull();
+      cleanup();
+    }
   });
 
   it("warns before handing the mobile app its session too, and hands it over on Continue", async () => {
@@ -817,7 +978,7 @@ describe("a device clock the sign-in relay disagrees with", () => {
     await signInWithEmail({
       handoff: { mobile: { authRequestId: null, userId: null, sessionId: null }, sessionMs: 90 * 86_400_000, testAuth: null, onSignedIn },
     });
-    const modal = await screen.findByTestId("clock-sync-modal");
+    const modal = await screen.findByRole("dialog", { name: "Device Clock Out of Sync" });
     expect(onSignedIn).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(within(modal).getByRole("button", { name: "Continue" }));

@@ -363,7 +363,10 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "validating", detail: null, pairing: null });
+      // Closing the wait, or starting another way in, moves the attempt on: this check's answer is then dropped.
+      const mine = attempt.current;
       void checkClockSync(authApiUrl).then((inSync) => {
+        if (attempt.current !== mine) return;
         if (inSync) {
           goOn(identity);
           return;
@@ -553,6 +556,16 @@ export default function LoginPage({
     [auth, finish, handoff, otpEmail, sessionMs, signedIn, testAuthEmail, tracker],
   );
 
+  const resendCode = useCallback(async () => {
+    if (!otpEmail) return;
+    // A test account's code comes from the BFF, which is also what checks it.
+    if (testAuthEmail && handoff?.testAuth) {
+      if (!(await sendTestAuthCode(otpEmail, handoff.testAuth))) throw new Error(t("email_login_modal.failed_resend"));
+      return;
+    }
+    await auth.startEmailSignIn(otpEmail);
+  }, [auth, handoff, otpEmail, testAuthEmail]);
+
   const busy = pending !== null && modal !== null;
 
   return (
@@ -639,7 +652,7 @@ export default function LoginPage({
           verify={verifyCode}
           resend={async () => {
             // Counted once a new code is on its way, as upstream does: a refused resend sends none.
-            await auth.startEmailSignIn(otpEmail);
+            await resendCode();
             tracker.otpResent();
           }}
           onBack={() => setOtpEmail(null)}

@@ -42,6 +42,14 @@ function show({ signIn = SIGN_IN as MobileSignIn, strict = false, onStartOver = 
   return onStartOver;
 }
 
+function deferred() {
+  let resolve!: (value: { identityId: string; expiration: string }) => void;
+  const promise = new Promise<{ identityId: string; expiration: string }>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
 async function confirm() {
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -85,6 +93,27 @@ describe("handing the mobile sign-in to the app", () => {
       "decentraland.org": `decentraland://open?signin=${IDENTITY_ID}&authRequestId=${REQUEST}`,
       "decentraland.zone": `decentraland://open?signin=${IDENTITY_ID}&dclenv=zone&authRequestId=${REQUEST}`,
     });
+  });
+
+  it("titles each step as the page's heading, announces its progress and moves focus to the new step", async () => {
+    const pending = deferred();
+    post.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      show();
+    });
+    const first = screen.getByRole("heading", { level: 1 });
+    expect(first.textContent).toBe("Sign in to the Decentraland Mobile App");
+    // The page doesn't move focus on load.
+    expect(document.activeElement).not.toBe(first);
+    await confirm();
+    expect(screen.getByRole("status").textContent).toBe("Getting your session ready for the Decentraland Mobile App.");
+    await act(async () => {
+      pending.resolve({ identityId: IDENTITY_ID, expiration: "" });
+    });
+    const next = screen.getByRole("heading", { level: 1 });
+    expect(next.textContent).toBe("Sign In Successful");
+    expect(document.activeElement).toBe(next);
+    expect(screen.getByRole("status").textContent).toMatch(/in 3\.\.\./);
   });
 
   it("posts nothing until the player confirms the account, and can start over instead", async () => {

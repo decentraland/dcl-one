@@ -124,7 +124,8 @@ function utf8ToHex(input: string): `0x${string}` {
 /**
  * Finishes the provider's sign-in and signs a session with the account Magic holds for it: a month, unless told. With
  * `requireRedirectResult` (the mobile app's sign-in) only this return's own result counts: a Magic session some other
- * sign-in left meanwhile ("already signed in") is refused rather than handed to the app.
+ * sign-in left meanwhile ("already signed in"), or a return with no OAuth result, is refused rather than handed to the
+ * app.
  */
 export async function finishMagicSignIn(
   apiKey: string,
@@ -134,6 +135,10 @@ export async function finishMagicSignIn(
   const client = await magicClient(apiKey);
   try {
     const result = await client.oauth2.getRedirectResult();
+    // For the app, a return with no OAuth result of its own would sign whatever account Magic holds.
+    if (requireRedirectResult && !result?.oauth) {
+      throw new Error("The sign-in with your provider didn't complete. Please try again.");
+    }
     const email = result?.oauth?.userInfo?.email;
     if (email) {
       try {
