@@ -405,6 +405,45 @@ async fn a_rejecting_verdict_with_the_flow_on_rejects_the_review_as_the_validato
 }
 
 #[tokio::test]
+async fn a_verdict_too_big_for_the_timeline_keeps_what_the_node_reads_of_it() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let (id, _) = published(&node, "Verbose", 1).await;
+    collection_curation(&node.pool, id, "pending").await;
+    let (_, claimed) = claim(&node).await;
+    let mut passed = result_of(&claimed, "passed");
+    passed["items"][0]["visualSummary"] = json!("x".repeat(50_000));
+    passed["items"][0]["findings"] = json!(
+        (0..100)
+            .map(|n| json!({
+                "rule": "triangles", "check": "count", "severity": "warning",
+                "message": format!("{n}: {}", "y".repeat(5_000)),
+            }))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(verdict(&node, id, &passed).await.0, 204);
+
+    let recorded = events(&node.pool, id).await;
+    let stored = &recorded.last().unwrap().3;
+    assert_eq!(stored["truncated"], json!(true));
+    assert_eq!(
+        stored["items"][0],
+        json!({
+            "itemId": passed["items"][0]["itemId"],
+            "contentHash": passed["items"][0]["contentHash"],
+            "passed": true,
+        }),
+        "a judged item keeps what the node reads of it"
+    );
+    assert!(
+        stored.to_string().len() <= crate::review::MAX_VERDICT_PAYLOAD,
+        "the timeline keeps {} bytes of it",
+        stored.to_string().len()
+    );
+}
+
+#[tokio::test]
 async fn a_verdict_naming_the_content_the_item_holds_now_is_still_a_stale_review() {
     let Some(node) = flow_node().await else {
         return;

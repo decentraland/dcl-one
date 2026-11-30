@@ -55,6 +55,14 @@ pub const DEFAULT_EVENTS: i64 = 50;
 pub const MAX_EVENTS: i64 = 200;
 /// The last timeline page asked for.
 pub const MAX_PAGE: i64 = 10_000;
+/// The most a verdict keeps on the timeline. A verdict's body may be 5 MiB
+/// and a page may ask for [`MAX_EVENTS`] of them, so a verdict past this
+/// keeps what the node itself reads of each item (its id, the content hash
+/// judged and whether it passed) and drops the findings, the visual
+/// summaries and the validator's error texts, marked `truncated`.
+pub const MAX_VERDICT_PAYLOAD: usize = 64 << 10;
+/// The fields of a judged item a truncated verdict keeps.
+const KEPT_ITEM_FIELDS: [&str; 3] = ["itemId", "contentHash", "passed"];
 /// The validator's name where it decides a curation.
 pub const VALIDATOR: &str = "validator";
 
@@ -682,6 +690,26 @@ pub(crate) async fn on_third_party_publish(
 /// judge as its claim handed them over); an error the validator can't
 /// recover hands the review to a curator. The curators' notices to send
 /// after the commit.
+/// `payload` when it fits [`MAX_VERDICT_PAYLOAD`], else the same object with
+/// each judged item cut to [`KEPT_ITEM_FIELDS`] and `truncated` set.
+fn within_payload_bound(payload: Box<RawValue>) -> Result<Box<RawValue>, ApiError> {
+    if payload.get().len() <= MAX_VERDICT_PAYLOAD {
+        return Ok(payload);
+    }
+    let mut value: Value = serde_json::from_str(payload.get())
+        .map_err(|e| ApiError::internal(format!("verdict payload: {e}")))?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(payload);
+    };
+    if let Some(items) = object.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.retain(|field, _| KEPT_ITEM_FIELDS.contains(&field.as_str()));
+        }
+    }
+    object.insert("truncated".into(), Value::Bool(true));
+    to_raw_value(&value).map_err(|e| ApiError::internal(format!("verdict payload: {e}")))
+}
+
 pub(crate) async fn on_verdict(
     conn: &mut PgConnection,
     state: &State,
@@ -702,7 +730,9 @@ pub(crate) async fn on_verdict(
             .unwrap_or(Value::Null)
     };
     let raw = |payload: &BTreeMap<String, Box<RawValue>>| -> Result<Box<RawValue>, ApiError> {
-        to_raw_value(payload).map_err(|e| ApiError::internal(format!("verdict payload: {e}")))
+        let whole = to_raw_value(payload)
+            .map_err(|e| ApiError::internal(format!("verdict payload: {e}")))?;
+        within_payload_bound(whole)
     };
     let judged = || -> Result<Box<RawValue>, ApiError> {
         let mut payload = result.clone();
@@ -773,8 +803,10 @@ pub(crate) async fn on_verdict(
                     .filter_map(|item| item.get("itemId").and_then(Value::as_str))
                     .map(str::to_string)
                     .collect();
-                let payload = to_raw_value(&handed("unsupported_items", Value::Array(unsupported)))
-                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                let payload = within_payload_bound(
+                    to_raw_value(&handed("unsupported_items", Value::Array(unsupported)))
+                        .map_err(|e| ApiError::internal(e.to_string()))?,
+                )?;
                 if events::record_once(
                     conn,
                     collection,
@@ -788,8 +820,10 @@ pub(crate) async fn on_verdict(
                     notices.push(Notice::Unsupported { unsupported: ids });
                 }
             } else if field("retryable") != Value::Bool(true) {
-                let payload = to_raw_value(&handed("validator_error", field("items")))
-                    .map_err(|e| ApiError::internal(e.to_string()))?;
+                let payload = within_payload_bound(
+                    to_raw_value(&handed("validator_error", field("items")))
+                        .map_err(|e| ApiError::internal(e.to_string()))?,
+                )?;
                 if events::record_once(
                     conn,
                     collection,

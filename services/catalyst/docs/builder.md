@@ -285,6 +285,8 @@ step, or a bound of the review, validator or outside-service areas).
 | Body bytes one more write token pays for | 16 KiB | `limits::BYTES_PER_WRITE_TOKEN` |
 | Review writes (retry, appeal, comment) of a wallet a minute | 30 | `limits::REVIEW_WRITES` |
 | Review timeline reads of a wallet a minute | 120 | `limits::REVIEW_READS` |
+| Events a timeline page answers | 200 | `review::MAX_EVENTS` |
+| Bytes a verdict keeps on the timeline; past it its findings, visual summaries and error texts go and it reads `truncated` | 64 KiB | `review::MAX_VERDICT_PAYLOAD` |
 | Newsletter subscriptions of a source address an hour | 10 | `limits::NEWSLETTER_PER_SOURCE` |
 | Newsletter subscriptions of an email a day | 3 | `limits::NEWSLETTER_PER_EMAIL` |
 | Newsletter subscriptions through the node an hour | 1,000 | `limits::NEWSLETTER_PER_NODE` |

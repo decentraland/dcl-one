@@ -33,7 +33,10 @@ bounded by the request it answers.
 - **The timeline is the record.** With the flow on, recording a validation
   request also records its start on the collection's timeline
   (`builder.collection_events`), and a first publication records the
-  publication. A verdict records its event once per validation. A request
+  publication. A verdict records its event once per validation, keeping at
+  most 64 KiB of it: a verdict past that keeps the id, judged content hash
+  and outcome of each item and reads `truncated`, so a page of 200 events
+  stays an answer a client can read. A request
   abandoned after three lapsed claims, or expired after seven days, records
   that the automated review gave up. A third-party collection's publication
   records once that a curator reviews it by hand.
