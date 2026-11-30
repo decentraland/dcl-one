@@ -361,15 +361,18 @@ pub async fn settle(
         bool,
         chrono::NaiveDateTime,
         i16,
+        Option<Value>,
     );
     let request: Option<RequestRow> = sqlx::query_as(
-        "SELECT collection_id, item_ids, claim_id, lease_until, settled_at IS NOT NULL, created_at, claims \
+        "SELECT collection_id, item_ids, claim_id, lease_until, settled_at IS NOT NULL, created_at, \
+           claims, content_hashes \
          FROM builder.validation_requests WHERE id = $1 FOR UPDATE",
     )
     .bind(validation)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((collection, item_ids, claim, lease_until, settled, requested_at, claims)) = request
+    let Some((collection, item_ids, claim, lease_until, settled, requested_at, claims, handed)) =
+        request
     else {
         tracing::info!(%validation, "builder validation: a verdict for no request");
         return Ok(());
@@ -412,7 +415,7 @@ pub async fn settle(
         .execute(&mut *tx)
         .await?;
     }
-    let current_hashes: std::collections::HashMap<Uuid, String> =
+    let current_hashes: std::collections::HashMap<String, String> =
         match sqlx::query_scalar::<_, Option<String>>(
             "SELECT contract_address FROM builder.collections WHERE id = $1",
         )
@@ -425,30 +428,28 @@ pub async fn settle(
                 .iter()
                 .map(|item| {
                     (
-                        item.id,
+                        item.id.to_string(),
                         item.content_hash(&state.settings.network, &contract),
                     )
                 })
                 .collect(),
             None => Default::default(),
         };
+    let handed: std::collections::HashMap<String, String> = handed
+        .and_then(|hashes| serde_json::from_value(hashes).ok())
+        .unwrap_or_default();
     let stale: Vec<&str> = verdict
         .items
         .iter()
         .filter(|item| {
-            Uuid::parse_str(&item.item_id)
-                .ok()
-                .and_then(|id| current_hashes.get(&id))
-                .is_some_and(|hash| *hash != item.content_hash)
+            let reviewed = handed.get(&item.item_id);
+            reviewed.is_none()
+                || reviewed != current_hashes.get(&item.item_id)
+                || reviewed != Some(&item.content_hash)
         })
         .map(|item| item.item_id.as_str())
         .collect();
     let notices = if crate::review::enabled(&mut tx, state).await? {
-        let judged: &[&str] = if verdict.verdict == Outcome::Error {
-            &[]
-        } else {
-            &stale
-        };
         crate::review::on_verdict(
             &mut tx,
             state,
@@ -456,7 +457,7 @@ pub async fn settle(
             validation,
             requested_at,
             &verdict.result,
-            judged,
+            &stale,
         )
         .await?
     } else {

@@ -678,9 +678,10 @@ pub(crate) async fn on_third_party_publish(
 /// row lock, with the review flow on. Unless a curator decided since the
 /// request started, a rejection rejects the pending review (or opens a
 /// rejected one) and a pass reopens the validator's own rejection; the
-/// verdict goes on the timeline once, with `stale` (the items changed since
-/// they were sent); an error the validator can't recover hands the review
-/// to a curator. The curators' notices to send after the commit.
+/// verdict goes on the timeline once, with `stale` (the items it did not
+/// judge as its claim handed them over); an error the validator can't
+/// recover hands the review to a curator. The curators' notices to send
+/// after the commit.
 pub(crate) async fn on_verdict(
     conn: &mut PgConnection,
     state: &State,
@@ -748,12 +749,16 @@ pub(crate) async fn on_verdict(
         }
         _ => {
             let handed = |reason: &str, items: Value| {
-                json!({
+                let mut payload = json!({
                     "reason": reason,
                     "validationId": validation,
                     "rulesVersion": field("rulesVersion"),
                     "items": items,
-                })
+                });
+                if !stale.is_empty() {
+                    payload["staleItemIds"] = json!(stale);
+                }
+                payload
             };
             if field("reason").as_str() == Some(crate::validator::claims::UNSUPPORTED) {
                 let unsupported: Vec<Value> = field("items")

@@ -405,6 +405,39 @@ async fn a_rejecting_verdict_with_the_flow_on_rejects_the_review_as_the_validato
 }
 
 #[tokio::test]
+async fn a_verdict_naming_the_content_the_item_holds_now_is_still_a_stale_review() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let (id, items) = published(&node, "Swapped", 1).await;
+    collection_curation(&node.pool, id, "pending").await;
+    let (first, second) = (unique("first model"), unique("second model"));
+    resave(&node, id, items[0], 0, &first).await;
+    let (_, one) = claim(&node).await;
+    let reviewed = one["data"]["items"][0]["contentHash"].clone();
+    resave(&node, id, items[0], 0, &second).await;
+    advance(crate::validator::LEASE + Duration::seconds(1));
+    let (_, two) = claim(&node).await;
+    assert_ne!(
+        two["data"]["items"][0]["contentHash"], reviewed,
+        "the second claim held the edited content"
+    );
+    resave(&node, id, items[0], 0, &first).await;
+
+    let mut passed = result_of(&two, "passed");
+    passed["items"][0]["contentHash"] = reviewed;
+    assert_eq!(verdict(&node, id, &passed).await.0, 204);
+    node.state.notices.settled().await;
+    assert!(
+        node.slack.texts().iter().any(|text| text.contains(
+            "but 1 item(s) changed while it ran, so it needs a new review."
+        )),
+        "a verdict is judged against the content its claim handed over: {:?}",
+        node.slack.texts()
+    );
+}
+
+#[tokio::test]
 async fn a_passing_verdict_reopens_only_the_validators_own_rejection_and_never_approves() {
     let Some(node) = flow_node().await else {
         return;

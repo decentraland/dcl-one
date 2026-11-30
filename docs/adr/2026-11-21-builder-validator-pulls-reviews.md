@@ -76,8 +76,11 @@ to their channel.
   curator review without it.
 - The manifest reflects the items as saved when claimed, so an edit between
   request and claim is reviewed as saved. An edit after the claim makes the
-  replaced file private and the verdict's content hash stale; the builder
-  logs the stale items.
+  replaced file private and what the verdict judged stale. The builder
+  decides that against the hashes its own claim recorded, never against the
+  hashes the verdict reports: an item whose claim hash is no longer the
+  item's, or whose verdict names another hash, is stale, is logged, and
+  names no judged content, so the next review asks for it again.
 - Rotating the secret costs at most one lease: the validator's calls are
   refused until both sides hold the new secret, and its request is claimed
   again once the lease lapses.

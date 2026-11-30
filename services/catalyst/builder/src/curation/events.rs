@@ -165,7 +165,8 @@ pub async fn page(
 }
 
 /// Each item's content hash as the newest of the last [`JUDGED_RUNS`]
-/// verdicts that judged it saw it.
+/// verdicts that judged it saw it. A run that recorded an item as stale
+/// judged content the item no longer held, so it names no hash for it.
 pub async fn judged_hashes(
     conn: &mut PgConnection,
     collection: Uuid,
@@ -179,6 +180,7 @@ pub async fn judged_hashes(
            ORDER BY e.created_at DESC, e.id DESC LIMIT $2) runs \
          CROSS JOIN LATERAL jsonb_array_elements(runs.payload->'items') WITH ORDINALITY AS judged(item, n) \
          WHERE jsonb_typeof(item->'itemId') = 'string' AND jsonb_typeof(item->'contentHash') = 'string' \
+           AND NOT COALESCE(runs.payload->'staleItemIds', '[]'::jsonb) @> jsonb_build_array(item->>'itemId') \
          ORDER BY runs.created_at DESC, runs.id DESC, n",
     )
     .bind(collection)
