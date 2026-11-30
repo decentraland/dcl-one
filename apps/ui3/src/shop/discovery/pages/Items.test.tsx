@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogTransport, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, type CatalogScenario, type SessionKind } from "../fixtures";
+import { catalogClient, catalogTransport, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
 import { invalidateShopQueries } from "../query";
 import Items from "./Items";
 
@@ -67,6 +67,20 @@ describe("the collectibles grid", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Smart filter" }));
     expect(await screen.findByText("Item at offset 0")).toBeTruthy();
     expect(screen.getByTestId("where")).toHaveTextContent("/shop/items?from=shared");
+  });
+
+  it("clears the previous page's freshness notice while the next page is loading", async () => {
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": (url: URL) => {
+        if (Number(url.searchParams.get("skip")) > 0) return new Promise<never>(() => {});
+        return { data: [catalogRow(PRIMARY_WEARABLE)], total: 60, freshness: { complete: false, source: "previous index" } };
+      },
+    });
+    items("/shop/items?status=all", { client });
+    expect(await screen.findByTestId("index-notice")).toHaveTextContent("previous index");
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Collectibles pages" })).getByRole("button", { name: "2" }));
+    expect(await screen.findByTestId("browse-count-skeleton")).toBeTruthy();
+    expect(screen.queryByTestId("index-notice")).toBeNull();
   });
 
   it("replaces an out-of-range page with the final available page", async () => {

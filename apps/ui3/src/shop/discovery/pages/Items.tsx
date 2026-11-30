@@ -82,19 +82,20 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
         ...numbered,
         items: numbered.isPlaceholder ? [] : (numbered.data?.items ?? []),
         total: numbered.data?.total ?? 0,
-        meta: numbered.data?.meta,
+        meta: numbered.isPlaceholder ? undefined : numbered.data?.meta,
       }
     : infinite;
 
   const pages = Math.max(1, Math.ceil(grid.total / ITEMS_PAGE_SIZE));
+  const currentPage = paginated && numbered.data && !numbered.isPlaceholder ? Math.min(page, pages - 1) : page;
+  const correctingPage = currentPage !== page;
+  const showSkeletons = grid.isLoading || grid.isPlaceholder || correctingPage;
   useEffect(() => {
     if (!paginated) return;
-    const last = numbered.data && !numbered.isPlaceholder ? pages - 1 : page;
-    const current = Math.min(page, last);
-    const value = current === 0 ? null : String(current + 1);
+    const value = currentPage === 0 ? null : String(currentPage + 1);
     if (searchParams.get("page") === value) return;
-    setSearchParams(pageParams(searchParams, current), { replace: true });
-  }, [numbered.data, numbered.isPlaceholder, page, paginated, pages, searchParams, setSearchParams]);
+    setSearchParams(pageParams(searchParams, currentPage), { replace: true });
+  }, [currentPage, paginated, searchParams, setSearchParams]);
 
   const pickPage = (nextPage: number) => {
     if (nextPage === page) return;
@@ -106,7 +107,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   // How many cards the grid last showed, at most one page (see skeletonCount). Kept in state, set once the grid has
   // settled, rather than written during render; declared before the early return, as every hook.
   const [shownCount, setShownCount] = useState(0);
-  const settledCount = grid.isLoading || grid.isPlaceholder ? null : Math.min(grid.items.length, ITEMS_PAGE_SIZE);
+  const settledCount = showSkeletons ? null : Math.min(grid.items.length, ITEMS_PAGE_SIZE);
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
@@ -134,7 +135,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
     });
 
   const unavailable = indexUnavailable(grid.error);
-  const showSkeletons = grid.isLoading || grid.isPlaceholder;
   // While a filter's results load over the previous ones, as many skeletons as cards were showing, up to a page
   // (upstream's gridSkeletonCount reads them from the kept page): the grid keeps its height instead of collapsing to
   // one card. The kept page is hidden during a placeholder, so the count is remembered above.
@@ -238,7 +238,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             {!paginated ? <LoadMore hasNextPage={infinite.hasNextPage} isFetching={infinite.isFetchingNextPage} isError={infinite.isFetchNextPageError} onLoadMore={infinite.fetchNextPage} /> : null}
           </>
         )}
-        {paginated ? <Pager page={page} pages={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onPage={pickPage} /> : null}
+        {paginated && !correctingPage ? <Pager page={page} pages={Math.max(pages, page + 1)} label={t("overview.carouselPages", { title: t("nav.collectibles") })} onPage={pickPage} /> : null}
       </BrowseLayout>
     </div>
   );
