@@ -1,10 +1,12 @@
 //! Mip chains the engine builds on the CPU for its own textures: each level a 2x2 box filter of
 //! the one above, down to one texel.
 
+use bevy::{prelude::*, render::render_resource::TextureFormat};
+
 /// Filters the mip chain below `top`, a `width` by `height` level, handing each new level to
 /// `level`, which may change it before the next is filtered from it. `average` filters four
-/// texels into one; at an odd edge the last row or column is read twice. Returns the number of
-/// levels, `top` included.
+/// texels into one; an axis one texel long is read twice, and the last row or column of any
+/// other odd axis is left out. Returns the number of levels, `top` included.
 pub(crate) fn box_mips<T: Copy>(
     mut top: Vec<T>,
     (mut width, mut height): (usize, usize),
@@ -32,6 +34,81 @@ pub(crate) fn box_mips<T: Copy>(
         levels += 1;
     }
     levels
+}
+
+/// What an RGBA8 texture's colour channels hold, which decides its colour space and how its mips
+/// average. Alpha always averages as stored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TexelKind {
+    /// sRGB colour, averaged in linear light.
+    Colour,
+    /// Linear values such as blend weights, averaged as stored.
+    Data,
+    /// A tangent-space normal map, averaged and renormalised.
+    Normal,
+}
+
+/// Appends a box-filtered mip chain, down to one texel, to an RGBA8 image. False, with the image
+/// untouched, if it already has mips, is not one layer of RGBA8 or has no data.
+pub(crate) fn add_mips(image: &mut Image, kind: TexelKind) -> bool {
+    if image.texture_descriptor.mip_level_count != 1
+        || !matches!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+        )
+    {
+        return false;
+    }
+    let size = (image.width() as usize, image.height() as usize);
+    let Some(mut bytes) = image.data.clone() else {
+        return false;
+    };
+    if bytes.len() != size.0 * size.1 * 4 {
+        return false;
+    }
+    // what each byte of a colour channel stands for, worked out once a value, not once a texel
+    let decoded: [f32; 256] = std::array::from_fn(|byte| {
+        let value = byte as f32 / 255.0;
+        match kind {
+            TexelKind::Colour => Srgba::gamma_function(value),
+            TexelKind::Data => value,
+            TexelKind::Normal => value * 2.0 - 1.0,
+        }
+    });
+    let top: Vec<Vec4> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| {
+            Vec4::new(
+                decoded[usize::from(r)],
+                decoded[usize::from(g)],
+                decoded[usize::from(b)],
+                f32::from(a) / 255.0,
+            )
+        })
+        .collect();
+    let levels = box_mips(
+        top,
+        size,
+        |texels| texels.into_iter().sum::<Vec4>() * 0.25,
+        |level| bytes.extend(level.iter().flat_map(|&texel| encode(texel, kind))),
+    );
+    image.data = Some(bytes);
+    image.texture_descriptor.mip_level_count = levels;
+    true
+}
+
+fn encode(texel: Vec4, kind: TexelKind) -> [u8; 4] {
+    let rgb = texel.xyz();
+    let rgb = match kind {
+        TexelKind::Colour => Vec3::from_array(rgb.to_array().map(Srgba::gamma_function_inverse)),
+        TexelKind::Data => rgb,
+        TexelKind::Normal => rgb.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5),
+    };
+    rgb.extend(texel.w)
+        .to_array()
+        .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// Appends to `bytes`, which holds the first level of a `size` image of `N`-byte texels, its mip
@@ -124,7 +201,7 @@ mod tests {
         assert!((kept - first).abs() < 0.02, "{kept} against {first}");
     }
 
-    /// An odd edge reads its last texel twice, and a strip halves along its long side alone.
+    /// An odd edge leaves its last texel out, and a strip halves along its long side alone.
     #[test]
     fn odd_and_strip_sizes() {
         let mut sizes = Vec::new();

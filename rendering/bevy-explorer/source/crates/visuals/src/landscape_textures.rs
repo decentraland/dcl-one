@@ -15,7 +15,7 @@ use bevy::{
     render::render_resource::{Extent3d, ShaderDefVal, TextureDimension, TextureFormat},
 };
 
-use crate::mips::box_mips;
+use crate::mips::{add_mips, TexelKind};
 
 /// The splat covers this many metres of ground and repeats beyond them.
 pub(crate) const GROUND_SPLAT_METRES: u32 = 1024;
@@ -26,17 +26,6 @@ pub(crate) fn ground_shader_defs() -> [ShaderDefVal; 1] {
         "GROUND_SPLAT_METRES".to_owned(),
         GROUND_SPLAT_METRES,
     )]
-}
-
-/// What a texture's texels hold, which decides its colour space and how its mips average.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TexelKind {
-    /// sRGB colour, averaged in linear light.
-    Colour,
-    /// Linear values such as blend weights, averaged as stored.
-    Data,
-    /// A tangent-space normal map, averaged and renormalised.
-    Normal,
 }
 
 pub(crate) struct LandscapeTexturesPlugin;
@@ -232,6 +221,8 @@ fn resolve_textures(
                 if add_mips(&mut image, kind) {
                     // drawn only, never read back: no main-world copy once uploaded
                     image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                } else {
+                    warn!("landscape texture {path} is not plain RGBA8; drawn without mips");
                 }
                 if let Some(samples) = textures.scatter_samples.get_mut(i) {
                     *samples = scatter_samples(&image, i);
@@ -254,64 +245,6 @@ fn resolve_textures(
             textures.scatter_samples = Default::default();
         }
     }
-}
-
-/// Appends a box-filtered mip chain, down to one texel, to an RGBA8 image. False, with the image
-/// untouched, if it already has mips, is not RGBA8 or has no data.
-pub(crate) fn add_mips(image: &mut Image, kind: TexelKind) -> bool {
-    if image.texture_descriptor.mip_level_count != 1 {
-        return false;
-    }
-    let format = image.texture_descriptor.format;
-    if !matches!(
-        format,
-        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
-    ) {
-        warn!("no mips for a {format:?} landscape texture");
-        return false;
-    }
-    let Some(mut bytes) = image.data.clone() else {
-        return false;
-    };
-    let size = (image.width() as usize, image.height() as usize);
-    let top: Vec<Vec4> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|texel| decode(texel, kind))
-        .collect();
-    let levels = box_mips(
-        top,
-        size,
-        |texels| texels.into_iter().sum::<Vec4>() * 0.25,
-        |level| bytes.extend(level.iter().flat_map(|&texel| encode(texel, kind))),
-    );
-    image.data = Some(bytes);
-    image.texture_descriptor.mip_level_count = levels;
-    true
-}
-
-fn decode(texel: &[u8], kind: TexelKind) -> Vec4 {
-    let value = Vec4::from_array(std::array::from_fn(|c| f32::from(texel[c]) / 255.0));
-    let rgb = value.xyz();
-    let rgb = match kind {
-        TexelKind::Colour => Vec3::from_array(rgb.to_array().map(Srgba::gamma_function)),
-        TexelKind::Data => rgb,
-        TexelKind::Normal => rgb * 2.0 - Vec3::ONE,
-    };
-    rgb.extend(value.w)
-}
-
-fn encode(texel: Vec4, kind: TexelKind) -> [u8; 4] {
-    let rgb = texel.xyz();
-    let rgb = match kind {
-        TexelKind::Colour => Vec3::from_array(rgb.to_array().map(Srgba::gamma_function_inverse)),
-        TexelKind::Data => rgb,
-        TexelKind::Normal => rgb.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5),
-    };
-    rgb.extend(texel.w)
-        .to_array()
-        .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// Spacing in metres of the corners at which the flower and reed scatter reads the ground.

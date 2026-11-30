@@ -12,7 +12,10 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
     render::{
-        mesh::MeshAabb, primitives::Aabb, render_resource::ShaderRef, view::VisibilitySystems,
+        mesh::MeshAabb,
+        primitives::Aabb,
+        render_resource::{ShaderRef, TextureFormat},
+        view::VisibilitySystems,
     },
 };
 use bevy_console::ConsoleCommand;
@@ -24,6 +27,7 @@ use scene_runner::{initialize_scene::ScenePointers, vec3_to_parcel};
 use serde_json::json;
 
 use crate::{
+    mips::{add_mips, TexelKind},
     solids::prototype_solid,
     terrain::{TerrainSet, TerrainSurface},
 };
@@ -31,8 +35,8 @@ use layout::{
     hidden_by_occupancy, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL,
 };
 use material::{
-    add_mips, stone_material, surface_material, StoneMaterial, Surface, SurfaceMaterial,
-    TreeMaterial, TreeSway, ALL_SURFACES,
+    stone_material, surface_material, StoneMaterial, Surface, SurfaceMaterial, TreeMaterial,
+    TreeSway, ALL_SURFACES,
 };
 use prototypes::PROTOTYPES;
 
@@ -239,8 +243,12 @@ fn add_texture_mips(
             continue;
         }
         if let Some(image) = images.get_mut(*id) {
-            if !add_mips(image) {
-                warn!("landscape tree texture {id} is not square RGBA8; drawn without mips");
+            let kind = match image.texture_descriptor.format {
+                TextureFormat::Rgba8UnormSrgb => TexelKind::Colour,
+                _ => TexelKind::Data,
+            };
+            if !add_mips(image, kind) {
+                warn!("landscape tree texture {id} is not plain RGBA8; drawn without mips");
             }
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
