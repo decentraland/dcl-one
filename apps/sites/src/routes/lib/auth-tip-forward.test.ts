@@ -33,6 +33,27 @@ const json = (body: unknown, status: number, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 describe("notifyTip", () => {
+  it("lets go of an accepted forward's unread body", async () => {
+    const accepted = json({ ok: true }, 200);
+    const cancel = vi.spyOn(accepted.body!, "cancel");
+    answers(accepted);
+    expect(await notifyTip(identity, TX_HASH)).toBe("notified");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("refuses at once, rather than retry for minutes, with a session that has expired", async () => {
+    const calls = answers();
+    // A clock of the test's own, moved only by the waits, so a retry loop ends at its deadline.
+    let clock = Date.now();
+    const sleep = vi.fn(async (ms: number) => {
+      clock += ms;
+    });
+    const expired = { ...identity, expiration: new Date(Date.now() - 1_000).toISOString() } as AuthIdentity;
+    expect(await notifyTip(expired, TX_HASH, { sleep, now: () => clock })).toBe("refused");
+    expect(sleep).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
   it("posts the relayed hash to the node's tip forward, signed by the tipper", async () => {
     const calls = answers(json({ ok: true }, 200));
     expect(await notifyTip(identity, TX_HASH)).toBe("notified");

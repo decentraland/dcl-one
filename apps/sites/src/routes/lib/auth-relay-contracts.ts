@@ -121,7 +121,10 @@ export function trustedRpc(fetchImpl: typeof fetch = fetch): RpcCall {
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
       signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`The RPC answered ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`The RPC answered ${res.status}`);
+    }
     const body = (await res.json()) as { result?: unknown; error?: { message?: string } };
     if (body.error || body.result === undefined) throw new Error(body.error?.message ?? `The RPC didn't answer ${method}`);
     return body.result;

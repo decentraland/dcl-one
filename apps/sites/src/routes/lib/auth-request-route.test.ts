@@ -64,7 +64,7 @@ describe("routeTransaction relays the Explorer's tips and gifts", () => {
   });
 
   it("relays a request that names the relay chain, in any of the forms a chain id takes", async () => {
-    for (const chainId of ["0x89", "137", 137]) {
+    for (const chainId of ["0x89", "0X89", "137", 137]) {
       expect(await routeTransaction([{ to: POLYGON_MANA, data: tip, chainId }], context()), String(chainId)).toMatchObject({
         kind: "relayed",
       });
@@ -148,6 +148,10 @@ describe("routeTransaction refuses anything else sent to those contracts", () =>
       'The "eth_sendTransaction" request is for chain 1, but this site sends Decentraland calls on chain 137',
     );
     expect((await refusal([{ to: POLYGON_MANA, data: tip, chainId: "polygon" }])).kind).toBe("malformed_transaction");
+    // No chain at all, one too large to hold exactly, and a zero are not chain ids either.
+    for (const chainId of [null, "0x20000000000001", "0", "0x0", 0]) {
+      expect((await refusal([{ to: POLYGON_MANA, data: tip, chainId }])).kind, String(chainId)).toBe("malformed_transaction");
+    }
   });
 
   it("pins the chain on Amoy too: the Amoy contracts, the Amoy chain id", async () => {

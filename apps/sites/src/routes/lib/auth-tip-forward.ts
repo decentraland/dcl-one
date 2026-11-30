@@ -5,7 +5,7 @@
 // later (429, 5xx, no answer) is retried while the page is open (forwardUntil). Never throws: the tip itself is done.
 import { forwardUntil, type ForwardOutcome } from "@explorer-core/features/donate/tip";
 
-import { signedFetch } from "@/data/lib/auth/signer";
+import { AuthExpiredError, signedFetch } from "@/data/lib/auth/signer";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 export const TIP_FORWARD_PATH = "/events-notifier/forward-blockchain";
@@ -22,10 +22,14 @@ async function forwardOnce(identity: AuthIdentity, transactionHash: string): Pro
       body: JSON.stringify({ type: "tip-received", transactionHash }),
       signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
     });
-  } catch {
-    throw { status: 0 };
+  } catch (err) {
+    // A session that has expired can't sign again: refused, not retried for the whole window.
+    throw { status: err instanceof AuthExpiredError ? 401 : 0 };
   }
-  if (res.ok) return;
+  if (res.ok) {
+    await res.body?.cancel().catch(() => {});
+    return;
+  }
   const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
   throw { status: res.status, retryAfterSecs: Number(res.headers.get("retry-after")) || 0, code: body?.code };
 }
