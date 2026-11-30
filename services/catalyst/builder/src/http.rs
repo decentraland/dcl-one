@@ -232,7 +232,7 @@ impl ApiError {
         match self {
             Self::Refused { refusal, .. } => refusal.status(),
             Self::Database(_) | Self::Internal(_) => 500,
-            Self::Limited(_) => 429,
+            Self::Limited(_) => Refusal::TooMany.status(),
         }
     }
 }
@@ -268,12 +268,11 @@ impl IntoResponse for ApiError {
         let (status, error, data, failure) = match self {
             Self::Limited(wait) => {
                 let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(header::RETRY_AFTER, seconds.clamp(1, 86_400).to_string())],
-                    Json(json!({ "ok": false, "data": {}, "error": TOO_MANY })),
-                )
-                    .into_response();
+                let mut response = envelope(Refusal::TooMany.status(), TOO_MANY, json!({}));
+                if let Ok(after) = seconds.clamp(1, 86_400).to_string().try_into() {
+                    response.headers_mut().insert(header::RETRY_AFTER, after);
+                }
+                return response;
             }
             Self::Refused {
                 refusal,
