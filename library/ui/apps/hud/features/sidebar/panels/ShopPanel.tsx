@@ -6,6 +6,7 @@
 
 import { withUtm } from '@explorer-core/lib/utm'
 import { checkoutSiteUrl } from '@hud-host'
+import { wholeCredits } from '../../credits/useCredits'
 import coin from '../../../assets/sidebar-shop/credits.svg?no-inline'
 import emotesArt from '../../../assets/sidebar-shop/banner-emotes.webp'
 import wearablesArt from '../../../assets/sidebar-shop/banner-wearables.webp'
@@ -28,9 +29,6 @@ const BANNERS: { section: ShopPanelSection; title: string; action: string; art: 
   { section: 'emotes', title: 'EXPRESS\nWITH STYLE', action: 'EXPLORE EMOTES', art: emotesArt },
   { section: 'wearables', title: 'FIND\nYOUR LOOK', action: 'EXPLORE WEARABLES', art: wearablesArt }
 ]
-
-/** The amount as the design writes it: whole, with no thousands separator. */
-const WHOLE = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, useGrouping: false })
 
 export function ShopPanel({ credits, explore, onClose }: ShopPanelProps): React.JSX.Element {
   const buyCredits = (): void => {
@@ -67,7 +65,7 @@ export function ShopPanel({ credits, explore, onClose }: ShopPanelProps): React.
         {credits != null && (
           <p className={styles.balance}>
             <img className={styles.coin} src={coin} alt="Credits" draggable={false} />
-            <span className={styles.amount}>{WHOLE.format(credits)}</span>
+            <span className={styles.amount}>{wholeCredits(credits)}</span>
           </p>
         )}
         <Button appearance="hud" variant="primary" size="bare" className={styles.buy} onClick={buyCredits}>
