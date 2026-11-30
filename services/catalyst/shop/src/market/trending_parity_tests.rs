@@ -975,3 +975,79 @@ async fn a_window_past_a_thousand_sales_ranks_its_older_items() {
     drop(state);
     pool.close().await;
 }
+
+/// A creators ranking never outlives its window's UTC day. An item's creator
+/// has two sales: one a minute ago, and one exactly at today's start of
+/// `days=1` (yesterday's midnight), which the window excludes. Yesterday that
+/// window started a day earlier and held both. A ranking memoized then is
+/// filled here through `top_creators` with that earlier start, on the same
+/// publications and catalogue copy. Today's `/v3/catalog/creators?days=1`
+/// must not answer from it: it ranks one sale, below the two-sale floor, so
+/// the creator is left out.
+#[tokio::test]
+async fn a_creators_ranking_is_keyed_by_its_window_start() {
+    use super::sale_fold::test_support::{Sale, insert};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    seed_catalogue(&pool).await;
+    let item = fixture_sales()
+        .into_iter()
+        .find(|s| s.net == ChainNet::Matic)
+        .unwrap();
+    let from = super::items::midnight_days_ago(1);
+    let sale = |block: i64, time: i64| Sale {
+        net: ChainNet::Matic,
+        block,
+        log: 0,
+        ordinal: 0,
+        time,
+        execution: "store",
+        kind: "mint",
+        contract: item.contract.clone(),
+        item_id: Some(item.item.clone()),
+        token_id: Some(block.to_string()),
+        price: "1000000000000000000".into(),
+        currency: None,
+        buyer: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        seller: None,
+    };
+    insert(&pool, &sale(2, from)).await;
+    insert(&pool, &sale(3, chrono::Utc::now().timestamp() - 60)).await;
+    let state = serving(&pool, 3).await;
+    let creator = |body: &Value| {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == json!(item.creator))
+            .map(|c| c["sales"].clone())
+    };
+
+    // Yesterday's ranking of the same window, memoized.
+    let mut read = super::items::priced_preflight(&state, None).await.unwrap();
+    let published = super::trending_sales::published(&state, &mut read.tx)
+        .await
+        .unwrap();
+    let mut held = Some(read);
+    let yesterday = super::shop::top_creators(
+        &state,
+        &mut held,
+        None,
+        Some(1),
+        from - 86_400,
+        super::shop::CreatorSales::Published(&published),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(held);
+    let yesterday = serde_json::json!({ "data": yesterday });
+    assert_eq!(creator(&yesterday), Some(json!(2)), "{yesterday}");
+
+    let (status, today) = route(&state, "/v3/catalog/creators?days=1").await;
+    assert_eq!(status, 200, "{today}");
+    assert_eq!(creator(&today), None, "{today}");
+    drop(state);
+    pool.close().await;
+}

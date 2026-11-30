@@ -178,7 +178,8 @@ impl Published {
 
     /// [`Self::sales_since`], at most `cap` rows per network. A network
     /// whose read reaches `cap` keeps its newest and logs a warning: the
-    /// window's older sales are left out of the ranking.
+    /// window may hold older sales, left out of the ranking (a read of
+    /// exactly `cap` rows can't tell).
     async fn sales_capped(
         &self,
         c: &mut PgConnection,
@@ -202,7 +203,7 @@ impl Published {
                     network = net.db_name(),
                     from,
                     cap,
-                    "the trending signal's read reached its safety cap; the window's older sales are left out"
+                    "the trending signal's read reached its safety cap; the window's older sales may have been left out"
                 );
             }
             out.extend(rows);
@@ -289,8 +290,16 @@ pub async fn subgraph_sales(
     state: &MarketplaceState,
     days: i64,
 ) -> Result<Vec<SignalSale>, Response> {
+    subgraph_sales_since(state, super::items::midnight_days_ago(days)).await
+}
+
+/// [`subgraph_sales`] after `from` (unix seconds), a window's start the
+/// caller took once.
+pub async fn subgraph_sales_since(
+    state: &MarketplaceState,
+    from: i64,
+) -> Result<Vec<SignalSale>, Response> {
     let urls = readers::require_both_collections(state)?;
-    let from = super::items::midnight_days_ago(days);
     let mut out = Vec::new();
     for (network, url) in urls {
         let key = format!("sales:{}:{from}", network.db_name());
