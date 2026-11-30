@@ -5,6 +5,9 @@
 //! `mappings`. Not carried: the spring bones shape (checked by
 //! [`super::spring_bones`]).
 //!
+//! One field is checked that the 27.2 schema does not name: a wearable's
+//! `data.useVertexColor`, a boolean when present.
+//!
 //! The reference's sentence is matched exactly; after it comes only the
 //! first failure, as a path and an ajv-style reason. The reference lists
 //! every ajv error (`allErrors`) without a path, including the errors of
@@ -957,7 +960,8 @@ fn wearable_data(v: &Value, p: &str) -> Check {
     required(m, "category", p, |v, p| one_of(v, WEARABLE_CATEGORIES, p))?;
     nullable(m, "removesDefaultHiding", p, hideables)?;
     nullable(m, "blockVrmExport", p, boolean)?;
-    nullable(m, "outlineCompatible", p, boolean)
+    nullable(m, "outlineCompatible", p, boolean)?;
+    nullable(m, "useVertexColor", p, boolean)
 }
 
 /// The representation fields wearables and emotes share.
@@ -1298,6 +1302,22 @@ mod tests {
         assert_eq!(
             validate_metadata(&e).errors().unwrap()[1],
             "metadata must have required property 'main'"
+        );
+    }
+
+    #[test]
+    fn a_wearable_asks_for_its_vertex_colours_with_a_boolean() {
+        for flag in [json!(true), json!(false), Value::Null] {
+            let mut w = wearable();
+            w["data"]["useVertexColor"] = flag;
+            assert_valid(EntityType::Wearable, w);
+        }
+        let mut w = wearable();
+        w["data"]["useVertexColor"] = json!("true");
+        assert_invalid(
+            EntityType::Wearable,
+            w,
+            "metadata.data.useVertexColor must be boolean",
         );
     }
 

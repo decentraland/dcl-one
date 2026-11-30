@@ -1695,7 +1695,14 @@ fn process_avatar(
                     commands.entity(scene_ent).try_insert(Visibility::Hidden);
                 }
 
-                drop_vertex_colors(&mut meshes, h_mesh);
+                if !def
+                    .body
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model.use_vertex_color)
+                {
+                    drop_vertex_colors(&mut meshes, h_mesh);
+                }
                 upload_cpu_mesh(&mut meshes, h_mesh);
 
                 let hidden = def.hides.contains(&WearableCategory::BODY_SHAPE)
@@ -2066,7 +2073,9 @@ fn process_avatar(
                 }
 
                 if let Some(h_mesh) = maybe_h_mesh {
-                    drop_vertex_colors(&mut meshes, h_mesh);
+                    if !model.use_vertex_color {
+                        drop_vertex_colors(&mut meshes, h_mesh);
+                    }
                     upload_cpu_mesh(&mut meshes, h_mesh);
                     meshes_top = meshes_top.max(top_above_head(
                         scene_ent,
@@ -2731,8 +2740,8 @@ fn remove_attach_points_from_avatar_shape(
     }
 }
 
-/// An avatar's colour is its material's and its texture's alone: the material would multiply a
-/// mesh's glTF vertex colours into it.
+/// The avatar material multiplies a mesh's glTF vertex colours into its colour; a wearable draws
+/// from its material and texture alone unless its metadata sets `useVertexColor`.
 fn drop_vertex_colors(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>) {
     let id = mesh.into();
     if meshes

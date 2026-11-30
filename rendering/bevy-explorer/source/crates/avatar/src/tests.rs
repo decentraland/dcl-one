@@ -442,8 +442,11 @@ fn only_the_wearables_that_failed_are_left_out() {
     assert!(!AvatarLoadFailures::wearable_failed(None, &hat));
 }
 
-#[test]
-fn a_built_avatar_draws_its_body_and_wearables_without_vertex_colours() {
+/// Whether the body's mesh, the wearable's and a mesh of no avatar, in that order, keep `COLOR_0`.
+fn vertex_colours_kept_by_a_built_avatar(
+    body_uses_them: bool,
+    wearable_uses_them: bool,
+) -> [bool; 3] {
     let mut app = app_with_avatar_scenes();
     // the scene spawner fails an instance whose component types are not registered
     app.register_type::<Mesh3d>()
@@ -497,7 +500,7 @@ fn a_built_avatar_draws_its_body_and_wearables_without_vertex_colours() {
 
     let body = base_wearables::default_bodyshape_urn();
     let hat = urn("urn:decentraland:off-chain:base-avatars:fake_hat");
-    register_test_body(app.world_mut(), body.clone(), body_gltf);
+    register_test_body_model(app.world_mut(), body.clone(), body_gltf, body_uses_them);
     let (hat_urn, body_urn) = (hat.clone(), body.clone());
     app.world_mut()
         .run_system_once(move |mut wearables: CollectibleManager<Wearable>| {
@@ -512,6 +515,7 @@ fn a_built_avatar_draws_its_body_and_wearables_without_vertex_colours() {
                             model: Some(WearableModel {
                                 gltf: hat_gltf.clone(),
                                 outline_compatible: true,
+                                use_vertex_color: wearable_uses_them,
                                 spring_bones: None,
                             }),
                             texture: None,
@@ -556,16 +560,32 @@ fn a_built_avatar_draws_its_body_and_wearables_without_vertex_colours() {
     assert!(app.world().get::<AvatarProcessed>(build).is_some());
 
     let meshes = app.world().resource::<Assets<Mesh>>();
-    for (part, handle) in [("body", &body_mesh), ("wearable", &hat_mesh)] {
+    [&body_mesh, &hat_mesh, &bystander_mesh].map(|handle| {
         let mesh = meshes.get(handle).unwrap();
-        assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR), "{part}");
-        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_POSITION), "{part}");
-        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0), "{part}");
-    }
-    assert!(meshes
-        .get(&bystander_mesh)
-        .unwrap()
-        .contains_attribute(Mesh::ATTRIBUTE_COLOR));
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_POSITION));
+        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+        mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR)
+    })
+}
+
+#[test]
+fn a_built_avatar_draws_its_body_and_wearables_without_vertex_colours() {
+    assert_eq!(
+        vertex_colours_kept_by_a_built_avatar(false, false),
+        [false, false, true]
+    );
+}
+
+#[test]
+fn a_wearable_that_asks_for_its_vertex_colours_keeps_them() {
+    assert_eq!(
+        vertex_colours_kept_by_a_built_avatar(false, true),
+        [false, true, true]
+    );
+    assert_eq!(
+        vertex_colours_kept_by_a_built_avatar(true, false),
+        [true, false, true]
+    );
 }
 
 #[test]
@@ -902,6 +922,15 @@ pub(crate) fn usable_body_gltf(world: &mut World) -> Handle<Gltf> {
 }
 
 pub(crate) fn register_test_body(world: &mut World, urn: WearableUrn, gltf: Handle<Gltf>) {
+    register_test_body_model(world, urn, gltf, false);
+}
+
+fn register_test_body_model(
+    world: &mut World,
+    urn: WearableUrn,
+    gltf: Handle<Gltf>,
+    use_vertex_color: bool,
+) {
     world
         .run_system_once(move |mut wearables: CollectibleManager<Wearable>| {
             // The base body supplies all geometry; no default garment needs to resolve in this fixture.
@@ -926,6 +955,7 @@ pub(crate) fn register_test_body(world: &mut World, urn: WearableUrn, gltf: Hand
                             model: Some(WearableModel {
                                 gltf: gltf.clone(),
                                 outline_compatible: true,
+                                use_vertex_color,
                                 spring_bones: None,
                             }),
                             texture: None,
@@ -1280,6 +1310,7 @@ fn render_definition(avatar_outline: bool, disable_dither: bool) -> AvatarRender
             model: Some(WearableModel {
                 gltf: default(),
                 outline_compatible: true,
+                use_vertex_color: false,
                 spring_bones: None,
             }),
             texture: None,
@@ -1445,6 +1476,7 @@ fn a_wearable_opts_out_of_the_hover_glow() {
     let model = |outline_compatible| WearableModel {
         gltf: default(),
         outline_compatible,
+        use_vertex_color: false,
         spring_bones: None,
     };
     for avatar_outline in [true, false] {
