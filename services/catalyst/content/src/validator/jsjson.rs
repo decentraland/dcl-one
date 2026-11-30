@@ -391,7 +391,7 @@ mod tests {
             entries[width - 1],
             (
                 format!("k{:06}", width - 1),
-                JsValue::Number((width - 1) as f64)
+                JsValue::Number((width - 1).approx_f64())
             )
         );
         assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");

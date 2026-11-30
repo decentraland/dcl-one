@@ -595,7 +595,7 @@ impl ItemHistoryReplay {
         .fetch_one(&mut *tx)
         .await?;
         let (count, finished): (i64, i64) = (peers.try_get("peers")?, peers.try_get("finished")?);
-        if count != scope.sources.len() as i64 || finished != count {
+        if count != crate::shared::casts::len_i64(scope.sources.len()) || finished != count {
             return Err(ReplayError::Lost);
         }
         let report = PassReport {
@@ -728,7 +728,10 @@ impl ItemHistoryReplay {
             .into_iter()
             .map(|d| d.entity_id)
             .collect();
-        Ok((debt + unproven.len() as i64, frontier))
+        Ok((
+            debt + crate::shared::casts::len_i64(unproven.len()),
+            frontier,
+        ))
     }
 
     async fn unheld(
