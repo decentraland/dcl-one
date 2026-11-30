@@ -38,14 +38,18 @@
 //! `/v1/items`, `/v1/contracts`, `/v1/collections` and `/v1/prices` on a
 //! complete pass per configured network. Readers (`readers.rs`: first ≤ 100,
 //! skip ≤ 5000, id-keyset counts capped at 5000, per-route TTL buckets):
-//! the LAND, estate and name pages of `/v1/nfts`, the legacy legs of
-//! `/v1/orders` and `/v1/bids`, `/v1/owners`, the sales signal of the trending
-//! and creators rails, and the `/v1/users` names over `graph.rs`. Sales,
-//! seller summaries, proceeds, accounts, rankings, volume, store statistics
-//! and the sales leg of activity read the published shop sales index. Wearable and
+//! the LAND, estate and name pages of `/v1/nfts`, the legacy leg of
+//! `/v1/bids` (Polygon's bids use the sales index on a node that walks it),
+//! `/v1/orders` and `/v1/owners` on a node that does not walk the nft index,
+//! the sales signal of the trending and creators rails, and the `/v1/users`
+//! names over `graph.rs`. Sales, seller
+//! summaries, proceeds, accounts, rankings, volume, store statistics and the
+//! sales leg of activity read the published shop sales index. Wearable and
 //! emote ownership (`/v1/nfts`, `/v1/users`, the `/v1/orders` owner guard,
 //! the lambdas lists, profiles, outfits and the backpack) reads the nft
-//! index (`owned_items.rs`). Local: `POST /v1/trades` (`listings.rs`, the old EIP-712
+//! index (`owned_items.rs`), and so do the legacy order book of
+//! `/v1/orders` (`legacy_orders.rs`) and an item's holders on `/v1/owners`
+//! (`owners.rs`) where the node walks it. Local: `POST /v1/trades` (`listings.rs`, the old EIP-712
 //! policy, `ownerOf` on `TRADE_RPC_URLS`), lists and picks (`lists.rs`), the
 //! operator moderation (`admin.rs`, `MARKET_ADMIN_TOKEN`), a wallet's
 //! `/v1/activity` over the readers, the local trades and the nft index's
@@ -65,6 +69,7 @@ pub mod base_wearables;
 pub mod bid_notices;
 pub mod bids;
 mod cancelled_trades;
+pub(crate) mod casts;
 pub mod catalog;
 pub mod catalogue;
 pub mod chain_group;
@@ -74,6 +79,7 @@ pub mod collections;
 pub mod collections_fold;
 pub mod collections_index;
 pub mod collections_projection;
+pub mod collections_v1;
 pub mod committee_index;
 pub mod compare_sources;
 pub mod contracts;
@@ -82,6 +88,7 @@ pub mod ethereum_bid_history;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
+mod historical;
 pub mod items;
 pub mod lambdas_catalog;
 pub mod lambdas_crypto;
@@ -90,6 +97,7 @@ pub mod lambdas_http;
 pub mod lambdas_land;
 pub mod lambdas_metrics;
 pub mod land_map;
+pub mod legacy_orders;
 pub mod listings;
 pub mod lists;
 pub mod mana_transfers;
@@ -127,9 +135,11 @@ pub mod third_party_registry;
 pub mod tips;
 pub mod trade_events;
 pub mod trades;
+pub mod transak;
 pub mod transfer_notices;
 pub mod user_items;
 pub mod users;
+pub mod wert;
 pub mod wire;
 
 #[cfg(test)]
@@ -144,7 +154,7 @@ pub(crate) mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::shared::routing::{any, delete, erase, get, post};
+use crate::shared::routing::{any, delete, erase, get, post, put};
 use anyhow::Context;
 use axum::Json;
 use axum::Router;
@@ -263,6 +273,11 @@ pub struct MarketSettings {
     pub mirror_pages_per_tick: usize,
     pub trade_rpc_urls: listings::RpcEndpoints,
     pub admin_token: Option<String>,
+    pub historical_admin_token: Option<String>,
+    /// The Wert card on-ramp's keys and API (`WERT_*`); `None` answers 503.
+    pub wert: Option<wert::WertSettings>,
+    /// The Transak card on-ramp's credentials (`TRANSAK_*`); `None` answers 503.
+    pub transak: Option<transak::TransakSettings>,
     pub catalog_cache_ttl: Duration,
     /// `MARKETPLACE_BASE_URL`: the site links the trade notification events point at.
     pub marketplace_base_url: String,
@@ -279,7 +294,7 @@ pub struct MarketSettings {
     pub portal: Option<chain_jobs::PortalSettings>,
 }
 
-/// No derived `Debug`: `admin_token` is a bearer. Prints whether one is set,
+/// No derived `Debug`: prints only whether the bearer tokens are set,
 /// the `DirectSigner`/`Rpc` pattern.
 impl std::fmt::Debug for MarketSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -296,6 +311,12 @@ impl std::fmt::Debug for MarketSettings {
                     .collect::<Vec<_>>(),
             )
             .field("admin_token", &self.admin_token.is_some())
+            .field(
+                "historical_admin_token",
+                &self.historical_admin_token.is_some(),
+            )
+            .field("wert", &self.wert.is_some())
+            .field("transak", &self.transak.is_some())
             .field("catalog_cache_ttl", &self.catalog_cache_ttl)
             .field("marketplace_base_url", &self.marketplace_base_url)
             .field("indexes", &self.indexes)
@@ -313,6 +334,9 @@ impl Default for MarketSettings {
             mirror_pages_per_tick: mirrors::DEFAULT_PAGES_PER_TICK,
             trade_rpc_urls: listings::RpcEndpoints::default(),
             admin_token: None,
+            historical_admin_token: None,
+            wert: None,
+            transak: None,
             catalog_cache_ttl: Duration::from_secs(30),
             marketplace_base_url: "https://decentraland.org/marketplace".to_string(),
             indexes: chain_walk::IndexSettings::default(),
@@ -359,6 +383,9 @@ impl MarketSettings {
             admin_token: admin_token
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty()),
+            historical_admin_token: None,
+            wert: None,
+            transak: None,
             catalog_cache_ttl: Duration::from_secs(catalog_cache_ttl_secs),
             marketplace_base_url: marketplace_base_url.trim_end_matches('/').to_string(),
             indexes: chain_walk::IndexSettings::default(),
@@ -366,6 +393,23 @@ impl MarketSettings {
             trusted_proxy_cidrs: Vec::new(),
             portal: None,
         })
+    }
+
+    pub fn with_historical_admin_token(mut self, token: Option<String>) -> Self {
+        self.historical_admin_token = token;
+        self
+    }
+
+    /// The Wert card on-ramp ([`wert::WertSettings::parse`]).
+    pub fn with_wert(mut self, wert: Option<wert::WertSettings>) -> Self {
+        self.wert = wert;
+        self
+    }
+
+    /// The Transak card on-ramp ([`transak::TransakSettings::parse`]).
+    pub fn with_transak(mut self, transak: Option<transak::TransakSettings>) -> Self {
+        self.transak = transak;
+        self
     }
 
     /// The chain indexes' knobs (`main.rs` fills them from `Config`).
@@ -489,7 +533,9 @@ impl Settings {
 
     /// The catalogue pair selected by the validated chain settings.
     pub fn catalogue(&self) -> nft_index::Catalogue {
-        if self.market.indexes.chain_id_ethereum == crate::types::ChainId::SEPOLIA.0 as i64 {
+        if u64::try_from(self.market.indexes.chain_id_ethereum).ok()
+            == Some(crate::types::ChainId::SEPOLIA.0)
+        {
             nft_index::Catalogue::Testnet
         } else {
             nft_index::Catalogue::Mainnet
@@ -649,6 +695,10 @@ pub struct MarketplaceState {
     /// `(pointer, publications)` -> the processed profile (`Null`: none),
     /// read under that publication of the nft index.
     pub(crate) profile_cache: TtlMap<(String, owned_items::Publications), Value>,
+    /// `(pointer, publications)` -> the profile read in flight: concurrent
+    /// misses of one pointer under one publication share it.
+    pub(crate) profile_flights:
+        crate::shared::cache::Coalesce<(String, owned_items::Publications), profiles::ProfileRead>,
     /// `(owner, category, includeDefinitions, publications)`: an answer
     /// read under another publication of the nft index is never served.
     pub(crate) by_owner_cache: TtlMap<(String, String, bool, owned_items::Publications), Value>,
@@ -663,6 +713,8 @@ pub struct MarketplaceState {
     pub(crate) royalty_analytics_slots: tokio::sync::Semaphore,
     pub(crate) sales_accounts_slots: tokio::sync::Semaphore,
     sales_seller_slots: tokio::sync::Semaphore,
+    historical_slots: tokio::sync::Semaphore,
+    historical_body_slots: tokio::sync::Semaphore,
     pub(crate) sales_pages_slots: tokio::sync::Semaphore,
     /// `trades_mirror.completed_at` for the configured upstream, cached 10 s
     /// (`trades::require_ready`).
@@ -699,6 +751,13 @@ pub struct MarketplaceState {
     /// loopback fake upstream for the shop's calls and the subgraph readers.
     #[cfg(test)]
     pub(crate) test_allow_loopback: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, a profile or outfits read waits on this gate right after
+    /// its ownership query (a test holding a read in flight);
+    /// `test_held` tells the test a read got there.
+    #[cfg(test)]
+    pub(crate) test_hold: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    #[cfg(test)]
+    pub(crate) test_held: tokio::sync::Notify,
 }
 
 pub type SharedState = Arc<MarketplaceState>;
@@ -748,11 +807,16 @@ impl MarketplaceState {
             http,
             #[cfg(test)]
             test_allow_loopback: index.loopback_switch_for_tests(),
+            #[cfg(test)]
+            test_hold: Default::default(),
+            #[cfg(test)]
+            test_held: Default::default(),
             index,
             profile_cache: TtlMap::bounded(
                 profiles::PROFILE_CACHE_TTL,
                 profiles::PROFILE_CACHE_MAX_ENTRIES,
             ),
+            profile_flights: Default::default(),
             by_owner_cache: TtlMap::bounded(Duration::from_secs(30), 50_000),
             contracts: contracts::Caches::default(),
             readers: readers::Caches::default(),
@@ -761,6 +825,8 @@ impl MarketplaceState {
             royalty_analytics_slots: tokio::sync::Semaphore::new(1),
             sales_accounts_slots: tokio::sync::Semaphore::new(1),
             sales_seller_slots: tokio::sync::Semaphore::new(4),
+            historical_slots: tokio::sync::Semaphore::new(2),
+            historical_body_slots: tokio::sync::Semaphore::new(2),
             sales_pages_slots: tokio::sync::Semaphore::new(4),
             trades_ready: TtlMap::bounded(mirrors::READY_TTL, 1),
             trades_list: parking_lot::Mutex::new(None),
@@ -818,6 +884,31 @@ impl MarketplaceState {
                 .profile_images
                 .get()
                 .is_some_and(|images| images.derives_faces())
+    }
+
+    /// Waits on [`Self::test_hold`]'s gate, when one is set.
+    #[cfg(test)]
+    pub(crate) async fn test_hold_after_ownership(&self) {
+        let gate = self.test_hold.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            self.test_held.notify_one();
+            let _ = gate.acquire().await;
+        }
+    }
+
+    /// Holds every profile or outfits read after its ownership query until
+    /// [`Self::test_release`].
+    #[cfg(test)]
+    pub(crate) fn test_hold_reads(&self) {
+        *self.test_hold.lock().unwrap() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Lets the held reads go on, and no later read wait.
+    #[cfg(test)]
+    pub(crate) fn test_release(&self) {
+        if let Some(gate) = self.test_hold.lock().unwrap().take() {
+            gate.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        }
     }
 
     /// Warms the faces of these profile entities when they point at this
@@ -929,11 +1020,12 @@ impl MarketplaceState {
         if crate::shared::network::ChainPair::from_eth_network(&self.settings.eth_network)
             != Some(crate::shared::network::ChainPair::Mainnet)
         {
+            let chain_id = i64::try_from(chain_id).ok()?;
             return self
                 .settings
                 .market
                 .trade_rpc_urls
-                .for_chain(chain_id as i64)
+                .for_chain(chain_id)
                 .map(str::to_string);
         }
         self.chain_rpc_url(net)
@@ -978,6 +1070,18 @@ impl MarketplaceState {
         self.rpc_url_for(net, self.settings.market.indexes.chain_id(net))
     }
 
+    /// Whether this deployment walks the Polygon curation committee index:
+    /// the switch on a node serving mainnet Polygon
+    /// ([`chain_walk::IndexSettings::walks_committee`]) with a Polygon mainnet
+    /// RPC to walk it with ([`Self::polygon_mainnet_rpc_url`]). The committee
+    /// job runs exactly then, and the Builder's curation console answers a
+    /// missing publication as this deployment's own lag exactly then. The
+    /// cursor is monitored on the switch alone, so a missing RPC stays
+    /// visible as a gap.
+    pub fn walks_committee(&self) -> bool {
+        self.settings.market.indexes.walks_committee() && self.polygon_mainnet_rpc_url().is_some()
+    }
+
     /// The `TRADE_RPC_URLS` 137 entry, with `RPC_ENDPOINT_POLYGON` as a
     /// fallback when `ETH_NETWORK` is mainnet. Callers verify the chain ID.
     pub fn polygon_mainnet_rpc_url(&self) -> Option<String> {
@@ -1008,7 +1112,7 @@ pub(crate) async fn ensure_chain(
     source: &dyn chain_walk::LogSource,
     expected: i64,
 ) -> anyhow::Result<()> {
-    let served = source.chain_id().await?.value as i64;
+    let served = casts::to_i64(source.chain_id().await?.value)?;
     if served != expected {
         return Err(chain_walk::WrongChain { served, expected }.into());
     }
@@ -1248,12 +1352,27 @@ pub fn router(state: SharedState) -> Router {
     app.with_state(state)
 }
 
+/// The POST and PUT routes that write no market data, so they answer while
+/// data writes are off: the historical holdings reads, the Wert signature
+/// (it only signs and asks Wert for a session), and the Transak widget and
+/// token refresh (they write only the shared access token).
+const OPEN_PATHS: &[&str] = &[
+    historical::READ_PATHS[0],
+    historical::READ_PATHS[1],
+    historical::READ_PATHS[2],
+    historical::READ_PATHS[3],
+    historical::READ_PATHS[4],
+    wert::PATH,
+    transak::WIDGET_PATH,
+    transak::TOKEN_PATH,
+];
+
 /// The marketplace-server surface (the old `catalyrst-market` crate's
 /// routes), for the `/shop-api` nest and its `/marketplace-api` alias: its
 /// `/v1/items`, `/v1/collections` and `/v1/contracts` collide with the
 /// builder's at the root, where `router` keeps the lambdas and the trades
 /// reads. Every mutating route sits behind `DATA_WRITES_ENABLED`
-/// ([`DataWrites::guard`]).
+/// ([`DataWrites::guard`]), except the [`OPEN_PATHS`].
 pub fn market_router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let writes_enabled = state.settings.data_writes_enabled;
@@ -1411,6 +1530,19 @@ pub fn market_router(state: SharedState) -> Router {
         )
         .route("/v1/admin/audit", get(admin::list_audit))
         .route("/v1/activity", get(activity::get_activity))
+        .route(
+            wert::PATH,
+            post(wert::sign).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            transak::WIDGET_PATH,
+            post(transak::widget_url).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(transak::ORDER_PATH, get(transak::order))
+        .route(transak::TOKEN_PATH, put(transak::refresh_token))
+        .merge(historical::routes(
+            state.settings.market.historical_admin_token.is_some(),
+        ))
         .merge(super::market_extensions())
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(signed::mounted_path))
@@ -1424,5 +1556,5 @@ pub fn market_router(state: SharedState) -> Router {
     } else {
         app
     };
-    DataWrites::guard(app.with_state(state), writes_enabled)
+    DataWrites::guard_open(app.with_state(state), writes_enabled, OPEN_PATHS)
 }
