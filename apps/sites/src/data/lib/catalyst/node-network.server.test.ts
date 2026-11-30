@@ -47,6 +47,24 @@ describe("when the server asks the node about itself", () => {
       await nodeAbout();
       expect(reads).toBe(1);
     });
+
+    it("should ask again once what it read is ten minutes old, so a node that moved is noticed", async () => {
+      await nodeAbout();
+      about = answering(1, { publicUrl: "https://moved.example.org/lambdas" });
+      vi.advanceTimersByTime(600_000);
+      await expect(nodeAbout()).resolves.toEqual({
+        networkId: 1,
+        lambdasUrl: "https://moved.example.org/lambdas",
+      });
+      expect(reads).toBe(2);
+    });
+
+    it("should keep what it read while a refresh fails", async () => {
+      await nodeAbout();
+      about = () => new Response("down", { status: 503 });
+      vi.advanceTimersByTime(600_000);
+      await expect(nodeAbout()).resolves.toMatchObject({ networkId: 11155111 });
+    });
   });
 
   describe("and the node publishes no lambdas address", () => {
