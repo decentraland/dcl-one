@@ -68,9 +68,17 @@ pub struct WearableData {
     pub replaces: Vec<WearableCategory>,
     pub removes_default_hiding: Option<Vec<String>>,
     pub outline_compatible: Option<bool>,
+    /// A value that is not a boolean reads as absent: the content server takes any from a peer.
+    #[serde(default, deserialize_with = "boolean_or_absent")]
     pub use_vertex_color: Option<bool>,
     /// Read by [`spring_bone_models`], which tolerates a block that does not parse.
     pub spring_bones: Option<serde_json::Value>,
+}
+
+fn boolean_or_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -722,5 +730,8 @@ mod use_vertex_color_tests {
         assert_eq!(data(r#", "useVertexColor": true"#), Some(true));
         assert_eq!(data(r#", "useVertexColor": false"#), Some(false));
         assert_eq!(data(""), None);
+        for no_boolean in ["null", r#""true""#, "1", "[true]"] {
+            assert_eq!(data(&format!(r#", "useVertexColor": {no_boolean}"#)), None);
+        }
     }
 }

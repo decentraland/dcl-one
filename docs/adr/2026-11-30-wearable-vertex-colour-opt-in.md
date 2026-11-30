@@ -41,11 +41,17 @@ assets are loaded under its entity hash, so the removal reaches every avatar wea
 wearable and no other wearable or scene. `rendering/avatar-preview` links the same crates and
 follows the same rule.
 
-**The content server checks the type.** `wearable_data` in
+**The content server checks the type of a wearable deployed to it.**
+`validate_new_deployment_metadata` in
 `services/catalyst/content/src/validator/metadata_schema.rs` rejects a `data.useVertexColor`
 that is neither a boolean nor `null`. The field is not in the `@dcl/schemas` version that
-validator follows, which accepts it as an unknown key of `data`. Metadata is stored and served as
-deployed, so the flag reaches clients unchanged.
+validator follows, which accepts it as an unknown key of `data` with any value. A wearable
+synced from another content server is therefore not asked: refusing it would leave this server
+without an entity its peers serve. Metadata is stored and served as deployed, so the flag
+reaches clients unchanged.
+
+**A value that is not a boolean is off.** A synced wearable can carry one, so the Explorer reads
+a string, a number or any other value as an absent flag and loads the wearable.
 
 ## Consequences
 
