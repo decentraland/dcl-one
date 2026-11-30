@@ -668,7 +668,9 @@ pub fn build_items_query(
         .to_string(),
     };
     let where_clause = super::wire::where_from(&wheres);
-    const TRADE_LATERAL: &str = "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id ORDER BY u.id::text DESC LIMIT 1) ut ON TRUE";
+    // An item's open listing is on the item's own network: the two networks'
+    // contracts can share an address.
+    const TRADE_LATERAL: &str = "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY u.id::text DESC LIMIT 1) ut ON TRUE";
     if count_only {
         // The count carries no window and joins the open trade only when a
         // predicate reads it: the approved default page is then one

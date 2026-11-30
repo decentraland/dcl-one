@@ -49,6 +49,7 @@ pub fn rank_trending(
             .then(sb.volume.cmp(&sa.volume))
             .then(a.contract_address.cmp(&b.contract_address))
             .then(a.item_id.cmp(&b.item_id))
+            .then(a.network.db_name().cmp(b.network.db_name()))
     });
     let rest = items.split_off(crate::market::casts::page(sales_slots).min(items.len()));
     let mut by_sales = items;
@@ -60,6 +61,7 @@ pub fn rank_trending(
             .then(sb.sales.cmp(&sa.sales))
             .then(a.contract_address.cmp(&b.contract_address))
             .then(a.item_id.cmp(&b.item_id))
+            .then(a.network.db_name().cmp(b.network.db_name()))
     });
     by_volume.truncate(crate::market::casts::page(volume_slots));
     by_sales.extend(by_volume);

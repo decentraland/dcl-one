@@ -762,3 +762,133 @@ async fn v1_trendings_reads_every_sold_item_before_ranking() {
     drop(state);
     pool.close().await;
 }
+
+/// An item's listing is on its own network. Ethereum's item at the shared
+/// address ([`shared_address`]) has its sale and units available, but no
+/// listing, so `/v1/trendings` doesn't show it, and still doesn't once a
+/// primary listing opens for Polygon's item at the same contract and item
+/// ID. The control: a listing on the other sold Polygon item's own network
+/// is the one its row carries.
+#[tokio::test]
+async fn v1_trendings_takes_each_items_listing_on_its_own_network() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, other, _) = shared_address(&pool).await;
+    sqlx::query(
+        "UPDATE shop.items SET available = 2, search_is_store_minter = false \
+         WHERE network = 'ethereum' AND contract_address = $1 AND item_id = 0",
+    )
+    .bind(&contract)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = serving(&pool, 2).await;
+    let rows = |body: &Value| body["data"].as_array().unwrap().clone();
+    let ethereum = |body: &Value| {
+        rows(body)
+            .into_iter()
+            .find(|r| r["network"] == "ETHEREUM" && r["contractAddress"] == json!(contract))
+    };
+    let (status, before) = route(&state, "/v1/trendings").await;
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(ethereum(&before), None, "{before}");
+
+    let foreign = super::market_tests::item_listing(
+        &pool,
+        "MATIC",
+        137,
+        &contract,
+        "0",
+        "43000000000000000000",
+    )
+    .await;
+    let own = super::market_tests::item_listing(
+        &pool,
+        "MATIC",
+        137,
+        &other.contract,
+        &other.item,
+        "7000000000000000000",
+    )
+    .await;
+    let (status, after) = route(&state, "/v1/trendings").await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(
+        ethereum(&after),
+        None,
+        "Polygon's listing {foreign}: {after}"
+    );
+    assert!(
+        rows(&after).iter().all(|r| r["tradeId"] != json!(foreign)),
+        "{after}"
+    );
+    let other_row = rows(&after)
+        .into_iter()
+        .find(|r| r["contractAddress"] == json!(other.contract) && r["itemId"] == json!(other.item))
+        .unwrap();
+    assert_eq!(
+        (&other_row["network"], &other_row["tradeId"]),
+        (&json!("MATIC"), &json!(own)),
+        "{after}"
+    );
+    drop(state);
+    pool.close().await;
+}
+
+/// The creators ranking counts a creator's collections by network and
+/// contract. The shared address's creator ([`shared_address`]) has Polygon's
+/// collection there and Ethereum's twin; with a second sale in the day, a
+/// Polygon one, `/v3/catalog/creators?days=1` lists them with both
+/// collections counted.
+#[tokio::test]
+async fn the_creators_ranking_counts_each_networks_collection() {
+    use super::sale_fold::test_support::{Sale, insert};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (contract, _, _) = shared_address(&pool).await;
+    insert(
+        &pool,
+        &Sale {
+            net: ChainNet::Matic,
+            block: 2,
+            log: 2,
+            ordinal: 0,
+            time: chrono::Utc::now().timestamp() - 60,
+            execution: "store",
+            kind: "mint",
+            contract: contract.clone(),
+            item_id: Some("0".into()),
+            token_id: Some("9".into()),
+            price: "1000000000000000000".into(),
+            currency: None,
+            buyer: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            seller: None,
+        },
+    )
+    .await;
+    let (creator, polygon_collections): (String, i64) = sqlx::query_as(
+        "SELECT i.creator, (SELECT count(DISTINCT contract_address) FROM shop.items \
+             WHERE network = 'matic' AND creator = i.creator AND search_is_collection_approved) \
+         FROM shop.items i WHERE i.network = 'matic' AND i.contract_address = $1 AND i.item_id = 0",
+    )
+    .bind(&contract)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let state = serving(&pool, 2).await;
+    let (status, body) = route(&state, "/v3/catalog/creators?days=1").await;
+    assert_eq!(status, 200, "{body}");
+    let row = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(creator))
+        .cloned()
+        .unwrap_or_else(|| panic!("{creator} is ranked: {body}"));
+    assert_eq!(row["sales"], 2, "{row}");
+    assert_eq!(row["collections"], polygon_collections + 1, "{row}");
+    drop(state);
+    pool.close().await;
+}

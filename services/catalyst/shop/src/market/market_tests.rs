@@ -608,6 +608,48 @@ pub(super) async fn backed_resale(
     .unwrap();
 }
 
+/// An open primary listing of `item` at `contract` on `network` (`ETHEREUM`
+/// or `MATIC`), signed by the item's creator there, for `price` wei of
+/// USD-pegged MANA. Returns the trade's id.
+pub(super) async fn item_listing(
+    pool: &PgPool,
+    network: &str,
+    chain_id: i64,
+    contract: &str,
+    item: &str,
+    price: &str,
+) -> String {
+    let signer: String = sqlx::query_scalar(
+        "SELECT creator FROM shop.items \
+         WHERE network = lower($1) AND contract_address = $2 AND item_id = $3::text::numeric",
+    )
+    .bind(network)
+    .bind(contract)
+    .bind(item)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let (id, _) = insert_trade_on(
+        pool,
+        network,
+        chain_id,
+        "public_item_order",
+        &signer,
+        Asset {
+            asset_type: 4,
+            contract: contract.into(),
+            value: item.into(),
+        },
+        Asset {
+            asset_type: 2,
+            contract: listings::mana_token(chain_id).unwrap().into(),
+            value: price.into(),
+        },
+    )
+    .await;
+    id
+}
+
 async fn insert_trade_on(
     pool: &PgPool,
     network: &str,

@@ -1299,7 +1299,9 @@ pub async fn top_creators(
         let ranked = creator_tally(&sales);
         let creators: Vec<String> = ranked.iter().filter(|(_, (_, sales))| *sales >= min_sales).map(|(c, _)| c.clone()).collect();
         let catalogue: Vec<(String, i64, i64)> = sqlx::query_as(
-            "SELECT creator, COUNT(*)::int8 AS items, COUNT(DISTINCT contract_address)::int8 AS collections \
+            // A collection is its network and contract: the two networks'
+            // contracts can share an address.
+            "SELECT creator, COUNT(*)::int8 AS items, COUNT(DISTINCT (network, contract_address))::int8 AS collections \
              FROM shop.items WHERE search_is_collection_approved = true AND creator = ANY($1) GROUP BY creator",
         )
         .bind(&creators)
@@ -2615,6 +2617,40 @@ mod tests {
         assert_eq!(
             body["data"][0]["creatorProfile"],
             json!({ "name": "", "face": null, "claimed": false })
+        );
+    }
+
+    /// Two networks' items at one contract and item ID, tied on sales and
+    /// volume, rank the same whichever order the lookup returns them in.
+    #[test]
+    fn rank_trending_breaks_a_tie_by_network() {
+        let first = |networks: [Network; 2]| {
+            let rows = networks.map(|network| {
+                let mut row = unified_item("0xa", "0");
+                row.network = network;
+                row
+            });
+            let signals = rows
+                .iter()
+                .map(|r| {
+                    (
+                        (r.network.db_name().to_string(), "0xa".into(), "0".into()),
+                        SaleSignal {
+                            sales: 1,
+                            volume: 1,
+                        },
+                    )
+                })
+                .collect();
+            rank_trending(Vec::from(rows), &signals, 1)[0].item.network
+        };
+        assert_eq!(
+            first([Network::Ethereum, Network::Matic]),
+            Network::Ethereum
+        );
+        assert_eq!(
+            first([Network::Matic, Network::Ethereum]),
+            Network::Ethereum
         );
     }
 
