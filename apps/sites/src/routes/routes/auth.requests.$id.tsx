@@ -60,7 +60,11 @@ import {
   isScrolledToEnd,
 } from "../lib/auth-message-scroll";
 import { runExclusive } from "../lib/auth-reentrancy";
+import { hasWalletConnect, pairWalletConnectForApproval } from "@/data/lib/auth/walletconnect";
 import {
+  WALLETCONNECT_METHODS,
+  walletConnectChainFor,
+  walletConnectRequestProvider,
   approvalSignerFor,
   failureCode,
   inAppRequestProvider,
@@ -146,6 +150,15 @@ export async function loader({ request, params }: Route.LoaderArgs) {
 const INVALID_DEEP_LINK_ID_MESSAGE = "The sign-in link is invalid.";
 const SIGN_OUT_FAILED_MESSAGE =
   "This browser couldn't sign out of its current account. Sign out, then start the sign-in again from the app.";
+
+/** Whether the app asked for WalletConnect (`?loginMethod=`), in any of the spellings upstream accepts. */
+function isWalletConnectMethod(loginMethod: string): boolean {
+  return ["walletconnect", "wallet-connect", "wallet_connect"].includes(loginMethod.toLowerCase());
+}
+
+const WALLETCONNECT_TRANSACTION =
+  "A wallet paired through WalletConnect can sign a message here, but can't send this transaction from here.";
+const WALLETCONNECT_CHAIN = "A wallet paired through WalletConnect can't sign for this request's network from here.";
 
 const RDNS_BY_METHOD: Record<string, string> = {
   metamask: "io.metamask",
@@ -438,6 +451,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   );
   const [expectedAccount, setExpectedAccount] = useState<string | null>(null);
   const [walletName, setWalletName] = useState<string | null>(null);
+  // Known on the client only: whether this site offers WalletConnect, and the pairing code while one is shown.
+  const [walletConnectReady, setWalletConnectReady] = useState(false);
+  const [pairing, setPairing] = useState<{ qrDataUrl: string; uri: string } | null>(null);
+  const cancelPairingRef = useRef<(() => void) | null>(null);
   const [identityId, setIdentityId] = useState<string | null>(null);
   const startedRef = useRef(false);
   // The session the deep-link card offers, as last checked: to hand over, or to renew.
@@ -528,6 +545,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => clearInterval(timer);
   }, [request]);
 
+  // A wallet account approves through WalletConnect when the app asked for it, or when this browser has no wallet of its
+  // own: a phone wallet pairs through a code, for this approval only.
+  const viaWalletConnect = walletConnectReady && (isWalletConnectMethod(loaded.loginMethod) || walletName === null);
+
   const onApprove = useCallback(async () => {
     if (!request) return;
     if (
@@ -568,8 +589,46 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       };
       let sender: string;
       let provider: Eip1193Provider;
+      // The WalletConnect session this approval paired, closed however the approval ends; and the pairing's abort, which
+      // the page leaving triggers: nothing the wallet answers after that is delivered.
+      let closeSession: (() => void) | null = null;
+      let pairingAborted: AbortSignal | null = null;
       try {
-        if (signer.kind === "browser") {
+        if (signer.kind === "browser" && viaWalletConnect) {
+          // Paired on the chain the request signs for, so the wallet's own check of the typed data's domain holds.
+          const chainId = WALLETCONNECT_METHODS.has(request.method) ? walletConnectChainFor(request.method, request.params) : null;
+          if (chainId === null) {
+            const message = WALLETCONNECT_METHODS.has(request.method) ? WALLETCONNECT_CHAIN : WALLETCONNECT_TRANSACTION;
+            if (request.sender) {
+              await authApi.reportOutcome(loaded.id, { sender: request.sender, error: { code: UNSUPPORTED_METHOD, message } });
+            }
+            setError(message);
+            setPhase("error");
+            return;
+          }
+          const controller = new AbortController();
+          pairingAborted = controller.signal;
+          cancelPairingRef.current = () => controller.abort();
+          const session = await pairWalletConnectForApproval(request.method, { signal: controller.signal, chainId });
+          // Kept until the approval is done: leaving the page once the wallet paired still ends its session at once.
+          cancelPairingRef.current = () => {
+            controller.abort();
+            session.cancel();
+          };
+          setPairing({ qrDataUrl: session.qrDataUrl, uri: session.uri });
+          const paired = await session.account.finally(() => setPairing(null));
+          if (!paired) {
+            cancelPairingRef.current = null;
+            setPhase("ready");
+            return;
+          }
+          closeSession = paired.close;
+          sender = paired.address;
+          provider = walletConnectRequestProvider(paired.address, paired.send, () => {
+            if (!isReviewedRef.current) throw new WalletError("The request changed before it was signed. Reopen the link.", 4100);
+            if (isRequestExpired(request.expiration)) throw new WalletError("This request expired before it was signed.", 4100);
+          });
+        } else if (signer.kind === "browser") {
           const rdns = RDNS_BY_METHOD[loaded.loginMethod.toLowerCase()] ?? null;
           selectWallet(rdns);
           sender = (await getConnectedAddress()) ?? (await connectWallet());
@@ -579,74 +638,84 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           provider = await accountProvider(signer, beforeSign);
         }
       } catch (err) {
+        if (pairingAborted) cancelPairingRef.current = null;
         setError((err as Error)?.message ?? "Couldn't connect your wallet.");
         setPhase("ready");
         return;
       }
 
-      if (request.sender && !isSameAccount(request.sender, sender)) {
-        setExpectedAccount(request.sender);
-        setPhase("different_account");
-        return;
-      }
-
-      const wallet = buildWalletRequest(request, sender);
-      if (!wallet.ok) {
-        await authApi.reportOutcome(loaded.id, {
-          sender,
-          error: rejectionOutcome(wallet.rejection),
-        });
-        setRejection(wallet.rejection);
-        setPhase("unsupported");
-        return;
-      }
-
-      if (mustValidate && (await authApi.validationRequirement(loaded.id)) === false) {
-        setMustValidate(false);
-      }
-
-      if (signer.kind === "browser" && !isSameAccount(await getConnectedAddress().catch(() => null), sender)) {
-        setExpectedAccount(sender);
-        setPhase("different_account");
-        return;
-      }
-
-      if (!isReviewedRef.current) return;
-      if (isRequestExpired(request.expiration)) {
-        setPhase("expired");
-        return;
-      }
-
-      let executed = false;
       try {
-        const result = await provider.request(wallet.request);
-        executed = true;
-        setPhase("done");
-        const res = await authApi.postOutcome(loaded.id, { sender, result });
-        if (!res.ok) {
-          const body = (await res.json().catch(() => null)) as { error?: string } | null;
-          const message = body?.error ?? "";
-          if (!/already been fulfilled|already has a response/.test(message)) {
-            throw new Error(message || `The approval couldn't be recorded (${res.status}).`);
-          }
-        }
-      } catch (err) {
-        if (executed) {
-          console.error("Error delivering the outcome of an executed wallet interaction", err);
+        if (request.sender && !isSameAccount(request.sender, sender)) {
+          setExpectedAccount(request.sender);
+          setPhase("different_account");
           return;
         }
-        if (isUserRejection(err)) {
+
+        const wallet = buildWalletRequest(request, sender);
+        if (!wallet.ok) {
           await authApi.reportOutcome(loaded.id, {
             sender,
-            error: { code: RPC_USER_REJECTED, message: "Request rejected" },
+            error: rejectionOutcome(wallet.rejection),
           });
-          setPhase("denied");
+          setRejection(wallet.rejection);
+          setPhase("unsupported");
           return;
         }
-        const message = (err as Error)?.message ?? "The wallet couldn't complete the request.";
-        await authApi.reportOutcome(loaded.id, { sender, error: { code: failureCode(err), message } });
-        setError(message);
-        setPhase("error");
+
+        if (mustValidate && (await authApi.validationRequirement(loaded.id)) === false) {
+          setMustValidate(false);
+        }
+
+        if (signer.kind === "browser" && !closeSession && !isSameAccount(await getConnectedAddress().catch(() => null), sender)) {
+          setExpectedAccount(sender);
+          setPhase("different_account");
+          return;
+        }
+
+        if (!isReviewedRef.current) return;
+        if (isRequestExpired(request.expiration)) {
+          setPhase("expired");
+          return;
+        }
+
+        let executed = false;
+        try {
+          const result = await provider.request(wallet.request);
+          executed = true;
+          // The page left while the wallet had the request: its late answer is not delivered.
+          if (pairingAborted?.aborted) return;
+          setPhase("done");
+          const res = await authApi.postOutcome(loaded.id, { sender, result });
+          if (!res.ok) {
+            const body = (await res.json().catch(() => null)) as { error?: string } | null;
+            const message = body?.error ?? "";
+            if (!/already been fulfilled|already has a response/.test(message)) {
+              throw new Error(message || `The approval couldn't be recorded (${res.status}).`);
+            }
+          }
+        } catch (err) {
+          if (executed) {
+            console.error("Error delivering the outcome of an executed wallet interaction", err);
+            return;
+          }
+          // The page left, which ended the session: nothing to report from here; the link can be opened again.
+          if (pairingAborted?.aborted) return;
+          if (isUserRejection(err)) {
+            await authApi.reportOutcome(loaded.id, {
+              sender,
+              error: { code: RPC_USER_REJECTED, message: "Request rejected" },
+            });
+            setPhase("denied");
+            return;
+          }
+          const message = (err as Error)?.message ?? "The wallet couldn't complete the request.";
+          await authApi.reportOutcome(loaded.id, { sender, error: { code: failureCode(err), message } });
+          setError(message);
+          setPhase("error");
+        }
+      } finally {
+        closeSession?.();
+        if (pairingAborted) cancelPairingRef.current = null;
       }
     });
   }, [
@@ -659,6 +728,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     loaded.id,
     loaded.loginMethod,
     authApi,
+    viaWalletConnect,
   ]);
 
   const onDeny = useCallback(async () => {
@@ -777,6 +847,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   useEffect(() => {
     setWalletName(hasWallet() ? "wallet" : null);
+    setWalletConnectReady(hasWalletConnect());
+    return () => cancelPairingRef.current?.();
   }, []);
 
   if (framed) {
@@ -958,6 +1030,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       isSigning={phase === "signing"}
       walletDetected={walletName !== null}
       signsInPage={signsInPage}
+      viaWalletConnect={viaWalletConnect && !signsInPage}
+      pairing={pairing}
+      onCancelPairing={() => cancelPairingRef.current?.()}
       onApprove={onApprove}
       onDeny={onDeny}
     />
@@ -979,6 +1054,11 @@ type ApprovalCardProps = {
   walletDetected: boolean;
   /** The page signs for this account (an email or social sign-in), so there is no wallet window to wait for. */
   signsInPage?: boolean;
+  /** A phone wallet approves through WalletConnect: Approve shows a pairing code first. */
+  viaWalletConnect?: boolean;
+  /** The pairing code while it waits for the phone wallet. */
+  pairing?: { qrDataUrl: string; uri: string } | null;
+  onCancelPairing?: () => void;
   onApprove: () => void;
   onDeny: () => void;
 };
@@ -997,6 +1077,9 @@ export function ApprovalCard({
   isSigning,
   walletDetected,
   signsInPage = false,
+  viaWalletConnect = false,
+  pairing = null,
+  onCancelPairing,
   onApprove,
   onDeny,
 }: ApprovalCardProps) {
@@ -1140,6 +1223,23 @@ export function ApprovalCard({
         </p>
       ) : null}
 
+      {pairing ? (
+        <div style={{ margin: "16px 0 4px" }} role="dialog" aria-label="Pair your phone wallet">
+          <p style={{ ...subtle, fontSize: 14, margin: "0 0 8px" }}>
+            Scan this code with your phone wallet, then approve the request there.
+          </p>
+          <img src={pairing.qrDataUrl} alt="WalletConnect pairing code" width={220} height={220} style={{ background: "#fff", borderRadius: 8 }} />
+          <p style={{ ...subtle, fontSize: 13, margin: "8px 0 0" }}>
+            <a href={pairing.uri} style={{ color: "#c8b8ff" }}>
+              Open in your wallet app
+            </a>
+          </p>
+          <button style={denyButton} onClick={onCancelPairing}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+
       <button style={button} onClick={onApprove} disabled={blocked || ackBlocked || tooLargeForPage}>
         {signsInPage
           ? isSigning
@@ -1147,13 +1247,15 @@ export function ApprovalCard({
             : "Approve"
           : isSigning
             ? "Waiting for your wallet\u{2026}"
-            : "Approve in wallet"}
+            : viaWalletConnect
+              ? "Approve with WalletConnect"
+              : "Approve in wallet"}
       </button>
       <button style={denyButton} onClick={onDeny} disabled={isSigning}>
         Deny
       </button>
 
-      {!walletDetected && !signsInPage ? (
+      {!walletDetected && !signsInPage && !viaWalletConnect ? (
         <p style={{ ...subtle, fontSize: 13, marginTop: 12 }}>
           No wallet detected in this browser. Approving will prompt you to connect one.
         </p>

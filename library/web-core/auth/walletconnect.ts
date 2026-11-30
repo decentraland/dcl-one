@@ -24,63 +24,274 @@ async function signingClient(projectId: string) {
           icons: [],
         },
       }),
-    ).catch((error) => { clientPromise = undefined; throw error; });
+    ).then((client) => {
+      closeLeftoverSessions(client);
+      return client;
+    }).catch((error) => { clientPromise = undefined; throw error; });
   }
   return clientPromise;
 }
 
-/** Authorize the existing Decentraland session key with a standard wallet.
- * WalletConnect carries one signature; the delegation has its own lifetime.
+/** One request over a paired session, to the wallet itself: `client.request` on the session's topic. */
+export type WalletConnectRequest = (method: string, params: unknown[]) => Promise<unknown>;
+
+/** How long a pairing, and the requests over it, may wait for the wallet. */
+const SESSION_TIMEOUT_MS = 5 * 60_000;
+
+// Plain errors, with no `code`: a caller reporting a wallet's own error code must not mistake these for one.
+const sessionError = (name: "AbortError" | "TimeoutError", message: string) => Object.assign(new Error(message), { name });
+
+type SigningClient = Awaited<ReturnType<typeof signingClient>>;
+
+// The relayer's event when its connection to the relay (re)opens: @walletconnect/core's RELAYER_EVENTS.connect.
+const RELAYER_CONNECT = "relayer_connect";
+
+// Waits between attempts to close a session while the relay is connected: doubling from the first, a minute at most.
+const CLOSE_RETRY_FIRST_MS = 2_000;
+const CLOSE_RETRY_MAX_MS = 60_000;
+
+/**
+ * Every session this site pairs is for one sign-in or one approval, and is closed after it. The SDK keeps sessions
+ * across pages, so the site keeps a record of each of its own from the moment it is paired until it is seen gone, one
+ * storage key per topic (a page writes only its own sessions' keys, so tabs never overwrite each other):
+ * - `open`: its page is using it, and says so every HEARTBEAT_MS (`seen`);
+ * - `closing`: its page set out to close it, or left (`pagehide`).
+ * A client coming up closes every recorded session its store still holds that is `closing`, or `open` but not seen for
+ * LEASE_MS (its page vanished, a discarded tab say); a session another live tab is using is left alone. Unreadable
+ * storage reads as no records: a session then stays open until it expires, as it always has.
  */
-export async function startWalletConnect<T>(
-  approve: (address: string, sign: (message: string) => Promise<string>) => Promise<T>,
-  opts: { signal?: AbortSignal } = {},
+const RECORD_PREFIX = "dcl-walletconnect-session:";
+const HEARTBEAT_MS = 15_000;
+const LEASE_MS = 60_000;
+
+type SessionRecord = { state: "open" | "closing"; seen: number };
+
+function sessionStore(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readRecord(topic: string): SessionRecord | null {
+  try {
+    const record = JSON.parse(sessionStore()?.getItem(RECORD_PREFIX + topic) ?? "null") as SessionRecord | null;
+    return (record?.state === "open" || record?.state === "closing") && Number.isFinite(record.seen) ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRecord(topic: string, state: SessionRecord["state"]): void {
+  try {
+    sessionStore()?.setItem(RECORD_PREFIX + topic, JSON.stringify({ state, seen: Date.now() }));
+  } catch {
+    // See above: without storage a session can't outlive its page's own close.
+  }
+}
+
+function dropRecord(topic: string): void {
+  try {
+    sessionStore()?.removeItem(RECORD_PREFIX + topic);
+  } catch {
+    // Nothing to forget.
+  }
+}
+
+function recordedTopics(): string[] {
+  const store = sessionStore();
+  const topics: string[] = [];
+  try {
+    for (let index = 0; store && index < store.length; index++) {
+      const key = store.key(index);
+      if (key?.startsWith(RECORD_PREFIX)) topics.push(key.slice(RECORD_PREFIX.length));
+    }
+  } catch {
+    // Unreadable storage: no records.
+  }
+  return topics;
+}
+
+/**
+ * Records a session as this page's from the moment it is paired, and keeps saying so while the page uses it. The
+ * returned release stops that; the closer then records it as closing until it is gone.
+ */
+function holdSession(topic: string): () => void {
+  writeRecord(topic, "open");
+  const heartbeat = setInterval(() => {
+    if (readRecord(topic)?.state === "open") writeRecord(topic, "open");
+  }, HEARTBEAT_MS);
+  // A page that is left (reload, navigation, closing the tab) hands its session to the next client at once.
+  const leave = () => writeRecord(topic, "closing");
+  globalThis.addEventListener?.("pagehide", leave);
+  return () => {
+    clearInterval(heartbeat);
+    globalThis.removeEventListener?.("pagehide", leave);
+  };
+}
+
+/**
+ * Closes, as a client comes up, the recorded sessions no live page is using: SignClient restores them from its storage
+ * with nothing scheduled to close them. One no longer in the store (ended by the wallet, or expired) is forgotten.
+ */
+function closeLeftoverSessions(client: SigningClient): void {
+  for (const topic of recordedTopics()) {
+    const record = readRecord(topic);
+    if (record?.state === "open" && Date.now() - record.seen < LEASE_MS) continue;
+    if (!client.session.keys.includes(topic)) dropRecord(topic);
+    else void sessionCloser(client, topic)().catch(() => {});
+  }
+}
+
+/**
+ * Closes a paired session for good. `close()` coalesces concurrent attempts and resolves once the session is gone: the
+ * wallet told (`wc_sessionDelete`), and the SDK's local session and keys deleted. The session is recorded as closing
+ * from the first attempt until it is gone (`release` ends its page's hold), so a later page closes it if this one
+ * can't. An attempt
+ * that fails while the session is still in the SDK's store (the relay is unreachable, or didn't take the delete: the
+ * SDK deletes the session only after telling the wallet) is retried, as long as this page lives, each time the relay
+ * reconnects and, while it is connected, after a wait that doubles up to a minute; `close()` rejects with that failure
+ * in the meantime.
+ */
+function sessionCloser(client: SigningClient, topic: string, release: () => void = () => {}): () => Promise<void> {
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  let awaitingRelay = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let wait = CLOSE_RETRY_FIRST_MS;
+  const finished = () => {
+    closed = true;
+    clearTimeout(retry);
+    retry = undefined;
+    dropRecord(topic);
+  };
+  const close = (): Promise<void> => {
+    if (closed) return Promise.resolve();
+    if (!closing) {
+      release();
+      writeRecord(topic, "closing");
+    }
+    closing ??= client
+      .disconnect({ topic, reason: { code: 6000, message: "Session finished" } })
+      .then(finished, (error: unknown) => {
+        if (!client.session.keys.includes(topic)) {
+          finished();
+          return;
+        }
+        scheduleRetry();
+        throw error;
+      })
+      .finally(() => {
+        closing = undefined;
+      });
+    return closing;
+  };
+  const attempt = () => void close().catch(() => {});
+  const scheduleRetry = () => {
+    if (!awaitingRelay) {
+      awaitingRelay = true;
+      client.core.relayer.once(RELAYER_CONNECT, () => {
+        awaitingRelay = false;
+        attempt();
+      });
+    }
+    if (retry === undefined) {
+      const delay = wait;
+      wait = Math.min(wait * 2, CLOSE_RETRY_MAX_MS);
+      retry = setTimeout(() => {
+        retry = undefined;
+        // While the relay is down, its return is what retries.
+        if (client.core.relayer.connected) attempt();
+      }, delay);
+    }
+  };
+  return close;
+}
+
+/** `promise`, or `signal`'s reason as soon as it aborts: a wallet that never answers can't hold the caller. */
+function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Pairs a phone wallet for `methods` on `chainId` (Ethereum mainnet unless said otherwise) and runs `run` with the
+ * account it approved on that chain and a way to send it those requests. The session is closed (sessionCloser) when
+ * `run` settles, and as soon as the pairing is cancelled, aborted or left for five minutes, without waiting for the
+ * wallet to answer a request it was sent (that request fails with the reason, and a late answer is dropped), a late
+ * approval included. A close that fails is retried (sessionCloser), by a later page if this one is left first, and
+ * still fails the session's result, as a sign-in that couldn't close its session always has.
+ */
+async function pairWalletConnect<T>(
+  methods: string[],
+  run: (address: string, request: WalletConnectRequest, signal: AbortSignal) => Promise<T>,
+  opts: { signal?: AbortSignal; chainId?: number } = {},
 ): Promise<WalletConnectSession<T>> {
   const projectId = walletConnectProjectId();
   if (!projectId) throw new Error("WalletConnect is not configured for this site.");
+  const chainId = opts.chainId ?? 1;
+  const chain = `eip155:${chainId}`;
   opts.signal?.throwIfAborted();
   const client = await signingClient(projectId);
   opts.signal?.throwIfAborted();
   const { uri, approval } = await client.connect({
     requiredNamespaces: {
-      eip155: { chains: ["eip155:1"], methods: ["personal_sign"], events: [] },
+      eip155: { chains: [chain], methods, events: [] },
     },
   });
   const controller = new AbortController();
-  const cancel = () => controller.abort();
+  const cancel = () => controller.abort(sessionError("AbortError", "The WalletConnect session was cancelled."));
   opts.signal?.addEventListener("abort", cancel, { once: true });
-  const timeout = setTimeout(cancel, 5 * 60_000);
+  const timeout = setTimeout(
+    () => controller.abort(sessionError("TimeoutError", "The wallet didn't answer within five minutes.")),
+    SESSION_TIMEOUT_MS,
+  );
   const cancelled = new Promise<null>((resolve) => {
     controller.signal.addEventListener("abort", () => resolve(null), { once: true });
   });
   const work = (async () => {
     const session = await approval();
+    // Recorded at once: a page lost from here on (a discarded tab, while the phone shows the prompt) leaves its
+    // session to the next client that comes up.
+    const end = sessionCloser(client, session.topic, holdSession(session.topic));
+    // On abort the close starts at once; its failure is retried (sessionCloser) and reported by the `finally` below.
+    controller.signal.addEventListener("abort", () => void end().catch(() => {}), { once: true });
     try {
+      // Includes a late wallet approval after the pairing was cancelled.
       if (controller.signal.aborted) return null;
-      const account = session.namespaces.eip155?.accounts[0]?.split(":");
+      const account = (session.namespaces.eip155?.accounts ?? [])
+        .map((entry) => entry.split(":"))
+        .find((parts) => parts[0] === "eip155" && parts[1] === String(chainId));
       const address = account?.[2];
-      const { isAddress, recoverMessageAddress, stringToHex } = await import("viem");
-      if (account?.[0] !== "eip155" || account[1] !== "1" || !address || !isAddress(address)) {
+      const { isAddress } = await import("viem");
+      if (!address || !isAddress(address)) {
         throw new Error("Wallet returned no valid Ethereum account.");
       }
       controller.signal.throwIfAborted();
-      return await approve(address.toLowerCase(), async (message) => {
-        controller.signal.throwIfAborted();
-        const signature = await client.request<Hex>({
-          topic: session.topic,
-          chainId: "eip155:1",
-          request: { method: "personal_sign", params: [stringToHex(message), address] },
-        });
-        controller.signal.throwIfAborted();
-        const recovered = await recoverMessageAddress({ message, signature });
-        if (recovered.toLowerCase() !== address.toLowerCase()) {
-          throw new Error("Wallet signature does not match the connected account.");
-        }
-        return signature;
-      });
+      return await run(
+        address.toLowerCase(),
+        async (method, params) => {
+          controller.signal.throwIfAborted();
+          return unlessAborted(client.request<unknown>({ topic: session.topic, chainId: chain, request: { method, params } }), controller.signal);
+        },
+        controller.signal,
+      );
     } finally {
-      // Includes late wallet approval after the user has canceled.
-      await client.disconnect({ topic: session.topic, reason: { code: 6000, message: "Sign-in finished" } });
+      await end();
     }
   })();
   const connected = Promise.race([work, cancelled]).finally(() => {
@@ -107,6 +318,44 @@ export async function startWalletConnect<T>(
     cancel();
     throw error;
   }
+}
+
+/** Authorize the existing Decentraland session key with a standard wallet.
+ * WalletConnect carries one signature; the delegation has its own lifetime.
+ */
+export function startWalletConnect<T>(
+  approve: (address: string, sign: (message: string) => Promise<string>) => Promise<T>,
+  opts: { signal?: AbortSignal } = {},
+): Promise<WalletConnectSession<T>> {
+  return pairWalletConnect(
+    ["personal_sign"],
+    async (address, request) => {
+      const { recoverMessageAddress, stringToHex } = await import("viem");
+      return approve(address, async (message) => {
+        const signature = (await request("personal_sign", [stringToHex(message), address])) as Hex;
+        const recovered = await recoverMessageAddress({ message, signature });
+        if (recovered.toLowerCase() !== address.toLowerCase()) {
+          throw new Error("Wallet signature does not match the connected account.");
+        }
+        return signature;
+      });
+    },
+    opts,
+  );
+}
+
+/**
+ * Pairs a phone wallet to answer one approval on `chainId`, the chain the request names (Ethereum mainnet unless said
+ * otherwise): `run` gets the account the wallet approved there and sends it `methods`' requests; the session stays open
+ * until `run` settles, or until it is cancelled, aborted or times out, then is disconnected. A sign-in's session is
+ * closed once the sign-in is done, so an approval pairs its own.
+ */
+export function startWalletConnectApproval<T>(
+  methods: string[],
+  run: (address: string, request: WalletConnectRequest, signal: AbortSignal) => Promise<T>,
+  opts: { signal?: AbortSignal; chainId?: number } = {},
+): Promise<WalletConnectSession<T>> {
+  return pairWalletConnect(methods, run, opts);
 }
 
 export function startWalletConnectSignIn(opts: { signal?: AbortSignal; expirationMs?: number } = {}) {

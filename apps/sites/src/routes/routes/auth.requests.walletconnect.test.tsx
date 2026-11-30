@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRoutesStub, type LoaderFunction } from "react-router";
+import { stringToHex } from "viem";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setIdentity } from "@/data/lib/auth/session";
+import type { WalletConnectAccount, WalletConnectPairing } from "@/data/lib/auth/walletconnect";
+
+import { getDeepLinkTarget } from "../lib/auth-deeplink";
+
+vi.hoisted(() => {
+  Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
+});
+
+vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
+
+const walletConnect = vi.hoisted(() => ({
+  hasWalletConnect: vi.fn(() => true),
+  pairWalletConnectForApproval: vi.fn(),
+}));
+vi.mock("@/data/lib/auth/walletconnect", () => walletConnect);
+
+import AuthRequestRoute from "./auth.requests.$id";
+
+const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
+const ACCOUNT = "0x1234567890abcdef1234567890abcdef12345678";
+const OTHER = "0x9999999999999999999999999999999999999999";
+const MESSAGE = "Tip 10 MANA to Moira";
+const SIGNATURE = `0x${"ab".repeat(65)}`;
+const QR = "data:image/svg+xml;utf8,qr";
+const URI = "wc:pairing@2?relay-protocol=irn";
+
+type Call = { url: string; method: string; body: unknown };
+
+function serve(request: { method: string; params: unknown[] }) {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : null;
+      calls.push({ url, method: init?.method ?? "GET", body });
+      const json = (value: unknown, status = 200) =>
+        new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+      if (url.endsWith(`/v2/requests/${REQUEST_ID}`)) {
+        return json({ expiration: new Date(Date.now() + 120_000).toISOString(), code: 7, sender: ACCOUNT, ...request });
+      }
+      if (url.endsWith("/validation")) return json({ requiresValidation: false });
+      if (url.endsWith("/outcome")) return json({});
+      return json({ error: "unexpected" }, 500);
+    }),
+  );
+  return calls;
+}
+
+function open(loginMethod = "") {
+  const path = `/auth/requests/${REQUEST_ID}`;
+  vi.stubGlobal("location", {
+    href: `http://localhost${path}`,
+    origin: "http://localhost",
+    pathname: path,
+    search: "",
+    hash: "",
+    replace: vi.fn(),
+    reload: vi.fn(),
+  });
+  const loaded = {
+    id: REQUEST_ID,
+    valid: true,
+    host: "localhost",
+    loginMethod,
+    isDeepLink: false,
+    deepLinkIdValid: true,
+    bridgeOnly: false,
+    authRequestId: null,
+    authApiUrl: "/auth-api",
+    target: getDeepLinkTarget(new URLSearchParams()),
+  };
+  const Stub = createRoutesStub([
+    { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
+  ]);
+  return render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
+}
+
+/** A pairing the test settles: the phone wallet approves `address`, or it is cancelled or refused. */
+function pairing(send: WalletConnectAccount["send"] = vi.fn(async () => SIGNATURE)) {
+  let settle!: (account: WalletConnectAccount | null) => void;
+  let fail!: (error: Error) => void;
+  const account = new Promise<WalletConnectAccount | null>((resolve, reject) => {
+    settle = resolve;
+    fail = reject;
+  });
+  const close = vi.fn();
+  const cancel = vi.fn(() => settle(null));
+  const value: WalletConnectPairing = { uri: URI, qrDataUrl: QR, account, cancel };
+  walletConnect.pairWalletConnectForApproval.mockResolvedValue(value);
+  return { approve: (address = ACCOUNT) => settle({ address, send, close }), fail, send, close, cancel };
+}
+
+async function approve(name = "Approve with WalletConnect") {
+  fireEvent.click(await screen.findByRole("checkbox", { name: /I take full responsibility/ }));
+  const button = screen.getByRole("button", { name });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+}
+
+const signMessage = { method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] };
+
+beforeEach(() => {
+  localStorage.clear();
+  setIdentity(null);
+  delete (window as { ethereum?: unknown }).ethereum;
+  walletConnect.hasWalletConnect.mockReturnValue(true);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe("a wallet account with no wallet in this browser approves through WalletConnect", () => {
+  it("pairs a phone wallet, signs the reviewed request there, and closes the session", async () => {
+    const wc = pairing();
+    const calls = serve(signMessage);
+    open();
+    expect(screen.queryByText(/No wallet detected/)).toBeNull();
+    await approve();
+    expect(await screen.findByRole("img", { name: "WalletConnect pairing code" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in your wallet app" }).getAttribute("href")).toBe(URI);
+    // A message is signed on mainnet, as the sign-in is.
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith("personal_sign", expect.objectContaining({ chainId: 1 }));
+
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(wc.send).toHaveBeenCalledWith("personal_sign", [stringToHex(MESSAGE), ACCOUNT]);
+    expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: SIGNATURE });
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs nothing for another account than the request's, and closes the session", async () => {
+    const wc = pairing();
+    serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve(OTHER);
+    expect(await screen.findByText("Wrong wallet connected")).toBeTruthy();
+    expect(wc.send).not.toHaveBeenCalled();
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to the request when the pairing is cancelled, answering nothing", async () => {
+    const wc = pairing();
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(wc.cancel).toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "WalletConnect pairing code" })).toBeNull();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("says why when the wallet refuses the pairing", async () => {
+    const wc = pairing();
+    serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.fail(new Error("User rejected the connection"));
+    expect(await screen.findByText("User rejected the connection")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "WalletConnect pairing code" })).toBeNull();
+  });
+
+  it("refuses a transaction without pairing, and tells the app", async () => {
+    pairing();
+    const calls = serve({
+      method: "eth_sendTransaction",
+      params: [{ from: ACCOUNT, to: "0xfef5c99885c3036e591b6e6db52482891834a5f4", value: "0x1", data: "0x" }],
+    });
+    open();
+    await approve();
+    expect(await screen.findByText(/can't send this transaction from here/)).toBeTruthy();
+    expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
+    expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ sender: ACCOUNT, error: { code: 4200 } });
+  });
+});
+
+describe("a WalletConnect approval the page stops waiting for", () => {
+  it("ends the session when the page is left while the wallet has the request, and delivers no late answer", async () => {
+    let answer!: (signature: string) => void;
+    const send = vi.fn(() => new Promise<unknown>((resolve) => (answer = resolve)));
+    const wc = pairing(send);
+    const calls = serve(signMessage);
+    const view = open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    view.unmount();
+    // Before the wallet answers, the session is ended.
+    expect(wc.cancel).toHaveBeenCalledTimes(1);
+    answer(SIGNATURE);
+    await waitFor(() => expect(wc.close).toHaveBeenCalledTimes(1));
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("reports a session that timed out before the wallet answered as a failure, not an approval", async () => {
+    const timedOut = Object.assign(new Error("The wallet didn't answer within five minutes."), { name: "TimeoutError" });
+    const wc = pairing(vi.fn(async () => Promise.reject(timedOut)));
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    expect(await screen.findByText("The wallet didn't answer within five minutes.")).toBeTruthy();
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ sender: ACCOUNT, error: { code: 999 } });
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the network a WalletConnect approval pairs on", () => {
+  const typedOn = (chainId?: unknown) => ({
+    method: "eth_signTypedData_v4",
+    params: [
+      ACCOUNT,
+      JSON.stringify({
+        domain: { name: "Token", ...(chainId === undefined ? {} : { chainId }) },
+        types: { Permit: [{ name: "spender", type: "address" }] },
+        primaryType: "Permit",
+        message: { spender: OTHER },
+      }),
+    ],
+  });
+
+  it("pairs and signs on Polygon for typed data signed for Polygon", async () => {
+    const wc = pairing();
+    const request = typedOn(137);
+    serve(request);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith("eth_signTypedData_v4", expect.objectContaining({ chainId: 137 }));
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(wc.send).toHaveBeenCalledWith("eth_signTypedData_v4", request.params);
+  });
+
+  it("pairs on mainnet for typed data whose domain names mainnet or no chain", async () => {
+    for (const chainId of [1, undefined]) {
+      cleanup();
+      vi.clearAllMocks();
+      pairing();
+      serve(typedOn(chainId));
+      open();
+      await approve();
+      await screen.findByRole("img", { name: "WalletConnect pairing code" });
+      expect(walletConnect.pairWalletConnectForApproval, String(chainId)).toHaveBeenCalledWith(
+        "eth_signTypedData_v4",
+        expect.objectContaining({ chainId: 1 }),
+      );
+    }
+  });
+
+  it("refuses typed data for a network it doesn't pair on, before any pairing code, and tells the app", async () => {
+    pairing();
+    const calls = serve(typedOn(56));
+    open();
+    await approve();
+    expect(await screen.findByText(/can't sign for this request's network/)).toBeTruthy();
+    expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
+    expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({ sender: ACCOUNT, error: { code: 4200 } });
+  });
+});
+
+describe("which wallet approves", () => {
+  it("uses WalletConnect when the app asked for it, even with a wallet in this browser", async () => {
+    (window as { ethereum?: unknown }).ethereum = { request: vi.fn(async () => [ACCOUNT]) };
+    const wc = pairing();
+    serve(signMessage);
+    open("walletconnect");
+    await approve();
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect((window as unknown as { ethereum: { request: ReturnType<typeof vi.fn> } }).ethereum.request).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "personal_sign" }),
+    );
+  });
+
+  it("keeps the browser's wallet otherwise, and offers no WalletConnect on a site without it", async () => {
+    (window as { ethereum?: unknown }).ethereum = { request: vi.fn(async () => [ACCOUNT]) };
+    serve(signMessage);
+    open();
+    expect(await screen.findByRole("button", { name: "Approve in wallet" })).toBeTruthy();
+    cleanup();
+    delete (window as { ethereum?: unknown }).ethereum;
+    walletConnect.hasWalletConnect.mockReturnValue(false);
+    serve(signMessage);
+    open();
+    expect(await screen.findByRole("button", { name: "Approve in wallet" })).toBeTruthy();
+    expect(screen.getByText(/No wallet detected/)).toBeTruthy();
+  });
+});
