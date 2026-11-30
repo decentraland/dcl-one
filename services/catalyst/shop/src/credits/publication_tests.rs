@@ -43,9 +43,15 @@ const CANONICAL: &str = "/shop-api/v1/credit-authorizations/publication";
 const COLLECTION_MANAGER: &str = "0x9d32aac179153a991e832550d9f96441ea27763a";
 const AMOY_COLLECTION_MANAGER: &str = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849";
 const COLLECTION_STORE: &str = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
-const COLLECTION: &str = "0x00000000000000000000000000000000000c011e";
 const FEE_CENTS: i64 = 2_005;
 const CHARGED_CENTS: i64 = 2_010;
+
+/// The contract a draft deploys at, as the builder derives it from the
+/// publication's own arguments: one collection per set of arguments.
+fn collection_of(data: &[u8]) -> EvmAddress {
+    let digest = alloy_primitives::keccak256(data);
+    EvmAddress::parse(&format!("0x{}", hex::encode(&digest[12..]))).unwrap()
+}
 
 fn manager() -> String {
     format!("{DCL_ONE_POLYGON_MANAGER:#x}")
@@ -73,7 +79,7 @@ impl Publications for OneDraft {
             ));
         }
         Ok(PublicationQuote {
-            contract: EvmAddress::parse(COLLECTION).unwrap(),
+            contract: collection_of(data),
             usd_cents: FEE_CENTS,
         })
     }
@@ -347,7 +353,7 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
             FEE_CENTS,
             format!("{:#x}", sent.hash()),
             "publication_fee/collection".to_string(),
-            COLLECTION.to_string()
+            collection_of(&sent.data).to_string()
         )
     );
 
@@ -356,18 +362,54 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
     assert_eq!(again, v, "the same signed request replays its credit");
     assert_eq!(authorizations(&lane.pool).await, 1);
 
+    let retried = with(
+        request,
+        &["externalCall", "salt"],
+        json!(format!("0x{}", "09".repeat(32))),
+    );
     let (status, canonical) = call(
         &lane.app,
         &lane.creator,
         "post",
         CANONICAL,
         &[],
-        Some(request),
+        Some(retried.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{canonical}");
-    assert_ne!(canonical["credit"]["id"], v["credit"]["id"]);
-    assert_eq!(authorizations(&lane.pool).await, 2);
+    assert_eq!(
+        (
+            canonical["credit"]["id"].clone(),
+            authorizations(&lane.pool).await
+        ),
+        (v["credit"]["id"].clone(), 1),
+        "a retry for the same collection holds the fee once"
+    );
+    let again_sent = sent_call(
+        &retried,
+        &lane.creator.address,
+        137,
+        DCL_ONE_POLYGON_MANAGER,
+    );
+    assert_eq!(
+        recover_credit_signer(
+            again_sent.hash(),
+            canonical["externalCallSignature"].as_str().unwrap()
+        ),
+        Some(lane.co_signer),
+        "and the retry's own call is co-signed"
+    );
+    let digest: String =
+        sqlx::query_scalar("SELECT request_digest FROM credits.authorizations WHERE id = $1")
+            .bind(v["credit"]["id"].as_str().unwrap())
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        digest,
+        format!("{:#x}", again_sent.hash()),
+        "the pledge now answers for the call the relay will carry"
+    );
 }
 
 #[tokio::test]
@@ -525,20 +567,32 @@ async fn a_wallet_holds_at_most_ten_live_credits() {
     let Some(lane) = lane(Without::default()).await else {
         return;
     };
-    for n in 0..10 {
-        let request = with(
+    let draft = |n: usize| {
+        with(
             body(&lane.creator.address),
-            &["externalCall", "salt"],
-            json!(format!("0x{n:064x}")),
-        );
-        let (status, v) = call(&lane.app, &lane.creator, "post", LEGACY, &[], Some(request)).await;
+            &["externalCall", "data"],
+            json!(format!(
+                "0x{}",
+                hex::encode(create_collection(
+                    &lane.creator.address,
+                    &format!("Publication {n}")
+                ))
+            )),
+        )
+    };
+    for n in 0..10 {
+        let (status, v) = call(
+            &lane.app,
+            &lane.creator,
+            "post",
+            LEGACY,
+            &[],
+            Some(draft(n)),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{n}: {v}");
     }
-    let eleventh = with(
-        body(&lane.creator.address),
-        &["externalCall", "salt"],
-        json!(format!("0x{:064x}", 11)),
-    );
+    let eleventh = draft(10);
     let (status, v) = call(
         &lane.app,
         &lane.creator,

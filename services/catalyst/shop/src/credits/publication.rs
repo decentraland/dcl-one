@@ -398,6 +398,18 @@ pub async fn authorize(
         .ok_or_else(|| ApiError::bad_request("The publication fee is out of range"))?;
     let recorded_rate = sizing.recorded_rate();
 
+    let collection = quote.contract.to_string();
+    if let Some(open) = state
+        .credits
+        .live_publication_pledge(signer.as_str(), SALE_KIND, &collection)
+        .await?
+    {
+        state
+            .credits
+            .rebind_request(&open, signer.as_str(), &call_hash)
+            .await?;
+        return replay(state, &open, &wallet, &co_signer, &call).await;
+    }
     let salt = B256::from_slice(
         &super::batch::getrandom_32()
             .ok_or_else(|| ApiError::Internal("CSPRNG unavailable".into()))?,
@@ -419,7 +431,6 @@ pub async fn authorize(
         expires_at: expires_at_s,
         salt,
     };
-    let collection = quote.contract.to_string();
     let lines = [GroupLine {
         quoted_cents: quoted.get(),
         charged_cents: charged.get(),

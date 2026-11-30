@@ -573,6 +573,49 @@ impl Credits {
         Ok(row.map(|(id, request_digest)| PriorAuthorization { id, request_digest }))
     }
 
+    /// The signer's live pledge for `contract` on a `sale_kind` line, the one
+    /// a retry of the same purchase holds again instead of reserving another.
+    pub async fn live_publication_pledge(
+        &self,
+        address: &str,
+        sale_kind: &str,
+        contract: &str,
+    ) -> Result<Option<String>, ApiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT a.id FROM credits.authorizations a \
+             JOIN credits.authorization_lines l ON l.authorization_id = a.id \
+             WHERE a.address = $1 AND a.status = 'authorized' AND a.expires_at > $2 \
+               AND l.sale_kind = $3 AND l.asset_contract = $4 \
+             ORDER BY a.expires_at DESC LIMIT 1",
+        )
+        .bind(address)
+        .bind(now())
+        .bind(sale_kind)
+        .bind(contract)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Binds a live pledge to the call `request_digest` names, so the relay
+    /// carries the call the client holds now and not the one it replaced.
+    pub async fn rebind_request(
+        &self,
+        id: &str,
+        address: &str,
+        request_digest: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query(
+            "UPDATE credits.authorizations SET request_digest = $3 \
+             WHERE id = $1 AND address = $2 AND status = 'authorized'",
+        )
+        .bind(id)
+        .bind(address)
+        .bind(request_digest)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn get_authorization(&self, id: &str) -> Result<Option<AuthorizationRow>, ApiError> {
         let row = sqlx::query(
             "SELECT id, address, usd_cents, amount_wei::text AS amount_wei, status, expires_at, chain_id, contract, credit_hash, \
