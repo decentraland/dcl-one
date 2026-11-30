@@ -3,7 +3,12 @@
 //! `POST /v1/collections/:id/validation-result`.
 //!
 //! Each call passes, in order: the per-source limit (60 a minute across the
-//! three, 429), the route's body cap (413), the signature
+//! three, 429; a call that names no single client, which is every call
+//! behind a gateway `HTTP_TRUSTED_PROXY_CIDRS` doesn't list, spends no
+//! budget, as every other budget here treats one — and such a gateway also
+//! loses `x-original-path`, so a call it rewrote no longer matches the path
+//! the validator signed and is refused), the route's body cap (413), the
+//! signature
 //! (`shared::validator_signature` over the path the validator requested, the
 //! secret from `WEARABLE_VALIDATOR_CALLBACK_SECRET`), the `builder`
 //! flag, and the seen-signature record that refuses a replay; every
