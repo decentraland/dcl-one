@@ -43,7 +43,12 @@ source is down.
 - **401 for an unknown caller, 403 for a refused one.** A request whose
   signature is missing, malformed or doesn't verify answers 401. A signer
   whose signature verifies but who holds no role the request needs answers
-  403, with the refusal's text and `data` as upstream words them.
+  403, with the refusal's text and `data` as upstream words them. The
+  validator's own routes keep two more 401s, since they carry no wallet and
+  a caller there is either the validator or nobody: a signature seen inside
+  its window, which is a replay, and a signature that verifies while the
+  automated review is off, which the node answers as it answers an unsigned
+  call ([ADR](2026-11-21-builder-validator-pulls-reviews.md)).
 - **No connection across another read.** A decision reads the builder's
   rows and the chain copy, returns its database connection, and only then
   reads the committee. It reads the registry before it takes a connection,

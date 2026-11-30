@@ -679,8 +679,15 @@
       "captures": [],
       "anchors": []
     },
+    "assignee-not-a-curator-invalid": {
+      "text": "PATCH /v1/collections/:id/curation and POST /v1/collections/:id/curation by a committee member naming an assignee the committee does not list: upstream answers 401; the node answers 400 with upstream's error and data, because the signer is a committee member and it is the assignee the body names that the node refuses.",
+      "captures": [
+        "source/401-collection-curation-update-assignee-not-committee.json"
+      ],
+      "anchors": []
+    },
     "denied-signer-forbidden": {
-      "text": "Every signed operation that refuses a signer whose signature verifies but who holds no role the operation needs (a stranger, the committee where only the owner or a manager acts, a manager where only the owner acts, a wallet the registry does not list as the provider's manager, an assignee off the committee): upstream answers 401; the node answers 403 with upstream's error and data. The node keeps 401 for a request whose signature is missing, malformed or does not verify (Unauthenticated), for an anonymous GET /v1/collections, and for the validator's calls whose signature does not verify.",
+      "text": "Every signed operation that refuses a signer whose signature verifies but who holds no role the operation needs (a stranger, the committee where only the owner or a manager acts, a manager where only the owner acts, a wallet the registry does not list as the provider's manager): upstream answers 401; the node answers 403 with upstream's error and data. The node keeps 401 for a request whose signature is missing, malformed or does not verify (Unauthenticated), for an anonymous GET /v1/collections, and for the validator's calls that carry no wallet: a signature that does not verify, one seen inside its window, and one that verifies while the automated review is off.",
       "captures": [
         "source/04-collection-stranger.json",
         "source/25-collection-save-stranger.json",
@@ -5384,6 +5391,7 @@
         "deliberate:validator-pull",
         "deliberate:review-rate-limit-shape",
         "deliberate:create-writes-switch",
+        "deliberate:denied-signer-forbidden",
         "deliberate:retry-waits-for-an-open-appeal"
       ],
       "remaining_verification": "Retries after a verdict, a too-large collection, a curator's rejection and the daily bound are covered by the node's tests, not by a capture."
@@ -5457,7 +5465,8 @@
         "deliberate:fixed-capture-clock",
         "deliberate:review-flow-switch",
         "deliberate:review-text-bounds",
-        "deliberate:create-writes-switch"
+        "deliberate:create-writes-switch",
+        "deliberate:denied-signer-forbidden"
       ],
       "remaining_verification": "Concurrent appeals and the daily bounds are covered by the node's tests, not by a capture."
     },
