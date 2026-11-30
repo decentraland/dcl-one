@@ -100,8 +100,11 @@ const NO_CURATION: &str =
     "NOT EXISTS (SELECT 1 FROM builder.collection_curations cn WHERE cn.collection_id = c.id)";
 const PENDING_ITEM_CURATION: &str = "EXISTS (SELECT 1 FROM builder.item_curations pk \
     JOIN builder.items pi ON pi.id = pk.item_id WHERE pi.collection_id = c.id AND pk.status = 'pending')";
+/// A standard collection with an open validation request no curator decided
+/// since its start. Its newest curation is pending, or it has none at all: a
+/// first publication records its request before any curation row.
 const AUTO_REVIEWING: &str = "(COALESCE((SELECT cc.status FROM builder.collection_curations cc \
-    WHERE cc.collection_id = c.id ORDER BY cc.created_at DESC LIMIT 1) = 'pending', false) \
+    WHERE cc.collection_id = c.id ORDER BY cc.created_at DESC LIMIT 1) = 'pending', true) \
     AND c.third_party_id IS NULL AND EXISTS (SELECT 1 FROM builder.validation_requests r \
     WHERE r.collection_id = c.id AND r.settled_at IS NULL AND NOT EXISTS (SELECT 1 FROM builder.collection_events d \
     WHERE d.collection_id = c.id AND d.type IN ('review.approved', 'review.rejected') AND d.created_at > \

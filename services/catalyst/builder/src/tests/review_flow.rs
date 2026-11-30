@@ -1669,6 +1669,47 @@ async fn listed(node: &Node, query: &str) -> Vec<String> {
     names
 }
 
+/// A first publication records its automated review before any curation
+/// row, so the committee reads the collection as `auto_reviewing` and not
+/// as one of the statuses waiting for a curator.
+#[tokio::test]
+async fn a_first_publications_automated_review_lists_apart_before_any_curation() {
+    let Some(node) = flow_node().await else {
+        return;
+    };
+    let (fresh, _) = published(&node, "Fresh", 1).await;
+    on_chain_unapproved(&node.pool, &[fresh]).await;
+    assert_eq!(
+        (
+            curations(&node.pool, fresh).await,
+            requests(&node.pool, fresh).await.len()
+        ),
+        (0, 1),
+        "the publication opened a review and no curation"
+    );
+    assert_eq!(listed(&node, "status=auto_reviewing").await, ["Fresh"]);
+    for status in ["pending", "to_review", "under_review"] {
+        assert_eq!(
+            listed(&node, &format!("status={status}")).await,
+            Vec::<String>::new(),
+            "{status}"
+        );
+    }
+
+    let (_, claimed) = claim(&node).await;
+    assert_eq!(
+        verdict(&node, fresh, &result_of(&claimed, "rejected"))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        listed(&node, "status=auto_reviewing").await,
+        Vec::<String>::new(),
+        "the verdict ended the automated review"
+    );
+}
+
 #[tokio::test]
 async fn the_committee_lists_the_collections_in_an_automated_review_apart_while_the_flow_is_on() {
     let Some(node) = flow_node().await else {
