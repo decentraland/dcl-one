@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Env, createEnvConfig, resolveEnv } from './env'
+import { Env, createEnvConfig, isNodeEnvUnknown, resolveEnv } from './env'
 
 describe('resolveEnv', () => {
   it('ignores ?env= on a production hostname', () => {
@@ -47,11 +47,31 @@ describe('when the page is on a deployed host', () => {
   })
 
   describe("and the node's network is unknown", () => {
-    it.each([undefined, 0, 5])('should resolve as on any other host for network %s', networkId => {
+    it.each([undefined, 0, 5])('should ignore ?env= and stay on the fallback for network %s', networkId => {
       expect(resolveEnv({ host: 'dcl.dev', search: '' }, Env.STAGING, networkId)).toBe(Env.STAGING)
-      expect(resolveEnv({ host: 'dcl.dev', search: '?env=dev' }, Env.STAGING, networkId)).toBe(Env.DEVELOPMENT)
+      expect(resolveEnv({ host: 'dcl.dev', search: '?env=dev' }, Env.STAGING, networkId)).toBe(Env.STAGING)
+    })
+
+    it.each([undefined, 0, 5])('should report the environment as unknown for network %s', networkId => {
+      expect(isNodeEnvUnknown({ host: 'dcl.dev' }, networkId)).toBe(true)
     })
   })
+
+  describe("and the node's network is known", () => {
+    it('should report the environment as known', () => {
+      expect(isNodeEnvUnknown({ host: 'dcl.dev' }, MAINNET)).toBe(false)
+      expect(isNodeEnvUnknown({ host: 'create.dcl.live' }, SEPOLIA)).toBe(false)
+    })
+  })
+})
+
+describe('when the page is not on a deployed host', () => {
+  it.each(['localhost:5212', 'decentraland.org', 'example.org', undefined])(
+    'should never report the environment as unknown on %s',
+    host => {
+      expect(isNodeEnvUnknown(host === undefined ? undefined : { host })).toBe(false)
+    }
+  )
 })
 
 describe("when the page is on another host and the node's network is known", () => {

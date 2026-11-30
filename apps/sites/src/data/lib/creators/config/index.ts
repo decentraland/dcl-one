@@ -1,4 +1,4 @@
-import { Env, createEnvConfig, resolveEnv } from './env'
+import { Env, createEnvConfig, isNodeEnvUnknown, resolveEnv } from './env'
 import dev from './env/dev.json'
 import prod from './env/prd.json'
 import stg from './env/stg.json'
@@ -22,6 +22,10 @@ export const config = createEnvConfig(
     ? fallback
     : resolveEnv(window.location, fallback, window.__DCL_PUBLIC__?.nodeNetworkId)
 )
+
+/** Whether this page's node has not told which network it works on, so nothing here knows which chain to sign for. */
+export const nodeEnvUnknown =
+  typeof window !== 'undefined' && isNodeEnvUnknown(window.location, window.__DCL_PUBLIC__?.nodeNetworkId)
 
 const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
 

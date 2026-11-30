@@ -45,11 +45,17 @@ export function isDeployedHost(host: string): boolean {
 
 const ENV_BY_NETWORK_ID: Record<number, Env> = { 1: Env.PRODUCTION, 11155111: Env.DEVELOPMENT }
 
+/** Whether the page sits on a deployed host whose node has not told which network it works on. */
+export function isNodeEnvUnknown(location: Pick<Location, 'host'> | undefined, nodeNetworkId?: number): boolean {
+  return !!location && isDeployedHost(location.host) && !ENV_BY_NETWORK_ID[nodeNetworkId ?? 0]
+}
+
 /**
- * The environment for this page load: the host's on a Decentraland domain, `fallback` anywhere else. `?env=`
- * may switch any visitor but a production one, so a link cannot make decentraland.org sign requests against
- * dev or staging services. On a deployed host the environment is the one of the node's network (`nodeNetworkId`:
- * mainnet production, sepolia development) whatever `?env=` says, so the page signs for the chain its node works on.
+ * The environment for this page load.
+ * @param nodeNetworkId the node's Ethereum network: 1 production, 11155111 development
+ * @returns on a deployed host, the node's network's environment, or `fallback` while it is unknown, `?env=`
+ *   ignored either way; elsewhere the Decentraland host's, which `?env=` may switch outside production; else
+ *   `fallback`
  */
 export function resolveEnv(
   location: Pick<Location, 'host' | 'search'> | undefined,
@@ -57,8 +63,7 @@ export function resolveEnv(
   nodeNetworkId?: number
 ): Env {
   if (!location) return fallback
-  const ofNode = isDeployedHost(location.host) ? ENV_BY_NETWORK_ID[nodeNetworkId ?? 0] : undefined
-  if (ofNode) return ofNode
+  if (isDeployedHost(location.host)) return ENV_BY_NETWORK_ID[nodeNetworkId ?? 0] ?? fallback
   const ofHost = envOfHost(location.host)
   if (ofHost === Env.PRODUCTION) return ofHost
   const requested = new URLSearchParams(location.search).get('env')?.toLowerCase()
