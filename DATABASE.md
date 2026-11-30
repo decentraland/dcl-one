@@ -3951,15 +3951,20 @@ attempt, the least tried first, then the oldest:
   the event unresolved, to be read again. The read transaction's other
   unresolved rows in its block, outside the batch, resolve with it.
 - A row without a usable answer has its `attempts` raised, so the others go
-  first. The gate warns at its 1st, 2nd, 4th, 8th... attempt. A request that
-  fails (a transport error) fails only the rows that needed it.
+  first, and its next read put off (`retry_after`: 30 seconds, doubling per
+  attempt, at most 6 hours), so a row that keeps failing does not take the
+  gate's time on every attempt. The gate warns at its 1st, 2nd, 4th, 8th...
+  attempt. A request that fails (a transport error) fails only the rows
+  that needed it, and a batch whose save fails is put off whole.
 - Rows are read and saved 10 at a time, and no batch of 10 starts after
   15 seconds, so the walk waits at most that and one batch.
 
-`catalyst_chain_index::curations::latest_curations` derives the curations
-at read time, at or below the published fold, as the subgraph does:
+`catalyst_chain_index::curations::curations` derives the curations at read
+time, at or below the published fold, as the subgraph does, and
+`latest_curations` takes each collection's newest:
 - a `SetApproved` before the rescue start block (20,841,775 on Polygon,
-  5,706,678 on Amoy), approved or rejected as the event sets it;
+  5,706,678 on Amoy: the caller names the chain the node's `matic` network
+  walks), approved or rejected as the event sets it;
 - from that block on, a `RescueItem` of an item an earlier `AddItem`
   created (a rescue alone creates none) that changes the content hash the
   item last had (from its previous `AddItem` or `RescueItem`);
@@ -3968,12 +3973,13 @@ at read time, at or below the published fold, as the subgraph does:
 Its id is `collection-txHash-logIndex`. A collection's newest is the latest
 block time, then the greatest id byte by byte, as the subgraph orders them.
 
-The read answers nothing while any event of its collections, at or below the
-fold, that can be a curation by these rules has no resolved transaction:
-an unknown curator could be the newest. A `SetApproved` past the start
-block, or a `RescueItem` that changes nothing, never waits. An unreadable
-candidate keeps only its own collection unknown. The readiness and the rows
-come from one statement, so they see one snapshot.
+The read answers each requested collection on its own. A collection is
+unknown while any of its events, at or below the fold, that can be a
+curation by these rules has no resolved transaction, since an unknown
+curator could be the newest. A `SetApproved` past the start block, or a
+`RescueItem` that changes nothing, never makes it unknown, and another
+collection's unknown curation never does. The answers come from one
+statement, so they see one snapshot.
 
 **Factory list reads ahead of the walk.** The gate reads the lists at the
 finalized block, usually past the walk's cursor, where a reorg is invisible

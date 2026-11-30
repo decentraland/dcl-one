@@ -17963,9 +17963,11 @@ CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, cont
 -- the transaction's index in its block (`tx_index`) in the block's logs, reads
 -- the transaction by that position, which needs no transaction-hash index on
 -- the endpoint, and checks its hash; its save requires the row to be the
--- version it read. `attempts` counts the reads that gave no usable answer: the
--- gate reads the least tried first, so an unreadable transaction never holds
--- the others. A rewind removes a row with its event.
+-- version it read. `attempts` counts the reads that gave no usable answer, and
+-- `retry_after` puts the next one off (30 s, doubling, at most 6 h): the gate
+-- reads the least tried first, so an unreadable transaction neither holds the
+-- others nor takes the gate's time on every attempt. A rewind removes a row
+-- with its event.
 CREATE TABLE shop.collection_event_tx (
     network text NOT NULL,
     block_number bigint NOT NULL,
@@ -17975,6 +17977,7 @@ CREATE TABLE shop.collection_event_tx (
     resolved boolean NOT NULL DEFAULT false,
     curator varchar(42),
     attempts integer NOT NULL DEFAULT 0,
+    retry_after timestamp without time zone,
     PRIMARY KEY (network, block_number, log_index),
     CONSTRAINT collection_event_tx_event FOREIGN KEY (network, block_number, log_index)
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE,
@@ -17986,6 +17989,9 @@ CREATE TABLE shop.collection_event_tx (
 );
 CREATE INDEX collection_event_tx_unresolved_idx
     ON shop.collection_event_tx (network, attempts, block_number, log_index) WHERE NOT resolved;
+-- The other unresolved events of a transaction the gate read.
+CREATE INDEX collection_event_tx_hash_idx
+    ON shop.collection_event_tx (network, tx_hash) WHERE NOT resolved;
 
 -- The collections each factory lists (`collections(i)` at index `idx`), read
 -- by the collections index's gate before each attempt: the walk's address

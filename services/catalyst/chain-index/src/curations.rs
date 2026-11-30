@@ -18,10 +18,10 @@
 //! signer. The id is `collection-txHash-logIndex`, and the time is the block's.
 //!
 //! The walk keeps each `SetApproved` and `RescueItem` log's transaction hash
-//! with the event. The collections gate resolves the curator from the
-//! transaction, and backfills the hashes of events walked before the table
-//! existed. A read answers only once every such event it covers is resolved
-//! ([`latest_curations`]).
+//! with the event, and the collections gate resolves the curator from the
+//! transaction. A read answers each collection on its own: its curations
+//! once every such event of it is resolved, unknown until then
+//! ([`curations`], [`latest_curations`]).
 
 use std::collections::HashMap;
 
@@ -101,11 +101,11 @@ pub struct Curation {
 }
 
 /// The curations of the collections in `$2`, at or below block `$3`, by the
-/// rules above (`$1` is [`rescue_start`]), each collection's newest first in
-/// the subgraph's order, behind `unresolved`: how many of the events that
-/// can be one (the candidates) have no resolved transaction. One statement,
-/// so the count and the rows see one snapshot. With none unresolved, a row
-/// with a NULL id stands for no curation at all.
+/// rules above (`$1` is [`rescue_start`]), and the collections whose
+/// curations are unknown: those with an event that can be one (a
+/// candidate) without a resolved transaction, as rows with `unknown` set.
+/// The other collections' curations follow, each collection's newest first
+/// in the subgraph's order. One statement, so both see one snapshot.
 const CURATIONS_SQL: &str = "\
     WITH candidates AS ( \
         SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.flag AS is_approved \
@@ -135,90 +135,108 @@ const CURATIONS_SQL: &str = "\
         LEFT JOIN shop.collection_event_tx x \
           ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index \
     ), \
-    counted AS (SELECT count(*) FILTER (WHERE resolved IS NOT TRUE) AS unresolved FROM joined) \
-    SELECT k.unresolved, r.contract_address, r.id, r.curator, r.is_approved, r.block_time \
-    FROM counted k \
-    LEFT JOIN LATERAL ( \
-        SELECT v.contract_address, v.contract_address || '-' || v.tx_hash || '-' || v.log_index AS id, \
+    unknown AS (SELECT DISTINCT contract_address FROM joined WHERE resolved IS NOT TRUE) \
+    SELECT * FROM ( \
+        SELECT u.contract_address, true AS unknown, NULL::text AS id, NULL::varchar AS curator, \
+               NULL::boolean AS is_approved, NULL::bigint AS block_time \
+        FROM unknown u \
+        UNION ALL \
+        SELECT v.contract_address, false, v.contract_address || '-' || v.tx_hash || '-' || v.log_index, \
                v.curator, v.is_approved, v.block_time \
         FROM joined v \
         WHERE v.resolved AND v.curator IS NOT NULL \
-    ) r ON k.unresolved = 0 \
+          AND v.contract_address NOT IN (SELECT contract_address FROM unknown) \
+    ) r \
     ORDER BY r.contract_address, r.block_time DESC, r.id COLLATE \"C\" DESC";
 
-/// The curations of `collections` (lowercase) on the Polygon catalogue of
-/// chain `chain_id`, at or below block `through`, the collections index's
-/// published fold. Each collection's come newest first, as the subgraph
-/// orders a collection's curations: by time, then by id, descending and
-/// byte by byte.
+/// The curations of each of `collections` (lowercase) on the Polygon
+/// catalogue of chain `chain_id`, at or below block `through`, the
+/// collections index's published fold. `chain_id` is the chain the node's
+/// `matic` network walks (137, or 80002 on a testnet node): it picks the
+/// rescue start. Every requested collection has an entry:
 ///
-/// `Ok(None)` while any event of those collections at or below `through`
-/// that can be a curation by the rules above has no resolved transaction
-/// (the gate is still reading it): its curator is unknown, so no list of
-/// them is known complete. A `SetApproved` past the rescue start, or a
-/// `RescueItem` that changes nothing, never waits. The readiness and the
-/// rows come from one statement, so they agree; `through` is the caller's,
-/// read in the snapshot it publishes.
+/// - `None` while one of its events at or below `through` that can be a
+///   curation by the rules above has no resolved transaction (the gate is
+///   still reading it, or the walk has not read it with its hash): its
+///   curator is unknown, so no list of its curations is known complete. A
+///   `SetApproved` past the rescue start, or a `RescueItem` that changes
+///   nothing, never makes it unknown, and another collection's never does.
+/// - Otherwise its curations, newest first, as the subgraph orders a
+///   collection's curations: by time, then by id, descending and byte by
+///   byte.
+///
+/// One statement, so every answer sees one snapshot; `through` is the
+/// caller's, read in the snapshot it publishes.
 pub async fn curations(
     conn: &mut PgConnection,
     chain_id: i64,
     collections: &[String],
     through: i64,
-) -> sqlx::Result<Option<Vec<Curation>>> {
+) -> sqlx::Result<HashMap<String, Option<Vec<Curation>>>> {
     let rows = sqlx::query(CURATIONS_SQL)
         .bind(rescue_start(chain_id))
         .bind(collections)
         .bind(through)
         .fetch_all(&mut *conn)
         .await?;
-    if rows
-        .first()
-        .map(|row| row.try_get::<i64, _>("unresolved"))
-        .transpose()?
-        .is_some_and(|n| n > 0)
-    {
-        return Ok(None);
+    let mut by: HashMap<String, Option<Vec<Curation>>> = collections
+        .iter()
+        .map(|c| (c.clone(), Some(Vec::new())))
+        .collect();
+    for row in &rows {
+        let collection: String = row.try_get("contract_address")?;
+        if row.try_get::<bool, _>("unknown")? {
+            by.insert(collection, None);
+            continue;
+        }
+        let curation = Curation {
+            id: row.try_get("id")?,
+            collection: collection.clone(),
+            curator: row.try_get("curator")?,
+            is_approved: row
+                .try_get::<Option<bool>, _>("is_approved")?
+                .unwrap_or(false),
+            timestamp: row.try_get("block_time")?,
+        };
+        if let Some(Some(list)) = by.get_mut(&collection) {
+            list.push(curation);
+        }
     }
-    rows.iter()
-        .filter_map(|row| match row.try_get::<Option<String>, _>("id") {
-            Ok(Some(id)) => Some(Ok((row, id))),
-            Ok(None) => None,
-            Err(e) => Some(Err(e)),
-        })
-        .map(|found| {
-            let (row, id) = found?;
-            Ok(Curation {
-                id,
-                collection: row.try_get("contract_address")?,
-                curator: row.try_get("curator")?,
-                is_approved: row
-                    .try_get::<Option<bool>, _>("is_approved")?
-                    .unwrap_or(false),
-                timestamp: row.try_get("block_time")?,
-            })
-        })
-        .collect::<sqlx::Result<Vec<_>>>()
-        .map(Some)
+    Ok(by)
+}
+
+/// One collection's newest curation, as the index knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Newest {
+    /// A curation of it is not resolved yet ([`curations`]' `None`).
+    Unknown,
+    /// It has no curation.
+    Uncurated,
+    Curated(Curation),
 }
 
 /// The newest of each collection's [`curations`]: what the Builder's queue
-/// shows. `Ok(None)` as [`curations`] answers it.
+/// shows. Every requested collection has an entry, each on its own.
 pub async fn latest_curations(
     conn: &mut PgConnection,
     chain_id: i64,
     collections: &[String],
     through: i64,
-) -> sqlx::Result<Option<HashMap<String, Curation>>> {
-    let Some(all) = curations(conn, chain_id, collections, through).await? else {
-        return Ok(None);
-    };
-    let mut newest = HashMap::new();
-    for curation in all {
-        newest
-            .entry(curation.collection.clone())
-            .or_insert(curation);
-    }
-    Ok(Some(newest))
+) -> sqlx::Result<HashMap<String, Newest>> {
+    Ok(curations(conn, chain_id, collections, through)
+        .await?
+        .into_iter()
+        .map(|(collection, list)| {
+            let newest = match list {
+                None => Newest::Unknown,
+                Some(list) => list
+                    .into_iter()
+                    .next()
+                    .map_or(Newest::Uncurated, Newest::Curated),
+            };
+            (collection, newest)
+        })
+        .collect())
 }
 
 #[cfg(test)]
