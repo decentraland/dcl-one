@@ -116,6 +116,9 @@ impl WorldManifestState {
         {
             return Ok(());
         }
+        // SQL has established a replacement. Do not retain the old document
+        // while reading it, including I/O/authority failure or cancellation.
+        *self.current.write() = None;
         match storage
             .retrieve(&cid)
             .await
@@ -131,10 +134,7 @@ impl WorldManifestState {
                 },
                 fetched_at,
             }),
-            None => {
-                *self.current.write() = None;
-                anyhow::bail!("world manifest blob {cid} is unavailable")
-            }
+            None => anyhow::bail!("world manifest blob {cid} is unavailable"),
         }
         Ok(())
     }

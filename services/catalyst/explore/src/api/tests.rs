@@ -4973,3 +4973,63 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
     drop(replica);
     db.teardown().await;
 }
+
+#[tokio::test]
+async fn changed_manifest_discards_old_bytes_on_read_errors_and_recovers_without_sql_edit() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let replica = node_with_db(settings, db.pool.clone()).await;
+    let storage = &replica.state.content.storage;
+    let manifest = &replica.state.world_manifest;
+    let first = bytes::Bytes::from_static(b"{\"occupied\":[[0,0]]}");
+    let second = bytes::Bytes::from_static(b"{\"occupied\":[[1,1]]}");
+    let first_id = crate::auth::hash::hash_bytes_v1(&first);
+    let second_id = crate::auth::hash::hash_bytes_v1(&second);
+    storage.store(&first_id, first).await.unwrap();
+    storage.store(&second_id, second.clone()).await.unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,1,1,0,0,now(),now())")
+        .bind(&first_id).execute(&db.pool).await.unwrap();
+    manifest.load(&db.pool, storage).await.unwrap();
+    assert_eq!(manifest.snapshot().unwrap().cid, first_id);
+    let path = storage.file_path(&second_id).await.unwrap().unwrap();
+    tokio::fs::remove_file(&path).await.unwrap();
+    tokio::fs::create_dir(&path).await.unwrap();
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1,fetched_at=now() WHERE id=1")
+        .bind(&second_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(manifest.load(&db.pool, storage).await.is_err());
+    assert!(manifest.snapshot().is_none());
+    tokio::fs::remove_dir(&path).await.unwrap();
+    storage.store(&second_id, second).await.unwrap();
+    manifest.load(&db.pool, storage).await.unwrap();
+    assert_eq!(manifest.snapshot().unwrap().cid, second_id);
+    let unavailable = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    unavailable.close().await;
+    assert!(manifest.load(&unavailable, storage).await.is_err());
+    assert_eq!(
+        manifest.snapshot().unwrap().cid,
+        second_id,
+        "failed SQL cannot establish a replacement"
+    );
+    storage.denylist().bind_authority(unavailable);
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1,fetched_at=now() WHERE id=1")
+        .bind(&first_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(manifest.load(&db.pool, storage).await.is_err());
+    assert!(
+        manifest.snapshot().is_none(),
+        "known replacement with failed authority cannot retain the old document"
+    );
+    db.teardown().await;
+}

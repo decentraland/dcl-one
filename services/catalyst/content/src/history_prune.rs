@@ -275,7 +275,7 @@ async fn unlink_unreferenced(
             report.blobs_kept += 1;
             continue;
         }
-        match unlink(storage, &mut *lock, key).await {
+        match unlink(storage, &mut lock, key).await {
             Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
             Ok(bytes) => {
                 report.blobs += 1;

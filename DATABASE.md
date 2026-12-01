@@ -7020,7 +7020,8 @@ world manifest reload every 5 seconds. Read and installation share a domain
 mutex with startup and manual reload. Flags and local overrides come from one
 SQL statement. A missing manifest row clears the current document; a changed
 manifest whose bytes are unavailable cannot continue serving the previous
-manifest. The follower retries missing bytes even when the SQL row is unchanged.
+manifest. Once SQL establishes a changed row, the old document is cleared before
+reading replacement bytes, including on I/O or authority errors. The follower retries missing bytes even when the SQL row is unchanged.
 Replicas require access to the shared blob store for the referenced document.
 
 The world index and anonymous Shop pick counts retain their bounded page memos.
@@ -7051,8 +7052,10 @@ and order-book keys continue to govern the other catalogue page inputs.
 The healthy convergence interval is the 5-second probe interval plus successful
 query and requested-page refill time. Probes have a 5-second timeout; this is a
 work budget, not a freshness guarantee under SQL outage or pool exhaustion.
-Cold world-index and pick refills share a domain gate and have a 5-second total
-wait/refill budget, including waiting behind a different cold key. Existing job state reports follower errors. Public metadata projections can serve
+Cold world-index, pick and active-pack display refills share their domain gate and
+have a 5-second total wait/refill budget, including waiting behind another refill.
+Pack display SQL additionally has a transaction-local statement budget capped at
+2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
 retained data during an outage. Content and Explore denylist projections reload
 at 5-second intervals; remote denylist sources keep their independent schedules.
 
@@ -7074,6 +7077,8 @@ ordinary byte reads; separate redirect/conditional guards can repeat the check.
 Byte reads, range reads, file metadata,
 filesystem-path handoffs and byte redirects fail closed on SQL failure. Camera
 photo lists and original/thumbnail alias resolution also read current SQL state.
+Item image and thumbnail routes check both the resolved entity and file authority
+before bytes, derivatives or conditional responses.
 Social's cached conversions check authority before returning original or derived
 bytes for recognized content hashes; arbitrary remote media URLs retain their
 existing policy. Poster read-through responses check the resulting CID before

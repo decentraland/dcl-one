@@ -676,7 +676,6 @@ impl Database {
             Vec::new()
         };
         tx.commit().await?;
-        if deleted {}
         Ok(Some(DeletedImage {
             user_address,
             image_hash,
