@@ -69,7 +69,7 @@ vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () =
 const { api } = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
-const { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, rangeForFov } = await import('../../bridge-scene/src/domains/previewView')
+const { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, rangeForFov } = await import('../../bridge-scene/src/domains/previewView')
 
 const WINDOW = { x: 0, y: 138, width: 573, height: 942 }
 const STAGE = { x: 0, y: 68, width: 1920, height: 1080 }
@@ -110,6 +110,8 @@ async function openShop(framing: 'names' | 'catalog' | null) {
 // The Backpack's framings (avatarPreview's FRAMING): the whole body, and the upper body.
 const BODY = 6.25
 const TOP = 3.96
+const HEAD = 2.5
+const STEP = Math.pow(6, 0.7)
 const WIDEST = rangeForFov(BACKPACK_FOV.widest, BODY)
 const TIGHTEST = rangeForFov(BACKPACK_FOV.tightest, BODY)
 /** Long enough for the view to reach what the wheel asked for. */
@@ -166,7 +168,7 @@ describe("the Backpack's camera", () => {
     const backpack = await openShop(null)
     for (let i = 0; i < 3; i++) backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
     settle(backpack)
-    expect(backpack.camera()).toBeLessThan(BODY)
+    expect(backpack.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - 3 * STEP, BODY), 6)
 
     backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
     backpack.frame(0.6)
@@ -181,6 +183,89 @@ describe("the Backpack's camera", () => {
     // and a wheel turned before the pick no longer pulls the view
     settle(backpack)
     expect(backpack.camera()).toBeCloseTo(TOP, 9)
+  })
+
+  it('counts every notch of a wheel turned faster than the view follows', async () => {
+    const together = await openShop(null)
+    for (let i = 0; i < 5; i++) together.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(together)
+    expect(together.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - 5 * STEP, BODY), 6)
+
+    const apart = await openShop(null)
+    for (let i = 0; i < 5; i++) {
+      apart.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+      apart.frame(1 / 60)
+    }
+    settle(apart)
+    expect(apart.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - 5 * STEP, BODY), 6)
+
+    const past = await openShop(null)
+    for (let i = 0; i < 12; i++) past.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(past)
+    expect(past.camera()).toBeCloseTo(TIGHTEST, 6)
+
+    const whole = past.height()
+    past.emit({ kind: 'previewFocus', focus: 'shoes' } as PageToScene)
+    past.frame(0.6)
+    for (let i = 0; i < 12; i++) {
+      past.emit({ kind: 'previewScroll', delta: -6 } as PageToScene)
+      past.frame(1 / 60)
+    }
+    settle(past)
+    expect(past.camera()).toBeCloseTo(WIDEST, 6)
+    expect(past.height()).toBeCloseTo(whole, 6)
+  })
+
+  it("steps from a category's framing when the wheel turns while the view is still easing to it", async () => {
+    const framed = await openShop(null)
+    framed.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    framed.frame(0.6)
+    expect(framed.camera()).toBeCloseTo(HEAD, 9)
+    const head = framed.height()
+
+    const halfway = async () => {
+      const backpack = await openShop(null)
+      backpack.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+      for (let i = 0; i < 17; i++) backpack.frame(1 / 60)
+      const before = backpack.camera()
+      backpack.frame(1 / 60)
+      return { backpack, eased: Math.abs(backpack.camera() - before) }
+    }
+
+    const zoomIn = await halfway()
+    const mid = zoomIn.backpack.camera()
+    zoomIn.backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    expect(zoomIn.backpack.camera()).toBe(mid)
+    zoomIn.backpack.frame(1 / 60)
+    expect(Math.abs(zoomIn.backpack.camera() - mid)).toBeLessThan(zoomIn.eased * 1.5)
+    settle(zoomIn.backpack)
+    expect(zoomIn.backpack.camera()).toBeCloseTo(TIGHTEST, 6)
+    expect(zoomIn.backpack.height()).toBeCloseTo(head, 6)
+    zoomIn.backpack.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    zoomIn.backpack.frame(0.6)
+    expect(zoomIn.backpack.camera()).toBeCloseTo(HEAD, 9)
+    expect(zoomIn.backpack.height()).toBeCloseTo(head, 9)
+
+    const zoomOut = await halfway()
+    zoomOut.backpack.emit({ kind: 'previewScroll', delta: -6 } as PageToScene)
+    zoomOut.backpack.frame(1 / 60)
+    zoomOut.backpack.emit({ kind: 'previewScroll', delta: -6 } as PageToScene)
+    settle(zoomOut.backpack)
+    expect(zoomOut.backpack.camera()).toBeCloseTo(rangeForFov(fovForRange(HEAD, BODY) + 2 * STEP, BODY), 6)
+  })
+
+  it('moves the view the wheel is still bringing in by as much as a drag asks', async () => {
+    const backpack = await openShop(null)
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    const top = backpack.height()
+    backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    backpack.frame(1 / 60)
+    backpack.emit({ kind: 'previewPan', dy: 20 } as PageToScene)
+    expect(backpack.height()).toBeCloseTo(top + 0.2, 9)
+    settle(backpack)
+    expect(backpack.camera()).toBeCloseTo(rangeForFov(fovForRange(TOP, BODY) - STEP, BODY), 6)
+    expect(backpack.height()).toBeCloseTo(top + 0.2, 6)
   })
 
   it('moves its view with a drag only while zoomed in, and a category puts it back', async () => {

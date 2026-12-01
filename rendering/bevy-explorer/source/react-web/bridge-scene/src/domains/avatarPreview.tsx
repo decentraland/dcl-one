@@ -957,17 +957,15 @@ export function registerAvatarPreview(ctx: Ctx): void {
 
   ctx.on('previewScroll', (msg) => {
     if (!backpackOwnCamera()) return
-    const from = fovForRange(framing.range, FRAMING.body.range)
+    // from where the view is heading, so a notch before it gets there adds to the last
+    const base = scrollTarget ?? (framingT < 1 ? framingTo : framing)
+    const from = fovForRange(base.range, FRAMING.body.range)
     const to = scrolledFov(from, msg.delta)
     if (to === from) return
     userView = true
-    const range = rangeForFov(to, FRAMING.body.range)
-    if (framingT < 1) {
-      // a category's framing still easing in: it ends at the view the wheel asks for
-      framingTo = { range, centerY: recentred(framingTo.centerY, FRAMING.body.centerY, from, to) }
-      return
-    }
-    scrollTarget = { range, centerY: recentred(scrollTarget?.centerY ?? framing.centerY, FRAMING.body.centerY, from, to) }
+    // a category's framing still easing in stops there: the view follows the wheel from where it is
+    framingT = 1
+    scrollTarget = { range: rangeForFov(to, FRAMING.body.range), centerY: recentred(base.centerY, FRAMING.body.centerY, from, to) }
   })
   ctx.on('previewPan', (msg) => {
     if (!backpackOwnCamera() || framingT < 1) return
