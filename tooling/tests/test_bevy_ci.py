@@ -468,6 +468,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertFalse((compile_name + ' / packages (amd64, ubuntu-26.04)').startswith('APIs + Sites / build ('))
         # The rollout reads the published package and waits for the guards itself.
         self.assertEqual(needs('rollout-web'), {'source', 'publish-web'})
+        rollout = jobs['rollout-web']
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", rollout)
+        self.assertIn('registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags', rollout)
+        self.assertIn('if [ "$newest" -gt "$own" ]; then', rollout)
+        self.assertEqual(rollout.count("        if: steps.newest.outputs.rollout == 'true'\n"), 2)
+        self.assertLess(rollout.index('id: newest'), rollout.index('decentraland/actions/cdn-deploy@'))
         stop = jobs['stop-builds']
         self.assertEqual(needs('stop-builds'), {'source', 'fmt', 'toml'})
         self.assertIn("    if: failure() && github.event_name == 'pull_request' && "

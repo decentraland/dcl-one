@@ -1468,11 +1468,34 @@ jobs:
       group: bevy-explorer-cdn-rollout
       cancel-in-progress: false
     steps:
+      - name: Roll out nothing older than the next dist-tag
+        id: newest
+        env:
+          VERSION: ${{ needs.publish-web.outputs.version }}
+        run: |
+          tags=$(curl -fsS --retry 5 --retry-delay 15 --retry-max-time 120 --max-time 10 \
+            'https://registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags')
+          next=$(jq -er .next <<< "$tags")
+          run_id='^[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)\.commit-'
+          [[ $next =~ $run_id ]] && newest=${BASH_REMATCH[1]} || newest=
+          [[ $VERSION =~ $run_id ]] && own=${BASH_REMATCH[1]} || own=
+          if [ -z "$newest" ] || [ -z "$own" ]; then
+            echo "::error::Cannot compare $VERSION with next $next by run ID"
+            exit 1
+          fi
+          if [ "$newest" -gt "$own" ]; then
+            echo "::notice::next is $next, newer than $VERSION: rolling nothing out"
+            echo 'rollout=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'rollout=true' >> "$GITHUB_OUTPUT"
+          fi
       # cdn-deploy needs Node 22 or newer on PATH.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.newest.outputs.rollout == 'true'
         with:
           node-version: 24
       - uses: decentraland/actions/cdn-deploy@c80272b77e7aacba162024f7f4b9c1b0d701f012 # cdn-deploy-v1.0.2
+        if: steps.newest.outputs.rollout == 'true'
         with:
           package-name: '@dcl-regenesislabs/bevy-explorer-web'
           version: ${{ needs.publish-web.outputs.version }}
