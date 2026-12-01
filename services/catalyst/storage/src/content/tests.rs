@@ -928,3 +928,85 @@ async fn touch_needs_no_write_permission_on_an_owned_blob() {
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+/// Two stores over one root stand for two processes sharing it: both counters start at the same
+/// sequence, and only the per-instance token keeps their staging names apart.
+#[tokio::test]
+async fn stores_sharing_a_root_never_share_a_staging_path() {
+    let (tmp, a) = fresh("shared-root").await;
+    let b = Storage::from_config(&tmp).await.unwrap();
+    let path = resolve_file_path(a.root(), HASH).unwrap();
+    assert_ne!(
+        a.staging_path(&path, "content"),
+        b.staging_path(&path, "content"),
+        "the same hash at the same sequence"
+    );
+
+    let scratch = a.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    let bytes = vec![7u8; 256 * 1024];
+    tokio::fs::write(&src, &bytes).await.unwrap();
+    let mut writes: Vec<futures::future::BoxFuture<'_, Result<(), StorageError>>> = Vec::new();
+    for _ in 0..16 {
+        for store in [&a, &b] {
+            writes.push(Box::pin(store.store(HASH, Bytes::from(bytes.clone()))));
+            writes.push(Box::pin(store.store_file(HASH, &src)));
+        }
+    }
+    for result in futures::future::join_all(writes).await {
+        result.unwrap();
+    }
+    assert_eq!(a.retrieve(HASH).await.unwrap().unwrap(), bytes);
+    let leaked = wait_for_staging_cleanup(&shard_dir_of(&a, HASH)).await;
+    assert!(leaked.is_empty(), "{leaked:?}");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A staging name that is already taken belongs to another writer: neither the link nor the
+/// copy may replace it.
+#[test]
+fn link_or_copy_never_replaces_an_existing_file() {
+    let dir = std::env::temp_dir().join(format!("catalyst-link-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, dst) = (dir.join("src"), dir.join("dst"));
+    std::fs::write(&src, b"mine").unwrap();
+    std::fs::write(&dst, b"theirs").unwrap();
+    let copies = store_file_copy_fallbacks();
+
+    let error = link_or_copy(&src, &dst).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"theirs");
+    assert_eq!(
+        store_file_copy_fallbacks(),
+        copies,
+        "no copy over an existing file"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
+    let os = std::io::Error::from_raw_os_error;
+    for code in [
+        libc::EXDEV,
+        libc::EPERM,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::EMLINK,
+    ] {
+        assert!(link_unsupported(&os(code)), "{code}");
+    }
+    for code in [
+        libc::EEXIST,
+        libc::ENOENT,
+        libc::EACCES,
+        libc::EIO,
+        libc::ENOSPC,
+    ] {
+        assert!(!link_unsupported(&os(code)), "{code}");
+    }
+}

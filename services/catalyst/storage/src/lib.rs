@@ -339,8 +339,8 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
 /// How old a staging file must be before the startup sweep treats it as an orphan.
 ///
-/// Staging names carry the writer's pid, but pid reuse makes "is that process alive" unreliable, so
-/// age is the discriminator. Unlinking a live writer's staging file does not corrupt anything -- on
+/// A staging name says nothing about whether its writer is alive (its token is random and the
+/// writer may run on another host sharing the store), so age is the discriminator. Unlinking a live writer's staging file does not corrupt anything -- on
 /// POSIX its descriptor stays valid against the now-unnamed inode -- but the store then FAILS at the
 /// rename with `ENOENT`, so a careless sweep turns another process's healthy in-flight write into a
 /// spurious error. The threshold clears any plausible single-file write (a multi-GB asset onto a slow
@@ -351,18 +351,33 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// that only the next start reclaims.
 pub(crate) const STAGING_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-pub fn staging_path(final_path: &Path, fallback_stem: &str, seq: u64) -> PathBuf {
-    let base = final_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(fallback_stem);
-    final_path.with_file_name(format!(
-        "{}.{}.{}{}",
-        base,
-        std::process::id(),
-        seq,
-        STAGING_SUFFIX
-    ))
+/// Names one [`Storage`]'s staging files `<base>.<token>.<seq>.tmp`. The token is random per
+/// instance, so processes sharing a store never pick the same name, even when every one of them
+/// runs as PID 1 and their counters agree.
+#[derive(Debug)]
+pub(crate) struct StagingNames {
+    token: String,
+    seq: AtomicU64,
+}
+
+impl StagingNames {
+    pub(crate) fn new() -> Self {
+        Self {
+            token: uuid::Uuid::new_v4().simple().to_string(),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    /// A fresh staging path beside `final_path`; `fallback_stem` stands in for a final path
+    /// without a UTF-8 file name.
+    pub(crate) fn next(&self, final_path: &Path, fallback_stem: &str) -> PathBuf {
+        let base = final_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(fallback_stem);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        final_path.with_file_name(format!("{base}.{}.{seq}{STAGING_SUFFIX}", self.token))
+    }
 }
 
 /// Unlinks a staging file unless the write committed.
@@ -406,7 +421,7 @@ impl Drop for StagingGuard {
 /// held by the caller cannot cover this step: tokio's fs calls run on the blocking pool and keep
 /// running after the awaiting future is dropped, so a store cancelled here went on to create the file
 /// milliseconds after the only thing that could remove it was gone (a 1 ms timeout around `store()`
-/// leaked `<id>.<pid>.<seq>.tmp` every time). The oneshot either delivers both to a caller that is
+/// leaked its staging file every time). The oneshot either delivers both to a caller that is
 /// still there or drops both -- running the guard -- so the file never exists without its guard.
 pub async fn create_staging_file(
     tmp_path: PathBuf,

@@ -23,7 +23,7 @@ use crate::auth::{HashV1Writer, is_canonical_cid};
 use crate::batch_deployer::{BatchDeployer, DeploymentReport};
 use crate::deploy_remote_entity::{BodyStats, DecodedSink, stream_body};
 use crate::http::read_body_capped;
-use crate::storage::{StagingGuard, Storage, create_staging_file, resolve_file_path, staging_path};
+use crate::storage::{StagingGuard, Storage, create_staging_file, resolve_file_path};
 
 /// Cap on a snapshot body, wire and decoded, enforced as it streams to disk.
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
@@ -58,8 +58,6 @@ fn entry_preview(item: &serde_json::Value) -> String {
     preview.truncate(preview.floor_char_boundary(SNAPSHOT_PREVIEW_BYTES));
     preview
 }
-
-static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The stored snapshot as a byte stream. Snapshot files are gzip on the wire (peers serve them
 /// stored) and are unwrapped on the way; a plain file passes through. The caller bounds the
@@ -889,12 +887,9 @@ async fn spool_snapshot(
             .await
             .map_err(|e| format!("creating {}: {e}", dir.display()))?;
     }
-    let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let (file, guard) = create_staging_file(staging_path(
-        &final_path.with_file_name("peer-snapshot"),
-        "peer-snapshot",
-        seq,
-    ))
+    let (file, guard) = create_staging_file(
+        storage.staging_path(&final_path.with_file_name("peer-snapshot"), "peer-snapshot"),
+    )
     .await
     .map_err(|e| e.to_string())?;
     let mut sink = SnapshotSpool { file, hasher };

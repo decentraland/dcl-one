@@ -9,11 +9,9 @@ use tracing::{debug, warn};
 use super::Denylist;
 
 use super::{
-    FileIds, KnownShards, StorageError, create_staging_file, ensure_file_path, open_for_read,
-    resolve_file_path, staging_path, stat_for_read,
+    FileIds, KnownShards, StagingNames, StorageError, create_staging_file, ensure_file_path,
+    open_for_read, resolve_file_path, stat_for_read,
 };
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// `store_file` calls that copied because the hard link failed.
 static COPY_FALLBACKS: AtomicU64 = AtomicU64::new(0);
@@ -46,6 +44,7 @@ pub struct Storage {
     known_shards: KnownShards,
     kind: &'static str,
     denylist: Arc<Denylist>,
+    staging: StagingNames,
 }
 
 impl Storage {
@@ -65,11 +64,18 @@ impl Storage {
             root,
             kind,
             denylist: Arc::new(Denylist::default()),
+            staging: StagingNames::new(),
         })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// A staging path beside `final_path` that no other writer of this store uses, including
+    /// other processes sharing the root.
+    pub fn staging_path(&self, final_path: &Path, fallback_stem: &str) -> PathBuf {
+        self.staging.next(final_path, fallback_stem)
     }
 
     /// The moderation projection every byte read consults: the operator's `content.denylist` and
@@ -90,9 +96,8 @@ impl Storage {
 
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
 
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let (mut file, mut staging) =
-            create_staging_file(staging_path(&path, self.kind, seq)).await?;
+            create_staging_file(self.staging_path(&path, self.kind)).await?;
         file.write_all(&data).await?;
         file.sync_all().await?;
         drop(file);
@@ -120,18 +125,14 @@ impl Storage {
     /// Runs detached on the blocking pool, so a dropped caller never leaks a staging file.
     pub async fn store_file(&self, hash: &str, src: &Path) -> Result<(), StorageError> {
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging_target = staging_path(&path, self.kind, seq);
+        let staging_target = self.staging_path(&path, self.kind);
         let src = src.to_path_buf();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            let mut staging = super::StagingGuard::new(staging_target.clone());
-            if let Err(error) = std::fs::hard_link(&src, &staging_target) {
-                if COPY_FALLBACKS.fetch_add(1, Ordering::Relaxed) == 0 {
-                    warn!(%error, src = %src.display(), "store_file: hard link failed, copying instead (is the upload spool on another filesystem?)");
-                }
-                crate::COPY_FALLBACKS.handle([]).increment(1);
-                std::fs::copy(&src, &staging_target)?;
-            }
+            // Armed only once this call made the file: a name already taken is another writer's.
+            link_or_copy(&src, &staging_target)?;
+            // Never disarmed: when the final path is already a link to `src`, `rename(2)` succeeds
+            // without moving anything, and the guard then unlinks the staging name it left.
+            let _staging = super::StagingGuard::new(staging_target.clone());
             // Windows requires a writable handle to flush the staged bytes.
             std::fs::OpenOptions::new()
                 .read(true)
@@ -139,7 +140,6 @@ impl Storage {
                 .open(&staging_target)?
                 .sync_all()?;
             std::fs::rename(&staging_target, &path)?;
-            staging.disarm();
             if let Some(parent) = path.parent()
                 && let Ok(dir) = std::fs::File::open(parent)
             {
@@ -394,7 +394,7 @@ impl Storage {
     }
 
     /// See [`FileIds`] for the contract. The round-trip filter matters for both trees: a staging
-    /// file left by a cancelled store is named `<id>.<pid>.<seq>.tmp`, which no read can resolve,
+    /// file left by a cancelled store is named `<id>.<token>.<seq>.tmp`, which no read can resolve,
     /// and offering it as an id makes a consumer that syncs from this list act on content that does
     /// not exist.
     pub fn all_file_ids<'a>(&'a self, prefix: Option<&'a str>) -> FileIds<'a> {
@@ -466,6 +466,69 @@ impl OpenedContent {
         let rest = tokio_util::io::ReaderStream::with_capacity(self.file, 64 * 1024);
         axum::body::Body::from_stream(
             futures::stream::iter([Ok::<_, std::io::Error>(consumed)]).chain(rest),
+        )
+    }
+}
+
+/// Creates `dst` holding the bytes of `src`: a hard link, or a copy where a link cannot work
+/// ([`link_unsupported`]). Either way `dst` must not exist yet, so a name another writer holds
+/// fails with `AlreadyExists` and its file is left untouched. A copy that fails part-way is removed.
+fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let Err(error) = std::fs::hard_link(src, dst) else {
+        return Ok(());
+    };
+    if !link_unsupported(&error) {
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!("hard link into the store failed: {error}"),
+        ));
+    }
+    if COPY_FALLBACKS.fetch_add(1, Ordering::Relaxed) == 0 {
+        warn!(%error, src = %src.display(), "store_file: hard link unsupported, copying instead (is the upload spool on another filesystem, or does the store's filesystem lack hard links?)");
+    }
+    crate::COPY_FALLBACKS.handle([]).increment(1);
+    let mut from = std::fs::File::open(src)?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    if let Err(error) = std::io::copy(&mut from, &mut to) {
+        drop(to);
+        let _ = std::fs::remove_file(dst);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Whether a failed `link(2)` means links cannot work here, so a copy is the way to store: another
+/// filesystem (`EXDEV`), a filesystem without hard links (`EPERM`, `ENOTSUP`/`EOPNOTSUPP`,
+/// `ENOSYS`, the Linux NFS client's internal `ENOTSUPP`), or a source at its link limit (`EMLINK`).
+/// Anything else, `EEXIST` above all, is a real failure: a copy would not fix it.
+fn link_unsupported(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // The Linux kernel's `ENOTSUPP`, which an NFS client can leak to user space.
+        const KERNEL_ENOTSUPP: i32 = 524;
+        error.raw_os_error().is_some_and(|code| {
+            [
+                libc::EXDEV,
+                libc::EPERM,
+                libc::ENOTSUP,
+                libc::EOPNOTSUPP,
+                libc::ENOSYS,
+                libc::EMLINK,
+                KERNEL_ENOTSUPP,
+            ]
+            .contains(&code)
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::CrossesDevices
+                | std::io::ErrorKind::Unsupported
+                | std::io::ErrorKind::PermissionDenied
         )
     }
 }
