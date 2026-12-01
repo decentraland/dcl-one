@@ -1,4 +1,5 @@
 """An image is published only with a successful key scan of the UI gallery bytes it ships."""
+import contextlib
 import http.client
 import importlib.util
 import io
@@ -297,12 +298,20 @@ def http_error(code, reason, body=b'', url='https://api.github.com/repos/decentr
     return urllib.error.HTTPError(url, code, reason, message, io.BytesIO(body))
 
 
+class _Unreadable(io.BytesIO):
+    def read(self, *_):
+        raise ConnectionResetError(54, 'reset')
+
+
+CLOCK = 1764612345
+
+
 class GitHubFetchTest(unittest.TestCase):
     """Every answer the receipt reads either parses or fails: none reads as "nothing found"."""
 
     def setUp(self):
         self.slept = []
-        self.gh = receipt.GitHub('decentraland/dcl-one', 'token', sleep=self.slept.append)
+        self.gh = receipt.GitHub('decentraland/dcl-one', 'token', sleep=self.slept.append, now=lambda: CLOCK)
 
     def answer(self, *outcomes):
         self.opened = unittest.mock.Mock(side_effect=[
@@ -385,7 +394,7 @@ class GitHubFetchTest(unittest.TestCase):
     def test_rate_limit_waits_are_shared_by_every_call(self):
         def limited():
             return http_error(403, 'Forbidden', b'{"message": "API rate limit exceeded for installation ID 1."}',
-                              X_RateLimit_Remaining='0', X_RateLimit_Reset='1764612345')
+                              X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK))
 
         with self.answer(limited(), limited(), b'{"id": 1}'):
             self.gh.api('actions/artifacts/1')
@@ -395,6 +404,27 @@ class GitHubFetchTest(unittest.TestCase):
                     "(x-ratelimit-remaining=0, x-ratelimit-reset=1764612345); rerun once the repository's API budget")):
                 self.gh.api('actions/artifacts/1')
         self.assertEqual((self.opened.call_count, self.slept), (3, [60, 120, 240, 240]))
+
+    def test_a_rate_limit_waits_as_long_as_github_asks(self):
+        limits = ((http_error(403, 'Forbidden', b'{"message": "secondary rate limit"}', Retry_After='300'), 300),
+                  (http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 200)), 200),
+                  (http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 10)), 60))
+        for limit, wait in limits:
+            with self.subTest(wait=wait):
+                self.setUp()
+                with self.answer(limit, b'{"id": 1}'):
+                    self.assertEqual(self.gh.api('actions/artifacts/1'), {'id': 1})
+                self.assertEqual(self.slept, [wait])
+
+    def test_a_rate_limit_that_outlasts_the_wait_budget_fails_at_once(self):
+        with self.answer(http_error(403, 'Forbidden', X_RateLimit_Remaining='0', X_RateLimit_Reset=str(CLOCK + 2400))):
+            with self.assertRaisesRegex(receipt.FetchError, "rerun once the repository's API budget resets"):
+                self.gh.api('actions/artifacts/1')
+        self.assertEqual((self.opened.call_count, self.slept), (1, []))
+
+    def test_a_failure_with_an_unreadable_body_and_no_headers_is_still_named(self):
+        error = urllib.error.HTTPError('https://api.github.com/x', 502, 'Bad Gateway', None, _Unreadable())
+        self.assertEqual(receipt._failure(error), 'HTTP 502 Bad Gateway')
 
     def test_a_permission_403_or_a_missing_path_fails_at_once(self):
         failures = (http_error(403, 'Forbidden', b'{"message": "Resource not accessible by integration"}'),
@@ -414,7 +444,8 @@ class GitHubFetchTest(unittest.TestCase):
                               b'<Error>\n  <Message>Egress is over the account limit.\nRequestId:1</Message>\n</Error>',
                               url='https://results.blob.example/log?sig=SECRET')
 
-        with self.answer(*(storage_503() for _ in range(5))):
+        printed = io.StringIO()
+        with self.answer(*(storage_503() for _ in range(5))), contextlib.redirect_stdout(printed):
             with self.assertRaises(receipt.FetchError) as raised:
                 self.gh.text('actions/jobs/1/logs')
         requests = [call.args[0] for call in self.opened.call_args_list]
@@ -422,6 +453,9 @@ class GitHubFetchTest(unittest.TestCase):
                          {'https://api.github.com/repos/decentraland/dcl-one/actions/jobs/1/logs'})
         self.assertEqual(len({id(request) for request in requests}), 5)
         self.assertNotRegex(str(raised.exception), r'blob|sig=|\n')
+        retries = printed.getvalue().splitlines()
+        self.assertEqual(len(retries), 4)
+        self.assertNotRegex(printed.getvalue(), r'blob|sig=')
 
 
 class DigestTest(unittest.TestCase):

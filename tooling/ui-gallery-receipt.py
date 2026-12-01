@@ -48,6 +48,7 @@ CANDIDATES_PER_INPUT = 100
 PAGE = 100
 MAX_PAGES = 10
 RETRIES = 4
+RATE_BUDGET = 660
 SERVER_ERRORS = (500, 502, 503, 504)
 RATE_HEADERS = ('x-ratelimit-remaining', 'x-ratelimit-reset', 'retry-after')
 # A scan run is created when its Shared UI library run ends; a rerun moves the window with the run's latest attempt.
@@ -134,13 +135,23 @@ def _failure(error):
     return ' '.join(detail.split())
 
 
+def _rate_wait(headers, now):
+    retry_after = headers.get('retry-after') or ''
+    if retry_after.isdigit():
+        return int(retry_after)
+    reset = headers.get('x-ratelimit-reset') or ''
+    if headers.get('x-ratelimit-remaining') == '0' and reset.isdigit():
+        return max(0, int(reset) - int(now))
+    return 0
+
+
 class GitHub:
     """The REST API over HTTPS with the job's token. Logs come back as bytes, escape sequences included."""
 
-    def __init__(self, repo, token, api='https://api.github.com', sleep=time.sleep):
-        self.repo, self.token, self.base, self.sleep = repo, token, api, sleep
+    def __init__(self, repo, token, api='https://api.github.com', sleep=time.sleep, now=time.time):
+        self.repo, self.token, self.base, self.sleep, self.now = repo, token, api, sleep, now
         self.opener = urllib.request.build_opener(_NoAuthOnRedirect)
-        self.throttled = 0
+        self.throttled = self.waited = 0
 
     def _url(self, path):
         return f'{self.base}/repos/{self.repo}/{path}' if path else f'{self.base}/repos/{self.repo}'
@@ -160,18 +171,19 @@ class GitHub:
                 body = self._open(path)
                 break
             except urllib.error.HTTPError as error:
-                detail = _failure(error)
+                detail, headers = _failure(error), error.headers or {}
                 limited = error.code == 429 or error.code == 403 and (
-                    (error.headers or {}).get('x-ratelimit-remaining') == '0' or 'rate limit' in detail.lower())
+                    headers.get('x-ratelimit-remaining') == '0' or 'rate limit' in detail.lower())
                 transient = error.code in SERVER_ERRORS
             except (OSError, http.client.HTTPException) as error:
                 detail = ' '.join(f'{type(error).__name__}: {error}'.split())
                 limited, transient = False, True
             if limited:
-                if self.throttled >= RETRIES:
+                delay = max(60 * 2 ** min(self.throttled, 2), _rate_wait(headers, self.now()))
+                if self.waited + delay > RATE_BUDGET:
                     raise FetchError(f"GET {path} failed: {detail}; rerun once the repository's API budget resets")
-                delay = 60 * 2 ** min(self.throttled, 2)
                 self.throttled += 1
+                self.waited += delay
             elif transient and attempt < RETRIES:
                 attempt += 1
                 delay = 2 ** attempt
