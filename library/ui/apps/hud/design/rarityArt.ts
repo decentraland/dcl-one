@@ -33,6 +33,21 @@ export function rarityPanel(rarity?: string | null): string {
   return PANEL[rarity.toLowerCase()] ?? infoBase
 }
 
+// The panels fetched and decoded ahead, held so the browser keeps them: an item's panel art then shows
+// with its name and description, not after them on the first item of each rarity.
+let preloaded: HTMLImageElement[] | null = null
+
+/** Fetches and decodes every detail-panel background once, ahead of the first item shown on one. */
+export function preloadRarityPanels(): void {
+  if (preloaded != null || typeof Image !== 'function') return
+  preloaded = [infoEmpty, ...Object.values(PANEL)].map((src) => {
+    const img = new Image()
+    img.decoding = 'async'
+    img.src = src
+    return img
+  })
+}
+
 const RARITIES: readonly Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
 
 /** A rarity as a service names it (any case), or base for one it doesn't know. */
