@@ -16,6 +16,11 @@ pub struct ImposterMesh {
     pub with_bake_attributes: bool,
 }
 
+pub(crate) enum ImposterProxy {
+    SharedCube,
+    Clipped(ImposterMesh),
+}
+
 impl Default for ImposterMesh {
     fn default() -> Self {
         Self {
@@ -31,7 +36,7 @@ impl ImposterMesh {
         spec: &ImposterSpec,
         source_level: usize,
         target: &SceneImposter,
-    ) -> Option<(Transform, Self)> {
+    ) -> Option<(Transform, ImposterProxy)> {
         // Extend the proxy to the world floor. Keep the bake's transform when
         // clipping the vertices so the shader samples the same baked region.
         let min = Vec3::new(
@@ -43,11 +48,11 @@ impl ImposterMesh {
         let transform = Transform::from_translation((min + max) * 0.5)
             .with_scale((max - min).max(Vec3::splat(0.001)) * (1.0 + source_level as f32 / 1000.0));
 
-        let unit = Self::default();
         if target.as_ingredient || source_level == target.level {
-            return Some((transform, unit));
+            return Some((transform, ImposterProxy::SharedCube));
         }
 
+        let unit = Self::default();
         let origin = target.parcel.as_vec2() * Vec2::new(PARCEL_SIZE, -PARCEL_SIZE);
         let size = (1 << target.level) as f32 * PARCEL_SIZE;
         let tile_min = origin - Vec2::new(0.0, size);
@@ -62,16 +67,16 @@ impl ImposterMesh {
         }
 
         if min == unit.min.xz() && max == unit.max.xz() {
-            return Some((transform, unit));
+            return Some((transform, ImposterProxy::SharedCube));
         }
 
         Some((
             transform,
-            Self {
+            ImposterProxy::Clipped(Self {
                 min: Vec3::new(min.x, unit.min.y, min.y),
                 max: Vec3::new(max.x, unit.max.y, max.y),
                 with_bake_attributes: false,
-            },
+            }),
         ))
     }
 }
@@ -148,7 +153,11 @@ mod tests {
                 level: 0,
                 as_ingredient: false,
             };
-            let (transform, mesh) = ImposterMesh::render_proxy(&spec, 2, &target).unwrap();
+            let Some((transform, ImposterProxy::Clipped(mesh))) =
+                ImposterMesh::render_proxy(&spec, 2, &target)
+            else {
+                panic!("expected a clipped fallback proxy");
+            };
             let aabb = mesh.build().compute_aabb().unwrap();
             let min = transform.transform_point(aabb.min().into()).xz();
             let max = transform.transform_point(aabb.max().into()).xz();
@@ -195,15 +204,11 @@ mod tests {
             as_ingredient: false,
         };
         let (transform, displayed) = ImposterMesh::render_proxy(&spec, 1, &target).unwrap();
-        assert_eq!(displayed.min, Vec3::splat(-0.5));
-        assert_eq!(displayed.max, Vec3::splat(0.5));
-        assert!(displayed.with_bake_attributes);
+        assert!(matches!(displayed, ImposterProxy::SharedCube));
 
         target.as_ingredient = true;
         let (bake_transform, ingredient) = ImposterMesh::render_proxy(&spec, 1, &target).unwrap();
         assert_eq!(bake_transform, transform);
-        assert_eq!(ingredient.min, Vec3::splat(-0.5));
-        assert_eq!(ingredient.max, Vec3::splat(0.5));
-        assert!(ingredient.with_bake_attributes);
+        assert!(matches!(ingredient, ImposterProxy::SharedCube));
     }
 }

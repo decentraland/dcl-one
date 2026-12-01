@@ -1,10 +1,10 @@
 use crate::{
-    debug_imposters::ImposterDebugTintPlugin,
-    render::{DebugImpostersEnabled, RetryImposter, SceneImposter},
+    debug_imposters::{DebugImpostersEnabled, ImposterDebugTintPlugin},
+    render::{RetryImposter, SceneImposter},
 };
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
-use common::structs::{AppConfig, DebugInfo, SceneLoadDistance};
+use common::structs::{AppConfig, SceneLoadDistance};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
 pub(super) struct LodDebugPanelPlugin;
@@ -66,15 +66,10 @@ struct DebugImpostersCommand {
 fn toggle_debug_imposters(
     mut input: ConsoleCommand<DebugImpostersCommand>,
     mut enabled: ResMut<DebugImpostersEnabled>,
-    mut debug: ResMut<DebugInfo>,
 ) {
     if let Some(Ok(command)) = input.take() {
         enabled.0 = command.on.unwrap_or(!enabled.0);
-        if !enabled.0 {
-            debug.info.remove("Imposter memory");
-            debug.info.remove("Imposter states");
-        }
-        input.reply_ok(format!("imposter debug info: {}", enabled.0));
+        input.reply_ok(format!("debug imposters: {}", enabled.0));
     }
 }
 

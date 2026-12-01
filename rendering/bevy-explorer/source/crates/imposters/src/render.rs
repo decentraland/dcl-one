@@ -18,7 +18,7 @@ use bevy::{
 use boimp::{bake::ImposterBakeMaterialPlugin, render::Imposter, ImposterLoaderSettings};
 use common::{
     sets::SceneSets,
-    structs::{AppConfig, CurrentRealm, DebugInfo, PrimaryCamera, PrimaryUser},
+    structs::{AppConfig, CurrentRealm, PrimaryCamera, PrimaryUser},
     util::{TaskCompat, TaskExt, TryPushChildrenEx},
 };
 use ipfs::IpfsAssetServer;
@@ -35,15 +35,12 @@ use scene_runner::{
 use crate::{
     bake_scene::IMPOSTERCEPTION_LAYER,
     floor_imposter::{FloorImposter, FloorImposterLoader},
-    imposter_mesh::ImposterMesh,
+    imposter_mesh::{ImposterMesh, ImposterProxy},
     imposter_spec::{floor_path, load_imposter, texture_path, BakedScene, ImposterSpec},
     DclImposterPlugin,
 };
 
 pub struct DclImposterRenderPlugin;
-
-#[derive(Resource, Default)]
-pub struct DebugImpostersEnabled(pub bool);
 
 impl Plugin for DclImposterRenderPlugin {
     fn build(&self, app: &mut App) {
@@ -55,7 +52,6 @@ impl Plugin for DclImposterRenderPlugin {
         .insert_resource(ImposterTiling::Pending)
         .init_resource::<ImposterFocus>()
         .init_resource::<ImposterManagerData>()
-        .init_resource::<DebugImpostersEnabled>()
         .init_asset_loader::<FloorImposterLoader>()
         .add_systems(Startup, setup)
         .add_systems(
@@ -64,12 +60,7 @@ impl Plugin for DclImposterRenderPlugin {
         )
         .add_systems(
             Update,
-            (
-                focus_imposters,
-                spawn_imposters,
-                load_imposters,
-                debug_write_imposters.run_if(|e: Res<DebugImpostersEnabled>| e.0),
-            )
+            (focus_imposters, spawn_imposters, load_imposters)
                 .chain()
                 .in_set(SceneSets::PostLoop),
         )
@@ -1168,14 +1159,14 @@ fn load_imposters(
                     Some((imposter, transform, proxy))
                 });
                 if let Some((imposter, transform, proxy)) = volume {
-                    let unit = ImposterMesh::default();
-                    let (mesh, aabb) = if proxy.min == unit.min && proxy.max == unit.max {
-                        (imposter_meshes.cube.clone(), imposter_meshes.aabb)
-                    } else {
-                        (
+                    let (mesh, aabb) = match proxy {
+                        ImposterProxy::SharedCube => {
+                            (imposter_meshes.cube.clone(), imposter_meshes.aabb)
+                        }
+                        ImposterProxy::Clipped(proxy) => (
                             meshes.add(proxy.build()),
                             Aabb::from_min_max(proxy.min, proxy.max),
-                        )
+                        ),
                     };
 
                     c.spawn((
@@ -1246,40 +1237,4 @@ fn load_imposters(
                 }
             });
     }
-}
-
-fn debug_write_imposters(
-    assets: Res<Assets<Imposter>>,
-    tick: Res<FrameCount>,
-    mut debug: ResMut<DebugInfo>,
-    done: Query<&SceneImposter, Without<RetryImposter>>,
-    pending: Query<&SceneImposter, With<RetryImposter>>,
-) {
-    if !tick.0.is_multiple_of(100) {
-        return;
-    }
-
-    let mut count = 0;
-    let mut memory: usize = 0;
-    for (_, imposter) in assets.iter() {
-        count += 1;
-        memory += imposter.vram_bytes;
-    }
-
-    debug.info.insert(
-        "Imposter memory",
-        format!(
-            "{} bytes ({} mb) over {} imposters",
-            memory,
-            memory / 1024 / 1024,
-            count
-        ),
-    );
-
-    let done = done.iter().count();
-    let pending = pending.iter().count();
-    debug.info.insert(
-        "Imposter states",
-        format!("done: {done}, pending: {pending}"),
-    );
 }

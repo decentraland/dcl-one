@@ -86,6 +86,10 @@ scenario('the debug panel shows live plugin data and can play an avatar emote', 
     await expand('LOD')
     const lodState = () => explorer.json<{ debug_imposters: boolean }>('/lod_state')
     const { debug_imposters: initialImposterDebug } = await lodState()
+    assert.equal(
+      await explorer.run(`/debug_imposters ${initialImposterDebug}`),
+      `debug imposters: ${initialImposterDebug}`,
+    )
     const waitImposterDebug = (enabled: boolean) => until(lodState, (state) => state.debug_imposters === enabled,
       { timeoutMs: 10_000, what: `imposter coloring to be ${enabled ? 'on' : 'off'}` })
     try {

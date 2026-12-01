@@ -11,12 +11,15 @@ use boimp::{
     Imposter,
 };
 
-use crate::render::{DebugImpostersEnabled, SceneImposter};
+use crate::render::SceneImposter;
 
 const BOIMP_VERTEX: Handle<Shader> = weak_handle!("ff86185c-bf78-46e3-b706-c21f8b22a581");
 const BOIMP_FRAGMENT: Handle<Shader> = weak_handle!("20036dff-2ed9-4b19-b763-e96500175228");
 const VERTEX_IMPORT: &str = "dcl_imposters::boimp_vertex";
 const FRAGMENT_IMPORT: &str = "dcl_imposters::boimp_fragment";
+
+#[derive(Resource, Default)]
+pub(super) struct DebugImpostersEnabled(pub bool);
 
 pub(super) struct ImposterDebugTintPlugin;
 
@@ -173,7 +176,10 @@ mod tests {
     use pipeline_test::{compile_pipelines, headless_app, render_target};
 
     use super::*;
-    use crate::{imposter_mesh::ImposterMesh, imposter_spec::ImposterSpec};
+    use crate::{
+        imposter_mesh::{ImposterMesh, ImposterProxy},
+        imposter_spec::ImposterSpec,
+    };
 
     /// Exercise the real forward shader and mesh extraction with two requests sharing one bake.
     #[test]
@@ -246,7 +252,11 @@ mod tests {
                 level: 0,
                 as_ingredient: false,
             };
-            let (transform, proxy) = ImposterMesh::render_proxy(&spec, 2, &tile).unwrap();
+            let Some((transform, ImposterProxy::Clipped(proxy))) =
+                ImposterMesh::render_proxy(&spec, 2, &tile)
+            else {
+                panic!("expected a clipped fallback proxy");
+            };
             let mesh = world.resource_mut::<Assets<Mesh>>().add(proxy.build());
             let parent = world
                 .spawn((tile, Transform::default(), Visibility::default()))
