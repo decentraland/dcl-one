@@ -15,8 +15,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, committee_index, contents_of, save_collection,
-    saved_item, signed_map, temp_storage, unique, upload, wallet,
+    FakeCommittee, FakeOracle, OWNER_KEY, blocked_by, committee_index, contents_of,
+    save_collection, saved_item, signed_map, temp_storage, unique, upload, wallet,
 };
 
 const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -718,6 +718,71 @@ async fn the_owner_deletes_a_draft_with_its_items_and_the_upload_records_no_othe
     )
     .await;
     assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn a_delete_waits_for_a_save_naming_one_of_its_files_and_keeps_its_upload_record() {
+    let oracle = FakeOracle::default();
+    let Some(node) = node(Options {
+        rpc: Some(oracle.url().await),
+        ..Options::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let owner = address(OWNER_KEY);
+    let (id, _, hashes) = draft(&node, 1).await;
+    let (other, _, _) = draft(&node, 0).await;
+    let sharing = Uuid::new_v4();
+    let own = unique("sharing");
+    saved_item(
+        &node.state.items,
+        &owner,
+        &json!({ "id": sharing, "name": "Sharing", "collection_id": other, "rarity": "common",
+                 "contents": contents_of(&[("own.glb", &own)]) }),
+    )
+    .await;
+    let mut saving = node.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('builder content ' || $1, 0))")
+        .bind(&hashes[0])
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *saving)
+        .await
+        .unwrap();
+    let path = format!("/v1/collections/{id}");
+    let ((status, body), ()) = tokio::join!(
+        call(&node.app, Some(OWNER_KEY), "DELETE", &path, Some(json!({}))),
+        async {
+            blocked_by(&node.pool, holder, "pg_advisory_xact_lock", 1).await;
+            sqlx::query(
+                "INSERT INTO builder.item_contents (item_id, file, hash, position, named_by) \
+                 VALUES ($1, 'shared.glb', $2, 1, $3)",
+            )
+            .bind(sharing)
+            .bind(&hashes[0])
+            .bind(&owner)
+            .execute(&mut *saving)
+            .await
+            .unwrap();
+            saving.commit().await.unwrap();
+        },
+    );
+    assert_eq!((status, body), (200, json!({ "ok": true, "data": true })));
+    let records: Vec<String> =
+        sqlx::query_scalar("SELECT hash FROM builder.uploaded_contents WHERE hash = ANY($1)")
+            .bind(&hashes)
+            .fetch_all(&node.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        records,
+        vec![hashes[0].clone()],
+        "the record the save's item named stays"
+    );
 }
 
 #[tokio::test]

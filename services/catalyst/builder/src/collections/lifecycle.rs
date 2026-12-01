@@ -20,7 +20,7 @@ use crate::collections::listing::ListQuery;
 use crate::curation::slack::Notice;
 use crate::http::{ApiError, Subject};
 use crate::items::listing::ItemsOut;
-use crate::items::save::forget_unnamed;
+use crate::items::save::{forget_unnamed, lock_hashes};
 use crate::limits::Listing;
 
 const CHAIN_UNKNOWN: &str = "The collection's chain state is not available. Try again later.";
@@ -91,7 +91,8 @@ pub async fn guard_address_change(
 /// waits while its lock holds or the node publishes it (423), and a
 /// standard one whose address changed after the chain was asked about it
 /// answers 503. The items go
-/// with it, their contents and the upload records no other item names, and
+/// with it, their contents and, under the advisory locks of the files they
+/// name ([`lock_hashes`]), the upload records no other item names, and
 /// the provider's virtual third party once no collection of the provider is
 /// left (builder-server's `delete_virtual_third_party_trigger`).
 pub async fn delete(state: &State, manage: &CollectionManage) -> Result<(), ApiError> {
@@ -146,19 +147,26 @@ pub async fn delete(state: &State, manage: &CollectionManage) -> Result<(), ApiE
             "deleted",
         ));
     }
-    let mut hashes: Vec<String> = sqlx::query_scalar(
-        "DELETE FROM builder.item_contents WHERE item_id IN \
-         (SELECT id FROM builder.items WHERE collection_id = $1) RETURNING hash",
+    let hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT hash FROM builder.item_contents WHERE item_id IN \
+           (SELECT id FROM builder.items WHERE collection_id = $1) \
+         UNION SELECT video FROM builder.items WHERE collection_id = $1 AND video IS NOT NULL",
     )
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    let videos: Vec<Option<String>> =
-        sqlx::query_scalar("DELETE FROM builder.items WHERE collection_id = $1 RETURNING video")
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-    hashes.extend(videos.into_iter().flatten());
+    lock_hashes(&mut tx, &hashes).await?;
+    sqlx::query(
+        "DELETE FROM builder.item_contents WHERE item_id IN \
+         (SELECT id FROM builder.items WHERE collection_id = $1)",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM builder.items WHERE collection_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let provider: Option<String> = sqlx::query_scalar(
         "DELETE FROM builder.collections WHERE id = $1 RETURNING third_party_id",
     )

@@ -47,6 +47,27 @@ pub async fn waiting_for_the_store(pool: &sqlx::PgPool) -> bool {
     .unwrap()
 }
 
+/// Waits until `n` backends running a statement that contains `fragment`
+/// wait on backend `blocker`, and panics when none does in five seconds.
+pub async fn blocked_by(pool: &sqlx::PgPool, blocker: i32, fragment: &str, n: i64) {
+    for _ in 0..200 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE $1 = ANY(pg_blocking_pids(pid)) AND strpos(query, $2) > 0",
+        )
+        .bind(blocker)
+        .bind(fragment)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("fewer than {n} statements with {fragment:?} waited on backend {blocker}");
+}
+
 pub async fn temp_storage() -> Arc<Storage> {
     let dir = std::env::temp_dir().join(format!("catalyst-builder-test-{}", Uuid::new_v4()));
     tokio::fs::create_dir_all(&dir).await.unwrap();
