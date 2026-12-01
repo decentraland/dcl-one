@@ -403,7 +403,7 @@ describe('PayoutsTab', () => {
   });
 
   describe('when the places of a cycle were paid in separate transactions', () => {
-    it('should link each place to its own transaction and the cycle to none', async () => {
+    it('should link only the cycle, to its first transaction', async () => {
       serveCycle(LATEST_CLOSED, [
         paid(place('a', { title: 'Example Place A' }), 9, LATEST_CLOSED),
         paid(place('c', { title: 'Example Place C' }), 4, OLDEST_CLOSED),
@@ -414,12 +414,12 @@ describe('PayoutsTab', () => {
       const rowOf = (text: string) =>
         within(within(table).getByText(text).closest('[role="row"]') as HTMLElement);
       const etherscan = { name: 'View transaction' };
-      expect(rowOf('Oct 16 - Oct 31, 2026').queryByRole('button', etherscan)).toBeNull();
-      expect(rowOf('Example Place A').getByRole('button', etherscan)).toBeTruthy();
-      fireEvent.click(rowOf('Example Place C').getByRole('button', etherscan));
+      expect(rowOf('Example Place A').queryByRole('button', etherscan)).toBeNull();
+      expect(rowOf('Example Place C').queryByRole('button', etherscan)).toBeNull();
+      fireEvent.click(rowOf('Oct 16 - Oct 31, 2026').getByRole('button', etherscan));
 
       expect(misc.openExternal).toHaveBeenCalledWith(
-        `https://etherscan.io/tx/0x${String(OLDEST_CLOSED.id).padStart(64, '0')}`,
+        `https://etherscan.io/tx/0x${String(LATEST_CLOSED.id).padStart(64, '0')}`,
       );
     });
   });

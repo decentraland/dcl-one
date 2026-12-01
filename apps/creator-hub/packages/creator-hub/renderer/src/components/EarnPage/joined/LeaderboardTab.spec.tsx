@@ -145,6 +145,23 @@ describe('LeaderboardTab', () => {
     });
   });
 
+  describe('when cycles have closed but no leaderboard is published yet', () => {
+    it('should show the empty state, never Get ready, and load no leaderboard', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(
+        ok({
+          cycles: CYCLES.cycles.map(entry => ({ ...entry, leaderboard_published_at: null })),
+        }),
+      );
+      renderTab();
+
+      expect((await screen.findByRole('status')).textContent).toBe(
+        'No payouts for this cycle yet.',
+      );
+      expect(screen.queryByRole('heading', { level: 2, name: 'Get ready!' })).toBeNull();
+      expect(api.getLeaderboard).not.toHaveBeenCalled();
+    });
+  });
+
   describe('when the leaderboard loads', () => {
     it('should list 20 places with medals for the top three', async () => {
       renderTab();
