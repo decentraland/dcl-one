@@ -191,23 +191,51 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  display: flex;
-  gap: var(--dcl-space-24);
-  overflow-x: auto;
-  padding: 0 var(--dcl-space-32);
   margin-top: var(--dcl-space-24);
   border-top: 1px solid var(--fm-line);
   border-bottom: 1px solid var(--fm-line);
   background: var(--dcl-bg-navbar-mobile);
   backdrop-filter: blur(14px);
-  scrollbar-width: none;
 }
-.toc::-webkit-scrollbar {
+/* The same column as the hero, the legend and the section cards. */
+.tocColumn {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 var(--dcl-space-32);
+}
+/* Scrolls sideways inside the column; an edge with more links beyond it fades out, as TabsBar's route list
+   does. The block padding keeps the links' focus ring inside the scroller's clip. */
+.tocScroll {
+  --toc-fade: var(--dcl-space-48);
+  --toc-fade-start: var(--dcl-space-0);
+  --toc-fade-end: var(--dcl-space-0);
+  display: flex;
+  gap: var(--dcl-space-4);
+  padding: var(--dcl-space-8) 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-padding-inline: var(--toc-fade);
+}
+.tocScroll::-webkit-scrollbar {
   display: none;
 }
-.tocLink {
-  flex: none;
-  min-height: 52px;
+.tocScroll[data-fade-start] {
+  --toc-fade-start: var(--toc-fade);
+}
+.tocScroll[data-fade-end] {
+  --toc-fade-end: var(--toc-fade);
+}
+.tocScroll:is([data-fade-start], [data-fade-end]) {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    var(--dcl-neutrals-black) var(--toc-fade-start),
+    var(--dcl-neutrals-black) calc(100% - var(--toc-fade-end)),
+    transparent
+  );
+}
+.tocNum {
+  color: var(--fm-click);
 }
 
 .map {
@@ -717,7 +745,7 @@ a.nodeJump:hover .label {
   .heroTop {
     margin-bottom: var(--dcl-space-48);
   }
-  .toc {
+  .tocColumn {
     padding: 0 var(--dcl-space-16);
   }
   .map {

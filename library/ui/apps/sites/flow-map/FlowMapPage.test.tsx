@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -112,6 +112,23 @@ describe('FlowMapPage', () => {
       const links = within(nav).getAllByRole('link')
       expect(links.map((link) => link.getAttribute('href'))).toEqual(['#entry', '#boot'])
       expect(links[0]?.textContent).toBe('01 Entry')
+    })
+
+    it('should fade only the edges of the section links that have more links beyond them', () => {
+      const scroller = screen
+        .getByRole('navigation', { name: 'Flow families' })
+        .querySelector('a')!.parentElement!
+      expect(scroller.hasAttribute('data-fade-start')).toBe(false)
+      expect(scroller.hasAttribute('data-fade-end')).toBe(false)
+      Object.defineProperty(scroller, 'scrollWidth', { configurable: true, value: 600 })
+      Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 200 })
+      fireEvent.scroll(scroller)
+      expect(scroller.hasAttribute('data-fade-start')).toBe(false)
+      expect(scroller.hasAttribute('data-fade-end')).toBe(true)
+      scroller.scrollLeft = 400
+      fireEvent.scroll(scroller)
+      expect(scroller.hasAttribute('data-fade-start')).toBe(true)
+      expect(scroller.hasAttribute('data-fade-end')).toBe(false)
     })
 
     it('should light the hovered chain and no other', async () => {

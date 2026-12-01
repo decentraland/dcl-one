@@ -1,7 +1,6 @@
-import { createContext, useContext, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { Tabs } from '../../../components/Tabs/Tabs'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 
 import type {
@@ -432,6 +431,46 @@ function AsciiDetails({ source, label }: { source: string; label: string }) {
   )
 }
 
+/** Marks the edges of a sideways scroller that have more content beyond them, for the stylesheet to fade. */
+function useEdgeFades() {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const update = () => {
+      const hidden = el.scrollWidth - el.clientWidth
+      el.toggleAttribute('data-fade-start', el.scrollLeft > 1)
+      el.toggleAttribute('data-fade-end', hidden - el.scrollLeft > 1)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    observer?.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      observer?.disconnect()
+    }
+  }, [])
+  return ref
+}
+
+function SectionNav({ sections }: { sections: FlowSection[] }) {
+  const scroller = useEdgeFades()
+  return (
+    <nav className={styles.toc} aria-label="Flow families">
+      <div className={styles.tocColumn}>
+        <div className={styles.tocScroll} ref={scroller}>
+          {sections.map((s) => (
+            <Button key={s.id} variant="text" size="sm" href={`#${s.id}`}>
+              <span className={styles.tocNum}>{s.num}</span> {s.title}
+            </Button>
+          ))}
+        </div>
+      </div>
+    </nav>
+  )
+}
+
 type FlowMapCopy = {
   backHref: string
   backLabel: string
@@ -508,17 +547,7 @@ export default function FlowMapPage({
             <Legend />
           </header>
 
-          <nav className={styles.toc} aria-label="Flow families">
-            {sections.map((s) => (
-              <Tabs
-                key={s.id}
-                mode="navigation"
-                href={`#${s.id}`}
-                label={`${s.num} ${s.title}`}
-                className={styles.tocLink}
-              />
-            ))}
-          </nav>
+          <SectionNav sections={sections} />
 
           <main className={styles.map}>
             {sections.map((s) => (
