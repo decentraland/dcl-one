@@ -571,6 +571,7 @@ class WorkflowTest(unittest.TestCase):
                       "        if: needs.build-deploy-web.outputs.publish == 'true'\n", job)
         self.assertIn("\n  publish-web:\n    if: needs.build-deploy-web.outputs.publish == 'true'\n", workflow)
         self.assertIn("(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ||\n"
+                      "          !startsWith(github.ref, 'refs/heads/') ||\n"
                       "          inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')\n", workflow)
         # No label gates the preview or its removal.
         self.assertNotIn('ci:preview', workflow)
