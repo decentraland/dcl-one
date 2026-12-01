@@ -184,8 +184,8 @@ exclusive lock, waiting at most 1 s and keeping the file past that: a
 refused or undecided read-through copy is unlinked only if no reference
 names it (its own `content.failed_deployments` rows aside, since a retry
 fetches the entity again), and a corrupt entity file is re-read and
-re-verified there before it is unlinked. So neither removes the entity file
-of a deployment another process committed, and a sync leader that buffered
+re-verified there before it is unlinked. So neither removes a valid entity
+file of a deployment another process committed, and a sync leader that buffered
 the entity stores it again in its flush. So the unlinks that skip the age
 floor never remove a file a content deployment commits: the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
