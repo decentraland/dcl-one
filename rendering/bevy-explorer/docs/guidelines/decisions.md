@@ -283,8 +283,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Don't keep a muted mic's track published. Muting unpublishes it, so no audio leaves a muted
     user. In a stream `MuteSpeakerFromCommunityVoiceChat` is still sent, so every client shows the
     same state (a focus pause is the exception, below).
-  - Don't play calls at the nearby-voice volume. Calls and streams follow `Voice Chat Volume` and
-    nearby players `Voice Volume`, both scaled by `Master`.
+  - Don't play calls at the nearby-voice volume. Calls and community voice streams follow
+    `Voice Chat Volume` and nearby players `Voice Volume`, both scaled by `Master`.
   - Don't rebuild a microphone route to change its input. On the web, Settings › Sounds ›
     Microphone (`config.audio.microphone`) moves each live track in place with livekit's
     `setDeviceId`, under the same publication. An unplugged input is left to livekit, which
@@ -393,6 +393,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unity-explorer's user menu has them; the request, blocked-list and community-member menus
     do not carry them.
   - Don't apply it to calls or community streams: as in unity-explorer it is nearby voice only.
+- **Videos and streams have their own volume.** unity-explorer
+  (`04c7a938ba06bffab6450070e49b5b6645b94bc5`) plays a scene's media players at the world
+  volume, the `In-World Music & SFX` slider. Here `Streaming Volume` sets the video players,
+  audio streams and livestreams that scenes play, and `Scene Volume` sets scene sounds only, so
+  a player can quiet one without the other. A saved configuration without a streaming value
+  starts at 100 and does not copy the saved Scene Volume: a missing value takes its default, as
+  for every other setting. A player who decreased Scene Volume sets the new slider once.
 - **Profiles from the centralized catalyst.** unity-explorer switches between the
   asset-bundle registry and a catalyst with `USE_CENTRALIZED_PROFILES` and reads a remote
   player's catalyst from their LiveKit metadata. We read the base-domain catalyst's lambdas:
@@ -761,8 +768,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   way the wheel turned, not how far, so the setting has nothing to scale there.
 - **Photo mode follows the engine's cursor convention.** unity-explorer's in-world camera has its
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
-  looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (G,
-  Unity's K) closes photo mode and opens the gallery, where Unity's K only closes it.
+  looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
+  as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor
