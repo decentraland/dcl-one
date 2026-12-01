@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use web_time::Instant;
 
 use crate::{
-    initialize_scene::{PointerResult, SceneHash, SceneLoading},
+    initialize_scene::{NoParcelScene, SceneHash, SceneLoading},
     renderer_context::{RendererSceneContext, FROZEN_BLOCK, STARTUP_TICKS},
     ring_parcels,
     update_world::gltf_container::GLTF_LOADING,
@@ -149,15 +149,14 @@ pub fn report_scene_load_times(
     let required = &containing_scene.live_scenes.required;
     let first_ring_ready = required.around == Some(player_parcel)
         && ring_parcels(player_parcel, 1).all(|parcel| {
-            match containing_scene.pointers.get(parcel) {
-                None => false,
-                Some(PointerResult::Nothing) => true,
-                Some(PointerResult::Exists { hash, .. }) if !required.hashes.contains(hash) => true,
-                Some(PointerResult::Exists { hash, .. }) => containing_scene
-                    .live_scenes
-                    .scenes
-                    .get(hash)
-                    .and_then(|scene| scenes.get(*scene).ok())
+            match containing_scene.parcel_hash(parcel) {
+                Err(NoParcelScene::Empty) => true,
+                Err(_) => false,
+                Ok(hash) if !required.hashes.contains(hash) => true,
+                Ok(_) => containing_scene
+                    .parcel_scene(parcel)
+                    .ok()
+                    .and_then(|scene| scenes.get(scene).ok())
                     .is_some_and(|(_, _, _, context, loading, _)| {
                         matches!(loading, Some(SceneLoading::Failed))
                             || context.is_some_and(scene_is_ready)
