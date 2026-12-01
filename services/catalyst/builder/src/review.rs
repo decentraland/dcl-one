@@ -229,7 +229,7 @@ pub async fn comment(
     let id = curator.collection();
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
-    let view = chain_state::for_decision(&mut tx).await?;
+    let view = chain_state::for_decision(&mut tx, state.settings.network.chain_id).await?;
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
     if !curated.published {
         return Err(not_published(id));
@@ -363,7 +363,7 @@ pub async fn appeal(
     let id = curator.collection();
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
-    let view = chain_state::for_decision(&mut tx).await?;
+    let view = chain_state::for_decision(&mut tx, state.settings.network.chain_id).await?;
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
     let newest = rows::newest_of_collection(&mut tx, id).await?;
     let from = newest.as_ref().and_then(|k| Status::parse(&k.status));
@@ -531,7 +531,7 @@ pub async fn retry(state: &SharedState, curator: Curator) -> Result<EventOut, Ap
     let id = curator.collection();
     let mut tx = state.items.pool().begin().await?;
     lock(&mut tx, id).await?;
-    let view = chain_state::for_decision(&mut tx).await?;
+    let view = chain_state::for_decision(&mut tx, state.settings.network.chain_id).await?;
     let curated = access::confirm_reviewer(&mut tx, &view, state, &curator).await?;
     if !curated.published {
         return Err(not_published(id));
@@ -633,7 +633,7 @@ pub(crate) async fn submit(
     signer: &str,
     note: &str,
 ) -> Result<Submitted, ApiError> {
-    let view = chain_state::for_decision(conn).await?;
+    let view = chain_state::for_decision(conn, state.settings.network.chain_id).await?;
     let changed =
         match validator::changed(conn, &view, &state.settings.network, collection, contract).await?
         {

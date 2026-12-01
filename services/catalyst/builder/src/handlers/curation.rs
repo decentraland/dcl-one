@@ -202,7 +202,7 @@ pub async fn curations(
     let rows = match scope {
         CurationScope::Every(_) => rows::newest_of_every_collection(&mut conn).await?,
         CurationScope::Own(wallet) => {
-            chain_state::for_read(&mut conn).await?;
+            chain_state::for_read(&mut conn, state.settings.network.chain_id).await?;
             rows::newest_of_wallet(&mut conn, wallet.address(), &wallet.provider_ids()).await?
         }
     };
