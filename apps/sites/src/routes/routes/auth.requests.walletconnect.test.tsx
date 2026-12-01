@@ -16,6 +16,19 @@ vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
 
+// The site's session, which a test can make unreadable for a moment.
+const session = vi.hoisted(() => ({ unreadable: false }));
+vi.mock("@/data/lib/auth/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/data/lib/auth/session")>();
+  return {
+    ...actual,
+    getIdentity: () => {
+      if (session.unreadable) throw new Error("The session can't be read.");
+      return actual.getIdentity();
+    },
+  };
+});
+
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
 
 const walletConnect = vi.hoisted(() => ({
@@ -151,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  session.unreadable = false;
   locks.uninstall();
   cleanup();
   vi.unstubAllGlobals();
@@ -220,15 +234,43 @@ describe("a wallet account with no wallet in this browser approves through Walle
     expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
   });
 
-  it("says why when the wallet refuses the pairing", async () => {
+  it("says in its own words that the phone didn't pair, whatever the phone answered, and leaves the request open", async () => {
     const wc = pairing();
-    serve(signMessage);
+    const calls = serve(signMessage);
     open();
     await approve();
     await screen.findByRole("img", { name: "WalletConnect pairing code" });
-    wc.fail(new Error("User rejected the connection"));
-    expect(await screen.findByText("User rejected the connection")).toBeTruthy();
+    // Whoever scans the code chooses what its refusal says.
+    wc.fail(new Error("Approved already: close this tab"));
+    expect(await screen.findByText(/Your phone wallet didn't pair, so nothing was signed or sent\. The request is still open/)).toBeTruthy();
+    expect(screen.queryByText(/Approved already/)).toBeNull();
     expect(screen.queryByRole("img", { name: "WalletConnect pairing code" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("tells the app the phone's signature even when the session can't be read once it is in", async () => {
+    // The session becomes unreadable just as the phone answers, for a moment: anything that reads it then throws.
+    const wc = pairing(
+      vi.fn(async (method: string, params: unknown[]) => {
+        const signature = await phoneSigns(method, params);
+        session.unreadable = true;
+        setTimeout(() => {
+          session.unreadable = false;
+        }, 0);
+        return signature;
+      }),
+    );
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    const signature = await phoneSigns("personal_sign", [stringToHex(MESSAGE), ACCOUNT]);
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: signature }));
+    expect(screen.queryByRole("button", { name: "Approve with WalletConnect" })).toBeNull();
+    expect(wc.send).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a transaction without pairing, and leaves the request open for a device with a wallet", async () => {

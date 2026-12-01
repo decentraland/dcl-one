@@ -215,6 +215,9 @@ const PHONE_DECLINED =
   "Your phone wallet declined it, so nothing was signed or sent. The request is still open: approve it again, or deny it here.";
 const PHONE_DID_NOT_SIGN =
   "Your phone wallet didn't sign it, so nothing was sent. The request is still open: approve it again, or deny it here.";
+// A phone wallet that didn't pair, whatever it answered: nothing was signed or told.
+const WALLETCONNECT_NOT_PAIRED =
+  "Your phone wallet didn't pair, so nothing was signed or sent. The request is still open: approve it again to show a new code.";
 // The phone wallet's five minutes ran out before it answered, or as it did: nothing was sent, and nothing is told.
 const WALLETCONNECT_TIMED_OUT =
   "The phone wallet didn't answer in time, so nothing was signed or sent. The request is still open: approve it again to pair a new session.";
@@ -1013,8 +1016,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           provider = await accountProvider(signer, beforeSign);
         }
       } catch (err) {
-        if (pairingAborted) cancelPairingRef.current = null;
-        setError((err as Error)?.message ?? "Couldn't connect your wallet.");
+        // A phone's refusal to pair comes in its own words, which whoever scans the code chooses: the page says it in
+        // its own. Nothing was signed or told, and the request stays open.
+        if (pairingAborted) {
+          cancelPairingRef.current = null;
+          console.error("The WalletConnect pairing failed", err);
+          setError(WALLETCONNECT_NOT_PAIRED);
+        } else {
+          setError((err as Error)?.message ?? "Couldn't connect your wallet.");
+        }
         setPhase("ready");
         return;
       }
@@ -1112,18 +1122,23 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // The page left, or the reader cancelled, while a phone wallet had a signature to give: its late answer is not
           // delivered. A relayed call that got this far was submitted, so its outcome still is.
           if (pairingAborted?.aborted && route?.kind !== "relayed") return;
+          // Any other wallet's answer is kept as soon as it is in, before anything else here can throw: the app is told
+          // it, and told it again from here if that report doesn't get through, without asking the wallet again.
+          if (!submission.owner) directAnswerRef.current = { sender, result };
           setDelivery("delivering");
           setPhase("done");
           // The creator is told about a tip by the node, which only takes the tipper's own signature: the site's session,
-          // when it is that account. Delivery can't change the tip, so it runs on its own.
-          const identity = getIdentity();
-          if (transfer?.kind === "tip" && typeof result === "string" && identity && isSameAccount(identity.signer, sender)) {
-            void notifyTip(identity, result);
+          // when it is that account. The notice is a courtesy that can't change the tip: it runs on its own, and nothing
+          // it reads can stop the app being told.
+          if (transfer?.kind === "tip" && typeof result === "string") {
+            try {
+              const identity = getIdentity();
+              if (identity && isSameAccount(identity.signer, sender)) void notifyTip(identity, result);
+            } catch (err) {
+              console.error("The tip notice couldn't read the session", err);
+            }
           }
           if (submission.owner) return;
-          // The app is told the wallet's answer, which is kept: a report that doesn't get through is told again from here,
-          // without asking the wallet again.
-          directAnswerRef.current = { sender, result };
           await deliverDirectAnswer();
         } catch (err) {
           if (executed) {
