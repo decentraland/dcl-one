@@ -1687,6 +1687,9 @@ const POINTER_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 /// The catalyst's 400s that refuse the pointer for now, not the entity. They carry no `Retry-After`.
 const POINTER_REFUSALS: [&str; 2] = ["Entity rate limited", "currently being deployed"];
 
+/// How much of the catalyst's reply to a deployment is read: its refusals are a short message.
+const DEPLOY_REPLY_BYTES: usize = 16 * 1024;
+
 /// Send a deployment, and send it once more when the catalyst refuses it for now with its word on
 /// when to come back (`Retry-After` on a 429 or a 503, up to `platform::http::MAX_RETRY_AFTER`):
 /// the server's own instruction, where reporting the save as failed would leave the user a change
@@ -1713,7 +1716,7 @@ async fn send_deployment(
         platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now)
     })
     .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER);
-    let body = response.bytes().await?.to_vec();
+    let body = platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?;
     let delay = retry_after.or_else(|| {
         let text = String::from_utf8_lossy(&body);
         (status == StatusCode::BAD_REQUEST && POINTER_REFUSALS.iter().any(|r| text.contains(r)))
@@ -1726,7 +1729,9 @@ async fn send_deployment(
             );
             async_std::task::sleep(delay).await;
             let response = again.send().await?;
-            Ok((response.status(), response.bytes().await?.to_vec()))
+            let status = response.status();
+            let body = platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?;
+            Ok((status, body))
         }
         _ => Ok((status, body)),
     }
@@ -2223,6 +2228,22 @@ mod deploy_tests {
         let (status, body) = send(&url).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body, RATE_LIMITED.as_bytes());
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reply_longer_than_the_cap_is_read_up_to_it() {
+        let long = |start: &str| bad_request(&format!("{start}{}", " ".repeat(DEPLOY_REPLY_BYTES)));
+
+        let (url, server) = serve(vec![long(INVALID)]);
+        let (status, body) = send(&url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body.len(), DEPLOY_REPLY_BYTES);
+        assert!(body.starts_with(INVALID.as_bytes()));
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (url, server) = serve(vec![long(RATE_LIMITED), OK.to_vec()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
         assert_eq!(server.join().unwrap().len(), 2);
     }
 }
