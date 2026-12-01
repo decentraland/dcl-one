@@ -4685,6 +4685,9 @@ mod tests {
     /// The chain behind [`curation_rpc`].
     #[derive(Default)]
     struct CurationChain {
+        /// A barrier every request naming block 97,780,435 waits at: the
+        /// reads of two attempts made at once.
+        empty_meet: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
         /// Event 97,780,435/8's metadata set to `'unattested'`, once, as
         /// the next transaction read arrives: a change in the middle of the
         /// attempt's confirmation.
@@ -4864,6 +4867,12 @@ mod tests {
                     _ => None,
                 })
                 .collect();
+            if blocks.contains(&97_780_435) {
+                let meet = chain.empty_meet.lock().unwrap().clone();
+                if let Some(meet) = meet {
+                    meet.wait().await;
+                }
+            }
             chain.widest.fetch_max(blocks.len(), Ordering::SeqCst);
             if body.is_array() && chain.batch_error.load(Ordering::SeqCst) {
                 return Json(json!({ "jsonrpc": "2.0", "id": null,
@@ -8911,6 +8920,153 @@ mod tests {
             assert_eq!(counts(&pool).await.rowless, 0, "{case}");
             assert!(disagreements(&pool).await.is_empty(), "{case}");
         }
+    }
+
+    /// Two attempts on the same scan that read the event's ninth and tenth
+    /// empty answers together (both having read eight before) dispute it:
+    /// the run is extended, and the threshold decided, from the count each
+    /// save writes under the scan's lock, so the second sees the first's.
+    /// Here both reads meet at the RPC, and both saves are held until each
+    /// is waiting on the other's, so neither can decide before the other
+    /// has read.
+    #[tokio::test]
+    async fn two_attempts_reading_the_tenth_empty_answer_together_dispute_it() {
+        use std::time::Duration;
+        let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        let (rpc_url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        chain.empty_logs.lock().unwrap().insert(97_780_435);
+        let due = "UPDATE shop.curation_attestation_retry \
+                   SET retry_after = timezone('UTC', now()) - interval '1 second'";
+        for _ in 0..8 {
+            sqlx::query(due).execute(&pool).await.unwrap();
+            repair(&pool, &rpc_url, &graph_url, 1000).await;
+        }
+        let run = "SELECT reads FROM shop.curation_attestation_absent \
+                   WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8";
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            8
+        );
+        sqlx::query(due).execute(&pool).await.unwrap();
+        *chain.empty_meet.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let mut holder = pool.begin().await.unwrap();
+        let held: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.curation_attestation_absent IN SHARE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let attempt = || {
+            let (pool, rpc_url, graph_url) = (pool.clone(), rpc_url.clone(), graph_url.clone());
+            tokio::spawn(async move {
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &graph_url,
+                    1000,
+                    usize::MAX,
+                    Duration::from_secs(12),
+                )
+                .await
+            })
+        };
+        let (first, second) = (attempt(), attempt());
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                let queued: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity t \
+                                    JOIN pg_stat_activity s ON t.pid = ANY (pg_blocking_pids(s.pid)) \
+                                    WHERE s.datname = current_database() AND $1 = ANY (pg_blocking_pids(t.pid)))",
+                )
+                .bind(held)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if queued {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both attempts at their saves, one waiting on the other's");
+        holder.rollback().await.unwrap();
+        first.await.unwrap();
+        second.await.unwrap();
+        let left: Option<i32> = sqlx::query_scalar(run).fetch_optional(&pool).await.unwrap();
+        assert_eq!(
+            (disagreements(&pool).await, left),
+            (vec![(97_780_435, 8)], None),
+            "disputed on the tenth, its run ended"
+        );
+    }
+
+    /// A read that finds the event's log ends its run of empty answers,
+    /// though the attempt's time runs out before the log's transaction is
+    /// read: the log's evidence is kept, and the run is gone.
+    #[tokio::test]
+    async fn a_found_log_ends_the_empty_run_though_its_transaction_is_not_read() {
+        use std::sync::atomic::Ordering;
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        let (rpc_url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        chain.empty_logs.lock().unwrap().insert(97_780_435);
+        repair(&pool, &rpc_url, &graph_url, 1000).await;
+        let run = "SELECT reads FROM shop.curation_attestation_absent \
+                   WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8";
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        sqlx::query(
+            "UPDATE shop.curation_attestation_retry \
+             SET retry_after = timezone('UTC', now()) - interval '1 second'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        chain.empty_logs.lock().unwrap().clear();
+        // 650 ms an answer in a 1.5 s attempt: the log is read, its
+        // transaction not.
+        chain.delay_ms.store(650, Ordering::SeqCst);
+        repair_within(
+            &pool,
+            &rpc_url,
+            &graph_url,
+            1000,
+            usize::MAX,
+            std::time::Duration::from_millis(1500),
+        )
+        .await;
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.curation_attestation_log \
+             WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 1, "the log was read, and its evidence kept");
+        let left: Option<i32> = sqlx::query_scalar(run).fetch_optional(&pool).await.unwrap();
+        assert_eq!(left, None, "the read that found the log ended the run");
     }
 
     /// Heights refused alone are no outage once the subgraph has proven a
