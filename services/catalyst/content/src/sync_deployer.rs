@@ -18,7 +18,8 @@
 //! rows or has already unlinked the file, and the flush finds it gone. A
 //! missing entity file is stored again from the bytes the entity was
 //! validated from, which the buffered entity keeps until its flush ends, so
-//! an eviction in another process never costs the entity. An entity missing
+//! an eviction in another process after validation does not send the entity
+//! to the retry worker. An entity missing
 //! a content file is left out of the batch and recorded as a failed
 //! deployment, so the retry worker downloads it again; the rest of the batch
 //! commits.
@@ -247,7 +248,7 @@ fn parse_entity_for_deploy(
         backoff_ms: 0,
         backlog_permit: None,
         buffered: None,
-        entity_file: bytes::Bytes::new(),
+        entity_file: bytes::Bytes::copy_from_slice(entity_data),
     })
 }
 
@@ -1227,7 +1228,6 @@ impl LiveSyncDeployer {
             .await?;
         parsed.context = context;
         parsed.buffered = Some(BufferedMark::new(entity_id));
-        parsed.entity_file = bytes::Bytes::copy_from_slice(entity_data);
         scene_parcels::report_drift(
             &parsed.entity_type,
             entity_id,

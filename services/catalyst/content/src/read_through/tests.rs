@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::auth::hash_bytes_v1;
-use crate::sync_test_support::{signed_chain, temp_storage, test_pool, unique};
+use crate::sync_test_support::{signed_chain, temp_storage, unique};
 use crate::tests::support::require_test_db;
 use crate::{ContentState, Settings, build_router};
 
@@ -211,6 +211,9 @@ struct Node {
     storage: Arc<Storage>,
     pool: PgPool,
     tmp: std::path::PathBuf,
+    /// Its own database: evictions wait at most a second for the exclusive store lock, which a
+    /// deploy of another test in a shared database could hold.
+    _db: crate::db::scratch::OwnedDatabase,
 }
 
 impl Node {
@@ -243,7 +246,13 @@ impl Node {
         file_sources: Vec<String>,
         validated: bool,
     ) -> Option<Self> {
-        let pool = test_pool(8).await?;
+        let db = crate::db::scratch::OwnedDatabase::new(
+            "read-through",
+            crate::db::scratch::Schema::Full,
+            8,
+        )
+        .await?;
+        let pool = db.pool.clone();
         let (storage, tmp) = temp_storage(tag).await;
         let validation = if validated {
             SyncValidation::Content(Arc::new(crate::validator::Sources::new(
@@ -282,6 +291,7 @@ impl Node {
             storage,
             pool,
             tmp,
+            _db: db,
         })
     }
 
@@ -1172,11 +1182,11 @@ async fn active_entity_docs_reads_local_or_through_without_the_callers_denylist(
 
 /// Two processes over one store root and one database: the sync leader (`a`) holds an entity it
 /// downloaded and has not flushed; a replica (`b`) runs the refused read-through's locked unlink
-/// (past the in-process `is_buffered` check, which cannot see another process). The unlink may
-/// remove the stored copy, but the leader's flush stores it again under the shared store lock, so
-/// its row commits with the file. Once that row is committed, the replica's unlink keeps the file.
+/// (past the in-process `is_buffered` check, which cannot see another process). The unlink
+/// removes the stored copy, but the leader's flush stores it again under the shared store lock,
+/// so its row commits with the file. Once that row is committed, the replica's unlink keeps it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_process_cannot_take_the_entity_file_the_sync_leader_holds() {
+async fn the_sync_leaders_held_entity_commits_with_its_file_despite_another_process() {
     use crate::db::scratch::{OwnedDatabase, Schema};
     // Its own database: the store lock is per database, and no other test may hold it.
     require_test_db!(Some(db) = OwnedDatabase::new("refused-two", Schema::Full, 4).await);
