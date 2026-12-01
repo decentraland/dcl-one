@@ -54,7 +54,6 @@ use crate::{
         SCENE_JS_SPAWN_TICK,
     },
     ring_parcels,
-    scene_lod::Rings,
     scene_partition::camera_facing,
     update_world::{visibility::VisibilityComponent, ComponentTracker},
     vec3_to_parcel, ContainerEntity, DeletedSceneEntities, MobileUiEmulation, OutOfWorld,
@@ -2052,7 +2051,7 @@ pub fn process_scene_lifecycle(
     time: Res<Time>,
     config: Res<AppConfig>,
 ) {
-    let rings = Rings::from_config(&config);
+    let rings = config.rings();
     let mut required_scene_ids: HashMap<(String, Option<String>), bool> = HashMap::new();
 
     // add nearby scenes to requirements

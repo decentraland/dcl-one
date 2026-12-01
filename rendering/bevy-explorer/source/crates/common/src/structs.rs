@@ -691,6 +691,42 @@ pub const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
 /// The values the "Imposter Ring" setting takes, in parcel rings. The last one is no limit.
 pub const IMPOSTER_RINGS: RangeInclusive<u16> = 20..=150;
 
+/// The streaming bands, in Chebyshev parcel rings of the player's parcel
+/// (`Partition::parcel_distance`; one ring is 16 m), from the "Live Scene Ring", "Near LOD Ring"
+/// and "Far LOD Ring" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
+/// so a player walking along an edge does not start and drop a scene or stand-in every few
+/// steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rings {
+    /// a scene with a parcel within this ring goes live whatever the load distance
+    pub live: u16,
+    /// a live scene is kept until it is past this ring (and past the load distance and margin)
+    pub live_keep: u16,
+    /// a scene that is not live starts a near LOD within this ring; at or inside the live ring
+    /// that leaves near LODs only to live scenes still loading
+    pub near_start: u16,
+    /// a near LOD is kept until its scene is past this ring
+    pub near_keep: u16,
+    /// a far LOD, the pipeline's one mesh for the scene, starts from this ring: past the near
+    /// keep ring, and past the live keep ring when the live ring reaches further
+    pub far_start: u16,
+    /// the far LOD's outer bound; the imposter tiles may end it sooner
+    /// ([`FAR_LOD_MAX_TILE_LEVEL`]). Beyond either only the imposters remain
+    pub far: u16,
+}
+
+impl Rings {
+    /// The ring the stand-ins' parcel scan covers: both LOD bands.
+    pub fn scan(&self) -> u16 {
+        self.far.max(self.near_keep)
+    }
+}
+
+/// A ring within its setting's range, so a hand-edited config cannot reach past it.
+fn ring_within(value: u16, range: RangeInclusive<u16>) -> u16 {
+    value.clamp(*range.start(), *range.end())
+}
+
 /// One of the four scene loading bands, nearest first: each has one ring setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SceneRing {
@@ -878,6 +914,21 @@ impl AppConfig {
         self.scene_imposter_distances.is_empty()
     }
 
+    /// The streaming bands the ring settings give, each ring clamped to its setting's range:
+    /// the one place the keep and start rings are worked out.
+    pub fn rings(&self) -> Rings {
+        let live = ring_within(self.live_scene_ring, LIVE_SCENE_RINGS);
+        let near_start = ring_within(self.near_lod_ring, NEAR_LOD_RINGS);
+        Rings {
+            live,
+            live_keep: live + 1,
+            near_start,
+            near_keep: near_start + 1,
+            far_start: near_start.max(live) + 2,
+            far: ring_within(self.far_lod_ring, FAR_LOD_RINGS),
+        }
+    }
+
     /// How many loading scenes may draw a near LOD (their own models) at once, in view and
     /// behind the camera together: the nearest in view start first, and with none free one
     /// behind the camera makes way for one in view, then one in view at least two rings farther
@@ -885,9 +936,7 @@ impl AppConfig {
     /// near ring gives it, so a wider ring draws more: 6, 12 and 20 at rings 2, 3 and 4, and
     /// never more than 40.
     pub fn near_lods_cap(&self) -> usize {
-        let ring = self
-            .near_lod_ring
-            .clamp(*NEAR_LOD_RINGS.start(), *NEAR_LOD_RINGS.end()) as usize;
+        let ring = usize::from(self.rings().near_start);
         (ring * (ring + 1)).min(40)
     }
 
@@ -897,9 +946,7 @@ impl AppConfig {
     /// parcels out on Normal and 30 on Ultra. With no tile that large, the far ring alone ends
     /// them.
     fn far_lod_edge(&self) -> u16 {
-        let ring = self
-            .far_lod_ring
-            .clamp(*FAR_LOD_RINGS.start(), *FAR_LOD_RINGS.end());
+        let ring = self.rings().far;
         // the first tiles too large for a far LOD start at this distance, if the list has any
         let too_large = FAR_LOD_MAX_TILE_LEVEL + 1;
         if self.scene_imposter_distances.len() <= too_large {
@@ -934,8 +981,6 @@ impl AppConfig {
     /// rings past the near ring, and imposters at least as far as far LODs. A ring further out
     /// than the one set is pushed out, one further in is pulled in.
     pub fn set_scene_ring(&mut self, ring: SceneRing, value: u16) {
-        let clamp =
-            |value: u16, range: RangeInclusive<u16>| value.clamp(*range.start(), *range.end());
         let imposter_was = self.imposter_ring;
         // a list given by hand or by `--impost`, not one a setting wrote, is left as it is
         let from_settings = self.imposters_from_settings();
@@ -945,10 +990,10 @@ impl AppConfig {
             SceneRing::Far => self.far_lod_ring = value,
             SceneRing::Imposter => self.imposter_ring = value,
         }
-        self.live_scene_ring = clamp(self.live_scene_ring, LIVE_SCENE_RINGS);
-        self.near_lod_ring = clamp(self.near_lod_ring, NEAR_LOD_RINGS);
-        self.far_lod_ring = clamp(self.far_lod_ring, FAR_LOD_RINGS);
-        self.imposter_ring = clamp(self.imposter_ring, IMPOSTER_RINGS);
+        self.live_scene_ring = ring_within(self.live_scene_ring, LIVE_SCENE_RINGS);
+        self.near_lod_ring = ring_within(self.near_lod_ring, NEAR_LOD_RINGS);
+        self.far_lod_ring = ring_within(self.far_lod_ring, FAR_LOD_RINGS);
+        self.imposter_ring = ring_within(self.imposter_ring, IMPOSTER_RINGS);
 
         // inwards from the ring set: every range reaches low enough for the one outside it
         if ring >= SceneRing::Imposter {
@@ -1002,7 +1047,7 @@ impl AppConfig {
 
     /// `base` ended at the imposter ring `ring`.
     fn imposters_within(base: &[f32], ring: u16) -> Vec<f32> {
-        let ring = ring.clamp(*IMPOSTER_RINGS.start(), *IMPOSTER_RINGS.end());
+        let ring = ring_within(ring, IMPOSTER_RINGS);
         if ring == *IMPOSTER_RINGS.end() {
             return base.to_vec();
         }
@@ -1023,14 +1068,14 @@ impl AppConfig {
     /// parcel of the widest ring in use. That is the live keep ring and, in an app with
     /// stand-ins, the near keep ring and the far ring while there are far LODs.
     pub fn ring_range(&self, stand_ins: bool) -> f32 {
-        let clamp =
-            |value: u16, range: RangeInclusive<u16>| value.clamp(*range.start(), *range.end());
-        let mut ring = clamp(self.live_scene_ring, LIVE_SCENE_RINGS) + 1;
+        let rings = self.rings();
+        let mut ring = rings.live_keep;
         if stand_ins {
-            ring = ring.max(clamp(self.near_lod_ring, NEAR_LOD_RINGS) + 1);
-            if self.far_lods_cap() > 0 {
-                ring = ring.max(clamp(self.far_lod_ring, FAR_LOD_RINGS));
-            }
+            ring = ring.max(if self.far_lods_cap() > 0 {
+                rings.scan()
+            } else {
+                rings.near_keep
+            });
         }
         (f32::from(ring) + 1.0) * 16.0 * std::f32::consts::SQRT_2
     }

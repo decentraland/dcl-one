@@ -18,7 +18,7 @@ fn ring_max(range: RangeInclusive<u16>) -> i32 {
 }
 
 /// A value clamped to its slider's range, so a hand-edited config or a `SetSetting` outside it
-/// shows and saves what the engine uses (`Rings::from_config` clamps the same way).
+/// shows and saves what the engine uses (`AppConfig::rings` clamps the same way).
 fn clamp_ring(value: i32, range: RangeInclusive<u16>) -> i32 {
     value.clamp(ring_min(range.clone()), ring_max(range))
 }
