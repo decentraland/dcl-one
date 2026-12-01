@@ -121,7 +121,7 @@ pub async fn accept(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("Collection not found"))?;
-    let view = chain_state::for_decision(&mut tx).await?;
+    let view = chain_state::for_decision(&mut tx, state.settings.network.chain_id).await?;
     access::confirm_collection_manage(&mut tx, &view, manage).await?;
     let items: i64 =
         sqlx::query_scalar("SELECT count(*) FROM builder.items WHERE collection_id = $1")

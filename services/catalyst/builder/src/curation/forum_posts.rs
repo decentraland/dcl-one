@@ -115,7 +115,7 @@ async fn claim(state: &State, asker: Asker<'_>) -> Result<Claimed, ApiError> {
         Asker::Publish(id, _) => id,
     };
     let mut tx = state.items.pool().begin().await?;
-    let view = chain_state::for_decision(&mut tx).await?;
+    let view = chain_state::for_decision(&mut tx, state.settings.network.chain_id).await?;
     let row: Option<ClaimRow> = sqlx::query_as(
         "SELECT name, third_party_id, forum_link, forum_claimed_at > timezone('UTC', clock_timestamp()) - $2::interval AS fresh \
          FROM builder.collections WHERE id = $1 FOR UPDATE",
