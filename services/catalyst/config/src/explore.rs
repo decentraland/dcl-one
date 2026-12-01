@@ -163,9 +163,9 @@ pub struct ExploreConfig {
     pub explorer_mirrors_enabled: bool,
 
     /// The bounded on-disk cache behind `/ab-cdn/*` (`explore::api::ab_cdn`);
-    /// a dev `serve` points it at a writable directory. Local to one process:
-    /// each process sweeps and evicts it on its own, so processes never share
-    /// one directory.
+    /// a dev `serve` points it at a writable directory. Each process sweeps
+    /// and evicts it on its own, so it is kept local to the process; a
+    /// shared one would need that maintenance run as one leased job.
     #[arg(
         long,
         env = "AB_CDN_CACHE_DIR",
@@ -275,9 +275,13 @@ pub struct ExploreConfig {
 pub struct ImpostersConfig {
     /// The imposter zip store (`explore::imposters`): a bounded directory
     /// beside the ONE store, filled by this node's own bakes, seeds and
-    /// upstream reads, with the bake queue under `bake/`. Local to one
-    /// process: each process sweeps and evicts it on its own, so processes
-    /// never share one directory.
+    /// reads through the optional upstream (`BVIMPOSTERS_UPSTREAM_URL`, the
+    /// community imposter CDN in the mirror posture), with the bake queue
+    /// under `bake/`. Each process sweeps and evicts it on its own, so it is
+    /// kept local to the process, and a local store refills from the
+    /// upstream when one is set. A shared one would need that maintenance
+    /// run as one leased job, and the baker a guard against running without
+    /// job leases.
     #[arg(
         long,
         env = "BVIMPOSTERS_STORE_ROOT",

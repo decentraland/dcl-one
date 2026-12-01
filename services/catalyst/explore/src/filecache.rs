@@ -12,11 +12,10 @@
 //! requests for one missing object fetches it once, and a short negative
 //! cache of upstream misses.
 //!
-//! The root directory belongs to one process: its counters, eviction passes
-//! and sweeps assume no other process lands in or evicts from it, so every
-//! process keeps its own root on its own disk and runs its own maintenance.
-//! Sharing a root between processes would need maintenance run as one
-//! leased job.
+//! A root's counters, eviction passes and sweeps assume no other process
+//! lands in or evicts from it, so each process keeps its own root and runs
+//! its own maintenance. Sharing a root between processes would need that
+//! maintenance run as one leased job.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;

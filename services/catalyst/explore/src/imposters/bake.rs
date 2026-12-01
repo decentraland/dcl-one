@@ -10,22 +10,23 @@
 //! name must be the spec's) and landed in the store, then the store is
 //! evicted back under its budget.
 //!
-//! The queue lives under the store root, which is local to the process
-//! (`BVIMPOSTERS_STORE_ROOT`): a miss leaves a marker
-//! `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of them, a tile
-//! once), and the worker, while its process holds the `imposters-bake`
-//! lease, bakes them oldest first, one at a time, holding the tile under
-//! `bake/inflight/` meanwhile. An API replica stands the worker down, so its
-//! own misses are not baked. A held marker records its holder (a token
-//! drawn per queue) and when the bake started, and the holder keeps the file
-//! locked while it bakes. The worker reclaims a held marker, counting a
-//! failed bake, once no process holds its lock or it is older than the bake
-//! timeout plus a grace; a marker without a record goes by its age alone.
-//! A tile held when the lease ends goes back to the queue, unless another
-//! holder took its marker meanwhile. Failures feed the bake quarantine
-//! (`quarantine`). Sharing the queue between processes would also need the
-//! worker to refuse to start when job leases are off, since every process
-//! then bakes. A bake starts only once the realm
+//! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`): a miss
+//! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
+//! them, a tile once), and the worker, while its process holds the
+//! `imposters-bake` lease, takes them oldest first, one at a time, holding
+//! the tile under `bake/inflight/` meanwhile; a marker another holder has
+//! locked is left to it. An API replica stands the worker down. When the
+//! root is local to each process, only the lease holder's own misses are
+//! baked; a root shared between processes lets every replica feed the
+//! baker, and then the worker must also refuse to start when job leases are
+//! off, since every process would bake. A held marker records its holder (a
+//! token drawn per queue) and when the bake started, and the holder keeps
+//! the file locked while it bakes. The worker reclaims a held marker,
+//! counting a failed bake, once no process holds its lock or it is older
+//! than the bake timeout plus a grace; a marker without a record goes by its
+//! age alone. A tile held when the lease ends goes back to the queue, unless
+//! another holder took its marker meanwhile. Failures feed the bake
+//! quarantine (`quarantine`). A bake starts only once the realm
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
 //! without counting against it, and the next miss asks again. The
@@ -182,6 +183,27 @@ impl BakeQueue {
         Ok((held, file))
     }
 
+    /// The oldest wanted marker this queue can take. A marker another holder
+    /// has locked, or has already moved, is left to it; one that cannot be
+    /// taken for any other reason is dropped.
+    fn claim_next(&self) -> Option<(TileKey, PathBuf, PathBuf, std::fs::File)> {
+        for (tile, wanted) in markers(&self.wanted) {
+            match self.claim(&tile, &wanted) {
+                Ok((held, lock)) => return Some((tile, wanted, held, lock)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(e) => {
+                    tracing::warn!(tile = %tile.label(), error = %e, "bake marker unmovable, dropped");
+                    let _ = std::fs::remove_file(&wanted);
+                }
+            }
+        }
+        None
+    }
+
     /// Whether the marker at `held` still names this queue as its holder.
     fn holds(&self, held: &Path) -> bool {
         std::fs::read_to_string(held)
@@ -275,21 +297,13 @@ impl BakeQueue {
     async fn worker(self: Arc<Self>, cancel: CancellationToken) {
         loop {
             self.reclaim();
-            let Some((tile, wanted)) = markers(&self.wanted).into_iter().next() else {
+            let Some((tile, wanted, held, _lock)) = self.claim_next() else {
                 tokio::select! {
                     _ = self.notify.notified() => {}
                     _ = tokio::time::sleep(self.cfg.poll) => {}
                     _ = cancel.cancelled() => return,
                 }
                 continue;
-            };
-            let (held, _lock) = match self.claim(&tile, &wanted) {
-                Ok(claimed) => claimed,
-                Err(e) => {
-                    tracing::warn!(tile = %tile.label(), error = %e, "bake marker unmovable, dropped");
-                    let _ = std::fs::remove_file(&wanted);
-                    continue;
-                }
             };
             if self.quarantine.is_quarantined(&tile) {
                 tracing::info!(tile = %tile.label(), "bake suppressed, tile quarantined");
@@ -831,6 +845,29 @@ mod tests {
         assert!(!held.exists(), "an overdue marker is reclaimed");
         assert!(quarantine.is_quarantined(&wanted_tile));
         drop(lock);
+    }
+
+    #[test]
+    fn a_wanted_marker_another_holder_locked_is_skipped_not_dropped() {
+        let dir = tempdir("bake-contended");
+        let (queue, _quarantine) = queue(&dir, 1);
+        let busy = TileKey::new(0, 1, 1).unwrap();
+        assert!(queue.enqueue(busy));
+        let busy_marker = queue.wanted.join(marker_name(&busy));
+        let other = std::fs::File::open(&busy_marker).unwrap();
+        other.try_lock().unwrap();
+        assert!(queue.claim_next().is_none());
+        assert!(busy_marker.exists(), "a contended marker is kept");
+
+        let wanted: Vec<TileKey> = (2..4).map(|x| TileKey::new(0, x, 1).unwrap()).collect();
+        for tile in &wanted {
+            std::fs::write(queue.wanted.join(marker_name(tile)), b"").unwrap();
+        }
+        let (tile, _, held, _lock) = queue.claim_next().unwrap();
+        assert_ne!(tile, busy, "the next marker is taken instead");
+        assert!(queue.holds(&held));
+        assert!(busy_marker.exists());
+        drop(other);
     }
 
     #[test]
