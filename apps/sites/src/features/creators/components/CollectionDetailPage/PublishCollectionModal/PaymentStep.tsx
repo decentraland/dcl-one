@@ -89,18 +89,15 @@ export function PaymentStep({
   const { address } = session
 
   const rarities = useRarities(address)
-  const credits = useCreditsBalance(address)
+  const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
+  const creditsOffered = creditsFlag.enabled && !creditsUnavailable && creditsCanPayPublication()
+  const credits = useCreditsBalance(address, creditsOffered)
   const mana = useManaBalance(address)
   const fee = useMemo(() => getPublicationFee(rarities.data ?? [], items.length), [rarities.data, items.length])
 
-  const creditsFlag = useFeatureFlag(FeatureFlag.SHOP_CREDITS_FOR_COLLECTIONS_FEE)
   const methods = useMemo(
-    () =>
-      getAvailablePaymentMethods(
-        mana.data,
-        creditsFlag.enabled && !creditsUnavailable && creditsCanPayPublication()
-      ),
-    [mana.data, creditsFlag.enabled, creditsUnavailable]
+    () => getAvailablePaymentMethods(mana.data, creditsOffered),
+    [mana.data, creditsOffered]
   )
   const approve = useApproveMana(session)
   const publish = usePublishCollection(session)
