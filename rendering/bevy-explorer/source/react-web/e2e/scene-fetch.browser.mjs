@@ -64,11 +64,26 @@ function startupScene() {
     const decoded = globalThis.atob(encoded)
     const cloned = globalThis.structuredClone({ decoded })
     const queued = await new Promise(resolve => globalThis.queueMicrotask(() => resolve(cloned.decoded)))
+    const channelOrder = []
+    if (typeof MessageChannel === 'function') {
+      const { port1, port2 } = new globalThis.MessageChannel()
+      await new Promise(resolve => {
+        port1.onmessage = ({ data }) => {
+          channelOrder.push(data)
+          port1.close()
+          port2.close()
+          resolve()
+        }
+        port2.postMessage('message')
+        queueMicrotask(() => channelOrder.push('microtask'))
+      })
+    }
     Deno.core.ops.op_report_surface([...names].sort(), fetchOwners, {
       textBytes: new TextEncoder().encode('ok').length,
       sceneValue: globalThis.sceneValue,
       encoded,
       queued,
+      channelOrder,
     })
   }
 }
@@ -301,7 +316,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       'DataView', 'Date', 'Error', 'EvalError', 'Event', 'EventTarget',
       'FinalizationRegistry', 'Float32Array', 'Float64Array', 'FormData', 'Function', 'Headers',
       'Infinity', 'Int16Array', 'Int32Array', 'Int8Array', 'Intl', 'JSON',
-      'Map', 'Math', 'NaN', 'Number', 'Object', 'PERSISTENT', 'Promise',
+      'Map', 'Math', 'MessageChannel', 'NaN', 'Number', 'Object', 'PERSISTENT', 'Promise',
       'Proxy', 'RangeError', 'ReadableStream', 'ReferenceError', 'Reflect', 'RegExp',
       'Request', 'Response', 'Set', 'SharedArrayBuffer', 'String', 'Symbol',
       'SyntaxError', 'TEMPORARY', 'TextDecoder', 'TextEncoder', 'TypeError', 'URIError', 'URL',
@@ -320,6 +335,7 @@ test('scene Fetch isolates workers and preserves the browser request', { timeout
       sceneValue: 42,
       encoded: 'b2s=',
       queued: 'ok',
+      channelOrder: ['microtask', 'message'],
     })
   })
 

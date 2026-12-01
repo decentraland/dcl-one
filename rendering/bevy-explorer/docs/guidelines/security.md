@@ -65,6 +65,10 @@ content caching. Request routing and the five-send limit use functions captured 
 storage extension besides that `localStorage`. Any other state a scene must keep goes through
 an engine API that scopes it, not a browser store.
 
+Web scenes retain the browser globals `URL`, `URLSearchParams`, `Headers`, `Response`,
+`Blob`, `FormData`, `ReadableStream`, `Event`, `EventTarget`, `atob`, and `btoa` for
+compatibility with existing scenes. The native runtime does not install these as globals.
+
 **On native, never `Path::join` or `PathBuf::push` with a component from outside.** Content
 hashes, content-map keys, entity ids, scene file names, URLs, RPC arguments: anything that
 arrived from a content server or a scene. `join` replaces the base when the right side is
@@ -93,7 +97,9 @@ A new kind of scene or portable (a smart wearable, say) resolves there too, with
 answers first from a manifest or an up-front grant; the per-use prompt shows the player what is
 asked each time. Fetch and WebSocket go through that path on native, where `dcl_deno` asks
 `Fetch` and `Websocket` per use (`crates/dcl_deno/src/js/fetch/mod.rs`,
-`crates/dcl_deno/src/js/websocket.rs`); on web they are deliberately ungated. WebSocket handshakes use the browser's WebSocket transport.
+`crates/dcl_deno/src/js/websocket.rs`). Web keeps its existing behavior without these prompts
+for scene compatibility. Changing web permission gating requires a separate policy decision.
+WebSocket handshakes use the browser's WebSocket transport.
 
 ## Network capabilities
 

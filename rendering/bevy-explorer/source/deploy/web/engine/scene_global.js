@@ -84,6 +84,9 @@ const WORKER_METHODS = [
 // The worker and the scoped scene share one explicit list. Worker-only entries support
 // the WebAssembly runtime and the shared EventTarget prototype. Context entries are
 // supplied by the sandbox.
+// Keep indexedDB, caches and navigator.locks out of scene globals. They belong
+// to the editor's saved folder handles, the engine content cache and the headless
+// scene lifecycle, respectively.
 const SCENE_GLOBALS = [
   ...ECMA_GLOBALS,
   ...WORKER_METHODS,
@@ -95,6 +98,8 @@ const SCENE_GLOBALS = [
   "EventTarget",
   "FormData",
   "Headers",
+  // React-ECS uses local port messages to schedule work between turns.
+  "MessageChannel",
   "ReadableStream",
   "Request",
   "Response",
