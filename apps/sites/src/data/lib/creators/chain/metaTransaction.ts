@@ -13,6 +13,12 @@ export const MetaTransactionErrorCode = {
 // `cause` keeps the wallet's own error (its 4001 code) reachable by isWalletRejection and the error report.
 export class MetaTransactionError extends Error {
   cause?: unknown
+  /**
+   * The signed call was posted to the relayer and no answer says what became of it (the response was lost, a gateway
+   * answered, or the relayer gave no hash): it may have been sent, and may still land. The relayer's own refusal, and
+   * anything that failed before the post, leave it false.
+   */
+  indeterminate = false
 
   constructor(
     message: string,
@@ -120,6 +126,8 @@ export async function sendMetaTransaction(
       MetaTransactionErrorCode.INVALID_ADDRESS
     )
   }
+  // Set once the signed call is handed to `fetch`: from then on the relayer may have it, whatever `fetch` answers.
+  let posted = false
   try {
     if (!account) throw new Error('Could not find a valid connected account')
     if (isContractCode(await wallet.code(account.toLowerCase()))) {
@@ -153,6 +161,7 @@ export async function sendMetaTransaction(
     }
     const signature = await wallet.signTypedData(account, JSON.stringify(typedData))
     const txData = (functionData ? functionDataCall : functionSignatureCall)(account, signature, calldata)
+    posted = true
     const response = await fetch(`${serverURL}/transactions`, {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ transactionData: { from: account, params: [contract.address, txData] } }),
@@ -178,10 +187,14 @@ export async function sendMetaTransaction(
     const reason = (error as { message?: unknown } | null)?.message
     const message = typeof reason === 'string' ? reason : String(error)
     const denied = message.includes('User denied message signature')
-    throw new MetaTransactionError(
+    const failure = new MetaTransactionError(
       message,
       denied ? MetaTransactionErrorCode.USER_DENIED : MetaTransactionErrorCode.UNKNOWN,
       error
     )
+    // The relayer's own refusal was rethrown above, as given: what reaches here after the post is an answer that never
+    // came, or one that doesn't say.
+    failure.indeterminate = posted
+    throw failure
   }
 }

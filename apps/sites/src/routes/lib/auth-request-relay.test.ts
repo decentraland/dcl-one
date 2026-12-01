@@ -155,6 +155,78 @@ describe("relayReviewedCall", () => {
       relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }),
     ).rejects.toThrow("without a transaction hash");
   });
+
+  it("tells the page once the signature is in hand, right before the relayer gets it, and sends nothing when the page says no", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        order.push("post");
+        return new Response(JSON.stringify({ ok: true, txHash: TX_HASH }));
+      }),
+    );
+    const provider = {
+      request: vi.fn(async () => {
+        order.push("signature");
+        return SIGNATURE;
+      }),
+    };
+    const onSigned = vi.fn(() => {
+      order.push("onSigned");
+    });
+    expect(await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {}, onSigned })).toBe(
+      TX_HASH,
+    );
+    expect(order).toEqual(["signature", "onSigned", "post"]);
+
+    const posted = relayer();
+    const cancelled = new Error("The WalletConnect session was cancelled.");
+    const error = await relayReviewedCall(await tipRoute(), SENDER, {
+      provider,
+      rpc: chain(),
+      beforeSign: () => {},
+      onSigned: () => {
+        throw cancelled;
+      },
+    }).catch((err: unknown) => err);
+    expect(posted).toHaveLength(0);
+    expect(error).toBeInstanceOf(MetaTransactionError);
+    expect((error as MetaTransactionError).cause).toBe(cancelled);
+    expect((error as MetaTransactionError).indeterminate).toBe(false);
+  });
+
+  it("calls the outcome unknown when the signed call went to the relayer and no answer says what became of it", async () => {
+    const provider = { request: vi.fn(async () => SIGNATURE) };
+    const outcome = async () =>
+      (await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }).then(
+        () => null,
+        (err: unknown) => err,
+      )) as MetaTransactionError;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    expect((await outcome()).indeterminate, "a lost response").toBe(true);
+    relayer("<html>Gateway Timeout</html>", 504);
+    expect((await outcome()).indeterminate, "a gateway's answer").toBe(true);
+    relayer({ ok: true }, 200);
+    expect((await outcome()).indeterminate, "an answer with no hash").toBe(true);
+
+    // The relayer's own refusal says it sent nothing; so does a failure before anything was posted.
+    relayer({ ok: false, message: "Invalid contract address", code: "invalid_contract_address" }, 400);
+    expect((await outcome()).indeterminate, "the relayer's refusal").toBe(false);
+    const posted = relayer();
+    const denied = {
+      request: vi.fn(async () => Promise.reject(Object.assign(new Error("User denied message signature"), { code: 4001 }))),
+    };
+    const refusal = (await relayReviewedCall(await tipRoute(), SENDER, { provider: denied, rpc: chain(), beforeSign: () => {} }).then(
+      () => null,
+      (err: unknown) => err,
+    )) as MetaTransactionError;
+    expect(refusal.indeterminate, "the wallet's refusal").toBe(false);
+    expect(posted).toHaveLength(0);
+  });
 });
 
 describe("each kind of account produces a meta-transaction the relayer accepts", () => {

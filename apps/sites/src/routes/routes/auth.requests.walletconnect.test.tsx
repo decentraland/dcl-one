@@ -33,7 +33,8 @@ const URI = "wc:pairing@2?relay-protocol=irn";
 
 type Call = { url: string; method: string; body: unknown };
 
-function serve(request: { method: string; params: unknown[] }) {
+/** The auth API, the node's RPC and places, and Decentraland's relayer, whose answer to a relayed call `relayer` gives. */
+function serve(request: { method: string; params: unknown[] }, relayer: () => Promise<Response> = async () => Response.error()) {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
@@ -48,9 +49,13 @@ function serve(request: { method: string; params: unknown[] }) {
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) return json({});
-      // The node's RPC: no contract here is one of Decentraland's collections.
-      if (url.startsWith("/rpc/")) return json({ jsonrpc: "2.0", id: (body as { id?: number } | null)?.id ?? 1, result: `0x${"0".repeat(64)}` });
+      // The node's RPC: no contract here is one of Decentraland's collections, the account has no code, and its nonce is 0.
+      if (url.startsWith("/rpc/")) {
+        const call = body as { id?: number; method?: string } | null;
+        return json({ jsonrpc: "2.0", id: call?.id ?? 1, result: call?.method === "eth_getCode" ? "0x" : `0x${"0".repeat(64)}` });
+      }
       if (url.startsWith("/places/")) return json({ ok: true, data: [] });
+      if (url === "/transactions-api/v1/transactions") return relayer();
       return json({ error: "unexpected" }, 500);
     }),
   );
@@ -402,5 +407,135 @@ describe("a tip relayed through Decentraland", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Cancel WalletConnect" }));
     expect(wc.cancel).toHaveBeenCalled();
+  });
+
+  const TX_HASH = `0x${"cd".repeat(32)}`;
+  // A signature the relay helper can split into r, s and v.
+  const RELAY_SIGNATURE = `0x${"ab".repeat(64)}1b`;
+  const tipRequest = {
+    method: "eth_sendTransaction",
+    params: [
+      {
+        from: ACCOUNT,
+        to: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4",
+        data: encodeFunctionData({
+          abi: parseAbi(["function transfer(address to, uint256 value) returns (bool)"]),
+          functionName: "transfer",
+          args: [OTHER, 10n ** 19n],
+        }),
+      },
+    ],
+  };
+  const relayerPosts = (calls: Call[]) => calls.filter((c) => c.url === "/transactions-api/v1/transactions");
+
+  async function confirmTip() {
+    const confirm = await screen.findByRole("button", { name: /Confirm/ });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(confirm);
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+  }
+
+  /** The relayer's answer to the signed tip, held until the test gives it or loses it. */
+  function heldRelayer() {
+    let answer!: (res: Response) => void;
+    let lose!: (err: Error) => void;
+    const response = new Promise<Response>((resolve, reject) => {
+      answer = resolve;
+      lose = reject;
+    });
+    return { relayer: () => response, answer, lose };
+  }
+
+  it("sends nothing when Cancel comes before the phone signs", async () => {
+    // The phone holds the signature request until the session is cancelled, which refuses it.
+    const cancelled = Object.assign(new Error("The WalletConnect session was cancelled."), { name: "AbortError" });
+    let refuse: ((error: Error) => void) | null = null;
+    const send = vi.fn(() => new Promise<unknown>((_resolve, fail) => (refuse = fail)));
+    const wc = pairing(send, () => refuse?.(cancelled));
+    const calls = serve(tipRequest);
+    open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(send).toHaveBeenCalledWith("eth_signTypedData_v4", expect.any(Array)));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel WalletConnect" }));
+    const confirm = await screen.findByRole("button", { name: /Confirm/ });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    expect(relayerPosts(calls)).toHaveLength(0);
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when Cancel is clicked just as the phone's signature comes in", async () => {
+    let sign!: (signature: string) => void;
+    const send = vi.fn(() => new Promise<unknown>((resolve) => (sign = resolve)));
+    const wc = pairing(send);
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    const cancel = screen.getByRole("button", { name: "Cancel WalletConnect" });
+    // The answer is in, and the click lands before the page has moved on with it.
+    sign(RELAY_SIGNATURE);
+    fireEvent.click(cancel);
+    const confirm = await screen.findByRole("button", { name: /Confirm/ });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    expect(relayerPosts(calls)).toHaveLength(0);
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("takes Cancel away once the phone signed, and delivers the tip the relayer sent", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const held = heldRelayer();
+    const calls = serve(tipRequest, held.relayer);
+    open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(relayerPosts(calls)).toHaveLength(1));
+    // The signed tip is with the relayer and may land: nothing is left to cancel.
+    expect(screen.queryByRole("button", { name: "Cancel WalletConnect" })).toBeNull();
+    held.answer(new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    expect(await screen.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    expect(wc.cancel).not.toHaveBeenCalled();
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("still delivers the relayed tip when the page is left while the relayer answers", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const held = heldRelayer();
+    const calls = serve(tipRequest, held.relayer);
+    const view = open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(relayerPosts(calls)).toHaveLength(1));
+    view.unmount();
+    held.answer(new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    expect(wc.cancel).not.toHaveBeenCalled();
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it can't tell whether the tip went through when the relayer's answer is lost, and offers no second approval", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const held = heldRelayer();
+    const calls = serve(tipRequest, held.relayer);
+    open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(relayerPosts(calls)).toHaveLength(1));
+    held.lose(new TypeError("Failed to fetch"));
+    expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
+    expect(screen.getByText(/may still go through/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
+    // The app is told the outcome is unknown, which also answers the request: the link offers nothing to approve again.
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
+        sender: ACCOUNT,
+        error: { message: expect.stringMatching(/may still go through/) },
+      }),
+    );
+    expect(relayerPosts(calls)).toHaveLength(1);
+    expect(wc.close).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,6 +20,12 @@ export type RelayDeps = {
   rpc: RpcCall;
   /** Checked right before the signature: throws when the review no longer holds (expired, replaced, another account). */
   beforeSign: () => void | Promise<void>;
+  /**
+   * Run once the signature is in hand, right before the signed call goes to the relayer, in the same turn: throws to
+   * keep it from being sent (the approval was cancelled meanwhile). Once it returns, the call is submitted and may land
+   * whatever happens next, so nothing can take it back.
+   */
+  onSigned?: () => void;
   relayerUrl?: string;
 };
 
@@ -52,7 +58,10 @@ export async function relayReviewedCall(
       code: async (address) => String(await deps.rpc(chainId, "eth_getCode", [address, "latest"])),
       signTypedData: async (address, typedData) => {
         await deps.beforeSign();
-        return String(await deps.provider.request({ method: "eth_signTypedData_v4", params: [address, typedData] }));
+        const signature = String(await deps.provider.request({ method: "eth_signTypedData_v4", params: [address, typedData] }));
+        // The helper posts the call as soon as this resolves, with no wait in between.
+        deps.onSigned?.();
+        return signature;
       },
     },
     account,

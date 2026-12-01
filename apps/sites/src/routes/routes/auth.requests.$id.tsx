@@ -296,6 +296,10 @@ const ACCOUNT_CHANGED = "Your wallet switched accounts before signing. Switch ba
 const TOO_LARGE_FOR_PAGE =
   "This request is too large to show here in full, so this account can't approve it from this page.";
 
+// What the app is told when a relayed call went to the relayer and no answer came back.
+const SUBMISSION_UNCONFIRMED =
+  "The transaction was signed and handed to Decentraland's relayer, but no answer came back, so it may still go through. Check the account's activity before trying again.";
+
 function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const minutes = Math.floor(total / 60);
@@ -317,6 +321,8 @@ type Phase =
   | "done"
   | "denied"
   | "error"
+  // A relayed call was submitted and its outcome is unknown: nothing more is offered for it.
+  | "unconfirmed"
   | "deeplink_checking"
   | "deeplink_redirecting"
   | "deeplink_ready"
@@ -397,6 +403,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   // A recognized purchase's own deadline (the credit's or the listing's, unix seconds), on its screen and on the generic
   // review alike: a purchase that lapsed must not be signed while the request itself is still alive.
   const [purchaseDeadline, setPurchaseDeadline] = useState<bigint | null>(null);
+  // The chain a credits purchase was validated for, on its screen or the generic review: its typed data names it only in
+  // the domain's salt, so a phone wallet is paired and asked on it rather than on what the domain alone would say.
+  const [purchaseChainId, setPurchaseChainId] = useState<number | null>(null);
   const [callbackAcknowledged, setCallbackAcknowledged] = useState(false);
   // What became of an executed request's answer: the purchase outcome says it, rather than claim more than it knows.
   const [delivery, setDelivery] = useState<SignatureDelivery>("delivering");
@@ -528,6 +537,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           setPurchaseDeadline(
             purchase?.kind === "screen" ? purchase.review.purchase.expiresAt : purchase?.kind === "generic" ? purchase.expiresAt : null,
           );
+          setPurchaseChainId(
+            purchase?.kind === "screen" ? purchase.review.chainId : purchase?.kind === "generic" ? purchase.chainId : null,
+          );
           setRoute(outcome.route);
           setRequest(outcome.request);
           setMustValidate(outcome.needsValidation);
@@ -644,13 +656,17 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       try {
         if (signer.kind === "browser" && pairsPhone) {
           // Paired for the signature the wallet is asked for, on the chain it signs for, so the wallet's own check of the
-          // typed data's domain holds: for a relayed call, its MetaTransaction on the relay's chain.
+          // typed data's domain holds: for a relayed call, its MetaTransaction on the relay's chain; for a credits
+          // purchase, the chain it was validated for, which its domain carries in the salt. Any other typed data's salt
+          // stays opaque: its chain is the domain's chainId, or mainnet.
           const pairMethod = relayed ? "eth_signTypedData_v4" : request.method;
           const chainId = relayed
             ? relayed.contract.chainId
-            : WALLETCONNECT_METHODS.has(request.method)
-              ? walletConnectChainFor(request.method, request.params)
-              : null;
+            : purchaseChainId !== null
+              ? purchaseChainId
+              : WALLETCONNECT_METHODS.has(request.method)
+                ? walletConnectChainFor(request.method, request.params)
+                : null;
           if (chainId === null) {
             const message = WALLETCONNECT_METHODS.has(request.method) ? WALLETCONNECT_CHAIN : WALLETCONNECT_TRANSACTION;
             if (request.sender) {
@@ -760,6 +776,13 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                       throw new WalletError(ACCOUNT_CHANGED, 4100);
                     }
                   },
+                  // The signature is in and goes to the relayer now. A Cancel, or the page leaving, that came first ended
+                  // the approval: nothing is sent. From here the call may land, so there is nothing left to cancel.
+                  onSigned: () => {
+                    if (pairingAborted?.aborted) throw new WalletError(REQUEST_CHANGED, 4100);
+                    if (pairingAborted) cancelPairingRef.current = null;
+                    if (mountedRef.current) setWalletConnectWaiting(false);
+                  },
                 })
               : await provider.request(wallet.request);
           executed = true;
@@ -787,6 +810,14 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           if (executed) {
             console.error("Error delivering the outcome of an executed wallet interaction", err);
             setDelivery("failed");
+            return;
+          }
+          // The relayer has the signed call, or may have, and no answer says what became of it: it may still land.
+          // Neither a failure nor a fresh approval would be true to that, so the app is told the outcome is unknown,
+          // which also answers the request, and the page offers nothing to approve again.
+          if (err instanceof MetaTransactionError && err.indeterminate) {
+            await authApi.reportOutcome(loaded.id, { sender, error: { code: failureCode(err), message: SUBMISSION_UNCONFIRMED } });
+            setPhase("unconfirmed");
             return;
           }
           // The page left, or the reader cancelled, which ended the session: nothing to report, and the request still
@@ -823,6 +854,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     transfer,
     credits,
     purchaseDeadline,
+    purchaseChainId,
     callbackAcknowledged,
     phase,
     mustValidate,
@@ -1138,6 +1170,16 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <Terminal title="The request couldn't be completed">
         {error ?? "The wallet reported an error."}
+      </Terminal>
+    );
+  }
+
+  if (phase === "unconfirmed") {
+    const what = transfer?.kind === "tip" ? "the tip" : transfer?.kind === "gift" ? "the gift" : "it";
+    return (
+      <Terminal title={`We couldn't confirm ${what} was sent`}>
+        Your wallet signed it and it went to Decentraland to be sent, but no answer came back, so it may still go through.
+        Check your wallet's activity before you try again, so it isn't sent twice.
       </Terminal>
     );
   }
