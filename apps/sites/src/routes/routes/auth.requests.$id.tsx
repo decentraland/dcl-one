@@ -100,22 +100,8 @@ import {
   type ReadyRequest,
 } from "../lib/auth-request-recovery";
 import { MALICIOUS_REQUEST_TITLE, requestWarnings } from "../lib/auth-request-warnings";
-import {
-  ackRow,
-  brandFooter,
-  button,
-  card,
-  chip,
-  codeBox,
-  codeDigits,
-  codeLabel,
-  denyButton,
-  detailBox,
-  subtle,
-  warningBox,
-  warningList,
-  warningTitle,
-} from "../lib/auth-request-styles";
+import { Acknowledgment, ApprovalFooter, CodeAcknowledgment, VerificationCode } from "../lib/auth-request-parts";
+import styles from "../lib/auth-request.module.css";
 import { isDecentralandCollection, relayChainFor, trustedRpc } from "../lib/auth-relay-contracts";
 import { relayReviewedCall } from "../lib/auth-request-relay";
 import type { SubmissionOwner } from "../lib/auth-relayed-owner";
@@ -1212,8 +1198,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   if (phase === "loading") {
     return (
-      <div style={card}>
-        <p style={subtle}>Loading the sign-in request&#x2026;</p>
+      <div className={styles.card}>
+        <p className={styles.text}>Loading the sign-in request&#x2026;</p>
       </div>
     );
   }
@@ -1250,7 +1236,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         {rejection ? (
           <>
             <br />
-            <span style={{ ...chip, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+            <span className={`${styles.chip} ${styles.chipMessage}`}>
               {truncateForDisplay(escapeUnreadableTypedDataText(rejection.message))}
             </span>
           </>
@@ -1264,9 +1250,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       <Terminal
         title="We couldn't verify this request yet"
         action={
-          <button style={button} onClick={onLookAgain}>
-            Try again
-          </button>
+          <TerminalAction onClick={onLookAgain}>Try again</TerminalAction>
         }
       >
         Decentraland&#x2019;s network couldn&#x2019;t be reached to check the contract this request targets. Nothing was
@@ -1288,16 +1272,14 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       <Terminal
         title="Couldn't complete the sign-in"
         action={
-          <button style={button} onClick={onRetryClientLogin}>
-            Try again
-          </button>
+          <TerminalAction onClick={onRetryClientLogin}>Try again</TerminalAction>
         }
       >
         Something went wrong handing your sign-in to the app.
         {error ? (
           <>
             <br />
-            <span style={{ color: "#ff5c77" }} role="alert">
+            <span className={styles.errorText} role="alert">
               {error}
             </span>
           </>
@@ -1322,9 +1304,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   if (phase === "deeplink_checking" || phase === "deeplink_redirecting") {
     return (
-      <div style={card}>
-        <h2 style={{ margin: "0 0 4px" }}>{`Sign in to ${loaded.target.appName}`}</h2>
-        <p style={subtle}>
+      <div className={styles.card}>
+        <h2 className={styles.title}>{`Sign in to ${loaded.target.appName}`}</h2>
+        <p className={styles.text}>
           {phase === "deeplink_redirecting" ? "Taking you to sign in\u{2026}" : "Checking your sign-in\u{2026}"}
         </p>
       </div>
@@ -1352,7 +1334,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <Terminal title="Wrong wallet connected">
         This request is for{" "}
-        <span style={chip}>{shorten(expectedAccount ?? request?.sender ?? "")}</span>. Switch to
+        <span className={styles.chip}>{shorten(expectedAccount ?? request?.sender ?? "")}</span>. Switch to
         that account in your wallet, then reopen this link.
       </Terminal>
     );
@@ -1363,7 +1345,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       <>
         <CreditsPurchaseOutcome review={credits} outcome={phase === "done" ? "signed" : "cancelled"} delivery={delivery} />
         {phase === "done" && delivery === "failed" ? (
-          <div style={card}>
+          <div className={styles.card}>
             <DeliveryRetry onRetry={onFollowSubmission} />
           </div>
         ) : null}
@@ -1376,7 +1358,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       <>
         <TransferOutcome review={transfer} outcome={phase === "done" ? "sent" : "cancelled"} />
         {delivery === "failed" ? (
-          <div style={card}>
+          <div className={styles.card}>
             <DeliveryRetry onRetry={onFollowSubmission} />
           </div>
         ) : null}
@@ -1671,35 +1653,25 @@ export function ApprovalCard({
   const ackBlocked = acknowledgmentBlocked(gatesOnReading, readToEnd);
 
   return (
-    <div style={card}>
-      <h2 style={{ margin: "0 0 4px" }}>Approve this request</h2>
-      <p style={subtle}>
+    <div className={styles.card}>
+      <h2 className={styles.title}>Approve this request</h2>
+      <p className={styles.text}>
         The app on your device is asking your wallet to approve the action below on{" "}
         <strong>{host}</strong>.
       </p>
 
-      <div style={codeBox}>
-        <div style={codeDigits}>{String(request.code).padStart(2, "0")}</div>
-        <div style={codeLabel}>Verification code</div>
-      </div>
-      <p style={{ ...subtle, fontSize: 14, marginTop: 0 }}>
-        Only continue if this code matches the one shown on your device. If it doesn't, close this
-        tab {"\u{2014}"} someone may be trying to trick you.
-      </p>
+      <VerificationCode code={request.code} />
 
-      <p
-        id="auth-payload-label"
-        style={{ ...subtle, fontWeight: 600, color: "#fcfcfc", margin: "18px 0 4px", textAlign: "left" }}
-      >
+      <p id="auth-payload-label" className={`${styles.text} ${styles.payloadLabel}`}>
         {summary.title}
       </p>
       {isTransaction ? null : (
-        <p style={{ ...subtle, fontSize: 13, textAlign: "left", margin: "0 0 6px" }}>
-          Wallet method <span style={chip}>{request.method}</span>
+        <p className={`${styles.text} ${styles.small} ${styles.method}`}>
+          Wallet method <span className={styles.chip}>{request.method}</span>
         </p>
       )}
       <pre
-        style={detailBox}
+        className={styles.detail}
         ref={detailRef}
         onScroll={measureDetail}
         role="region"
@@ -1709,97 +1681,80 @@ export function ApprovalCard({
         {summary.detail}
       </pre>
       {summary.note ? (
-        <p style={{ ...subtle, fontSize: 13, textAlign: "left", margin: "-8px 2px 16px" }}>
+        <p className={`${styles.text} ${styles.small} ${styles.detailNote}`}>
           {summary.note}
         </p>
       ) : null}
       {relayed ? (
-        <div role="note" aria-label="What this call does" style={{ textAlign: "left", margin: "-6px 2px 16px" }}>
-          <dl style={{ margin: 0, fontSize: 13 }} data-testid="relayed-facts">
+        <div role="note" aria-label="What this call does" className={styles.relayed}>
+          <dl className={`${styles.facts} ${styles.factsRelayed}`} data-testid="relayed-facts">
             {relayed.map((fact) => (
-              <div key={fact.label} style={{ display: "flex", gap: 8, marginBottom: 4 }}>
-                <dt style={{ ...subtle, fontSize: 13, minWidth: 92 }}>{fact.label}</dt>
-                <dd style={{ margin: 0, wordBreak: "break-all", color: "#fcfcfc" }}>{fact.value}</dd>
+              <div key={fact.label} className={`${styles.fact} ${styles.factRelayed}`}>
+                <dt className={`${styles.factLabel} ${styles.factLabelRelayed}`}>{fact.label}</dt>
+                <dd className={styles.factValue}>{fact.value}</dd>
               </div>
             ))}
           </dl>
-          <p style={{ ...subtle, fontSize: 13, margin: "6px 0 0" }}>
+          <p className={`${styles.text} ${styles.small} ${styles.relayedNote}`}>
             Decentraland sends it and pays the network fee: you sign a message, not a transaction.
           </p>
         </div>
       ) : null}
 
       {request.sender ? (
-        <p style={{ ...subtle, fontSize: 13 }}>
-          For account <span style={chip}>{shorten(request.sender)}</span>
+        <p className={`${styles.text} ${styles.small}`}>
+          For account <span className={styles.chip}>{shorten(request.sender)}</span>
         </p>
       ) : null}
 
       {remaining !== null ? (
-        <p style={{ ...subtle, fontSize: 13 }}>Expires in {formatCountdown(remaining)}</p>
+        <p className={`${styles.text} ${styles.small}`}>Expires in {formatCountdown(remaining)}</p>
       ) : null}
 
-      {mustValidate ? (
-        <label style={ackRow}>
-          <input
-            type="checkbox"
-            checked={acknowledged}
-            onChange={(event) => onAcknowledged(event.target.checked)}
-            style={{ marginTop: 3 }}
-          />
-          <span>I confirm the code above matches the one shown on my device.</span>
-        </label>
-      ) : null}
+      {mustValidate ? <CodeAcknowledgment checked={acknowledged} onChange={onAcknowledged} /> : null}
 
       {unverifiable !== null ? (
         <>
-          <p style={{ ...subtle, fontSize: 14, textAlign: "left", margin: "14px 2px 0" }} role="note">
+          <p className={`${styles.text} ${styles.body} ${styles.notice}`} role="note">
             {UNVERIFIABLE_NOTICE[unverifiable]}
           </p>
           {ackBlocked ? (
-            <p style={{ ...subtle, fontSize: 13, textAlign: "left", margin: "8px 2px 0" }}>
+            <p className={`${styles.text} ${styles.small} ${styles.readHint}`}>
               Scroll to the end of the content before continuing.
             </p>
           ) : null}
-          <div style={warningBox} role="alert">
-            <p style={warningTitle}>{MALICIOUS_REQUEST_TITLE}</p>
-            <ul style={warningList}>
+          <div className={styles.warning} role="alert">
+            <p className={styles.warningTitle}>{MALICIOUS_REQUEST_TITLE}</p>
+            <ul className={styles.warningList}>
               {requestWarnings(request.method).map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
           </div>
-          <label style={ackRow}>
-            <input
-              type="checkbox"
-              checked={effectsAcknowledged}
-              disabled={ackBlocked}
-              onChange={(event) => onEffectsAcknowledged(event.target.checked)}
-              style={{ marginTop: 3 }}
-            />
-            <span>
-              I have read everything above and I take full responsibility for what this action does
-              with my wallet, including any loss of assets.
-            </span>
-          </label>
+          <Acknowledgment
+            label="I have read everything above and I take full responsibility for what this action does with my wallet, including any loss of assets."
+            checked={effectsAcknowledged}
+            disabled={ackBlocked}
+            onChange={onEffectsAcknowledged}
+          />
         </>
       ) : null}
 
       {error ? (
-        <p style={{ ...subtle, color: "#ff5c77", marginTop: 12 }} role="alert">
+        <p className={`${styles.text} ${styles.error}`} role="alert">
           {error}
         </p>
       ) : null}
 
       {tooLargeForPage ? (
-        <p style={{ ...subtle, color: "#ff5c77", marginTop: 12 }} role="note">
+        <p className={`${styles.text} ${styles.error}`} role="note">
           {TOO_LARGE_FOR_PAGE}
         </p>
       ) : null}
 
       <WalletConnectPanel pairing={pairing} waiting={walletConnectWaiting} onCancel={onCancelPairing} />
 
-      <button style={button} onClick={onApprove} disabled={blocked || ackBlocked || tooLargeForPage}>
+      <button className={styles.primary} onClick={onApprove} disabled={blocked || ackBlocked || tooLargeForPage}>
         {signsInPage
           ? isSigning
             ? "Signing\u{2026}"
@@ -1810,20 +1765,17 @@ export function ApprovalCard({
               ? "Approve with WalletConnect"
               : "Approve in wallet"}
       </button>
-      <button style={denyButton} onClick={onDeny} disabled={isSigning}>
+      <button className={styles.secondary} onClick={onDeny} disabled={isSigning}>
         Deny
       </button>
 
       {!walletDetected && !signsInPage && !viaWalletConnect ? (
-        <p style={{ ...subtle, fontSize: 13, marginTop: 12 }}>
+        <p className={`${styles.text} ${styles.small} ${styles.spaced}`}>
           No wallet detected in this browser. Approving will prompt you to connect one.
         </p>
       ) : null}
 
-      <p style={brandFooter}>
-        This page approves a single request from a Decentraland app. Your wallet key never leaves
-        your wallet.
-      </p>
+      <ApprovalFooter />
     </div>
   );
 }
@@ -1861,10 +1813,21 @@ function Terminal({
   action?: ReactNode;
 }) {
   return (
-    <div style={card}>
+    <div className={styles.card}>
       <h2>{title}</h2>
-      <p style={subtle}>{children}</p>
+      <p className={styles.text}>{children}</p>
       {action}
+    </div>
+  );
+}
+
+/** A terminal state's one action. */
+function TerminalAction({ onClick, children }: { onClick: () => void; children: string }) {
+  return (
+    <div className={styles.actions}>
+      <Button size="lg" onClick={onClick}>
+        {children}
+      </Button>
     </div>
   );
 }
@@ -1901,52 +1864,52 @@ export function DeepLinkContinueCard({
   onSignInAgain,
 }: DeepLinkContinueCardProps) {
   return (
-    <div style={card}>
-      <h2 style={{ margin: "0 0 4px" }}>{`Sign in to ${appName}`}</h2>
-      <p style={subtle}>
+    <div className={styles.card}>
+      <h2 className={styles.title}>{`Sign in to ${appName}`}</h2>
+      <p className={styles.text}>
         {`${appName} on this device is waiting for you to sign in. You're signed in on `}
         <strong>{host}</strong> as:
         <br />
-        <span style={{ ...chip, wordBreak: "break-all" }}>{account}</span>
+        <span className={`${styles.chip} ${styles.chipWrap}`}>{account}</span>
       </p>
       {renew ? (
-        <p style={{ ...subtle, fontSize: 14 }}>
+        <p className={`${styles.text} ${styles.body}`}>
           This session ends in less than a day, so it can&#x2019;t be handed to the app. Sign in again to start a fresh
           one.
         </p>
       ) : (
         <>
           {requestedMethod ? (
-            <p style={{ ...subtle, fontSize: 14 }}>{`${appName} asked you to sign in with ${requestedMethod}.`}</p>
+            <p className={`${styles.text} ${styles.body}`}>{`${appName} asked you to sign in with ${requestedMethod}.`}</p>
           ) : null}
-          <p style={{ ...subtle, fontSize: 14 }}>
+          <p className={`${styles.text} ${styles.body}`}>
             {`Continue only if you started this sign-in in ${appName}: it signs the app in with this account, sharing this browser's session. It costs nothing and moves no funds.`}
           </p>
         </>
       )}
 
       {error ? (
-        <p style={{ ...subtle, color: "#ff5c77", marginTop: 12 }} role="alert">
+        <p className={`${styles.text} ${styles.error}`} role="alert">
           {error}
         </p>
       ) : null}
 
       {renew ? (
-        <button style={button} onClick={onSignInAgain} disabled={isSigningIn}>
+        <button className={styles.primary} onClick={onSignInAgain} disabled={isSigningIn}>
           Sign in again
         </button>
       ) : (
         <>
-          <button style={button} onClick={onContinue} disabled={isSigningIn}>
+          <button className={styles.primary} onClick={onContinue} disabled={isSigningIn}>
             {isSigningIn ? "Signing you in\u{2026}" : "Continue"}
           </button>
-          <button style={denyButton} onClick={onSignInAgain} disabled={isSigningIn}>
+          <button className={styles.secondary} onClick={onSignInAgain} disabled={isSigningIn}>
             {requestedMethod ? `Sign in with ${requestedMethod}` : "Use another account"}
           </button>
         </>
       )}
 
-      <p style={brandFooter}>This page signs you in to a Decentraland app on this device.</p>
+      <p className={styles.footer}>This page signs you in to a Decentraland app on this device.</p>
     </div>
   );
 }
@@ -2004,15 +1967,17 @@ function ContinueInApp({ appName, deepLinkUrl }: { appName: string; deepLinkUrl:
   }
 
   return (
-    <div style={card}>
+    <div className={styles.card}>
       <h2>Sign-in successful</h2>
-      <p style={subtle}>{status}</p>
-      <button style={button} onClick={() => void attemptDeepLink()}>
-        {`Return to ${appName}`}
-      </button>
+      <p className={styles.text}>{status}</p>
+      <div className={styles.actions}>
+        <Button size="lg" onClick={() => void attemptDeepLink()}>
+          {`Return to ${appName}`}
+        </Button>
+      </div>
       {launchUnconfirmed ? (
-        <p style={brandFooter}>
-          <a href={deepLinkUrl} style={{ color: "inherit" }}>
+        <p className={styles.footer}>
+          <a href={deepLinkUrl} className={styles.footerLink}>
             Open the link directly
           </a>
         </p>
