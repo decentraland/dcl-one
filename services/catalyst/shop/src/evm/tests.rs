@@ -6098,7 +6098,8 @@ async fn escrow_pass(state: &SharedState) -> u64 {
 }
 
 /// A released usage grant the release worker sent under
-/// `release:grant:{id}`.
+/// `release:grant:{id}`. Its collection keeps the mixed case a grant may
+/// be written with; the escrow row's is lowercase.
 async fn released_grant(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO shop.usage_grants (grantee_address, urn, token_id, collection, category, \
@@ -6106,7 +6107,7 @@ async fn released_grant(pool: &PgPool) -> i64 {
          timezone('UTC', now()) - interval '1 hour', 'released') RETURNING id",
     )
     .bind(BUYER)
-    .bind(CLAIM_COLLECTION)
+    .bind(CLAIM_COLLECTION.replace("ffc", "FFC"))
     .fetch_one(pool)
     .await
     .unwrap()
@@ -6274,7 +6275,6 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
         format!("{:#x}", B256::repeat_byte(0x77)),
         format!("{:#x}", B256::repeat_byte(0x78)),
     );
-    chain.mined_elsewhere.lock().unwrap().push(read);
     sqlx::query(
         "UPDATE shop.escrow_actions SET status = 'sent', tx_hash = $2, \
          updated_at = timezone('UTC', now()) - interval '1 hour' WHERE idempotency_key = $1",
@@ -6284,16 +6284,28 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
     .execute(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
-        escrow_pass(&state).await,
-        0,
-        "the row's own hash has no receipt"
+    assert!(
+        !recorded::settle(&db.pool, Ledger::EscrowActions, id, &read, "confirmed")
+            .await
+            .unwrap(),
+        "a receipt for a hash the row no longer holds settles nothing"
     );
     assert_eq!(
         recorded_action(&db.pool, "escrow_actions", &key)
             .await
             .status,
         "sent"
+    );
+    assert!(
+        recorded::settle(&db.pool, Ledger::EscrowActions, id, &holds, "confirmed")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        recorded_action(&db.pool, "escrow_actions", &key)
+            .await
+            .status,
+        "confirmed"
     );
     db.drop().await;
 }

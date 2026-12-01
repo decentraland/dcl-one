@@ -175,9 +175,9 @@ async fn reconcile_recorded_once(
     ledger: Ledger,
     pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
-    let (name, table) = match ledger {
-        Ledger::NameTransfers => ("name_transfers", "shop.name_transfers"),
-        Ledger::EscrowActions => ("escrow_actions", "shop.escrow_actions"),
+    let name = match ledger {
+        Ledger::NameTransfers => "name_transfers",
+        Ledger::EscrowActions => "escrow_actions",
     };
     let rows = receipt_batch(
         &state.pool,
@@ -222,17 +222,7 @@ async fn reconcile_recorded_once(
             ReceiptOutcome::Reverted => "reverted",
             ReceiptOutcome::Pending => continue,
         };
-        let settled = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {table} SET status = $2, dead_seen_at = NULL, \
-             updated_at = timezone('UTC', now()) \
-             WHERE id = $1 AND status = 'sent' AND tx_hash = $3"
-        )))
-        .bind(id)
-        .bind(new_status)
-        .bind(&hash)
-        .execute(&state.pool)
-        .await?;
-        if settled.rows_affected() > 0 {
+        if recorded::settle(&state.pool, ledger, id, &hash, new_status).await? {
             advanced += 1;
             tracing::info!(ledger = name, row_id = id, to = %new_status, tx_hash = %hash, "reconcile: settled from receipt");
         }

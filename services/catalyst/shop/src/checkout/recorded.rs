@@ -225,6 +225,30 @@ async fn restore_mined(
     Ok(())
 }
 
+/// Settles the `sent` row from the receipt of `tx_hash` (`confirmed` or
+/// `reverted`). Fenced on the row still holding that transaction, so a pass
+/// that read it before the row was released and sent again changes nothing.
+/// `true` when it settled the row.
+pub(crate) async fn settle(
+    pool: &PgPool,
+    ledger: Ledger,
+    id: i64,
+    tx_hash: &str,
+    status: &'static str,
+) -> Result<bool, sqlx::Error> {
+    let settled = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET status = $2, dead_seen_at = NULL, updated_at = timezone('UTC', now()) \
+         WHERE id = $1 AND status = 'sent' AND tx_hash = $3",
+        ledger.table()
+    )))
+    .bind(id)
+    .bind(status)
+    .bind(tx_hash)
+    .execute(pool)
+    .await?;
+    Ok(settled.rows_affected() > 0)
+}
+
 /// What [`recheck`] did with a recorded transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Recheck {
@@ -346,7 +370,7 @@ async fn release_dead(
                UPDATE shop.usage_grants g SET status = 'active' \
                FROM released r \
                WHERE r.action = 'release' AND g.status = 'released' \
-                 AND g.collection = r.collection AND g.token_id = r.token_id \
+                 AND lower(g.collection) = r.collection AND g.token_id = r.token_id \
                  AND (r.idempotency_key = 'release:grant:' || g.id \
                       OR r.idempotency_key = 'admin:release:' || g.escrow_ref) \
                RETURNING g.id\
