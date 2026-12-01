@@ -31,8 +31,12 @@ export function registerBindings(ctx: Ctx): void {
 
   // HUD focus relay: fire-and-forget, latest state wins (the engine reserves/releases
   // idempotently, so replays are harmless).
+  // An engine without the shop request stream does not know the Shop as a menu page either and
+  // would fail on its name, so it is told no page is open, as it was before the Shop was reported.
+  const knowsShop = BevyApi.getShopRequestStream != null
   ctx.on('uiFocus', (msg) => {
-    void BevyApi.setUiFocus({ ui: msg.ui, text: msg.text, scroll: msg.scroll, covered: msg.covered, menu: msg.menu })
+    const menu = msg.menu === 'Shop' && !knowsShop ? null : msg.menu
+    void BevyApi.setUiFocus({ ui: msg.ui, text: msg.text, scroll: msg.scroll, covered: msg.covered, menu })
   })
 
   // The area the React HUD occupies, measured by the page (lib/hudInset.ts).

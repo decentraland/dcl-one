@@ -5826,6 +5826,10 @@
           "kind": "regular"
         },
         {
+          "name": "shopRequest.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "sidebar.test.tsx",
           "kind": "regular"
         },
@@ -10206,7 +10210,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "2e6dcc862ced188477dfc496b6ca66ccd5a2c9ecea8915d49e8365a4f9979989"
+      "sha256": "36da0c8a83ef26de8c4ae2d0ce39a7cf4ee26aebe4785bd410af8f42bb0a3308"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -10231,6 +10235,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
       "sha256": "3da39ae186e0f3f63ed2e6a70818d1282596b3774ee43ff3bbda8c9debf38601"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
+      "sha256": "e61d609bd509bfe3807164bb0001a6c9b51f0cf314e6da1fc8e20ef45f34f159"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -10351,6 +10359,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/settings.ts",
       "sha256": "8267e44b7a2b5fff33aa4ba6a1f077c9c9ecca513d053868ec6692bd90b9415b"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/shopRequest.ts",
+      "sha256": "f748c20df89547369099127041e57fc7ca63efb572240caaa7726532b014ea25"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/skyTime.ts",
@@ -10669,6 +10681,10 @@
       "sha256": "7e684d1f9ea577e9ebb34be92dc1ee57a47eb988e932ef790009e9ca59a7b362"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeShopRequest.test.ts",
+      "sha256": "d9b2474d2fe179b86c8a017fdcec06d6ea0157096db6fcebd514306dd2919641"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSkyTime.test.ts",
       "sha256": "1ceb411fa61c5e8b7d56c2ad561d8692561a5c7b85c92f666bfc3ebe41819719"
     },
@@ -10814,7 +10830,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "aa24329f44777bc9cfc03582db7731bc4750d96907349018d280f98244e82014"
+      "sha256": "c27388d388e75cdafd4ca8a50814ffa38df71e98e35b8557f5101321c0328031"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -10892,6 +10908,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSettingsStream.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeShopRequest.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSkyTime.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeTextureOptimization.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeTravel.test.ts",
@@ -10980,7 +10997,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "421970e204c409fd334ec0b3efc1be251ced2556c72a1c00318798f381778f0f"
+      "sha256": "5fb2b541cbf34b9289426b142adbd713421c2d3986d747cc53a7f8d0f51a420a"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -11020,7 +11037,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "c223cc1a3f58f7ae8533617b9b6943dae4e284147095ea4bc640dc1608964c67"
+      "sha256": "cef6853dad7a7033f083e19efc51d1666a5ea5a0c022699319efd2338b1b0df7"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14428,7 +14445,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "8e77c3ac8fd7d7122ef18702f3b2cc6c88349b4f4b0f2fe8ee90e5d1753c2cd7"
+      "sha256": "478b884496cd75c40bfcb9071c2fabbdeb2321e6533cf98b53e8b5382358df89"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -15237,6 +15254,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/shop.test.tsx",
       "sha256": "85046b05b003befbf161f6b3c71cb8cdbee78cc3aacbc22233583a8111d57da0"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "sha256": "1d0e867d0a593ae1111582356242e901a5b7e1dd17f57303ebc232ad5a485a39"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
@@ -52369,6 +52390,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
@@ -72156,6 +72207,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/shop.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
       "kind": "type"
     },
     {

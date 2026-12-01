@@ -9,7 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track } from '@explorer-core/lib/analytics'
@@ -123,6 +123,7 @@ import type {
   PermissionRuleValue,
   PermissionUsedMessage,
   WorldPasswordRequestMessage,
+  ShopRequestMessage,
   ProximityTip,
   Profile,
   ProfileEdit,
@@ -585,6 +586,9 @@ export interface EventsState {
 export interface ShopState {
   open: boolean
   toggle: () => void
+  /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
+   *  is up; null once it closes. Absent where no scene request reaches the Shop. */
+  request?: ShopRequestMessage | null
 }
 
 // Unity's sidebar Skybox menu: time of day, driven through the engine's `/time <hours> <speed>`.
@@ -1800,6 +1804,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const eventsOpenSource = useRef<EventsOpenSource | null>(null)
   const eventsData = useEventsData(driverRef, (event) => track('event_set_as_interested', eventAnalytics(event)))
   const [shopOpen, setShopOpen] = useState(false)
+  const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  const lastShopRequest = useRef<number | null>(null)
+  const shopRequestRef = useRef<(request: ShopRequestMessage) => void>(() => {})
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
   const [galleryMetas, setGalleryMetas] = useState<Record<string, GalleryPhotoMeta | null>>({})
@@ -1867,8 +1874,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     const driver = createDriver()
     driverRef.current = driver
-    // a new engine numbers its item purchase requests from the start again
+    // a new engine numbers its item purchase and Shop requests from the start again
     lastItemPurchase.current = null
+    lastShopRequest.current = null
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
     setMapTransport((msg) => driver.send(msg))
@@ -2924,6 +2932,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           lastItemPurchase.current = msg.id
           answerItemPurchase(msg, (id, state) => driverRef.current?.send({ kind: 'itemPurchaseState', id, state }), hostRef.current.purchaseSceneItem)
           break
+        case 'shopRequest':
+          // each request is acted on once, whoever relays it again
+          if (lastShopRequest.current === msg.id) break
+          lastShopRequest.current = msg.id
+          shopRequestRef.current(msg)
+          break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
           break
@@ -3556,6 +3570,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [exclusive, ensure]
   )
+  // the section a scene asked for lasts as long as the Shop it opened
+  useEffect(() => {
+    if (!shopOpen) setShopRequest(null)
+  }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => {
     setChatOpen(false)
@@ -5392,9 +5410,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // `covered` also spans the loading overlay: it outlives the engine's own out-of-world state
   // (player spawn, render-settle, reveal debounce), so the engine can't see that tail itself.
   const covered = menuPageOpen || phase === 'welcome' || phase === 'lobby' || phase === 'entering'
-  // The open menu page, by the SystemAction that toggles it (the pages are exclusive, so at most
-  // one is open). The engine answers a scene's openExplorerUi from this, and writes the page's
-  // opened/closed events to the scene whose request opened it.
+  // The open menu page, by the SystemAction that toggles it, or 'Shop', which has none (the pages
+  // are exclusive, so at most one is open). The engine answers a scene's openExplorerUi from this,
+  // and writes the page's opened/closed events to the scene whose request opened it.
   const menu = settingsOpen ? 'Settings'
     : backpackOpen ? 'Backpack'
     : communitiesOpen ? 'Communities'
@@ -5402,6 +5420,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     : placesOpen ? 'Places'
     : galleryOpen ? 'Gallery'
     : eventsOpen ? 'Events'
+    : shopOpen ? 'Shop'
     : null
   useEffect(() => {
     if (phase !== 'world' && phase !== 'entering' && phase !== 'lobby' && phase !== 'welcome') return
@@ -5428,6 +5447,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // keys fire regardless of where keyboard focus sits. The engine already resolves nothing
   // while `text` focus is declared; the DOM-focus guards stay as defence for the declaration
   // race (a keystroke landing before the uiFocus relay does).
+  // A scene's request to open the Shop on a section (openExplorerUi). The engine waits for the
+  // Shop in the uiFocus report above, or for a refusal: `unavailable` where this host's Shop has
+  // no such sections (or the editor holds the HUD), `busy` where a panel key would be dropped too
+  // or a panel is already up, which the request must not close.
+  shopRequestRef.current = (request) => {
+    const refuse = (reason: ShopRefusal): void => {
+      driverRef.current?.send({ kind: 'shopRequestRefused', id: request.id, reason })
+    }
+    if (!IN_WORLD_SHOP || (EDITOR_BUILD && !hudActsOn(editorMode, 'Shop'))) return refuse('unavailable')
+    if (phase !== 'world' || isInputLocked() || hasOpenPopup() || photoModeActiveRef.current || anyPanelOpen) return refuse('busy')
+    setShopRequest(request)
+    toggleShop()
+    // as a panel shortcut does, the request brings the whole UI back with the Shop
+    setUiHidden('none')
+  }
   systemActionRef.current = (action, pressed) => {
     // Scroll edges (both edges — held scrolls continuously) drive the hovered panel via
     // the driver above. Wheel-sourced edges are skipped: the DOM scrolled natively on the
@@ -5685,7 +5719,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,

@@ -317,6 +317,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [shop.open, focus, restoreLook, stopEmote])
   useEffect(() => restoreLook, [restoreLook])
   useEffect(() => stopEmote, [stopEmote])
+  // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
+  // NAME is claimed. The Shop was closed until then, so nothing is selected, tried on or playing; All
+  // and Names lead into the wearables catalogue, whose filters they take.
+  const requested = shop.request
+  useEffect(() => {
+    if (requested == null) return
+    setSection(requested.section === 'names' ? 'names' : 'all')
+    setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
+    setPage(0)
+  }, [requested])
 
   // Names draws the avatar smaller and lower than the catalogue does, with room over its head for the nametag. A
   // change of page tells the engine again, the stage staying up (the effect below would take it down and back).

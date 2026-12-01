@@ -28,6 +28,8 @@ import type {
   HoverEvent,
   ItemPurchaseRequest,
   SetItemPurchaseState,
+  SetShopRequestRefused,
+  ShopRequest,
   HomeScene,
   OutfitsData,
   LiveSceneInfo,
@@ -246,6 +248,10 @@ export type BevyApiInterface = {
    *  SystemApi predates it. */
   getItemPurchaseRequestStream?: () => Promise<AsyncIterable<ItemPurchaseRequest>>
   setItemPurchaseState?: (body: SetItemPurchaseState) => void
+  /** Scene requests to open the Shop on a section. Optional: absent on runtimes whose SystemApi
+   *  predates it, which also do not know the Shop as a menu page (see the uiFocus relay). */
+  getShopRequestStream?: () => Promise<AsyncIterable<ShopRequest>>
+  setShopRequestRefused?: (body: SetShopRequestRefused) => void
   /** Password prompts for a world being entered (and their withdrawal). Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getWorldAccessStream?: () => Promise<AsyncIterable<WorldAccessEvent>>
