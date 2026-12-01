@@ -1,7 +1,7 @@
 // The avatar preview's view arithmetic (bridge-scene/src/domains/previewView): the Shop's framings, checked against
 // the design by where they draw the avatar in the preview's window, and how far a zoomed view moves.
 import { describe, expect, it } from 'vitest'
-import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentred, scrolledFov, shiftWithin, type Framing } from '../../bridge-scene/src/domains/previewView'
+import { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, type Framing } from '../../bridge-scene/src/domains/previewView'
 
 const PITCH = 12
 const ASPECT = 573 / 942
@@ -100,6 +100,16 @@ describe("the Backpack's camera", () => {
     expect(partly).toBeGreaterThan(2.54)
     expect(recentred(3.1, 2.54, 20, BACKPACK_FOV.widest)).toBeCloseTo(2.54, 9)
     expect(recentred(0.35, 2.54, 20, BACKPACK_FOV.widest)).toBeCloseTo(2.54, 9)
+  })
+
+  it('brings none of the way back zooming in or while still tight, and all of it at the widest view', () => {
+    expect(recentreShare(12, 9)).toBe(0)
+    expect(recentreShare(8, 10)).toBe(0)
+    expect(recentreShare(20, BACKPACK_FOV.widest)).toBe(1)
+    const partly = recentreShare(12, 16)
+    expect(partly).toBeGreaterThan(0)
+    expect(partly).toBeLessThan(1)
+    expect(recentred(3.1, 2.54, 12, 16)).toBeCloseTo(3.1 + (2.54 - 3.1) * partly, 12)
   })
 
   it('moves the view with a drag only while zoomed in, between its bounds', () => {

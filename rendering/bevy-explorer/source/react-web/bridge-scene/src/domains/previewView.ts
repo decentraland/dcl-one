@@ -59,12 +59,16 @@ export function scrolledFov(fov: number, delta: number): number {
   return Math.min(BACKPACK_FOV.widest, Math.max(BACKPACK_FOV.tightest, next))
 }
 
+/** How far zooming from one field of view to another brings the view's centre to the whole body's height: 0 to 1. */
+export function recentreShare(fromFov: number, toFov: number): number {
+  if (toFov <= fromFov || toFov <= BACKPACK_FOV.recentre) return 0
+  return smoothstep(smoothstep((toFov - BACKPACK_FOV.tightest) / (BACKPACK_FOV.widest - BACKPACK_FOV.tightest)))
+}
+
 /** The view's centre after zooming from one field of view to another: zooming out brings it toward the whole
  *  body's height, all the way at the widest view; zooming in leaves it. */
 export function recentred(y: number, bodyY: number, fromFov: number, toFov: number): number {
-  if (toFov <= fromFov || toFov <= BACKPACK_FOV.recentre) return y
-  const t = smoothstep(smoothstep((toFov - BACKPACK_FOV.tightest) / (BACKPACK_FOV.widest - BACKPACK_FOV.tightest)))
-  return y + (bodyY - y) * t
+  return y + (bodyY - y) * recentreShare(fromFov, toFov)
 }
 
 /** The view's centre after a drag of `dy` pixels down, kept between `min` and `max`: the view moves only while

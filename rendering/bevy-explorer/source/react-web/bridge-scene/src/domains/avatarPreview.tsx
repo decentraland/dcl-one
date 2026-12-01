@@ -24,7 +24,7 @@ import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
-import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentred, scrolledFov, shiftWithin } from './previewView'
+import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
 
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -226,7 +226,7 @@ let zoom = 1
 let zoomShift = 0
 // The Backpack's own camera (previewScroll / previewPan): the view the wheel last asked for, which the view
 // follows in height and centre alike, and whether the wheel or a drag has moved the view off the category's framing.
-let scrollTarget: { range: number; centerY: number } | null = null
+let scrollTarget: { range: number; centerY: number; carry: number } | null = null
 let userView = false
 // Non-persisting preview override (selecting an item in the Backpack): when set, the preview
 // avatar wears these urns instead of the player's actual equipped set. null = no override.
@@ -900,7 +900,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (scrollTarget == null || framingT < 1 || cameraEntity == null || !backpackOwnCamera()) return
     const left = { range: scrollTarget.range - framing.range, centerY: scrollTarget.centerY - framing.centerY }
     if (Math.abs(left.range) <= SCROLL_SETTLED && Math.abs(left.centerY) <= SCROLL_SETTLED) {
-      framing = scrollTarget
+      framing = { range: scrollTarget.range, centerY: scrollTarget.centerY }
       scrollTarget = null
     } else {
       const share = 1 - Math.exp(-SCROLL_FOLLOW * dt)
@@ -965,15 +965,23 @@ export function registerAvatarPreview(ctx: Ctx): void {
     userView = true
     // a category's framing still easing in stops there: the view follows the wheel from where it is
     framingT = 1
-    scrollTarget = { range: rangeForFov(to, FRAMING.body.range), centerY: recentred(base.centerY, FRAMING.body.centerY, from, to) }
+    scrollTarget = {
+      range: rangeForFov(to, FRAMING.body.range),
+      centerY: recentred(base.centerY, FRAMING.body.centerY, from, to),
+      // the share of a later drag that zooming out leaves
+      carry: (scrollTarget?.carry ?? 1) * (1 - recentreShare(from, to))
+    }
   })
   ctx.on('previewPan', (msg) => {
     if (!backpackOwnCamera() || framingT < 1) return
     const centerY = panned(framing.centerY, msg.dy, fovForRange(framing.range, FRAMING.body.range), PAN_BOUNDS)
     if (centerY === framing.centerY) return
     userView = true
-    // a view still following the wheel ends as far from where it was headed as the drag moved it
-    if (scrollTarget != null) scrollTarget = { range: scrollTarget.range, centerY: scrollTarget.centerY + centerY - framing.centerY }
+    // a view still following the wheel ends where the wheel would have sent it had the drag come first
+    if (scrollTarget != null) {
+      const headed = scrollTarget.centerY + (centerY - framing.centerY) * scrollTarget.carry
+      scrollTarget = { ...scrollTarget, centerY: Math.min(PAN_BOUNDS.max, Math.max(PAN_BOUNDS.min, headed)) }
+    }
     framing = { range: framing.range, centerY }
     applyFraming(framing)
   })
