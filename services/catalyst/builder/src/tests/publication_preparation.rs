@@ -428,3 +428,50 @@ async fn a_recorded_file_without_its_bytes_keeps_the_collection_from_publishing(
     );
     cleanup(&store, &[id], &[]).await;
 }
+
+/// A publication reads back the item a save accepted: its bound on the
+/// contents and on the document is the save's own
+/// ([`crate::items::schema::MAX_CONTENTS`], [`crate::ITEM_BODY_LIMIT`]), so
+/// an item with more entries than the old publication bound still publishes.
+#[tokio::test]
+async fn a_publication_takes_every_file_a_save_accepts() {
+    let Some(store) = scratch_component().await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    super::support::save_collection(
+        &store,
+        OWNER,
+        json!({"id": id, "name": format!("Wide {}", &id.simple().to_string()[..8])}),
+    )
+    .await
+    .unwrap();
+    let bodies: Vec<(String, Vec<u8>)> = (0..120)
+        .map(|n| (format!("part{n}.glb"), unique(&format!("wide {n}"))))
+        .collect();
+    let mut files: Vec<(&str, &[u8])> = bodies
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let image = unique("wide image");
+    files.push(("thumbnail.png", &image));
+    let mut item = json!({
+        "id": Uuid::new_v4(), "name": "Hat", "type": "wearable", "collection_id": id,
+        "data": {"category": "hat", "representations": [{"mainFile": "part0.glb", "contents": ["part0.glb"],
+        "bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"]}]},
+        "price": "0", "rarity": "rare", "thumbnail": "thumbnail.png"
+    });
+    let item_id = Uuid::parse_str(item["id"].as_str().unwrap()).unwrap();
+    item["contents"] = contents_of(&files);
+    save_item(&store, OWNER, &item).await.unwrap();
+    let bytes: Vec<&[u8]> = files.iter().map(|(_, bytes)| *bytes).collect();
+    upload(&store, OWNER, item_id, &bytes).await.unwrap();
+    let publisher = granted::publisher(OWNER, id);
+    let prepared = store.prepare_publication(&publisher).await.unwrap();
+    assert_eq!(prepared.items.len(), 1);
+    store
+        .begin_publication(&publisher, &prepared.revision)
+        .await
+        .unwrap();
+    cleanup(&store, &[id], &[]).await;
+}

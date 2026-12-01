@@ -122,6 +122,9 @@ impl CollectionDraft {
 }
 
 impl ItemDraft {
+    /// The item a publication reads back, by the bounds its save accepted:
+    /// a document within [`crate::ITEM_BODY_LIMIT`] and at most
+    /// [`crate::items::schema::MAX_CONTENTS`] named files.
     pub fn validate(&self, id: Uuid) -> Result<(), ApiError> {
         if self.id != id {
             return Err(ApiError::bad_request(
@@ -149,8 +152,8 @@ impl ItemDraft {
             return Err(ApiError::bad_request("Invalid item metrics"));
         }
         if self.description.len() > 4096
-            || self.data.to_string().len() > 128 * 1024
-            || self.contents.len() > 100
+            || self.data.to_string().len() > crate::ITEM_BODY_LIMIT
+            || self.contents.len() > crate::items::schema::MAX_CONTENTS
         {
             return Err(ApiError::bad_request("Item metadata is too large"));
         }
