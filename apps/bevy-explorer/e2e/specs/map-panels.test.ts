@@ -49,8 +49,9 @@ function statusTexts(explorer: Explorer): () => Promise<string[]> {
   return async () => {
     const texts: string[] = []
     for (let index = 0; index < MAX_STATUSES; index++) {
-      const status = await explorer.hud.find({ role: 'status', index })
-      if (status === undefined) break
+      // find() refuses an index past the matches; read() reports it as not found
+      const status = await explorer.hud.read({ role: 'status', index })
+      if (!status.found) break
       texts.push(status.text)
     }
     return texts
