@@ -440,7 +440,8 @@ async fn spec(state: &Shared, level: &str, file: &str) -> Response {
         )
             .into_response(),
         Err(e) => {
-            tracing::warn!(%level, %file, error = %e, "stored zip missing spec member");
+            tracing::warn!(%level, %file, error = %e, "stored zip missing spec member, evicting");
+            state.supply.discard(&key, &key.rel());
             StatusCode::NOT_FOUND.into_response()
         }
     }
@@ -744,6 +745,15 @@ mod tests {
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["crc"], 3504527830u64);
+
+        // A stored zip that does not parse is bad: it is evicted.
+        let stored = state.store.path(&key.rel()).unwrap();
+        std::fs::write(&stored, b"not a zip").unwrap();
+        let fresh = State::new(state.settings.clone(), crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        assert_eq!(path(&fresh).await.status(), StatusCode::NOT_FOUND);
+        assert!(!stored.exists());
     }
 
     #[test]

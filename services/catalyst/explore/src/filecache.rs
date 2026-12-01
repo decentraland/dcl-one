@@ -155,6 +155,9 @@ impl FileCache {
         }
     }
 
+    /// The entry's bytes; `None` when absent or unreadable. A failed read
+    /// (which may be transient) keeps the file: only a caller that finds
+    /// the bytes bad evicts it ([`Supply::discard`]).
     pub async fn read_hit(&self, rel: &str) -> Option<Vec<u8>> {
         let path = self.path(rel)?;
         match tokio::fs::read(&path).await {
@@ -164,8 +167,7 @@ impl FileCache {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "cache entry unreadable, evicting");
-                let _ = self.evict_file(&path);
+                tracing::warn!(path = %path.display(), error = %e, "cache entry unreadable, answering a miss");
                 None
             }
         }
@@ -515,6 +517,17 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         }
     }
 
+    /// Drops an entry its caller found bad, from memory and from the file.
+    pub fn discard(&self, key: &K, rel: &str) {
+        self.bytes.lock().remove(key);
+        if let Some(path) = self.store.path(rel)
+            && let Err(e) = self.store.evict_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), error = %e, "evicting a bad cache entry failed");
+        }
+    }
+
     fn cached(&self, key: &K, rel: &str) -> Option<Bytes> {
         let bytes = self.bytes.lock().get(key)?;
         self.store.note_access(rel);
@@ -724,6 +737,26 @@ pub(crate) mod tests {
         assert!(store.quarantined_dir().join("0/p").exists());
         assert!(!store.quarantine_entry("0/p").unwrap());
         assert!(store.quarantine_entry("../p").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_keeps_the_entry_and_discard_drops_it() {
+        let dir = tempdir("read-error");
+        let store = cache(&dir, u64::MAX);
+        // A directory where the file belongs: the read fails with an error
+        // other than NotFound, as a transient I/O error would.
+        let unreadable = store.path("0/k").unwrap();
+        std::fs::create_dir_all(&unreadable).unwrap();
+        assert!(store.read_hit("0/k").await.is_none());
+        assert!(unreadable.is_dir());
+
+        put(&store, "0/bad", 4, Duration::ZERO);
+        let supply = Supply::<String>::new(store.clone(), MEM);
+        let key = "bad".to_string();
+        assert!(supply.get_local(&key, "0/bad").await.is_some());
+        supply.discard(&key, "0/bad");
+        assert!(!store.path("0/bad").unwrap().exists());
+        assert!(supply.get_local(&key, "0/bad").await.is_none());
     }
 
     const MEM: usize = 64 << 20;
