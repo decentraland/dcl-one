@@ -13,6 +13,7 @@ import {
   type Hex
 } from 'viem'
 import { decodeCall, toTransaction } from './test/chain'
+import { resetServerClock } from './auth/serverClock'
 import { BuilderServerError } from './builder'
 import type { Collection } from './collections'
 import { CreditsServerError } from './credits'
@@ -383,6 +384,23 @@ describe('publishCollection', () => {
     expect(result.collection.contractAddress).toBe(
       getCollectionAddress(CHAIN_ID, SALT, buildCollectionInitializeData(collection, items, ADDRESS))
     )
+  })
+
+  describe("when the device's clock is behind the node's and the correction is known", () => {
+    it("should date the call by the node's clock, which measures the window it accepts", async () => {
+      onDecentralandHost()
+      vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
+      resetServerClock(90_000)
+      const authorize = vi.fn().mockResolvedValue(authorization)
+      const deps = makeDeps({ authorizePublication: authorize, randomSalt: () => EXTERNAL_SALT })
+      try {
+        await publishCollection(params, deps)
+      } finally {
+        vi.useRealTimers()
+        resetServerClock()
+      }
+      expect(authorize.mock.calls[0][0].externalCall.expiresAt).toBe(1_700_000_090 + 4 * 60)
+    })
   })
 
   it('charges the fee in cents and sends the useCredits transaction to the CreditsManager on a Decentraland host', async () => {

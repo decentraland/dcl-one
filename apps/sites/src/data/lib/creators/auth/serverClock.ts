@@ -83,9 +83,12 @@ export function resyncServerClock(): Promise<void> {
   return pending
 }
 
-/** Test seam: forget the measured offset. */
-export function resetServerClock(): void {
-  offsetMs = 0
+/**
+ * Test seam: forget the measured offset.
+ * @param offset the correction to start from, for a test that needs one measured
+ */
+export function resetServerClock(offset = 0): void {
+  offsetMs = offset
   measuredAt = null
   pending = null
 }

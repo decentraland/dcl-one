@@ -17,7 +17,7 @@ import {
 import { config } from './config'
 import { toBytes32 } from './bytes32'
 import { erc721BaseUri } from './catalyst'
-import type { ContractCall } from './auth'
+import { serverNow, type ContractCall } from './auth'
 import { BuilderServerError, COLLECTION_LOCKED_STATUS, isRefusedRequest } from './builder'
 import { isCollectionLocked, type Collection } from './collections'
 import type { CollectionCuration } from './curation'
@@ -161,8 +161,9 @@ const randomSalt = () => toHex(crypto.getRandomValues(new Uint8Array(32)))
 /**
  * The CreditsManager external call that runs createCollection on the creator's behalf. Byte-compatible
  * with decentraland-dapps' `buildCollectionManagerExternalCall`: selector + ABI-encoded params.
+ * @param now the node's clock, not the device's, since the node measures the window against its own
  * @returns the call, expiring inside the node's default credit life, since the node co-signs no call that
- *   outlives the credit it issues with it and the two clocks must not meet at that edge
+ *   outlives the credit it issues with it
  */
 export function buildCollectionManagerExternalCall(
   chainId: number,
@@ -354,7 +355,7 @@ export async function publishCollection(params: PublishParams, deps: PublishDeps
       const externalCall = buildCollectionManagerExternalCall(
         chainId,
         args,
-        Date.now(),
+        serverNow(),
         (deps.randomSalt ?? randomSalt)()
       )
       const authorization = await deps.authorizePublication({
