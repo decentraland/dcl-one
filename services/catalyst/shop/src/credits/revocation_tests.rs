@@ -1,0 +1,287 @@
+//! The revoker's sends (`settlement.rs`, [`Revoker`]): every transaction is
+//! recorded before it is sent, fenced on `pending`, and every later write on
+//! the status and hash a pass read, so overlapping passes send once and a
+//! stale pass never rewrites an outcome.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alloy_signer_local::PrivateKeySigner;
+use axum::Json;
+use axum::routing::post;
+use serde_json::{Value, json};
+
+use super::settlement::{RevocationRow, RevocationStep, Revoker, release_dead_revocation};
+use super::store::Credits;
+use super::tests::OwnDatabase;
+use crate::evm::chain::ChainComponent;
+
+const CHAIN: i64 = 137;
+const MANAGER: &str = "0x0000000000000000000000000000000000000001";
+
+/// What the fake chain saw and answers: every raw transaction sent, and the
+/// receipt status (`0x1`, `0x0`) of the hashes that have one.
+#[derive(Default)]
+struct Chain {
+    sent: Vec<String>,
+    receipts: HashMap<String, &'static str>,
+}
+
+type Shared = Arc<Mutex<Chain>>;
+
+/// A JSON-RPC endpoint with a 1559 fee market, nonce 5 at every block tag,
+/// and receipts only for the hashes the test settles.
+async fn fake_chain() -> (String, Shared) {
+    let shared: Shared = Arc::default();
+    async fn handle(
+        axum::extract::State(chain): axum::extract::State<Shared>,
+        Json(req): Json<Value>,
+    ) -> Json<Value> {
+        let id = req.get("id").cloned().unwrap_or(json!(1));
+        let ok = |v: Value| Json(json!({ "jsonrpc": "2.0", "id": id, "result": v }));
+        match req["method"].as_str().unwrap_or("") {
+            "eth_chainId" => ok(json!("0x89")),
+            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_gasPrice" => ok(json!("0x3b9aca00")),
+            "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
+            "eth_getTransactionCount" => ok(json!("0x5")),
+            "eth_blockNumber" => ok(json!("0x50")),
+            "eth_getBlockByNumber" => ok(
+                json!({ "number": "0x50", "baseFeePerGas": "0x3b9aca00", "timestamp": "0x6553f100" }),
+            ),
+            "eth_sendRawTransaction" => {
+                let raw = req["params"][0].as_str().unwrap_or("").to_string();
+                let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
+                chain.lock().unwrap().sent.push(raw);
+                ok(json!(format!("{:#x}", alloy_primitives::keccak256(&bytes))))
+            }
+            "eth_getTransactionReceipt" => {
+                let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
+                match chain.lock().unwrap().receipts.get(&hash) {
+                    Some(status) => {
+                        ok(json!({ "status": status, "blockNumber": "0x10", "logs": [] }))
+                    }
+                    None => ok(Value::Null),
+                }
+            }
+            "eth_getTransactionByHash" => ok(json!({ "hash": req["params"][0] })),
+            _ => Json(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
+            ),
+        }
+    }
+    let app = axum::Router::new()
+        .route("/", post(handle))
+        .with_state(shared.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake chain");
+    let addr = listener.local_addr().expect("chain addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), shared)
+}
+
+/// A revoker over the fake chain with `key`: one per simulated process, so
+/// no in-process lock orders two of them.
+fn revoker(pool: &sqlx::PgPool, url: &str, key: &str) -> Revoker {
+    let chain = Arc::new(ChainComponent::new(
+        crate::http::Outbound::for_tests(),
+        url,
+        Duration::from_secs(5),
+    ));
+    Revoker::new(Credits::new(pool.clone()), chain, key, CHAIN).unwrap()
+}
+
+fn random_key() -> String {
+    format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
+}
+
+fn credit_hash(n: u64) -> String {
+    format!("0x{n:064x}")
+}
+
+async fn enqueue(pool: &sqlx::PgPool, hash: &str) {
+    sqlx::query(
+        "INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason) \
+         VALUES ($1, 'auth', $2, $3, 'consumed')",
+    )
+    .bind(hash)
+    .bind(CHAIN)
+    .bind(MANAGER)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// `(status, tx_hash, signed_tx, attempts)` of a row.
+async fn state(pool: &sqlx::PgPool, hash: &str) -> (String, Option<String>, Option<String>, i32) {
+    sqlx::query_as(
+        "SELECT status, tx_hash, signed_tx, attempts FROM credits.revocations WHERE credit_hash = $1",
+    )
+    .bind(hash)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn row(hash: &str, status: &str, tx_hash: Option<&str>, signed_tx: Option<&str>) -> RevocationRow {
+    RevocationRow {
+        credit_hash: hash.to_string(),
+        contract: MANAGER.to_string(),
+        status: status.to_string(),
+        tx_hash: tx_hash.map(str::to_string),
+        signed_tx: signed_tx.map(str::to_string),
+    }
+}
+
+/// Two passes that read the same `pending` row (an overlapping lease, a
+/// slow pass) broadcast one transaction: the record is fenced on `pending`,
+/// and the pass that loses it sends nothing. A third pass from the same
+/// stale read sends nothing either, and the row keeps the winner's bytes.
+#[tokio::test]
+async fn overlapping_passes_over_one_pending_row_send_once() {
+    let Some(db) = OwnDatabase::create("revoke_overlap").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let key = random_key();
+    let (a, b) = (revoker(&db.pool, &url, &key), revoker(&db.pool, &url, &key));
+    let hash = credit_hash(0xa1);
+    enqueue(&db.pool, &hash).await;
+    let stale = row(&hash, "pending", None, None);
+
+    let (first, second) = tokio::join!(a.step(&stale), b.step(&stale));
+    let mut steps = [first.unwrap(), second.unwrap()];
+    steps.sort_by_key(|s| *s == RevocationStep::Sent);
+    assert_eq!(steps, [RevocationStep::Nothing, RevocationStep::Sent]);
+    assert_eq!(a.step(&stale).await.unwrap(), RevocationStep::Nothing);
+
+    let sent = chain.lock().unwrap().sent.clone();
+    assert_eq!(sent.len(), 1, "one broadcast for one row: {sent:?}");
+    let (status, tx_hash, signed_tx, attempts) = state(&db.pool, &hash).await;
+    assert_eq!(status, "sent");
+    assert_eq!(
+        signed_tx.as_deref(),
+        Some(sent[0].as_str()),
+        "the sent bytes are the recorded ones"
+    );
+    let own = format!(
+        "{:#x}",
+        alloy_primitives::keccak256(hex::decode(sent[0].trim_start_matches("0x")).unwrap())
+    );
+    assert_eq!(tx_hash.as_deref(), Some(own.as_str()));
+    assert_eq!(attempts, 0, "losing the record is not a failure");
+    db.drop().await;
+}
+
+/// A `sent` row with no receipt re-sends its recorded bytes; a stale pass
+/// cannot move a confirmed row: not back to `sent` by a stale `pending`
+/// read, not to `failed` by the reverted receipt of another hash.
+#[tokio::test]
+async fn a_stale_pass_never_rewrites_a_confirmed_revocation() {
+    let Some(db) = OwnDatabase::create("revoke_stale").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xb2);
+    enqueue(&db.pool, &hash).await;
+    let pending = row(&hash, "pending", None, None);
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Sent);
+    let (_, tx_hash, signed_tx, _) = state(&db.pool, &hash).await;
+    let (tx_hash, signed_tx) = (tx_hash.unwrap(), signed_tx.unwrap());
+    let sent = row(&hash, "sent", Some(&tx_hash), Some(&signed_tx));
+
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Nothing);
+    assert_eq!(
+        chain.lock().unwrap().sent,
+        [signed_tx.clone(), signed_tx.clone()],
+        "no receipt yet: the same bytes go out again"
+    );
+
+    chain
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(tx_hash.clone(), "0x1");
+    assert_eq!(
+        revoker.step(&sent).await.unwrap(),
+        RevocationStep::Confirmed
+    );
+
+    let other = format!("0x{}", "cd".repeat(32));
+    chain.lock().unwrap().receipts.insert(other.clone(), "0x0");
+    let stale_other = row(&hash, "sent", Some(&other), None);
+    assert_eq!(
+        revoker.step(&stale_other).await.unwrap(),
+        RevocationStep::Nothing
+    );
+    assert_eq!(
+        revoker.step(&sent).await.unwrap(),
+        RevocationStep::Nothing,
+        "already confirmed"
+    );
+    assert_eq!(
+        revoker.step(&pending).await.unwrap(),
+        RevocationStep::Nothing
+    );
+
+    assert_eq!(chain.lock().unwrap().sent.len(), 2, "no pass signed again");
+    let (status, kept_hash, _, attempts) = state(&db.pool, &hash).await;
+    assert_eq!(status, "confirmed");
+    assert_eq!(kept_hash.as_deref(), Some(tx_hash.as_str()));
+    assert_eq!(attempts, 0);
+    db.drop().await;
+}
+
+/// A dead recorded send returns to `pending` only for the hash the row
+/// still holds and only once its first dead look is ten minutes old.
+#[tokio::test]
+async fn a_dead_send_is_released_only_after_a_confirmed_look() {
+    let Some(db) = OwnDatabase::create("revoke_dead").await else {
+        return;
+    };
+    let hash = credit_hash(0xc3);
+    enqueue(&db.pool, &hash).await;
+    let tx = format!("0x{}", "ab".repeat(32));
+    sqlx::query(
+        "UPDATE credits.revocations SET status = 'sent', tx_hash = $2, signed_tx = '0x00', \
+             sent_at = timezone('UTC', now()), dead_seen_at = timezone('UTC', now()) \
+         WHERE credit_hash = $1",
+    )
+    .bind(&hash)
+    .bind(&tx)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !release_dead_revocation(&db.pool, &hash, &tx).await.unwrap(),
+        "a fresh look releases nothing"
+    );
+    sqlx::query("UPDATE credits.revocations SET dead_seen_at = dead_seen_at - interval '11 minutes' WHERE credit_hash = $1")
+        .bind(&hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let other = format!("0x{}", "ef".repeat(32));
+    assert!(
+        !release_dead_revocation(&db.pool, &hash, &other)
+            .await
+            .unwrap(),
+        "another hash releases nothing"
+    );
+    assert!(release_dead_revocation(&db.pool, &hash, &tx).await.unwrap());
+    let (status, tx_hash, signed_tx, _) = state(&db.pool, &hash).await;
+    assert_eq!(
+        (status.as_str(), tx_hash, signed_tx),
+        ("pending", None, None)
+    );
+    assert!(
+        !release_dead_revocation(&db.pool, &hash, &tx).await.unwrap(),
+        "once"
+    );
+    db.drop().await;
+}
