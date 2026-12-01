@@ -6271,6 +6271,14 @@ mod tests {
         .unwrap()
     }
 
+    /// The repair's scan id.
+    async fn scan_id(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("SELECT scan_id FROM shop.curation_attestation")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     /// The reasons recorded for the disagreements, by event.
     async fn reasons(pool: &PgPool) -> Vec<String> {
         sqlx::query_scalar(
@@ -7026,9 +7034,13 @@ mod tests {
         pre_upgrade(&pool, &fixture).await;
         let (rpc_url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        // The other pin covers the same candidates, under its own scan id.
         *chain.meanwhile.lock().unwrap() = Some((
             pool.clone(),
-            vec!["UPDATE shop.curation_attestation SET scan_id = scan_id + 1".into()],
+            vec![
+                "UPDATE shop.curation_attestation SET scan_id = scan_id + 1".into(),
+                "UPDATE shop.curation_attestation_covered SET scan_id = scan_id + 1".into(),
+            ],
         ));
         let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
         assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 0);
@@ -8947,6 +8959,177 @@ mod tests {
         assert!(disagreements(&pool).await.is_empty());
     }
 
+    /// A scan settles only the candidates it covers: those owed, as they
+    /// are, when it was pinned. An event the walk stores during a scan
+    /// (without its row), whether before its curation's page is read, after
+    /// it, or after the last page but before the negatives are checked,
+    /// might have its curation on a page read before it was owed, so that
+    /// scan neither stages, confirms nor disputes it. Once the scan is done,
+    /// the next one, pinned for it, confirms it, with the subgraph's and the
+    /// chain's evidence the same throughout.
+    #[tokio::test]
+    async fn an_event_stored_during_a_scan_is_settled_by_the_next() {
+        use std::sync::atomic::Ordering;
+        let fixture = curation_fixture();
+        let a_minute_later = "UPDATE shop.curation_attestation \
+                              SET debt_checked_at = debt_checked_at - interval '61 seconds'";
+        for case in [
+            "before its page",
+            "after its page",
+            "after the pages, before the negatives",
+        ] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            // At one curation a page, by id: block 97,780,435's on page 1,
+            // block 97,732,792's (log indexes 10, then 9) on pages 2 and 3.
+            let late = match case {
+                "before its page" => (97_732_792, 9),
+                _ => (97_780_435, 8),
+            };
+            let logs = curation_logs_of(&fixture);
+            let mut txs = fixture["transactions"].clone();
+            let mut graph = graph_of(&fixture);
+            for log in &logs {
+                graph.hashes.insert(
+                    hex_field(log, "blockNumber").unwrap(),
+                    log["blockHash"].as_str().unwrap().to_string(),
+                );
+            }
+            if case == "after the pages, before the negatives" {
+                // Block 97,732,792's two events are negatives (their
+                // transaction calls no committee function, and no curation
+                // names it) whose height the subgraph refuses for now.
+                let hash = logs
+                    .iter()
+                    .find(|l| hex_field(l, "blockNumber") == Some(97_732_792))
+                    .unwrap()["transactionHash"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                txs[&hash]["input"] = json!("0xa9059cbb");
+                let named = hash.to_ascii_lowercase();
+                graph.curations.retain(|c| {
+                    !c["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_ascii_lowercase()
+                        .contains(&named)
+                });
+            }
+            let (rpc_url, _) = curation_rpc(txs, logs).await;
+            let (graph_url, graph) = graph_rpc(graph).await;
+            sqlx::query(
+                "DELETE FROM shop.collection_event WHERE block_number = $1 AND log_index = $2",
+            )
+            .bind(late.0)
+            .bind(late.1)
+            .execute(&pool)
+            .await
+            .unwrap();
+            if case == "after the pages, before the negatives" {
+                graph.refuse_height.store(97_732_792, Ordering::SeqCst);
+                repair(&pool, &rpc_url, &graph_url, 1000).await;
+                let (finished, checked): (bool, bool) = sqlx::query_as(
+                    "SELECT finished_at IS NOT NULL, negatives_at IS NOT NULL FROM shop.curation_attestation",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!((finished, checked), (true, false), "{case}");
+            } else {
+                assert_eq!(
+                    repair_pages(&pool, &rpc_url, &graph_url, 1, 1).await.pages,
+                    1,
+                    "{case}"
+                );
+            }
+            let scan = scan_id(&pool).await;
+            let rows: Vec<_> = curation_rows(&fixture)
+                .into_iter()
+                .filter(|r| (r.block_number, r.log_index) == late)
+                .map(|r| CollectionEvent { tx_hash: None, ..r })
+                .collect();
+            assert_eq!(rows.len(), 1, "{case}");
+            insert_events(&mut pool.acquire().await.unwrap(), ChainNet::Matic, &rows)
+                .await
+                .unwrap();
+            graph.refuse_height.store(0, Ordering::SeqCst);
+            sqlx::query(
+                "UPDATE shop.curation_attestation_retry \
+                 SET retry_after = timezone('UTC', now()) - interval '1 second'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let mut attempts = 0;
+            while counts(&pool).await.rowless > 0 {
+                attempts += 1;
+                assert!(attempts <= 4, "{case}: unsettled after 4 attempts");
+                sqlx::query(a_minute_later).execute(&pool).await.unwrap();
+                repair(&pool, &rpc_url, &graph_url, 1000).await;
+                assert_eq!(reasons(&pool).await, Vec::<String>::new(), "{case}");
+            }
+            let curator: Option<String> = sqlx::query_scalar(
+                "SELECT curator FROM shop.collection_event_tx \
+                 WHERE resolved AND block_number = $1 AND log_index = $2",
+            )
+            .bind(late.0)
+            .bind(late.1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(curator.is_some(), "{case}: confirmed on its curation");
+            assert_eq!(scan_id(&pool).await, scan + 1, "{case}: by the next scan");
+        }
+    }
+
+    /// A scan pinned above the finalized height an attempt is given (read
+    /// behind the one it was pinned at) waits: the attempt reads no page, so
+    /// none is matched against candidates missing from it. At the height
+    /// again, the scan goes on.
+    #[tokio::test]
+    async fn a_scan_above_the_finalized_height_waits() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        let (rpc_url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        assert_eq!(
+            repair_pages(&pool, &rpc_url, &graph_url, 1, 1).await.pages,
+            1
+        );
+        let scan = scan_id(&pool).await;
+        let index = crate::chain_index::ChainIndex::new(
+            crate::http::Outbound::for_tests(),
+            crate::chain_index::IndexSettings::for_tests(),
+        );
+        index.allow_loopback_for_tests();
+        let http = crate::http::Outbound::for_tests();
+        let behind = super::super::curation_attestation::attest_within(
+            &pool,
+            &Rpc::at(&http, &rpc_url),
+            Some(super::super::curation_attestation::Graph {
+                index: &index,
+                url: &graph_url,
+            }),
+            u64::try_from(PIN.0).unwrap() - 1,
+            std::time::Duration::from_secs(5),
+            1,
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        assert_eq!(behind, Default::default());
+        assert_eq!(counts(&pool).await.rowless, 3);
+        assert_eq!(repair(&pool, &rpc_url, &graph_url, 1).await.confirmed, 3);
+        assert_eq!(scan_id(&pool).await, scan, "the same scan went on");
+    }
+
     /// Within the minute after an attempt found nothing to do, an attempt
     /// reads the repair's row alone: with the staging locked against it, it
     /// still answers at once.
@@ -9259,9 +9442,11 @@ mod tests {
     /// Kept log evidence holds for the version of its event it was checked
     /// against only. An event replaced (another payload) while its log is
     /// read, with its transaction failing, keeps nothing; one changed in
-    /// place after its evidence was kept finds it unusable. Either way the
-    /// next try reads the log again, which contradicts the new payload: a
-    /// disagreement, and no row.
+    /// place after its evidence was kept is no longer the version the scan
+    /// covers, so the scan settles nothing on it, and the next scan, pinned
+    /// for it, starts with no evidence kept (here, with its log unreadable
+    /// at first). Either way the next scan reads the log again, which
+    /// contradicts the new payload: a disagreement, and no row.
     #[tokio::test]
     async fn kept_log_evidence_holds_for_its_event_version_only() {
         const REPLACE: &str = "WITH old AS (DELETE FROM shop.collection_event \
@@ -9306,13 +9491,25 @@ mod tests {
             );
             chain.tx_errors.lock().unwrap().clear();
             if case == "changed after its log was kept" {
-                // With its log unreadable for now, the stale evidence is
-                // still dropped, and nothing is settled on it.
                 sqlx::query(CHANGE).execute(&pool).await.unwrap();
                 chain.poison.lock().unwrap().insert(97_780_435);
-                sqlx::query(DUE).execute(&pool).await.unwrap();
+            }
+            let scan = scan_id(&pool).await;
+            sqlx::query(DUE).execute(&pool).await.unwrap();
+            let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
+            assert_eq!(
+                (done.confirmed, done.negatives, done.disagreed),
+                (0, 0, 0),
+                "{case}: settled on the scan that did not cover it: {done:?}"
+            );
+            if case == "changed after its log was kept" {
                 let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
-                assert_eq!(done, Default::default(), "{case}");
+                assert_eq!(
+                    (done.confirmed, done.negatives, done.disagreed),
+                    (0, 0, 0),
+                    "{case}: {done:?}"
+                );
+                assert_eq!(scan_id(&pool).await, scan + 1, "{case}");
                 let kept: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM shop.curation_attestation_log WHERE block_number = 97780435",
                 )
@@ -9321,8 +9518,8 @@ mod tests {
                 .unwrap();
                 assert_eq!(kept, 0, "{case}: stale evidence kept");
                 chain.poison.lock().unwrap().clear();
+                sqlx::query(DUE).execute(&pool).await.unwrap();
             }
-            sqlx::query(DUE).execute(&pool).await.unwrap();
             let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
             assert_eq!((done.negatives, done.disagreed), (0, 1), "{case}: {done:?}");
             assert_eq!(disagreements(&pool).await, vec![(97_780_435, 8)], "{case}");
@@ -9331,6 +9528,7 @@ mod tests {
                 "{case}"
             );
             assert_eq!(counts(&pool).await.rowless, 1, "{case}");
+            assert_eq!(scan_id(&pool).await, scan + 1, "{case}");
         }
     }
 

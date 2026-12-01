@@ -23,6 +23,14 @@
 //!   an event disputes that event, quoted up to 200 characters; one that
 //!   names none makes the page unreadable: the scan keeps its position and
 //!   backs off.
+//! - **Covered by the whole view.** A scan's candidates are those owed
+//!   when it was pinned, as they were then ([`checked_identity`]), at or
+//!   below its block (`shop.curation_attestation_covered`): every page it
+//!   reads is matched against each of them, so only for these can it tell
+//!   a unique curation, or none. An event stored or changed since its pin
+//!   may have its curation on a page read before it: the scan neither
+//!   stages, confirms nor checks it as a negative, and once the scan is
+//!   done, the next one, pinned for it, does.
 //! - **Unique across the view.** Every page is staged first
 //!   (`shop.curation_attestation_staged`), with no RPC and no row written;
 //!   only once the whole pinned view is read is an event attested by one
@@ -60,7 +68,8 @@
 //!   one snapshot, and pins only on that walk. A scan belongs to the walk it
 //!   was pinned on (its owner generation and epoch): once the walk moves, a
 //!   new scan is pinned; so is an unfinished one after three failed
-//!   attempts in a row (a pin the subgraph no longer serves).
+//!   attempts in a row (a pin the subgraph no longer serves). A scan
+//!   pinned above the finalized height an attempt is given waits.
 //!   Every write locks the scan, then takes the walk's reads lock, shared (a
 //!   rewind holds it exclusive), and requires both unmoved, and a row
 //!   requires its stored event to still be the one confirmed, block time
@@ -89,7 +98,8 @@
 //!   cut with nothing settled is halved for the next. An attempt within a
 //!   minute of one that found nothing to do (nothing owed, or a finished scan
 //!   with nothing waiting and every owed candidate accounted for) reads no
-//!   candidate ([`idle`]); debt a finished scan never saw gets a new scan.
+//!   candidate ([`idle`]); debt a finished scan did not cover gets a new
+//!   scan.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -160,20 +170,42 @@ macro_rules! same_event {
     };
 }
 
-/// Whether any of the positions `$2`/`$3` has no row and is unaccounted
-/// for by scan `$4`: not staged, not disputed by it, not deferred. `$1` is
-/// the network. A finished scan with its negatives checked accounts for all
-/// it owed; such a position is debt it never saw (stored since, or newly
+/// Whether any of the candidates at positions `$2`/`$3`, with checked
+/// identities `$5`, has no row and is unaccounted for by scan `$4`: not
+/// covered by it as it is ([`covered`]), or covered but neither staged,
+/// disputed by it nor deferred. `$1` is the network. A finished scan with
+/// its negatives checked accounts for all it covered; any other candidate is
+/// debt it did not cover (stored or changed since its pin, or newly
 /// finalized), which only a new scan can read.
-const UNACCOUNTED: &str = "SELECT EXISTS (SELECT 1 FROM UNNEST($2::bigint[], $3::int[]) AS o(b, l) \
+const UNACCOUNTED: &str = "SELECT EXISTS (SELECT 1 FROM UNNEST($2::bigint[], $3::int[], $5::text[]) AS o(b, l, d) \
      WHERE NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
                        WHERE x.network = $1 AND x.block_number = o.b AND x.log_index = o.l) \
-       AND NOT EXISTS (SELECT 1 FROM shop.curation_attestation_staged s \
-                       WHERE s.network = $1 AND s.block_number = o.b AND s.log_index = o.l) \
-       AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
-                       WHERE d.network = $1 AND d.block_number = o.b AND d.log_index = o.l AND d.scan_id = $4) \
-       AND NOT EXISTS (SELECT 1 FROM shop.curation_attestation_retry r \
-                       WHERE r.network = $1 AND r.block_number = o.b AND r.log_index = o.l))";
+       AND (NOT EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                        WHERE v.network = $1 AND v.scan_id = $4 AND v.block_number = o.b \
+                          AND v.log_index = o.l AND v.event_digest = o.d) \
+            OR (NOT EXISTS (SELECT 1 FROM shop.curation_attestation_staged s \
+                            WHERE s.network = $1 AND s.block_number = o.b AND s.log_index = o.l) \
+                AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
+                                WHERE d.network = $1 AND d.block_number = o.b AND d.log_index = o.l AND d.scan_id = $4) \
+                AND NOT EXISTS (SELECT 1 FROM shop.curation_attestation_retry r \
+                                WHERE r.network = $1 AND r.block_number = o.b AND r.log_index = o.l))))";
+
+/// Whether scan `scan_id` leaves any of the candidates `owed` unaccounted
+/// for ([`UNACCOUNTED`]).
+async fn unaccounted(
+    conn: &mut PgConnection,
+    owed: &[Candidate],
+    scan_id: i64,
+) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(UNACCOUNTED)
+        .bind(ChainNet::Matic.db_name())
+        .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
+        .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
+        .bind(scan_id)
+        .bind(owed.iter().map(checked_identity).collect::<Vec<_>>())
+        .fetch_one(conn)
+        .await?)
+}
 
 /// The checked identity of a candidate: a digest (keccak-256) of its
 /// position and every field its log is checked against
@@ -606,13 +638,7 @@ async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
     .await?;
     let unaccounted = match &scan {
         Some(scan) if scan.finished && scan.negatives_done => {
-            sqlx::query_scalar(UNACCOUNTED)
-                .bind(ChainNet::Matic.db_name())
-                .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
-                .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
-                .bind(scan.id)
-                .fetch_one(&mut *tx)
-                .await?
+            unaccounted(&mut tx, &owed, scan.id).await?
         }
         _ => false,
     };
@@ -658,45 +684,55 @@ async fn run(
         return nothing_to_do(db, saw).await;
     }
     // The scan goes on while the walk it was pinned on stands; a finished
-    // one starts again once due, or once debt it never saw shows up (a
-    // curation of an event stored since may be in the subgraph, unread), an
-    // unfinished one after failing [`REPIN_AFTER_FAILURES`] attempts in a
-    // row.
+    // one starts again once due, or once debt it did not cover shows up (a
+    // curation of an event stored since may be in the subgraph, unread or
+    // read before the event was owed), an unfinished one after failing
+    // [`REPIN_AFTER_FAILURES`] attempts in a row. `unaccounted` is only ever
+    // true of a finished scan with its negatives checked.
     let mut scan = match start.scan {
         Some(scan)
             if scan.walk == start.walk
                 && !(scan.finished && start.rescan_due)
-                && !(scan.finished && scan.negatives_done && start.unaccounted)
+                && !start.unaccounted
                 && (scan.finished || start.failures < REPIN_AFTER_FAILURES) =>
         {
             scan
         }
-        _ => match pin(db, graph, finalized, &start.owed, saw).await? {
-            Some(scan) => {
-                saw.scan_id = scan.id;
-                *seen = Some(saw);
-                scan
+        old => {
+            if start.unaccounted {
+                // Each costs a whole scan: visible, should it ever be
+                // frequent.
+                tracing::info!(
+                    scan = old.map_or(0, |s| s.id),
+                    owed = start.owed.len(),
+                    "collections matic: debt the finished curation scan did not cover; a new scan is pinned for it"
+                );
             }
-            None => return Ok(()),
-        },
+            match pin(db, graph, finalized, &start.owed, saw).await? {
+                Some(scan) => {
+                    saw.scan_id = scan.id;
+                    *seen = Some(saw);
+                    scan
+                }
+                None => return Ok(()),
+            }
+        }
     };
+    // A scan pinned above the finalized height this attempt was given (read
+    // behind the one it was pinned at) waits: the candidates between would be
+    // missing from what its pages are matched against.
+    if scan.block_number > finalized {
+        return Ok(());
+    }
     let mut chunk = start.chunk;
-    let positions: Vec<(i64, i32)> = start
-        .owed
-        .iter()
-        .map(|c| (c.block_number, c.log_index))
-        .collect();
     // A finished scan with nothing waiting: this attempt's debt check found
     // nothing to do, and the next comes a minute later.
-    if nothing_waits(db, &scan, &positions).await? {
+    if nothing_waits(db, &scan).await? {
         return nothing_to_do(db, saw).await;
     }
-    // Only what the pinned view can attest: at or below its block.
-    let owed: Vec<Candidate> = start
-        .owed
-        .into_iter()
-        .filter(|c| c.block_number <= scan.block_number)
-        .collect();
+    // Only what the scan covers: owed, as it is, since its pin, so every page
+    // was matched against it. Anything else waits for the next scan.
+    let owed = covered(db, &scan, start.owed).await?;
     if !read_pages(db, graph, page, max_pages, &owed, &mut scan, done).await? {
         return Ok(());
     }
@@ -709,36 +745,14 @@ async fn run(
     Ok(())
 }
 
-/// Whether `scan` has nothing left to do for the candidates it was owed
-/// (`owed`, their positions): it is finished with its negatives checked,
-/// no staged curation waits (one with no row, not disputed by it, not
-/// deferred), and none of them is unaccounted for ([`UNACCOUNTED`]).
-async fn nothing_waits(db: Db<'_>, scan: &Scan, owed: &[(i64, i32)]) -> anyhow::Result<bool> {
-    let net = ChainNet::Matic.db_name();
-    let mut tx = db.begin().await?;
-    let checked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.curation_attestation \
-                        WHERE network = $1 AND scan_id = $2 \
-                          AND finished_at IS NOT NULL AND negatives_at IS NOT NULL)",
-    )
-    .bind(net)
-    .bind(scan.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    if !checked || !staged_due(db, scan, 1, &[]).await?.is_empty() {
-        return Ok(false);
-    }
-    let mut tx = db.begin().await?;
-    let unaccounted: bool = sqlx::query_scalar(UNACCOUNTED)
-        .bind(net)
-        .bind(owed.iter().map(|(b, _)| *b).collect::<Vec<_>>())
-        .bind(owed.iter().map(|(_, l)| *l).collect::<Vec<_>>())
-        .bind(scan.id)
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(!unaccounted)
+/// Whether `scan`, the one this attempt goes on with, has nothing left to
+/// do: it is finished with its negatives checked, and no staged curation
+/// waits (one with no row, not disputed by it, not deferred). Such a scan
+/// was kept only with every owed candidate accounted for ([`UNACCOUNTED`]),
+/// on the attempt's snapshot; one pinned meanwhile by another attempt gets
+/// no stamp from this one ([`nothing_to_do`]).
+async fn nothing_waits(db: Db<'_>, scan: &Scan) -> anyhow::Result<bool> {
+    Ok(scan.finished && scan.negatives_done && staged_due(db, scan, 1, &[]).await?.is_empty())
 }
 
 async fn load_scan(conn: &mut PgConnection) -> anyhow::Result<Option<Scan>> {
@@ -889,7 +903,7 @@ async fn pin(
                     negatives_done: false,
                 };
                 match check_meta(meta, &scan) {
-                    Ok(()) => return write_pin(db, scan, seen).await,
+                    Ok(()) => return write_pin(db, scan, seen, owed).await,
                     Err(e) => format!("{e:#}"),
                 }
             }
@@ -948,12 +962,20 @@ async fn set_pin_below(db: Db<'_>, seen: Seen, below: Option<i64>) -> anyhow::Re
 
 /// Writes the pin `scan`, in one transaction fenced by what the attempt
 /// `seen` ([`scheduling`]), under a new scan id, with the old scan's
-/// staging, deferrals, proven heights and log evidence dropped, the
-/// search mark cleared and no failures counted: the failures that led to a
-/// new pin were the old one's, so a new pin is not pinned again while an
-/// attempt cut by its budget reads its first pages. `None`, with nothing
-/// written, when the walk or the repair's scan moved since.
-async fn write_pin(db: Db<'_>, mut scan: Scan, seen: Seen) -> anyhow::Result<Option<Scan>> {
+/// staging, deferrals, proven heights, log evidence and coverage dropped,
+/// the search mark cleared and no failures counted: the failures that led
+/// to a new pin were the old one's, so a new pin is not pinned again while
+/// an attempt cut by its budget reads its first pages. The new scan covers
+/// the candidates `owed`, as they are ([`checked_identity`]), every one at
+/// or below its block ([`pin`] takes none under the highest); every page it
+/// reads comes after. `None`, with nothing written, when the walk or the
+/// repair's scan moved since.
+async fn write_pin(
+    db: Db<'_>,
+    mut scan: Scan,
+    seen: Seen,
+    owed: &[Candidate],
+) -> anyhow::Result<Option<Scan>> {
     let net = ChainNet::Matic.db_name();
     let (owner, epoch) = scan.walk;
     let Some(mut tx) = scheduling(db, seen).await? else {
@@ -1002,8 +1024,56 @@ async fn write_pin(db: Db<'_>, mut scan: Scan, seen: Seen) -> anyhow::Result<Opt
         .bind(net)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM shop.curation_attestation_covered WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO shop.curation_attestation_covered (network, scan_id, block_number, log_index, event_digest) \
+         SELECT $1, $2, o.b, o.l, o.d FROM UNNEST($3::bigint[], $4::int[], $5::text[]) AS o(b, l, d) \
+         WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                       WHERE e.network = $1 AND e.block_number = o.b AND e.log_index = o.l)",
+    )
+    .bind(net)
+    .bind(id)
+    .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
+    .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
+    .bind(owed.iter().map(checked_identity).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Some(scan))
+}
+
+/// The candidates of `owed` that `scan` covers: owed, as they are, when it
+/// was pinned ([`write_pin`]), so that every page it read was matched
+/// against each of them. Only these are the scan's to stage, confirm or
+/// check as negatives. Any other (stored since, changed, or above the
+/// pinned block) may have its curation on a page read before it was owed:
+/// it waits, unaccounted for ([`UNACCOUNTED`]), for the next scan, pinned
+/// once this one is done.
+async fn covered(db: Db<'_>, scan: &Scan, owed: Vec<Candidate>) -> anyhow::Result<Vec<Candidate>> {
+    let mut tx = db.begin().await?;
+    let covered: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(
+        "SELECT v.block_number, v.log_index FROM shop.curation_attestation_covered v \
+         JOIN UNNEST($3::bigint[], $4::int[], $5::text[]) AS o(b, l, d) \
+           ON v.block_number = o.b AND v.log_index = o.l AND v.event_digest = o.d \
+         WHERE v.network = $1 AND v.scan_id = $2",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(scan.id)
+    .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
+    .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
+    .bind(owed.iter().map(checked_identity).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    tx.commit().await?;
+    Ok(owed
+        .into_iter()
+        .filter(|c| covered.contains(&(c.block_number, c.log_index)))
+        .collect())
 }
 
 /// The subgraph's `_meta` answer must be the pinned block of the pinned
@@ -2564,21 +2634,10 @@ static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>
 /// at most once every [`STATUS_FOR`] per database (a read that failed, once
 /// every [`STATUS_FAILED_FOR`]).
 pub async fn status(pool: &PgPool) -> Value {
-    let options = pool.connect_options();
-    let database = format!(
-        "{}:{}{}/{}",
-        options.get_host(),
-        options.get_port(),
-        options
-            .get_socket()
-            .map(|socket| format!(" {}", socket.display()))
-            .unwrap_or_default(),
-        options.get_database().unwrap_or_default()
-    );
     let slot = STATUS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(database)
+        .entry(status_key(&pool.connect_options()))
         .or_default()
         .clone();
     let mut last = slot.lock().await;
@@ -2591,6 +2650,25 @@ pub async fn status(pool: &PgPool) -> Value {
     let serves = if read { STATUS_FOR } else { STATUS_FAILED_FOR };
     *last = Some((Instant::now(), serves, status.clone()));
     status
+}
+
+/// The database a pool's connections reach, as a status slot's key: the
+/// endpoint (host, port, socket directory) and the database's name. With no
+/// name given, the driver sends none and PostgreSQL connects to the
+/// database named after the user, so that is the name.
+fn status_key(options: &sqlx::postgres::PgConnectOptions) -> String {
+    format!(
+        "{}:{}{}/{}",
+        options.get_host(),
+        options.get_port(),
+        options
+            .get_socket()
+            .map(|socket| format!(" {}", socket.display()))
+            .unwrap_or_default(),
+        options
+            .get_database()
+            .unwrap_or_else(|| options.get_username())
+    )
 }
 
 /// [`read_status_or_unknown`] for tests, uncached, without whether it was
@@ -2733,6 +2811,30 @@ mod tests {
                     why.len()
                 );
             }
+        }
+    }
+
+    /// A status slot is keyed by the database a pool's connections reach.
+    /// With none named, PostgreSQL connects to the user's own: two users of
+    /// one endpoint naming none reach two databases, one slot each, and a
+    /// user naming none shares the slot of a pool naming that user's
+    /// database.
+    #[test]
+    fn a_status_key_names_the_database_connections_reach() {
+        use sqlx::postgres::PgConnectOptions;
+        let endpoint = PgConnectOptions::new_without_pgpass()
+            .host("db.example")
+            .port(5432);
+        let alice = endpoint.clone().username("alice");
+        let bob = endpoint.clone().username("bob");
+        match endpoint.get_database() {
+            // The environment names no database (no `PGDATABASE`).
+            None => {
+                assert_ne!(status_key(&alice), status_key(&bob));
+                assert_eq!(status_key(&alice), status_key(&bob.database("alice")));
+            }
+            // It names one, which both reach.
+            Some(_) => assert_eq!(status_key(&alice), status_key(&bob)),
         }
     }
 }

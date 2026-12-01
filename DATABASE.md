@@ -3991,7 +3991,19 @@ correctly indexed view of the same Polygon deployment.
     block time. Its id, hash field and approval must agree with the event.
   - Only candidates at or below the pin are the scan's. An attempt reads
     the candidates and the walk on one snapshot, and pins only on that
-    walk.
+    walk. A scan pinned above the finalized height an attempt is given
+    waits for that attempt.
+- **Covered by the whole view.** A scan's candidates are those owed when it
+  was pinned, at or below its block, as they were then: their checked
+  identities are kept with the pin (`shop.curation_attestation_covered`).
+  Every page the scan reads is matched against each of them, so only for
+  these can it tell a unique curation, or none. An event the walk stores
+  (or changes) during a scan may have its curation on a page read before
+  it: whether it arrives before its curation's page, after it, or after the
+  last page but before the negatives, that scan neither stages, confirms
+  nor checks it as a negative, so it is never disputed for a curation the
+  scan read without it. Once the scan is done, the next one, pinned for
+  it, reads it.
 - **Read whole or not at all.** A page must be a list of curations in
   increasing id order past the scan's position. A curation that cannot be
   read (its collection or curator no address, say) but whose id names an
@@ -4042,8 +4054,8 @@ correctly indexed view of the same Polygon deployment.
 - **Fences.** A scan belongs to the walk it was pinned on: its owner
   generation and epoch are stored with the pin, and once either moves a new
   scan is pinned, in one transaction that drops the old scan's staging,
-  deferrals, proven heights and kept logs, clears its search mark, and
-  counts no failure. An unfinished scan is also pinned again after three failed
+  deferrals, proven heights, kept logs and coverage, clears its search
+  mark, and counts no failure. An unfinished scan is also pinned again after three failed
   attempts in a row, since its pin may be one the subgraph no longer
   serves. Every write first locks the scan's row, then takes the walk's
   reads lock, shared (a rewind holds it exclusive), and requires the same
@@ -4095,7 +4107,10 @@ correctly indexed view of the same Polygon deployment.
   day while candidates still have no row: a day after its negatives check,
   or after its end while some negative was never proven. It reads disputed
   events again: agreement writes the row and clears the dispute in one
-  statement.
+  statement. A finished scan with its negatives checked also starts again
+  as soon as the debt check finds an owed candidate it did not cover (see
+  the idle check below); each such re-scan is logged at info level, since
+  it reads every page again.
 - **No subgraph, no repair.** Without a collections subgraph the step does
   nothing, and the native curation read answers None for collections with
   pre-upgrade curations. A node that owns the Polygon catalogue logs an
@@ -4111,7 +4126,8 @@ correctly indexed view of the same Polygon deployment.
 
   A count that cannot be read is null, never 0; so is every count while the
   collections walk has no cursor. One read serves the `/v1/indexes` calls of
-  thirty seconds for its database (host, port, socket and name); a call
+  thirty seconds for its database (host, port, socket and name, which is
+  the user's own when the connection names none); a call
   waits only on the read in flight for its own database. A read that takes
   more than two seconds, the wait for a connection included, answers null
   counts, and serves only five seconds.
@@ -4133,13 +4149,14 @@ correctly indexed view of the same Polygon deployment.
     - nothing is owed; or
     - the scan pinned on the walk as it stands is finished, its negatives
       are checked, no staged event is waiting, and every owed candidate is
-      accounted for by it: staged, disputed by it, or deferred. A residual
-      of disputes counts.
+      accounted for by it: covered by it, as it is, and staged, disputed by
+      it, or deferred. A residual of disputes counts.
 
     An owed candidate that a finished scan doesn't account for is debt that
-    scan never saw: an event stored since without its row, or one newly
-    finalized. Its curation may be in the subgraph unread, so a new scan is
-    pinned and the pages are read again. Any debt, whatever stored it,
+    scan did not cover: an event stored or changed since its pin without its
+    row, or one newly finalized. Its curation may be in the subgraph,
+    unread or read before it was owed, so a new scan is pinned and the pages
+    are read again. Any debt, whatever stored it,
     therefore shows up within a minute. The steady state costs one debt
     check a minute (100 to 160 ms), a residual of disputes included, apart
     from the daily re-scan.
@@ -4155,7 +4172,8 @@ correctly indexed view of the same Polygon deployment.
     window's sort dominates.
   - **Row counts.** The repair's own tables hold at most one row per
     candidate (about 25,000 on mainnet), and the staging at most one per
-    curation (about 15,000). They are cleared at each new pin.
+    curation (about 15,000). They are cleared at each new pin, which writes
+    the coverage, one row per candidate, in its own transaction.
 - **The fallback**, if this assumption is ever refused, is to prove each log
   against Polygon's checkpoints on Ethereum (`RootChain.headerBlocks`). That
   means a Merkle proof of the block in its checkpoint (`bor_getRootHash` over

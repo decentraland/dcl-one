@@ -18014,7 +18014,9 @@ CREATE INDEX collection_event_tx_hash_idx
 -- nothing settled and doubled back, to 100, after a whole one. `pin_below`
 -- is where a pin's search for a checkpoint the subgraph serves goes on:
 -- only checkpoints under it are tried (NULL: from the newest).
--- `debt_checked_at` is when an attempt last found no candidate owed: for a
+-- `debt_checked_at` is when an attempt's debt check last found nothing to
+-- do: no candidate owed, or a finished scan, its negatives checked, with
+-- every owed candidate accounted for and no staged curation waiting. For a
 -- minute after it, attempts skip the candidates scan, so any debt, however
 -- stored, shows up within that.
 CREATE TABLE shop.curation_attestation (
@@ -18100,6 +18102,25 @@ CREATE TABLE shop.curation_attestation_log (
     CONSTRAINT curation_attestation_log_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_log_index CHECK (tx_index >= 0),
     CONSTRAINT curation_attestation_log_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
+);
+
+-- The candidate events the current scan covers: those owed when it was
+-- pinned, at or below its block, each with the checked identity it had
+-- then (`event_digest`, as in `shop.curation_attestation_log`). Every page of
+-- the scan is read while each of them is owed as it was, so the scan
+-- stages, confirms and checks as negatives these alone: an event stored or
+-- changed since may have its curation on a page read before it, so it
+-- waits for the next scan, pinned once this one is done. Cleared when a
+-- new scan is pinned; it goes with its event.
+CREATE TABLE shop.curation_attestation_covered (
+    network text NOT NULL,
+    scan_id bigint NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    event_digest text NOT NULL,
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT curation_attestation_covered_event FOREIGN KEY (network, block_number, log_index)
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
 );
 
