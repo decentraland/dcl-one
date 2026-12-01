@@ -93,6 +93,28 @@ class LinuxDependenciesTest(unittest.TestCase):
         self.assertEqual(mirrors.read_text().splitlines(),
                          [deps.FALLBACK_MIRROR + '\tpriority:0', archive])
 
+    def test_package_transfer_failure_refreshes_indexes_before_retrying_install(self):
+        mirrors = self.root / 'apt-mirrors.txt'
+        mirrors.write_text('https://archive.ubuntu.com/ubuntu/\n')
+        failure = subprocess.CalledProcessError(100, 'apt-get', stderr=(
+            'E: Failed to fetch https://security.ubuntu.com/ubuntu/pool/main/a/a.deb  '
+            'Could not wait for server fd - select (11: Resource temporarily unavailable)\n'
+            f'E: Failed to fetch mirror+file:{mirrors}/pool/main/b/b.deb  Connection failed'))
+        ok = subprocess.CompletedProcess([], 0, stderr='')
+        with patch.object(deps.subprocess, 'run', side_effect=[ok, failure, ok, ok]) as run:
+            deps.install(['clang'], self.root)
+        update, install, fresh, retry = run.call_args_list
+        self.assertEqual(update.args[0], fresh.args[0])
+        self.assertEqual(install.args[0], retry.args[0])
+        self.assertTrue(mirrors.read_text().startswith(deps.FALLBACK_MIRROR + '\tpriority:0'))
+
+    def test_unrelated_or_mixed_fetch_errors_do_not_select_an_ubuntu_mirror(self):
+        mirrors = self.root / 'apt-mirrors.txt'
+        connection = f'E: Failed to fetch mirror+file:{mirrors}/dists/noble/InRelease  Connection failed'
+        for error in ('E: Failed to fetch https://example.org/a.deb  Connection failed',
+                      'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  Hash Sum mismatch'):
+            self.assertFalse(deps.ubuntu_transfer_failed(connection + '\n' + error, mirrors))
+
     def test_failed_fallback_update_never_installs(self):
         mirrors = self.root / 'apt-mirrors.txt'
         mirrors.write_text('https://archive.ubuntu.com/ubuntu/\n')

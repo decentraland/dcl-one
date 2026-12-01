@@ -58,35 +58,41 @@ def configure(apt_root):
                       'Acquire::https::Timeout "30";\n')
 
 
+def ubuntu_transfer_failed(detail, mirrors):
+    failures = [line.removeprefix('E: Failed to fetch ').split(maxsplit=1)
+                for line in detail.splitlines() if line.startswith('E: Failed to fetch ')]
+    network_errors = ('connect', 'timed out', 'timeout', 'resolving', 'resolve',
+                      'server fd', 'network is unreachable', 'tls handshake')
+    return bool(failures) and all(
+        len(parts) == 2
+        and (parts[0].startswith(f'mirror+file:{mirrors}/')
+             or re.match(r'https?://(?:archive|security)\.ubuntu\.com/ubuntu/', parts[0]))
+        and any(reason in parts[1].lower() for reason in network_errors)
+        for parts in failures)
+
+
 def install(packages, apt_root=Path('/etc/apt')):
     configure(apt_root)
     # The runner is disposable: needrestart's scan and service restarts after the install only use time.
-    env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_SUSPEND': '1'}
+    env = {**os.environ, 'LC_ALL': 'C', 'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_SUSPEND': '1'}
     started = time.monotonic()
-    # Do not proceed with stale indexes when any repository update fails.
     update = ['apt-get', '-o', 'APT::Update::Error-Mode=any', 'update']
+    get_packages = ['apt-get', 'install', '--yes', '--no-install-recommends', *packages]
     try:
-        result = subprocess.run(update, env={**env, 'LC_ALL': 'C'}, check=True,
-                                stderr=subprocess.PIPE, text=True)
+        for command in (update, get_packages):
+            result = subprocess.run(command, env=env, check=True, stderr=subprocess.PIPE, text=True)
+            if result.stderr:
+                print(result.stderr, end='', file=sys.stderr)
     except subprocess.CalledProcessError as error:
         detail = error.stderr or ''
         print(detail, end='', file=sys.stderr)
         mirrors = apt_root / 'apt-mirrors.txt'
-        network_errors = ('connect', 'timed out', 'timeout', 'resolving', 'resolve',
-                          'server fd', 'network is unreachable', 'tls handshake')
-        failed_transfer = any(f'Failed to fetch mirror+file:{mirrors}/' in line
-                              and any(reason in line.lower() for reason in network_errors)
-                              for line in detail.splitlines())
-        if not failed_transfer or not prefer_fallback(mirrors):
+        if not ubuntu_transfer_failed(detail, mirrors) or not prefer_fallback(mirrors):
             raise
         print('Ubuntu mirror transfer failed; retrying the signed index update via '
               'mirrors.edge.kernel.org', flush=True)
         subprocess.run(update, env=env, check=True)
-    else:
-        if result.stderr:
-            print(result.stderr, end='', file=sys.stderr)
-    subprocess.run(['apt-get', 'install', '--yes', '--no-install-recommends', *packages],
-                   env=env, check=True)
+        subprocess.run(get_packages, env=env, check=True)
     print(f'Linux dependency installation: {time.monotonic() - started:.1f}s', flush=True)
 
 
