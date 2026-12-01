@@ -85,6 +85,12 @@ async function relayOrSend(
   opts: { target: MetaTxTarget; data: Hex; onSigned?: () => void; onBroadcast?: (txHash: Hex) => void; what: string },
 ): Promise<Hex> {
   const gasless = ctx.gasless ?? gaslessEnabled();
+  // The hand-off waited on the wallet (its signature, or its approval before): a purchase no longer its caller's
+  // (`RailContext.live`) by then is neither relayed nor handed to the wallet.
+  const onSigned = () => {
+    if (ctx.live?.() === false) throw new SaleCancelledError();
+    opts.onSigned?.();
+  };
   // Relay only (ctx.relayOnly): with the relay off, or refusing, the purchase isn't sent at all.
   if (ctx.relayOnly && !gasless) throw new GaslessUnavailableError("Fee-free checkout is off, so this purchase wasn't sent.", "relayer-rejected");
   if (gasless) {
@@ -97,7 +103,7 @@ async function relayOrSend(
         functionData: opts.data,
         relayerUrl: ctx.relayerUrl,
         fetchImpl: ctx.fetchImpl,
-        onSigned: opts.onSigned,
+        onSigned,
       });
       opts.onBroadcast?.(txHash);
       await confirmMetaTx(txHash, opts.what, { chainId: opts.target.chainId, reader: ctx.reader, ...ctx.wait });
@@ -115,7 +121,7 @@ async function relayOrSend(
     from: ctx.buyer,
     to: opts.target.address,
     data: opts.data,
-    onHandoff: opts.onSigned,
+    onHandoff: onSigned,
     onBroadcast: opts.onBroadcast,
     wait: ctx.wait,
     what: opts.what,

@@ -112,9 +112,10 @@ export type AuthorizationContext = {
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a sale holds it across its own dispatch. */
   grantLockHeld?: boolean;
   /**
-   * Whether the purchase an exact grant is for still goes on (the in-world Shop's dialog may be closed or cancelled while
-   * the wallet asks). Read once the approve is signed and before it is recorded or sent, and before a recorded one is sent
-   * again: false records and sends nothing (`GrantCancelledError`), and leaves a recorded one as it is.
+   * Whether the purchase a grant is for still goes on (its dialog may be closed, or its listing changed, while the wallet
+   * asks). Read once the approve is signed and before it is recorded or sent (or handed to the wallet to send), and before a
+   * recorded exact one is sent again: false records and sends nothing (`GrantCancelledError`), and leaves a recorded one as
+   * it is.
    */
   live?: () => boolean;
 };
@@ -489,13 +490,25 @@ export async function setAuthorization(opts: AuthorizationContext & { auth: Shop
   const target = metaTxTargetFor(auth);
   if (gaslessEnabled() && target) {
     try {
-      const { txHash } = await relayMetaTransaction({ provider, reader, target, from: account, functionData, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl });
+      const { txHash } = await relayMetaTransaction({
+        provider,
+        reader,
+        target,
+        from: account,
+        functionData,
+        relayerUrl: opts.relayerUrl,
+        fetchImpl: opts.fetchImpl,
+        // Signed, not yet sent: a purchase gone while the wallet asked sends no approval for it.
+        onSignedCall: () => {
+          if (opts.live?.() === false) throw new GrantCancelledError();
+        },
+      });
       const receipt = await waitForReceipt(reader, auth.chainId, txHash);
       if (!receipt) throw new TxPendingError(txHash, "The authorization");
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError) throw e;
+      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof GrantCancelledError) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
       // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
       // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
@@ -507,7 +520,19 @@ export async function setAuthorization(opts: AuthorizationContext & { auth: Shop
       if (!fallback) throw e;
     }
   }
-  await sendAndConfirm({ provider, reader, chainId: auth.chainId, from: account, to: auth.contractAddress, data: functionData, what: "The authorization" });
+  await sendAndConfirm({
+    provider,
+    reader,
+    chainId: auth.chainId,
+    from: account,
+    to: auth.contractAddress,
+    data: functionData,
+    what: "The authorization",
+    // Right before the wallet is asked to send it: a purchase gone by now isn't approved for.
+    onHandoff: () => {
+      if (opts.live?.() === false) throw new GrantCancelledError();
+    },
+  });
 }
 
 /**

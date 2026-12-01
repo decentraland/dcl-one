@@ -158,6 +158,48 @@ describe("buying with Credits and MANA", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
+  /** Waits until the wallet has been asked to sign or send, its prompt held open (`next: "hold"`). */
+  const walletAsked = (demo: ReturnType<typeof setup>["demo"]) =>
+    waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
+
+  it("the page moves to another listing after the wallet is asked to sign the approval: the approval and the sale go no further", async () => {
+    const { demo, setChanged } = setup();
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    const authorize = await screen.findByTestId("authorize-step-action");
+    demo.wallet.next = "hold";
+    await act(async () => fireEvent.click(authorize));
+    await walletAsked(demo);
+    setChanged(true);
+    await act(async () => {
+      demo.wallet.release();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+    expect(demo.relay.posts).toHaveLength(0);
+    expect(demo.wallet.sent).toHaveLength(0);
+    expect(screen.queryByText(/Purchase complete/)).toBeNull();
+  });
+
+  it("the page moves to another listing after the wallet is asked to sign the sale: nothing is relayed, and the credit goes back", async () => {
+    const { demo, setChanged } = setup();
+    const manager = requireContracts(CHAIN.POLYGON).creditsManager!.address.toLowerCase();
+    demo.chain.allowances.set(`${CHAIN.POLYGON}:${BOOK.buyer.toLowerCase()}:${manager}`, 10n ** 21n);
+    demo.wallet.next = "hold";
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    await walletAsked(demo);
+    // The credit was asked for before the wallet: the review still stood then.
+    expect(demo.shop.log.filter((r) => r.name === "authorizeCredit")).toHaveLength(1);
+    setChanged(true);
+    await act(async () => {
+      demo.wallet.release();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(demo.relay.posts).toHaveLength(0);
+    expect(demo.wallet.sent).toHaveLength(0);
+    expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    expect(screen.queryByText(/Purchase complete/)).toBeNull();
+  });
+
   it("a finished purchase has the page read its MANA balance again", async () => {
     setup();
     const balance = [SHOP_QUERY_KEYS.manaBalance, BOOK.buyer.toLowerCase(), 137];

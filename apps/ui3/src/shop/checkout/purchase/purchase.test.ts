@@ -10,6 +10,7 @@ import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
 import {
   BOOK,
+  ITEM,
   bundleOrder,
   CREATOR_COUPON_ADDRESS,
   creatorOrder,
@@ -35,7 +36,9 @@ import {
 } from "../fakes";
 import { getCouponManagerForTrade } from "../lib/marketplace";
 import { ASSET_TYPE, type ListingCoupon } from "./encoding";
-import { reviewCart, resolveLine, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
+import { reviewCart, resolveLine, liveResolvers, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
+import { catalogTransport } from "../../discovery/fixtures";
+import { createShopClient } from "@shop/api/shop";
 import { ACCOUNT_READ_MS, AFTER_PENDING, resumeCheckout, runGroup, runGroups, splitPriceOf, watchGroup, type CheckoutDeps } from "./executor";
 import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPayableOption } from "./payment-options";
 import type { RailContext } from "./rail";
@@ -208,7 +211,7 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     const stale = { status: "stale", lineId: line.id, detail: "another item" };
     expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => whole }))).toMatchObject({ status: "buyable" });
     // Another trade that sends the line's asset among others (one found for the line in place of the reviewed one).
-    expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => ({ ...whole, id: "trade-bundle-2" }) }))).toEqual(stale);
+    expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => ({ ...whole, id: "trade-bundle-2" }) }))).toEqual({ ...stale, detail: "listing replaced" });
     // The reviewed trade, with another asset first: the node checks the first one.
     expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => ({ ...whole, sent: [other, own] }) }))).toEqual(stale);
     // Its availability follows the same rule.
@@ -218,6 +221,46 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     const { lines: plain } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
     const twoAssets = creatorTrade({ sent: [own, other] });
     expect(await resolveLine(plain[0]!, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => twoAssets }))).toEqual({ status: "stale", lineId: plain[0]!.id, detail: "another item" });
+  });
+
+  describe("a line whose trade is gone", () => {
+    // The $1 creator listing the buyer reviewed, and the same item's new listing at $100: same chain, asset and marketplace.
+    const usdPegged = (dollars: bigint) => [{ assetType: ASSET_TYPE.USD_PEGGED_MANA, contractAddress: BOOK.mana, amount: (dollars * 10n ** 18n).toString(), extra: "0x", beneficiary: BOOK.creator }];
+    const replacement = creatorTrade({ id: "trade-creator-2", received: usdPegged(100n) });
+
+    it("never settles the listing found in its place, paid either way: it is stale until quoted and confirmed", async () => {
+      const { lines } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
+      const replaced = { status: "stale", lineId: lines[0]!.id, detail: "listing replaced" };
+      for (const method of ["credits", "mana"] as const) {
+        expect(await resolveLine({ ...lines[0]!, method }, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => replacement }))).toEqual(replaced);
+      }
+      expect(classifyTrade(lines[0]!, replacement)).toBe("unavailable");
+      // Its own trade still settles.
+      expect(await resolveLine({ ...lines[0]!, method: "mana" }, creatorOrder(session), session, BOOK.buyer, resolvers())).toMatchObject({ status: "buyable" });
+    });
+
+    it("through the live reads: a 404 for its trade and a $100 listing in its place is stale, never a $100 purchase target", async () => {
+      const row = { contractAddress: BOOK.collection, itemId: String(ITEM), chainId: 137, network: "MATIC", listingType: "primary", source: "trade", acquisition: "trade", tradeId: replacement.id };
+      const transport = catalogTransport("ok", {
+        "/v3/catalog/unified": { data: [row], total: 1 },
+        [`/v1/trades/${replacement.id}`]: replacement,
+      });
+      const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
+      const { lines } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
+      for (const method of ["credits", "mana"] as const) {
+        expect(await resolveLine({ ...lines[0]!, method }, creatorOrder(session), session, BOOK.buyer, liveResolvers(client))).toEqual({ status: "stale", lineId: lines[0]!.id, detail: "listing replaced" });
+      }
+      // The replacement was read: discovery, never settlement.
+      expect(transport.calls.some((c) => c.url.includes(`/v1/trades/${replacement.id}`))).toBe(true);
+    });
+
+    it("a USD-pegged trade paid in MANA is held to the USD price the offer was quoted at", async () => {
+      // A line naming no trade takes the one found for its item: its signed price must still be the quoted one.
+      const { lines } = cartWith([{ offer: creatorOrder(session), name: "Order" }]);
+      const line = { ...lines[0]!, method: "mana" as const };
+      expect(await resolveLine(line, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => replacement }))).toEqual({ status: "stale", lineId: line.id, detail: "price moved" });
+      expect(await resolveLine(line, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => creatorTrade() }))).toMatchObject({ status: "buyable" });
+    });
   });
 
   it("stale price, sold listing, own listing and unsupported settlement are each named, never charged", async () => {

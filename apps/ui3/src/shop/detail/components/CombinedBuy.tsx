@@ -15,7 +15,7 @@
 // hands it to its sale, so no other window's purchase starts between them.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@dcl/one-ui";
 import Modal from "../../../components/Modal";
@@ -238,7 +238,20 @@ type Terms = { offer: PurchaseOffer; mixed: MixedPayment; buyer: string };
  * The credits+MANA purchase itself, for whichever screen draws it: this file's dialog, or Buy now's (BuyModal), which
  * shows it on upstream's own screens. The terms are the ones `start` saw: an approval in between never changes them.
  */
-export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddInput; offer: PurchaseOffer | null; mixed: MixedPayment | null; onDone?(txHash: string | null): void }): CombinedBuyRun {
+export function useCombinedBuy({
+  line,
+  offer,
+  mixed,
+  onDone,
+  changed = false,
+}: {
+  line: CartAddInput;
+  offer: PurchaseOffer | null;
+  mixed: MixedPayment | null;
+  onDone?(txHash: string | null): void;
+  /** The page has moved to another asset or listing since the buyer reviewed this one. */
+  changed?: boolean;
+}): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
   const qc = useQueryClient();
@@ -266,6 +279,12 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
       handedGrant.current = null;
     };
   }, []);
+  // Whether the listing the buyer reviewed is still the page's, as it last said: read again after every wait (a read, the
+  // wallet), before anything new is authorized or sent. Set as soon as the page commits, so a wallet answering at once sees it.
+  const reviewed = useRef(!changed);
+  useLayoutEffect(() => {
+    reviewed.current = !changed;
+  }, [changed]);
   // The signed-in account and the wallet as last drawn: a step that waited reads them again, never what its click saw.
   const walletNow = useRef(wallet);
   useEffect(() => {
@@ -284,7 +303,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
    */
   const stillAgreed = (agreed: Terms) => () => {
     const buyer = agreed.buyer.toLowerCase();
-    return mounted.current && terms.current === agreed && walletNow.current.account?.toLowerCase() === buyer && activeAccount.current?.toLowerCase() === buyer;
+    return mounted.current && reviewed.current && terms.current === agreed && walletNow.current.account?.toLowerCase() === buyer && activeAccount.current?.toLowerCase() === buyer;
   };
   // The hold's key: the item, whatever listing this dialog buys it through (another surface may use another).
   const lineId = splitHoldLine(line.asset);
@@ -596,6 +615,8 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
       const price = target.kind === "trade" ? tradeManaPrice(target.trade, target.coupon) : BigInt(target.mint.item.priceWei);
       if (price === null) throw new Error("This listing is priced in USD, so it can't be paid with Credits and MANA together.");
       const item = line.asset.token.kind === "item" ? { contractAddress: line.asset.contract, itemId: line.asset.token.itemId } : undefined;
+      // Still the purchase the buyer reviewed and agreed, after the reads and the approval before it: else no credit is asked for.
+      if (ctx.live?.() === false) throw new SaleCancelledError();
       // The whole price is what the node checks against its quote; the credit it signs is for the Credits part alone.
       const authorized = await authorizeUsdCredit(
         mixed.priceCents,
@@ -891,7 +912,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
 }
 
 export default function CombinedBuy({ line, offer, mixed, onClose, onDone, portal, changed = false }: CombinedBuyProps) {
-  const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone });
+  const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone, changed });
   const title = `Buy ${line.display.name}`;
   const credits = `${mixed.credits} ${mixed.credits === 1 ? "Credit" : "Credits"}`;
   const mana = `${formatMana(mixed.manaWei, { group: true })} MANA`;

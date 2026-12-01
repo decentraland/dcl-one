@@ -158,6 +158,11 @@ export function useCheckout(
     autoConfirm?: boolean;
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
+    /**
+     * Whether what is being bought is still what the buyer reviewed (Buy now's listing): read before each credit is asked
+     * for and after every wallet wait, before an approval is recorded or a sale goes out. False stops it there.
+     */
+    live?: () => boolean;
   } = {},
 ): CheckoutView {
   const services = useShopServices();
@@ -263,6 +268,10 @@ export function useCheckout(
   const guard = useRef(createSpendGuard());
 
   const provider = useMemo(() => wallet.host?.provider?.() ?? null, [wallet.host]);
+  // The caller's check as it is when read, never the one a click saw.
+  const liveNow = useRef(opts.live);
+  liveNow.current = opts.live;
+  const hasLive = !!opts.live;
   const walletKind = wallet.host?.walletKind ?? null;
 
   const walletNeededKeys = useMemo(
@@ -314,8 +323,9 @@ export function useCheckout(
       fetchImpl: services.fetchImpl,
       gasless: services.gasless,
       wait: services.wait,
+      ...(hasLive ? { live: () => liveNow.current?.() !== false } : {}),
     };
-  }, [account, provider, services, walletKind]);
+  }, [account, provider, services, walletKind, hasLive]);
 
   const requestApproval = useCallback(
     (request: ApprovalRequest) =>
@@ -334,6 +344,8 @@ export function useCheckout(
               reader: ctx.reader,
               relayerUrl: ctx.relayerUrl,
               fetchImpl: ctx.fetchImpl,
+              // Signed after the purchase stopped being the caller's: neither recorded nor sent.
+              live: ctx.live,
             });
           },
           resolve: (granted) => {

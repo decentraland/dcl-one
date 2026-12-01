@@ -42,6 +42,8 @@ export function isLineBuyable(status: CartLineAvailability | undefined): boolean
 /** A line's live trade: no trade is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
 export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartLine, "listing">>, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
   if (!trade) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
+  // Another listing than the line's (one found after its own was gone) is not what the buyer reviewed: the line's is gone.
+  if (line.listing?.tradeId && trade.id !== line.listing.tradeId) return "unavailable";
   // A trade that sells another asset (the other network's item at a shared address among them) isn't this line's; a bundle
   // is only as the line's own trade.
   if (!tradeSellsLine(trade, line.asset, line.listing?.tradeId)) return "unavailable";
@@ -260,16 +262,23 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
   return coupon ? discountedMana(wei, coupon.discount) : wei;
 }
 
-function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote): boolean {
+/**
+ * Whether the signed trade's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so
+ * on the MANA rail its signed USD price is held to the offer's Credits quote instead (`usdQuote`, that very USD price),
+ * whenever the offer has one: paid either way, it settles at the price the buyer reviewed.
+ */
+function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null): boolean {
   const price = trade.received[0];
   const amount = price?.amount ?? price?.value;
   if (!price || !amount) return false;
-  if (quote.method === "credits") {
-    if (price.assetType !== ASSET_TYPE.USD_PEGGED_MANA) return true;
+  if (price.assetType === ASSET_TYPE.USD_PEGGED_MANA) {
+    const usd = quote.method === "credits" ? quote : usdQuote;
+    if (usd?.method !== "credits") return quote.method !== "credits";
     const list = usdWeiToCents(amount);
     const expected = coupon ? discountedCents(usdCents(list), coupon.discount) : usdCents(list);
-    return expected === quote.quoted;
+    return expected === usd.quoted;
   }
+  if (quote.method === "credits") return true;
   if (price.assetType !== ASSET_TYPE.ERC20) return true;
   return tradeManaPrice(trade, coupon) === quote.amount;
 }
@@ -309,6 +318,9 @@ export async function resolveLine(
 
   const trade = await resolvers.trade(line);
   if (!trade) return { status: "gone", lineId: line.id };
+  // Only the listing the buyer reviewed settles. One found in its place (its trade gone) is another listing at terms of its
+  // own, which no quote or confirmation of the buyer's covers: it is stale, never bought, until it is quoted and confirmed.
+  if (line.listing.tradeId && trade.id !== line.listing.tradeId) return { status: "stale", lineId: line.id, detail: "listing replaced" };
   // The signed trade is what settles: it has to sell the line's very asset, and a quoted bundle only as the reviewed trade.
   if (!tradeSellsLine(trade, line.asset, offer.bundle ? line.listing.tradeId : undefined)) return { status: "stale", lineId: line.id, detail: "another item" };
   const market = getMarketplaceForTrade(trade);
@@ -323,7 +335,7 @@ export async function resolveLine(
     // coupon swapped or lowered since the offer would otherwise settle at a price the buyer never saw.
     if (!sameCoupon(coupon, offer.coupon)) return { status: "stale", lineId: line.id, detail: "the sale changed" };
   }
-  if (!tradePriceMatches(trade, coupon, quote)) return { status: "stale", lineId: line.id, detail: "price moved" };
+  if (!tradePriceMatches(trade, coupon, quote, offerQuote(offer, "credits"))) return { status: "stale", lineId: line.id, detail: "price moved" };
   return { status: "buyable", resolved: { ...base, acquisition: "trade", trade, ...(coupon ? { coupon } : {}) } };
 }
 

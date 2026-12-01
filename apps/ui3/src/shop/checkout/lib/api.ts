@@ -14,7 +14,6 @@ import type { UnifiedListing } from "@catalyst-api/market/UnifiedListing";
 import { centsFromUsdWeiCeil } from "@shop/model/money";
 import type { SaleRecord } from "../../history/activity";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./trade";
-import { fetchUnified } from "@shop/discovery/api";
 import { isResale } from "@shop/market/access-rule";
 
 /** Upstream `usdWeiToCents`: a USD-pegged amount (1e18 = $1) in cents, rounded UP; 0 when unparseable. */
@@ -66,22 +65,56 @@ export async function fetchUnifiedListingForItem(contractAddress: string, itemId
   return pickItemListing(body?.data ?? []);
 }
 
+/** The node's largest page (`SHOP_MAX_PAGE_SIZE`): nearly every item's listings fit one read, which no listing sold
+ * or added between reads can shift. A longer list is paged, bounded by the first answer's total. */
+const STORE_MINT_PAGE = 1000;
+
+/**
+ * An item's listings that `keep` takes, newest first, read in pages of the node's largest size until `enough` says so, a
+ * page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased). The node can't
+ * filter by network, so rows of the other network's item at a shared address may come first, however many. A full page
+ * with no total to bound the search is a failed read, never "none"; a failed read rejects.
+ */
+async function itemListings(
+  query: { contractAddress: string; itemId: string; listingType?: "primary" },
+  keep: (row: UnifiedListing) => boolean,
+  client: ShopClient,
+  enough: (kept: UnifiedListing[]) => boolean = () => false,
+): Promise<UnifiedListing[]> {
+  const kept: UnifiedListing[] = [];
+  let total: number | null = null;
+  for (let skip = 0; ; skip += STORE_MINT_PAGE) {
+    const body = await client.catalog.unified<{ data?: UnifiedListing[]; total?: number }>({ ...query, first: STORE_MINT_PAGE, skip });
+    const rows = body?.data ?? [];
+    kept.push(...rows.filter(keep));
+    if (enough(kept) || rows.length < STORE_MINT_PAGE) return kept;
+    if (total === null) {
+      if (typeof body?.total !== "number" || !Number.isSafeInteger(body.total) || body.total < 0) {
+        throw new Error("The item's listings came without a total, so they could not be read in full.");
+      }
+      total = body.total;
+    }
+    if (skip + rows.length >= total) return kept;
+  }
+}
+
 /**
  * The live trade of an item's primary sale on `chainId`, or null when it is not on sale there. Asked for primary listings
  * only, and a row naming a token is never taken: an item line buys a mint from its creator, never a resale in its place.
- * Ethereum and Polygon contracts can share an address, so only a row on the line's own chain is that item's.
+ * Ethereum and Polygon contracts can share an address, so only a row on the line's own chain is that item's, wherever it
+ * comes among the item's listings.
  */
 export async function fetchTradeForItem(contractAddress: string, itemId: string, chainId: number, client: ShopClient): Promise<SignedTrade | null> {
-  // Only the listing's trade id is read here, which the creator-sales switch does not change.
-  const { items } = await fetchUnified({ contractAddress, itemId, first: 5, listingType: "primary" }, { client, creatorSales: () => false });
-  const listing = items.find((l) => !isResale(l) && l.chainId === chainId) ?? null;
+  const rows = await itemListings({ contractAddress, itemId, listingType: "primary" }, (l) => !isResale(l) && l.chainId === chainId, client, (kept) => kept.length > 0);
+  const listing = rows[0] ?? null;
   return listing?.tradeId ? fetchTrade(listing.tradeId, client) : null;
 }
 
 /**
- * An item's CURRENT trade, tolerant of a stale id: the known id first, and on a 404 the item's live
- * listing (only ever by the same item, so a caller cannot end up buying an unrelated trade). Other
- * failures propagate: a transient error must never swap trades.
+ * An item's CURRENT trade, tolerant of a stale id: the known id first, and on a 404 the item's live listing (only ever by
+ * the same item on the same chain). Such a replacement is discovery only: it is another listing than the one the buyer
+ * reviewed, at terms of its own, so checkout never settles it (`resolveLine` and `classifyTrade` refuse a trade that isn't
+ * the line's). Other failures propagate: a transient error must never swap trades.
  */
 export async function resolveLiveTrade(
   item: { tradeId?: string; contractAddress: string; itemId?: string | null; chainId: number },
@@ -108,18 +141,15 @@ export async function resolveLiveCoupon(
 ): Promise<ListingCoupon | undefined> {
   if (!item.itemId) return undefined;
   try {
-    const body = await client.catalog.unified<{ data?: UnifiedListing[] }>({ contractAddress: item.contractAddress, itemId: item.itemId, first: 5 });
-    const rows = (body?.data ?? []).filter((l) => l.chainId === item.chainId);
-    const row = item.tradeId ? rows.find((l) => l.tradeId === item.tradeId) : pickItemListing(rows);
+    // The line's trade wherever it comes among the item's listings; with none named, the best of its chain's.
+    const ours = (l: UnifiedListing) => l.chainId === item.chainId && (!item.tradeId || l.tradeId === item.tradeId);
+    const rows = await itemListings({ contractAddress: item.contractAddress, itemId: item.itemId }, ours, client, (kept) => !!item.tradeId && kept.length > 0);
+    const row = item.tradeId ? rows[0] : pickItemListing(rows);
     return row?.coupon ?? undefined;
   } catch {
     return undefined;
   }
 }
-
-/** The node's largest page (`SHOP_MAX_PAGE_SIZE`): nearly every item's listings fit one read, which no listing sold
- * or added between reads can shift. A longer list is paged, bounded by the first answer's total. */
-const STORE_MINT_PAGE = 1000;
 
 /** A mint's LIVE price and remaining supply, or null when it is no longer a store mint. A store mint is a `legacy` row
  * among its item's newest-first listings, after any MANA trade listed since, however many: the pages are read until it

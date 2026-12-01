@@ -306,6 +306,53 @@ describe("Buy now's dialog", () => {
       expect(authorizations(demo)).toHaveLength(0);
     });
 
+    /** Waits until the wallet has been asked to sign or send, its prompt held open (`next: "hold"`). */
+    const walletAsked = (demo: ReturnType<typeof createDemo>) =>
+      waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction")).toBe(true), { timeout: 5000 });
+
+    it("the page moves after the wallet is asked to sign the MANA approval: the approval isn't sent, and neither is the sale", async () => {
+      const { demo, setChanged } = renderBuy({ session: "web3" }, { tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      const step = await within(dialog).findByTestId("payment-method-step");
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+      const confirm = within(step).getByRole("button", { name: "Buy" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await act(async () => fireEvent.click(confirm));
+      const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      demo.wallet.next = "hold";
+      await act(async () => fireEvent.click(approve));
+      await walletAsked(demo);
+      setChanged(true);
+      await act(async () => {
+        demo.wallet.release();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByTestId("buy-modal-complete")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(authorizations(demo)).toHaveLength(0);
+    });
+
+    it("the page moves after the wallet is asked to sign the Credits sale: nothing is relayed, and the credit goes back", async () => {
+      const { demo, setChanged } = renderBuy({ session: "web3" });
+      const dialog = await settledDialog();
+      demo.wallet.next = "hold";
+      await pressBuy(dialog);
+      await walletAsked(demo);
+      // The credit was asked for before the wallet: the review still stood then.
+      expect(authorizations(demo)).toHaveLength(1);
+      setChanged(true);
+      await act(async () => {
+        demo.wallet.release();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByTestId("buy-modal-complete")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
     it("the page moves while the split's approval is open: no credit is authorized and nothing is relayed", async () => {
       const { demo, setChanged } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
       const step = await within(await settledDialog()).findByTestId("payment-method-step");

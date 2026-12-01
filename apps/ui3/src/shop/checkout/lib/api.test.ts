@@ -54,6 +54,41 @@ describe("a line's listing, read again at checkout, on its own chain", () => {
   });
 });
 
+describe("a line's listing, wherever it comes among the item's listings", () => {
+  const twin = (i: number) => ({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", tradeId: `trade-twin-${i}`, coupon: { id: `coupon-twin-${i}` } });
+  /** The item's listings, served a page at a time with their total. */
+  const paged = (rows: object[]) =>
+    catalogTransport("ok", {
+      "/v3/catalog/unified": (url: URL) => {
+        const skip = Number(url.searchParams.get("skip") ?? 0);
+        const first = Number(url.searchParams.get("first") ?? rows.length);
+        return { data: rows.slice(skip, skip + first), total: rows.length };
+      },
+    });
+  const ours = { id: "coupon-ours" };
+
+  it("the replacement and the coupon are found sixth, behind five rows of the other network", async () => {
+    const transport = paged([...Array.from({ length: 5 }, (_, i) => twin(i)), { ...PRIMARY_WEARABLE, coupon: ours }]);
+    const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
+    await fetchTradeForItem(COLLECTION, ITEM_ID, 137, client).catch(() => null);
+    const trades = transport.calls.map((c) => new URL(c.url, "http://shop.test").pathname).filter((p) => p.includes("/trades/"));
+    expect(trades).toHaveLength(1);
+    expect(trades[0]!.endsWith(`/v1/trades/${PRIMARY_WEARABLE.tradeId}`)).toBe(true);
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: PRIMARY_WEARABLE.tradeId! }, client)).toEqual(ours);
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137 }, client)).toEqual(ours);
+  });
+
+  it("an exact trade on a later page of its own network is read for, up to the first answer's total", async () => {
+    const own = (i: number) => ({ ...PRIMARY_WEARABLE, tradeId: `trade-own-${i}`, coupon: { id: `coupon-own-${i}` } });
+    const transport = paged([...Array.from({ length: 1000 }, (_, i) => own(i)), { ...PRIMARY_WEARABLE, tradeId: "trade-exact", coupon: ours }]);
+    const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: "trade-exact" }, client)).toEqual(ours);
+    expect(transport.calls.map((c) => new URL(c.url, "http://shop.test").searchParams.get("skip"))).toEqual(["0", "1000"]);
+    // A trade id listed nowhere: every page is read, and nothing is taken in its place.
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: "trade-nowhere" }, client)).toBeUndefined();
+  });
+});
+
 describe("a store mint's live state", () => {
   /** The same item's creator trade in MANA, listed after the mint was created: newest first, it comes before the mint. */
   const LEGACY_TRADE = { ...PRIMARY_WEARABLE, source: "legacy" as const, tradeId: "trade-legacy-mint-item", itemId: STORE_EMOTE.itemId, manaWei: "1000000000000000000" };

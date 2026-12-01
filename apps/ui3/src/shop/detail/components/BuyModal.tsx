@@ -14,7 +14,7 @@
 //   - "Buy Item" when the Credits cover it; a buyer holding MANA chooses how to pay first;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -209,8 +209,14 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const navigate = useNavigate();
   const services = useShopServices();
   const [purchased, setPurchased] = useState<PurchasedLine[] | null>(null);
+  // Whether the listing the buyer reviewed is still the page's, as it last said: the checkout reads it again before each
+  // credit is asked for and after every wallet wait, so a change while the wallet was open sends nothing new.
+  const reviewed = useRef(!changed);
+  useLayoutEffect(() => {
+    reviewed.current = !changed;
+  }, [changed]);
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false });
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, live: () => reviewed.current });
   const display: CartLineDisplay = line.display;
 
   const cartLine = co.lines[0] ?? null;
@@ -231,7 +237,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsShort = credits?.state.kind === "topUpRequired" ? creditsCeil(credits.state.short) : null;
   // The split settles in one transaction of its own (CombinedBuy's), shown on this dialog's screens, on the offer the
   // checkout has just priced.
-  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, onDone: () => invalidateShopQueries() });
+  const combined = useCombinedBuy({ line, offer: cartLine ? (co.offers[cartLine.id] ?? null) : null, mixed, onDone: () => invalidateShopQueries(), changed });
   const run = combined.phase;
   // A split sent earlier and not known to be confirmed (CombinedBuy's record): shown as still confirming, never a second.
   const splitSent = run.kind === "pending" || combined.remembered;
