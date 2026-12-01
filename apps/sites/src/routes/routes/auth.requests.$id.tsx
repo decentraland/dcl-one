@@ -68,7 +68,7 @@ import {
   SignedByAnotherAccount,
   walletConnectVerifiable,
   WALLETCONNECT_METHODS,
-  walletConnectChainFor,
+  walletConnectApprovalChain,
   walletConnectRequestProvider,
   approvalSignerFor,
   failureCode,
@@ -771,18 +771,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       });
       try {
         if (signer.kind === "browser" && pairsPhone) {
-          // Paired for the signature the wallet is asked for, on the chain it signs for, so the wallet's own check of the
-          // typed data's domain holds: for a relayed call, its MetaTransaction on the relay's chain; for a credits
-          // purchase, the chain it was validated for, which its domain carries in the salt. Any other typed data's salt
-          // stays opaque: its chain is the domain's chainId, or mainnet.
+          // Paired for the signature the wallet is asked for (a relayed call's is its MetaTransaction), on the chain it
+          // signs for (walletConnectApprovalChain).
           const pairMethod = relayed ? "eth_signTypedData_v4" : request.method;
-          const chainId = relayed
-            ? relayed.contract.chainId
-            : purchaseChainId !== null
-              ? purchaseChainId
-              : WALLETCONNECT_METHODS.has(request.method)
-                ? walletConnectChainFor(request.method, request.params)
-                : null;
+          const chainId = walletConnectApprovalChain({
+            method: request.method,
+            params: request.params,
+            relayedChainId: relayed ? relayed.contract.chainId : null,
+            purchaseChainId,
+          });
           // Nothing a phone wallet could sign, or nothing this page could check its signature of: the request stays open
           // for a device that can approve it.
           if (chainId === null) {
