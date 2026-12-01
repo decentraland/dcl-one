@@ -1138,6 +1138,7 @@ mod player_scenes_tests {
                 ens: None,
                 super_user: false,
                 kind: initialize_scene::PortableKind::Startup,
+                realm_name: None,
             },
         );
         world.insert_resource(pointers);

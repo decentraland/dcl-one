@@ -10230,7 +10230,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "2040ebec90f3282f6d20e0aa4ed23ddb4fd8cd0dbab1c580d13f5de5f5f1e6dc"
+      "sha256": "f585221461c7d22e7904379a1a7a205348a87385dba5e535dbf4554ae67e5549"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",

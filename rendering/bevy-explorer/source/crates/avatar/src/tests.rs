@@ -873,7 +873,7 @@ fn a_build_waits_for_the_models_textures() {
     let worn = [model(1), model(2)];
     assert!(!models_textures_loading(&worn, state(&[], &[])));
     assert!(models_textures_loading(&worn, state(&[2], &[])));
-    // a failed one does not: that part is built without it
+    // a failed texture does not hold the build
     assert!(!models_textures_loading(&worn, state(&[], &[1])));
 }
 

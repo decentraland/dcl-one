@@ -1045,7 +1045,8 @@ async function takeThumbnail(): Promise<string | null> {
 }
 
 /** `look`'s picture, framed as the Backpack's, taken off screen as a PNG data URL. Null when the
- *  avatar didn't load whole, so no picture shows an outfit with parts missing. */
+ *  avatar's load ends in an error. A finished load is pictured as built, without a wearable whose
+ *  fetch failed or a model part whose texture failed. */
 export async function renderOutfitPicture(look: WornLook): Promise<string | null> {
   const picture = picturingOutfits.then(async () => await takeOutfitPicture(look))
   picturingOutfits = picture.catch(() => null)

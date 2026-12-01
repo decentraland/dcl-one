@@ -222,7 +222,7 @@ pub fn init_state(
     state.put(scene_context);
     state.put(allocator);
     state.put(scene_js);
-    state.put(storage_root);
+    state.put(StorageRoot(storage_root));
     state.put(crdt_component_interfaces);
     state.put(thread_sx);
     state.put(Arc::new(Mutex::new(thread_rx)));
@@ -349,13 +349,16 @@ pub fn storage_address(state: &impl State) -> Result<String, anyhow::Error> {
         .ok_or_else(|| anyhow!("localStorage is not available until the player has signed in"))
 }
 
-/// The name of a scene's `localStorage`. The super-user scene (the HUD's bridge scene) keeps one
-/// name across builds, so its storage survives a release; only the client marks a scene super-user.
-pub fn storage_name(super_user: bool, scene_key: &str) -> &str {
-    if super_user {
-        "super-user-scene"
-    } else {
-        scene_key
+/// What the scene's `localStorage` is kept under (`scene_runner::initialize_scene::storage_root`).
+pub struct StorageRoot(pub String);
+
+impl StorageRoot {
+    /// The root as a folder's name. None for a pid or a realm url: no folder name holds `/`.
+    pub fn folder(&self) -> Option<&str> {
+        let name = self.0.as_str();
+        let unsafe_name =
+            name.is_empty() || name.chars().all(|c| c == '.') || name.contains(['/', '\\']);
+        (!unsafe_name).then_some(name)
     }
 }
 
@@ -457,17 +460,25 @@ mod storage_address_tests {
     }
 
     #[test]
-    fn the_super_user_scene_keeps_one_storage_across_builds() {
+    fn a_storage_root_names_a_folder_only_when_it_is_one_name() {
+        let folder = |root: &str| StorageRoot(root.to_owned()).folder().map(str::to_owned);
         assert_eq!(
-            storage_name(true, "bafkreione"),
-            storage_name(true, "bafkreitwo")
+            folder("system-scene.BevyExplorerUI").as_deref(),
+            Some("system-scene.BevyExplorerUI")
         );
-        assert_eq!(storage_name(false, "bafkreione"), "bafkreione");
-        assert_ne!(
-            storage_name(false, "bafkreione"),
-            storage_name(false, "bafkreitwo")
+        assert_eq!(
+            folder("system-scene.a%2Fb").as_deref(),
+            Some("system-scene.a%2Fb")
         );
-        assert_ne!(storage_name(true, "bafkreione"), "bafkreione");
+        for root in [
+            "",
+            ".",
+            "..",
+            "urn:decentraland:entity:bafkreione?=&baseUrl=https://play.example/",
+            "a\\b",
+        ] {
+            assert_eq!(folder(root), None, "{root}");
+        }
     }
 }
 
