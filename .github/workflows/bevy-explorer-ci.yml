@@ -1135,9 +1135,12 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rendering/bevy-explorer/source/target/
-          key: bevy-explorer-web-${{ hashFiles('rendering/bevy-explorer/source/Cargo.lock', 'rendering/bevy-explorer/source/Cargo.toml',
+          key: bevy-explorer-web-v2-${{ hashFiles('rendering/bevy-explorer/source/Cargo.lock', 'rendering/bevy-explorer/source/Cargo.toml',
             'rendering/bevy-explorer/source/.cargo/config.toml', 'rendering/bevy-explorer/vendor/**') }}
-          restore-keys: bevy-explorer-web-
+          # v1 entries hold manifests without a record time: main restores one once and saves it under v2.
+          restore-keys: |
+            bevy-explorer-web-v2-
+            bevy-explorer-web-
       - name: Install the web build tools from the flake
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         uses: ./.github/actions/bevy-explorer-tools

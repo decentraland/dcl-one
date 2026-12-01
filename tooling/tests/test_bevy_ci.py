@@ -595,11 +595,14 @@ class WorkflowTest(unittest.TestCase):
         hashes = [re.search(r'echo "hash=(\$\{\{ hashFiles\(.*?\) \}\})"', step(job, 'Identify the wasm dependencies'),
                             re.S).group(1) for job in (web, main)]
         self.assertEqual(hashes[0], hashes[1])
-        optimised = re.search(r'key: bevy-explorer-web-(\$\{\{ hashFiles\(.*?\) \}\})',
+        optimised = re.search(r'key: bevy-explorer-web-v2-(\$\{\{ hashFiles\(.*?\) \}\})',
                               step(web, 'Restore wasm target cache'), re.S).group(1)
         self.assertEqual(hashes[0], optimised)
         # The new family must not start with the optimised cache's restore prefix.
-        self.assertTrue(step(web, 'Restore wasm target cache').endswith('          restore-keys: bevy-explorer-web-'))
+        # Main saves timed manifests under v2, starting from a v1 entry rather than a cold build.
+        self.assertTrue(step(web, 'Restore wasm target cache').endswith(
+            '          # v1 entries hold manifests without a record time: main restores one once and saves it under v2.\n'
+            '          restore-keys: |\n            bevy-explorer-web-v2-\n            bevy-explorer-web-'))
         self.assertNotIn('bevy-explorer-web-unopt', workflow)
 
         main_key = ('bevy-web-unopt-v1-main-${{ steps.wasm-deps.outputs.hash }}-'
