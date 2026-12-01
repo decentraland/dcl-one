@@ -4244,20 +4244,35 @@ correctly indexed view of the same Polygon deployment.
   The gate counts them, after its curation stage and at most every thirty
   seconds, into one row (`shop.curation_status`), counted and written on one
   snapshot with the walk it counted (owner generation, epoch) and when. The
-  public route never reads the history: `/v1/indexes` reads that row within
-  two seconds and adds `computedAt`, `ageSeconds` and `stale`. A summary
-  older than five minutes, or counted on another walk, is served with
-  every count unknown and `stale` set. The summary is for display: no
-  decision reads it.
+  walk waits for that refresh, so all of it, from the wait for a connection
+  to the commit, runs within ten seconds of one deadline. The public route
+  never reads the history: `/v1/indexes` reads that row and adds
+  `computedAt`, `ageSeconds` and `stale`. A summary older than five minutes
+  (compared on the timestamps; only `ageSeconds` is whole seconds), or
+  counted on another walk, is served with every count unknown and `stale`
+  set; the gate's next pass rewrites one counted on another walk, without
+  waiting out the thirty seconds. Every answer carries `stale`,
+  `computedAt` and `ageSeconds`, whichever way it was read: `stale` is true
+  whenever the counts are unknown, and the time and age are null when the
+  counts were read live or could not be read. The summary is for display:
+  no decision reads it.
 
   A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor. Only a node with no summary yet reads the
-  history itself. That read serves the `/v1/indexes` calls of thirty
-  seconds for its database (host, port, socket and name, which is the
-  user's own when the connection names none), and a call waits only on the
-  read in flight for its own database. A read that takes more than two
-  seconds, the wait for a connection included, answers null counts and
-  serves only five seconds.
+  collections walk has no cursor. A `/v1/indexes` call has two seconds in
+  all, on one deadline: the summary's read, then, on a node with no summary
+  yet, the wait on a read of the history in flight and that read itself. A
+  summary that can't be read in time, or at all, answers null counts; the
+  history is read only when there is no summary. That read serves the calls
+  of thirty seconds for its database (host, port, socket and name, which is
+  the user's own when the connection names none), and a call waits only on
+  the read in flight for its own database. One that runs out of time
+  answers null counts and serves only five seconds.
+
+  Both the refresh and the status reads set PostgreSQL's statement and lock
+  timeouts to the time left before every statement, since a timeout restarts
+  with each statement. A statement still running at the deadline is
+  cancelled by the server, so a call that gave up leaves no connection
+  waiting on a lock behind it.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:

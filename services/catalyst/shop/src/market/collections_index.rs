@@ -3068,8 +3068,15 @@ async fn defer_legacy(
 
 /// The curation rows' settlement for `/v1/indexes`, read on `conn`: the rows
 /// whose last read settled nothing, by `reason` (each of [`Unsettled::ALL`],
-/// 0 included), and the re-check's cumulative counts.
-pub(super) async fn curation_settlement(conn: &mut PgConnection) -> sqlx::Result<Value> {
+/// 0 included), and the re-check's cumulative counts. With a `deadline`, each
+/// statement ends by it, server side.
+pub(super) async fn curation_settlement(
+    conn: &mut PgConnection,
+    deadline: Option<std::time::Instant>,
+) -> sqlx::Result<Value> {
+    if let Some(deadline) = deadline {
+        super::curation_attestation::bound(&mut *conn, deadline).await?;
+    }
     let by: Vec<(String, i64)> = sqlx::query_as(
         "SELECT reason, count(*) FROM shop.collection_event_tx \
          WHERE network = 'matic' AND reason IS NOT NULL \
@@ -3087,6 +3094,9 @@ pub(super) async fn curation_settlement(conn: &mut PgConnection) -> sqlx::Result
             (why.name().to_string(), json!(n))
         })
         .collect();
+    if let Some(deadline) = deadline {
+        super::curation_attestation::bound(&mut *conn, deadline).await?;
+    }
     let recheck: Option<(i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT checked, kept, flipped, unclassifiable FROM shop.curation_recheck WHERE network = 'matic'",
     )
@@ -9628,6 +9638,11 @@ mod tests {
             !refresh_status(&pool).await.unwrap(),
             "not again within the half minute"
         );
+        sqlx::query(RAISE_EPOCH).execute(&pool).await.unwrap();
+        assert!(
+            refresh_status(&pool).await.unwrap(),
+            "rewritten at once once counted on another walk"
+        );
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *lock)
@@ -9666,6 +9681,7 @@ mod tests {
         let fixture = curation_fixture();
         for case in [
             "older than five minutes",
+            "a fraction of a second past five minutes",
             "counted on another walk",
             "no summary",
         ] {
@@ -9689,6 +9705,16 @@ mod tests {
                     .await
                     .unwrap();
                 }
+                "a fraction of a second past five minutes" => {
+                    assert!(refresh_status(&pool).await.unwrap());
+                    sqlx::query(
+                        "UPDATE shop.curation_status \
+                         SET computed_at = timezone('UTC', now()) - interval '300.001 seconds'",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
                 "counted on another walk" => {
                     assert!(refresh_status(&pool).await.unwrap());
                     sqlx::query(RAISE_EPOCH).execute(&pool).await.unwrap();
@@ -9698,7 +9724,11 @@ mod tests {
             let served = status(&pool).await;
             if case == "no summary" {
                 assert_eq!(served["rowless"], json!(3), "{case}: read live: {served}");
-                assert!(served.get("computedAt").is_none(), "{case}: {served}");
+                assert_eq!(
+                    (served["computedAt"].clone(), served["stale"].clone()),
+                    (Value::Null, json!(false)),
+                    "{case}: read live, current, with no summary's time: {served}"
+                );
             } else {
                 assert_eq!(
                     (served["rowless"].clone(), served["stale"].clone()),
@@ -9706,8 +9736,286 @@ mod tests {
                     "{case}: {served}"
                 );
                 assert!(served["computedAt"].is_string(), "{case}: {served}");
+                if case == "a fraction of a second past five minutes" {
+                    assert!(
+                        served["ageSeconds"]
+                            .as_i64()
+                            .is_some_and(|age| (300..302).contains(&age)),
+                        "{case}: whole seconds served: {served}"
+                    );
+                }
             }
         }
+    }
+
+    /// The summary's own read is bounded and never falls back to the
+    /// history: with its table locked, or with no connection to be had (the
+    /// pool's only one held), the status answers every count unknown in about
+    /// two seconds; with the summary unreadable (here, its table gone) it
+    /// answers unknown at once rather than counting the history on the
+    /// public route.
+    #[tokio::test]
+    async fn a_summary_that_cannot_be_read_answers_unknown() {
+        use super::super::curation_attestation::{refresh_status, status};
+        use std::time::{Duration, Instant};
+        let fixture = curation_fixture();
+        for case in ["locked", "no connection", "unreadable"] {
+            let connections = if case == "no connection" { 1 } else { 3 };
+            let Some(pool) = crate::db::scratch::isolated_pool(connections).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(refresh_status(&pool).await.unwrap());
+            let mut lock = pool.begin().await.unwrap();
+            match case {
+                "locked" => {
+                    sqlx::query("LOCK TABLE shop.curation_status IN ACCESS EXCLUSIVE MODE")
+                        .execute(&mut *lock)
+                        .await
+                        .unwrap();
+                }
+                // The held transaction is the pool's only connection.
+                "no connection" => {}
+                "unreadable" => {
+                    sqlx::query("DROP TABLE shop.curation_status")
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                other => unreachable!("no case {other}"),
+            }
+            let started = Instant::now();
+            let served = status(&pool).await;
+            let took = started.elapsed();
+            lock.rollback().await.unwrap();
+            assert!(took < Duration::from_secs(4), "{case}: {took:?}");
+            assert_eq!(served["rowless"], Value::Null, "{case}: {served}");
+            assert_eq!(
+                (served["computedAt"].clone(), served["stale"].clone()),
+                (Value::Null, json!(true)),
+                "{case}: {served}"
+            );
+        }
+    }
+
+    /// A call that runs out of time leaves no connection waiting in
+    /// PostgreSQL behind it: the status's read of the history (on a node with
+    /// no summary yet) and the gate's refresh each give up at their deadline
+    /// with the events table still locked, and the pool's only connection is
+    /// free at once. The summary table is held first (1.4 s, 5 s), so the
+    /// blocked statement starts with part of the time already spent.
+    #[tokio::test]
+    async fn a_call_out_of_time_leaves_no_connection_waiting() {
+        use super::super::curation_attestation::{refresh_status, status};
+        use std::time::{Duration, Instant};
+        let fixture = curation_fixture();
+        for (case, held_first, within) in [
+            (
+                "status read live",
+                Duration::from_millis(1400),
+                Duration::from_millis(2600),
+            ),
+            ("refresh", Duration::from_secs(5), Duration::from_secs(12)),
+        ] {
+            let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let other = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .connect_with(pool.connect_options().as_ref().clone())
+                .await
+                .unwrap();
+            let mut summary = other.begin().await.unwrap();
+            sqlx::query("LOCK TABLE shop.curation_status IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *summary)
+                .await
+                .unwrap();
+            let mut events = other.begin().await.unwrap();
+            sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *events)
+                .await
+                .unwrap();
+            let started = Instant::now();
+            let release = async move {
+                tokio::time::sleep(held_first).await;
+                summary.rollback().await.unwrap();
+            };
+            let call = async {
+                match case {
+                    "status read live" => {
+                        assert_eq!(status(&pool).await["rowless"], Value::Null, "{case}");
+                    }
+                    "refresh" => {
+                        assert!(refresh_status(&pool).await.is_err(), "{case}");
+                    }
+                    other => unreachable!("no case {other}"),
+                }
+            };
+            tokio::join!(release, call);
+            let took = started.elapsed();
+            let next = tokio::time::timeout(
+                Duration::from_millis(1200),
+                sqlx::query("SELECT 1").execute(&pool),
+            )
+            .await;
+            events.rollback().await.unwrap();
+            assert!(took < within, "{case}: {took:?}");
+            assert!(
+                matches!(next, Ok(Ok(_))),
+                "{case}: the connection still waits in PostgreSQL: {next:?}"
+            );
+        }
+    }
+
+    /// A call that reaches the read in flight after a later call took it
+    /// still answers by its own deadline. Here the first call waits for a
+    /// connection (its pool's only one held) while a second, started a second
+    /// later through another pool to the same database, takes the status slot
+    /// and reads the history with the events table locked, until its own
+    /// deadline a second after the first's.
+    #[tokio::test]
+    async fn a_call_waiting_on_a_read_in_flight_answers_by_its_own_deadline() {
+        use super::super::curation_attestation::status;
+        use std::time::{Duration, Instant};
+        let Some(first) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        pre_upgrade(&first, &curation_fixture()).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+        )
+        .execute(&first)
+        .await
+        .unwrap();
+        let second = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with(first.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let mut events = second.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *events)
+            .await
+            .unwrap();
+        let held = first.acquire().await.unwrap();
+        let started = Instant::now();
+        let early = async {
+            let served = status(&first).await;
+            (served, started.elapsed())
+        };
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            let late = tokio::spawn({
+                let second = second.clone();
+                async move { status(&second).await }
+            });
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            drop(held);
+            late.await.unwrap()
+        };
+        let ((served, took), late) = tokio::join!(early, late);
+        events.rollback().await.unwrap();
+        assert_eq!(late["rowless"], Value::Null, "{late}");
+        assert_eq!(served["rowless"], Value::Null, "{served}");
+        assert!(took < Duration::from_millis(2500), "{took:?}");
+    }
+
+    /// The gate's refresh gives up at its deadline even when its pool would
+    /// wait longer for a connection (here thirty seconds, its only one held).
+    #[tokio::test]
+    async fn a_refresh_waiting_for_a_connection_gives_up_at_its_deadline() {
+        use super::super::curation_attestation::refresh_status;
+        use std::time::{Duration, Instant};
+        let Some(setup) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        pre_upgrade(&setup, &curation_fixture()).await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(30))
+            .connect_with(setup.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let held = pool.acquire().await.unwrap();
+        let started = Instant::now();
+        let refreshed = refresh_status(&pool).await;
+        let took = started.elapsed();
+        drop(held);
+        assert!(refreshed.is_err(), "{refreshed:?}");
+        assert!(took < Duration::from_secs(12), "{took:?}");
+    }
+
+    /// Two workers refreshing the summary at once: the one whose write meets
+    /// the other's committed row stands aside (no error), and the row is the
+    /// other's.
+    #[tokio::test]
+    async fn a_refresh_racing_another_stands_aside() {
+        use super::super::curation_attestation::refresh_status;
+        use std::time::{Duration, Instant};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.curation_status (network, walk_owner, walk_epoch, computed_at, rowless) \
+             VALUES ('matic', 0, 0, timezone('UTC', now()) - interval '1 minute', 42)",
+        )
+        .execute(&mut *other)
+        .await
+        .unwrap();
+        let racing = tokio::spawn({
+            let pool = pool.clone();
+            async move { refresh_status(&pool).await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                                WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the refresh never met the other's row"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        other.commit().await.unwrap();
+        assert!(
+            !racing.await.unwrap().unwrap(),
+            "the other worker's refresh stands"
+        );
+        let rowless: Option<i64> =
+            sqlx::query_scalar("SELECT rowless FROM shop.curation_status WHERE network = 'matic'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rowless, Some(42));
     }
 
     /// `/v1/indexes` reads the repair's status at most once every thirty
@@ -12415,7 +12723,7 @@ mod tests {
             "not read again yet"
         );
         let mut conn = pool.acquire().await.unwrap();
-        let status = curation_settlement(&mut conn).await.unwrap();
+        let status = curation_settlement(&mut conn, None).await.unwrap();
         assert_eq!(status["reasons"]["undecodable"], 2, "{status}");
         assert_eq!(status["reasons"]["rpc"], 0, "{status}");
     }
@@ -12566,7 +12874,7 @@ mod tests {
             "another transaction's position is forgotten"
         );
         let mut conn = pool.acquire().await.unwrap();
-        let status = curation_settlement(&mut conn).await.unwrap();
+        let status = curation_settlement(&mut conn, None).await.unwrap();
         drop(conn);
         assert_eq!(
             status["recheck"],
@@ -12581,7 +12889,7 @@ mod tests {
         );
         let mut conn = pool.acquire().await.unwrap();
         assert_eq!(
-            curation_settlement(&mut conn).await.unwrap()["recheck"],
+            curation_settlement(&mut conn, None).await.unwrap()["recheck"],
             status["recheck"]
         );
         drop(conn);
@@ -12776,7 +13084,7 @@ mod tests {
         .await
         .unwrap();
         let mut conn = pool.acquire().await.unwrap();
-        let status = curation_settlement(&mut conn).await.unwrap();
+        let status = curation_settlement(&mut conn, None).await.unwrap();
         assert_eq!(status["reasons"]["undecodable"], 0, "{status}");
     }
 
@@ -13905,5 +14213,109 @@ mod tests {
     #[tokio::test]
     async fn legacy_recheck_keeps_the_rows_its_selection_admitted() {
         locked_siblings_cannot_displace_selected_rows(true).await;
+    }
+    // Cold-start path: some of the budget is spent reading the summary.
+    #[tokio::test]
+    async fn status_uses_one_deadline_for_summary_and_live_count() {
+        use super::super::curation_attestation::status;
+        use std::time::{Duration, Instant};
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer='collections'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut a = pool.begin().await.unwrap();
+        let mut b = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_status IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *a)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *b)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let (_, status) = tokio::join!(
+            async move {
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                a.rollback().await.unwrap();
+            },
+            status(&pool)
+        );
+        let elapsed = start.elapsed();
+        b.rollback().await.unwrap();
+        assert!(status["rowless"].is_null());
+        assert!(
+            elapsed < Duration::from_millis(2600),
+            "cold status took {elapsed:?}"
+        );
+    }
+    // Hold the real table from a different pool, then keep it held after the status returned.
+    #[tokio::test]
+    async fn a_timed_out_summary_releases_the_db_connection() {
+        use super::super::curation_attestation::status;
+        use std::time::Duration;
+        let pool = crate::db::scratch::isolated_pool(1).await.unwrap();
+        let other = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let mut lock = other.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_status IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = status(&pool).await;
+        assert!(result["rowless"].is_null());
+        let next = tokio::time::timeout(
+            Duration::from_millis(1200),
+            sqlx::query("SELECT 1").execute(&pool),
+        )
+        .await;
+        lock.rollback().await.unwrap();
+        assert!(
+            matches!(next, Ok(Ok(_))),
+            "sole connection still waiting in PostgreSQL after status returned: {next:?}"
+        );
+    }
+    #[tokio::test]
+    async fn refresh_uses_one_ten_second_gate_budget() {
+        use super::super::curation_attestation::refresh_status;
+        use std::time::{Duration, Instant};
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=97895000 WHERE indexer='collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut a = pool.begin().await.unwrap();
+        let mut b = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_status IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *a)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *b)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let (_, result) = tokio::join!(
+            async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                a.rollback().await.unwrap();
+            },
+            refresh_status(&pool)
+        );
+        let elapsed = start.elapsed();
+        b.rollback().await.unwrap();
+        assert!(result.is_err());
+        assert!(
+            elapsed < Duration::from_secs(12),
+            "refresh held the gate {elapsed:?}"
+        );
     }
 }
