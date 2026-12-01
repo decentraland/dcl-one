@@ -1569,12 +1569,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     run_http(addr, app, connector_lifecycle, &jobs).await
 }
 
-/// The base of `/hot-scenes` thumbnails, the server the scenes are read from, as
-/// upstream Stats uses one URL for both. Trailing slashes are stripped from
-/// `CONTENT_URL` and this node's own `/content/` alike, as upstream does since
-/// archipelago-workers#141, so `{base}/contents/{hash}` never holds `//` (the nested
-/// `/content` route does not match it). Unlike upstream, whitespace is trimmed and
-/// an all-slash `CONTENT_URL` falls back to this node's `/content`.
 /// Staging files of blob writers that died before their rename, swept by one
 /// process per store: every pod sharing the store would otherwise list all
 /// of its shards.
@@ -1620,6 +1614,12 @@ mod staging_sweep_tests {
     }
 }
 
+/// The base of `/hot-scenes` thumbnails, the server the scenes are read from, as
+/// upstream Stats uses one URL for both. Trailing slashes are stripped from
+/// `CONTENT_URL` and this node's own `/content/` alike, as upstream does since
+/// archipelago-workers#141, so `{base}/contents/{hash}` never holds `//` (the nested
+/// `/content` route does not match it). Unlike upstream, whitespace is trimmed and
+/// an all-slash `CONTENT_URL` falls back to this node's `/content`.
 fn stats_content_url(configured: Option<&str>, content_public_url: &str) -> String {
     let strip = |url: &str| {
         url.trim()
