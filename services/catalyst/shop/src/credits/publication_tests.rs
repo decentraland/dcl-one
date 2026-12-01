@@ -432,8 +432,7 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
         "the pledge now answers for the call the relay will carry"
     );
 
-    let (status, _, replayed) =
-        send(&lane.app, "POST", LEGACY, headers, Some(request_again)).await;
+    let (status, _, replayed) = send(&lane.app, "POST", LEGACY, headers, Some(request_again)).await;
     assert_eq!(status, StatusCode::OK, "{replayed}");
     assert_eq!(
         (
@@ -515,8 +514,9 @@ async fn two_first_requests_for_one_draft_hold_the_fee_once() {
 }
 
 /// A live pledge whose credit no longer answers for the request, or that
-/// ends before the call it would co-sign, is released and a fresh one
-/// reserved, so the hold it no longer needs cannot refuse the retry.
+/// ends before the call it would co-sign, is retired and a fresh one
+/// reserved. Its credit can still be spent until it expires, so the retired
+/// pledge keeps holding its charge until the sweep reads that expiry.
 #[tokio::test]
 async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
     let Some(lane) = lane(Without::default()).await else {
@@ -560,8 +560,16 @@ async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
             .fetch_one(&lane.pool)
             .await
             .unwrap();
-    assert_eq!(given_up, "released", "and its hold is given up at once");
+    assert_eq!(given_up, "retired", "and it is given up");
     assert_eq!(authorizations(&lane.pool).await, 2);
+    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+        .await
+        .unwrap();
+    assert_eq!(
+        (spendable.held_cents, spendable.live),
+        (2 * CHARGED_CENTS, 2),
+        "the retired pledge still holds its charge: its credit can be spent until it expires"
+    );
 }
 
 /// The MANA a pledge holds moves with the oracle, but the fee in credits does
@@ -616,12 +624,84 @@ async fn a_pledge_whose_rate_moved_is_still_taken_and_locks_nobody_out() {
         (first["credit"]["id"].clone(), 1),
         "the pledge it already holds"
     );
-    let doubled =
-        (U256::from_str_radix(first["credit"]["amount"].as_str().unwrap(), 10).unwrap() * U256::from(2)).to_string();
+    let doubled = (U256::from_str_radix(first["credit"]["amount"].as_str().unwrap(), 10).unwrap()
+        * U256::from(2))
+    .to_string();
     assert_eq!(
         again["credit"]["amount"].as_str(),
         Some(doubled.as_str()),
         "answered at the value the pledge holds"
+    );
+}
+
+/// A pledge whose credit is already on its way to the chain is left exactly
+/// as it is: the next request reserves its own, and neither the submitted
+/// pledge's binding nor its hold moves, so the relay still carries the call
+/// that was sent and the balance still answers for it.
+#[tokio::test]
+async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let sent = first["credit"]["id"].as_str().unwrap().to_string();
+    let bound: String =
+        sqlx::query_scalar("SELECT request_digest FROM credits.authorizations WHERE id = $1")
+            .bind(&sent)
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE credits.authorizations SET submitted_tx_hash = $2 WHERE id = $1")
+        .bind(&sent)
+        .bind(format!("0x{}", "ab".repeat(32)))
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+
+    let (status, next) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(with(
+            body(&lane.creator.address),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "0c".repeat(32))),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_ne!(
+        next["credit"]["id"], first["credit"]["id"],
+        "a pledge on its way to the chain is not taken again"
+    );
+    let (state, digest): (String, String) =
+        sqlx::query_as("SELECT status, request_digest FROM credits.authorizations WHERE id = $1")
+            .bind(&sent)
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (state.as_str(), digest.as_str()),
+        ("authorized", bound.as_str()),
+        "and it keeps both its hold and the call it answers for"
+    );
+    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+        .await
+        .unwrap();
+    assert_eq!(
+        (spendable.held_cents, spendable.live),
+        (2 * CHARGED_CENTS, 2)
     );
 }
 

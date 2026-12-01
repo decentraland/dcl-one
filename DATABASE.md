@@ -3688,15 +3688,17 @@ is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
 it already holds. Its `request_digest` is then set to this call's hash: the
 second writer of that column, and the only one that writes it outside the
-insert. That binding moves only forward — a pledge whose `submitted_tx_hash`
-is set, and a request signed before the pledge's `created_at`, are answered
-without moving it — so a late duplicate cannot send the relay back to an
-older call. One that no longer fits is `released` there, which frees its hold
-at once rather than keeping it until the sweep, and a fresh pledge is
-reserved; only one `createCollection` for the collection can land, so the
-freed hold cannot pay twice. Two first requests for one draft therefore
-reserve once, and a request whose own row was bound to a later call is
-answered from that pledge rather than refused.
+insert. That binding moves only forward — a request signed before the
+pledge's `created_at` is answered without moving it — so a late duplicate
+cannot send the relay back to an older call. A pledge whose
+`submitted_tx_hash` is set is left exactly as it is, neither rebound nor
+given up, and the request reserves its own. One that no longer fits is
+`retired` there and a fresh pledge reserved; the retired row stays in the
+hold (`SUM(usd_cents)` over `authorized` and `retired`) until the sweep reads
+its expiry, because its credit can still be spent on chain until then. Two
+first requests for one draft therefore reserve once, and a request whose own
+row was bound to a later call is answered from that pledge rather than
+refused.
 
 The relay reads the row by primary key before it relays a `useCredits` whose
 call is `createCollection` (`publication::guard_relayed`): one `EXISTS` over
