@@ -35,7 +35,7 @@ import { suggestedHiddenReason } from "../discovery/lib/suggestionEvents";
 import { indexUnavailable } from "@shop/discovery/freshness";
 import { useSaleActive, useSeo } from "../discovery/hooks";
 import { t } from "@shop/discovery/intl";
-import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
+import { catalogNetwork, type CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { categoryHref, rarityHref, smartHref } from "../discovery/lib/chip-links";
 import { categoryIcon, genderIcon } from "../discovery/lib/itemIcons";
 import { isListingForSale } from "../discovery/lib/pricing";
@@ -429,7 +429,13 @@ export default function ItemDetail() {
   const videoQ = useShopQuery(current.isSmart && pageItemId ? ["item-video", contractAddress, pageItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, pageItemId!, signal), { staleMs: 30 * 60_000 });
   const permissionsQ = useShopQuery(current.isSmart && urnForTraits ? ["item-permissions", urnForTraits] : null, (signal) => fetchSmartWearableRequiredPermissions(urnForTraits!, signal), { staleMs: 30 * 60_000 });
 
-  const railAnchor = useMemo(() => ({ id: current.id, contractAddress, itemId: pageItemId, tokenId: routeTokenId ?? undefined }), [current.id, contractAddress, pageItemId, routeTokenId]);
+  // The anchor's network: Ethereum and Polygon contracts can share an address, so the rail reads and leaves out this
+  // network's item only.
+  const railNetwork = catalogNetwork(current);
+  const railAnchor = useMemo(
+    () => ({ id: current.id, contractAddress, itemId: pageItemId, tokenId: routeTokenId ?? undefined, network: railNetwork }),
+    [current.id, contractAddress, pageItemId, routeTokenId, railNetwork],
+  );
   const collectionItemsQ = useShopQuery(validContract ? ["rail-collection", contractAddress] : null, (signal) => fetchCollectionItems(contractAddress, { first: 20 }, shopReads(signal)), { staleMs: 60_000 });
   const siblingsSettled = !!collectionItemsQ.data || !!collectionItemsQ.error;
   const collectionCount = useMemo(() => mergeSuggestions({ collection: collectionItemsQ.data?.items ?? [] }, railAnchor).items.length, [collectionItemsQ.data, railAnchor]);
@@ -442,9 +448,9 @@ export default function ItemDetail() {
     [collectionItemsQ.data, creatorItemsQ.data, railAnchor],
   );
   const relatedQ = useShopQuery(
-    needsPadding && creatorSettled && withCreatorCount < SUGGESTIONS_TARGET && validContract && pageItemId ? ["rail-related", contractAddress, pageItemId, SUGGESTIONS_TARGET, listingScope] : null,
+    needsPadding && creatorSettled && withCreatorCount < SUGGESTIONS_TARGET && validContract && pageItemId ? ["rail-related", contractAddress, pageItemId, railNetwork ?? null, SUGGESTIONS_TARGET, listingScope] : null,
     // A resale card is the Marketplace's: without it the rail suggests primary sales only.
-    (signal) => fetchRelatedItems(contractAddress, pageItemId!, { first: SUGGESTIONS_TARGET, listingType: listingTypeFor(marketplace) }, shopReads(signal)),
+    (signal) => fetchRelatedItems(contractAddress, pageItemId!, { first: SUGGESTIONS_TARGET, listingType: listingTypeFor(marketplace), network: railNetwork }, shopReads(signal)),
     { staleMs: 60_000 },
   );
   const rail = useMemo(

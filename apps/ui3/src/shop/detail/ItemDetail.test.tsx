@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "../cart/store";
 import { invalidateShopQueries } from "../discovery/query";
-import { COLLECTION, ITEM_ID, ITEM_META, RESALE_WEARABLE, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
+import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import type { TransportRequest } from "@shop/api/signer";
 import { encodeTokenId } from "./lib/token-id";
 import { createShopClient, type ShopClient } from "../api";
@@ -192,6 +192,37 @@ describe("the item route (a collection item, sold by its creator)", () => {
     invalidateShopQueries();
     itemPage({ session: "web3", overrides: related, offers: { kind: "storeMint" } });
     await waitFor(() => expect(asked).toContain(null));
+  });
+
+  it("an Ethereum item's related rail reads its anchor on Ethereum", async () => {
+    const networks: (string | null)[] = [];
+    const overrides: CatalogAnswers = {
+      "/v1/items": { data: [{ ...ITEM_META, name: L1_MINT.name, urn: undefined, chainId: 1, network: "ETHEREUM" }], total: 1 },
+      "/v3/catalog/related": (url: URL) => {
+        networks.push(url.searchParams.get("network"));
+        return { data: [] };
+      },
+    };
+    itemPage({ session: "web2", itemId: L1_MINT.itemId!, overrides });
+    expect(await screen.findByRole("heading", { level: 1, name: L1_MINT.name })).toBeTruthy();
+    await waitFor(() => expect(networks.length).toBeGreaterThan(0));
+    expect(networks).toEqual(networks.map(() => "ETHEREUM"));
+  });
+
+  it("a Polygon item at an address Ethereum shares: its rail reads Polygon's anchor and keeps Ethereum's item at the same contract and ID", async () => {
+    const networks: (string | null)[] = [];
+    const ethereumTwin = { ...PRIMARY_WEARABLE, tradeId: "trade-ethereum-7", name: "Nacho Hat on Ethereum", network: "ETHEREUM", chainId: 1 };
+    const overrides: CatalogAnswers = {
+      "/v3/catalog/related": (url: URL) => {
+        networks.push(url.searchParams.get("network"));
+        return { data: [ethereumTwin] };
+      },
+    };
+    itemPage({ session: "web2", overrides, offers: { kind: "storeMint" } });
+    const rail = await screen.findByTestId("detail-rail");
+    expect(await within(rail).findByText("Nacho Hat on Ethereum")).toBeTruthy();
+    expect(networks.length).toBeGreaterThan(0);
+    expect(networks).toEqual(networks.map(() => "MATIC"));
   });
 
   /** Opens Buy now's dialog and waits for it to settle on a screen. */
