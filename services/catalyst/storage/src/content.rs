@@ -45,6 +45,9 @@ pub struct Storage {
     kind: &'static str,
     denylist: Arc<Denylist>,
     staging: StagingNames,
+    /// `std::fs::hard_link`; a test swaps it to reach the copy fallback on a filesystem that
+    /// has hard links.
+    hard_link: fn(&Path, &Path) -> std::io::Result<()>,
 }
 
 impl Storage {
@@ -61,6 +64,7 @@ impl Storage {
             kind,
             denylist: Arc::new(Denylist::default()),
             staging: StagingNames::new(),
+            hard_link: |src, dst| std::fs::hard_link(src, dst),
         })
     }
 
@@ -157,9 +161,10 @@ impl Storage {
         }
         let staging_target = self.staging_path(&path, self.kind);
         let src = src.to_path_buf();
+        let hard_link = self.hard_link;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             // Armed only once this call made the file: a name already taken is another writer's.
-            link_or_copy(&src, &staging_target)?;
+            link_or_copy(hard_link, &src, &staging_target)?;
             // Never disarmed: when the final path is already a link to `src`, `rename(2)` succeeds
             // without moving anything, and the guard then unlinks the staging name it left.
             let _staging = super::StagingGuard::new(staging_target.clone());
@@ -516,8 +521,12 @@ async fn refresh_stored(path: &Path) -> bool {
 /// Creates `dst` holding the bytes of `src`: a hard link, or a copy where a link cannot work
 /// ([`link_unsupported`]). Either way `dst` must not exist yet, so a name another writer holds
 /// fails with `AlreadyExists` and its file is left untouched.
-fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
-    let Err(error) = std::fs::hard_link(src, dst) else {
+fn link_or_copy(
+    hard_link: fn(&Path, &Path) -> std::io::Result<()>,
+    src: &Path,
+    dst: &Path,
+) -> std::io::Result<()> {
+    let Err(error) = hard_link(src, dst) else {
         return Ok(());
     };
     if !link_unsupported(&error) {

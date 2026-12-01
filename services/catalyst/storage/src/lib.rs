@@ -429,8 +429,12 @@ impl StagingGuard {
 
     /// Keeps the staging file younger than [`STAGING_ORPHAN_AGE`] for as long as this guard lives,
     /// so the sweep leaves it: for a file held open after its write, which no longer updates its
-    /// modified time (the peer-snapshot spool, read for as long as its pass runs).
+    /// modified time (the peer-snapshot spool, read for as long as its pass runs). Calling it again
+    /// replaces the refresher rather than adding one.
     pub fn keep_fresh(&mut self) {
+        if let Some(previous) = self.refresh.take() {
+            previous.abort();
+        }
         let path = self.path.clone();
         let task = tokio::spawn(async move {
             loop {
@@ -752,7 +756,21 @@ mod tests {
             .await
             .unwrap();
         drop(file);
+        let tasks = tokio::runtime::Handle::current().metrics();
+        let alive_after_yields = async || {
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            tasks.num_alive_tasks()
+        };
+        assert_eq!(alive_after_yields().await, 0);
         guard.keep_fresh();
+        guard.keep_fresh();
+        assert_eq!(
+            alive_after_yields().await,
+            1,
+            "a second call replaces the refresher"
+        );
         let path = guard.path().to_path_buf();
         let aged = || {
             std::fs::metadata(&path)
@@ -787,6 +805,7 @@ mod tests {
 
         drop(guard);
         assert!(!path.exists(), "the guard still removes it");
+        assert_eq!(alive_after_yields().await, 0, "and stops its refresher");
 
         let _ = tokio::fs::remove_dir_all(&root).await;
     }

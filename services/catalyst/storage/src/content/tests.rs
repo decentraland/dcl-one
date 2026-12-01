@@ -976,7 +976,7 @@ fn link_or_copy_never_replaces_an_existing_file() {
     std::fs::write(&dst, b"theirs").unwrap();
     let copies = store_file_copy_fallbacks();
 
-    let error = link_or_copy(&src, &dst).unwrap_err();
+    let error = link_or_copy(|a, b| std::fs::hard_link(a, b), &src, &dst).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&dst).unwrap(), b"theirs");
     assert_eq!(
@@ -1006,7 +1006,10 @@ fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
         libc::EPERM,
         libc::ENOTSUP,
         libc::EOPNOTSUPP,
+        libc::ENOSYS,
         libc::EMLINK,
+        // The Linux kernel's internal ENOTSUPP, which an NFS client can leak.
+        524,
     ] {
         assert!(link_unsupported(&os(code)), "{code}");
     }
@@ -1019,6 +1022,40 @@ fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
     ] {
         assert!(!link_unsupported(&os(code)), "{code}");
     }
+}
+
+/// On a store without hard links (`link(2)` answers `EPERM`), `store_file` copies: the blob holds
+/// the bytes in an inode of its own, the source stays, and no staging file is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn store_file_copies_where_a_hard_link_cannot_work() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, mut storage) = fresh("copy-fallback").await;
+    storage.hard_link = |_, _| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    tokio::fs::write(&src, b"copied bytes").await.unwrap();
+    let copies = store_file_copy_fallbacks();
+
+    storage.store_file(HASH, &src).await.unwrap();
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "copied bytes"
+    );
+    let stored = storage.file_path(HASH).await.unwrap().unwrap();
+    assert_ne!(
+        std::fs::metadata(&stored).unwrap().ino(),
+        std::fs::metadata(&src).unwrap().ino(),
+        "copied, not linked"
+    );
+    assert!(store_file_copy_fallbacks() > copies);
+    assert!(src.is_file());
+    let leaked = wait_for_staging_cleanup(&shard_dir_of(&storage, HASH)).await;
+    assert!(leaked.is_empty(), "{leaked:?}");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
 
 fn age_to_two_hours(path: &Path) {
