@@ -9,6 +9,7 @@ import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { useAuth } from "@/data/lib/auth/context";
 import type { AuthIdentity } from "@/data/lib/auth/types";
+import { loadWorldPlace } from "@/data/lib/catalyst/places/destinations";
 import { loadPlace } from "@/data/lib/catalyst/places/index.server";
 import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
@@ -34,9 +35,13 @@ export function meta({ loaderData, matches, params }: Route.MetaArgs) {
   return placeDetailMeta(loaderData, publicBase(matches), sectionCard(PLACES_SECTION), `/places/${encodeURIComponent(params.id)}`);
 }
 
+/** Every place id is a UUID; anything else under `/places/` is read as a World's name, which the cards linked here. */
+const PLACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function loader({ request, params, context }: Route.LoaderArgs) {
   const { id } = params;
-  return loadPlaceDetail(request, context, (signal) => loadPlace(id, { signal }), { path: `/places/${encodeURIComponent(id)}`, id });
+  const find = PLACE_ID.test(id) ? (signal: AbortSignal) => loadPlace(id, { signal }) : (signal: AbortSignal) => loadWorldPlace(id, { signal });
+  return loadPlaceDetail(request, context, find, { path: `/places/${encodeURIComponent(id)}`, id });
 }
 
 export function headers({ loaderHeaders, parentHeaders }: Route.HeadersArgs) {

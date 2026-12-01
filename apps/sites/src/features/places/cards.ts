@@ -11,9 +11,10 @@ import { jumpInFor, mobileLaunch } from "../jump/mobileLaunch";
 
 export type CreatorProfiles = Record<string, PlaceCreatorProfile>;
 
-/** The page a card opens. */
-export function placeHref(place: Pick<Destination, "id">): string {
-  return `/places/${encodeURIComponent(place.id)}`;
+/** The page a card opens, and a place page's canonical path: a World by its name, a parcel place by its id. */
+export function placeHref(place: Pick<Destination, "id" | "world" | "world_name">): string {
+  const world = place.world ? place.world_name?.toLowerCase() : undefined;
+  return world ? `/places/world/${encodeURIComponent(world)}` : `/places/${encodeURIComponent(place.id)}`;
 }
 
 /** "SDK" is what sdk-commands writes into every scene it scaffolds: a default, not an author. */
