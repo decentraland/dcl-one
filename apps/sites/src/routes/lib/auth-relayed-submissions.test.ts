@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  answerRelayedRequest,
   awaitRelayedSubmission,
   claimRelayedSubmission,
   forgetRelayedSubmission,
@@ -16,6 +17,8 @@ const REQUEST = "123e4567-e89b-42d3-a456-426614174000";
 const SENDER = "0x1234567890abcdef1234567890abcdef12345678";
 const HASH = `0x${"cd".repeat(32)}`;
 const UNKNOWN = { error: { code: 999, message: "may still go through" } };
+const SENT = { outcome: { result: HASH }, ending: "sent" } as const;
+const DECLINED = { outcome: { error: { code: -32003, message: "Request rejected" } }, ending: "denied" } as const;
 const LOCK = `dcl-auth-relay:${REQUEST}`;
 
 let locks: FakeLocks;
@@ -52,7 +55,7 @@ describe("a relayed submission's claim", () => {
 
   it("is taken while a submission is recorded, delivered or not, until the request expires", async () => {
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
-    settleRelayedSubmission(REQUEST, { result: HASH });
+    settleRelayedSubmission(REQUEST, SENT);
     claim.release();
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
     markRelayedSubmissionDelivered(REQUEST);
@@ -97,11 +100,69 @@ describe("a relayed submission's claim", () => {
   });
 });
 
+describe("an answer that sends nothing", () => {
+  it("is recorded under the lock, and holds back any later claim or answer until the request expires", async () => {
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("answered");
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: DECLINED.outcome, ending: "denied", delivered: false });
+    // A wallet prompt left open elsewhere signs afterwards: its call isn't claimed.
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), { outcome: UNKNOWN, ending: "failed" })).toBe("taken");
+  });
+
+  it("loses to a page submitting the call, and to an answer already recorded", async () => {
+    const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("taken");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
+    settleRelayedSubmission(REQUEST, SENT);
+    claim.release();
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("taken");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, ending: "sent" });
+  });
+
+  it("is unrecorded without Web Locks or storage, where no page can claim the call either", async () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    });
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("unrecorded");
+    setItem.mockRestore();
+    locks.uninstall();
+    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("unrecorded");
+    expect(readRelayedSubmission(REQUEST)).toBeNull();
+  });
+});
+
+describe("an outcome storage refuses", () => {
+  it("is reported, and the record says the app was told once it is, with the outcome if it fits by then", async () => {
+    const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
+    const setItem = Storage.prototype.setItem;
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+      if (value.includes(HASH)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, name, value);
+    });
+    expect(settleRelayedSubmission(REQUEST, SENT)).toBe(false);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
+    // Told, while it still doesn't fit: the record only says so, and a waiting page settles nothing.
+    markRelayedSubmissionDelivered(REQUEST, SENT);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
+    claim.release();
+    expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toBe("delivered");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
+
+    // Once it fits, the outcome is kept with the record.
+    refuse.mockRestore();
+    markRelayedSubmissionDelivered(REQUEST, SENT);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, ending: "sent", delivered: true });
+  });
+});
+
 describe("waiting for another page's submission", () => {
   it("reads the outcome the submitting page records before it lets go", async () => {
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
     const waiting = awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN);
-    settleRelayedSubmission(REQUEST, { result: HASH });
+    settleRelayedSubmission(REQUEST, SENT);
     claim.release();
     expect(await waiting).toMatchObject({ outcome: { result: HASH } });
   });
@@ -121,7 +182,7 @@ describe("waiting for another page's submission", () => {
     expect(locks.isHeld(LOCK)).toBe(true);
 
     // It wakes up with the relayer's answer.
-    settleRelayedSubmission(REQUEST, { result: HASH });
+    settleRelayedSubmission(REQUEST, SENT);
     claim.release();
     expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toMatchObject({ outcome: { result: HASH } });
   });
@@ -148,6 +209,7 @@ describe("a relayed submission's record", () => {
     expect(readRelayedSubmission(REQUEST)).toEqual({
       sender: "",
       outcome: null,
+      ending: null,
       delivered: false,
       expiresAt: Number.POSITIVE_INFINITY,
     });
@@ -161,7 +223,7 @@ describe("a relayed submission's record", () => {
       JSON.stringify({ sender: SENDER, outcome: UNKNOWN, delivered: true, expiresAt: Date.now() - 1 }),
     );
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
-    settleRelayedSubmission(REQUEST, UNKNOWN);
+    settleRelayedSubmission(REQUEST, { outcome: UNKNOWN, ending: "unknown" });
     claim.release();
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: UNKNOWN, delivered: false });
     expect(localStorage.getItem("dcl:auth:relayed-call:v1:old-request")).toBeNull();

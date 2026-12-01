@@ -1,14 +1,16 @@
-// What this browser handed to Decentraland's relayer for an approval request, kept by the request's id until the request
-// expires. The request stays pending on the auth server until the app is told what became of the call, and any page of
-// this browser open on it (a reload, another tab) would otherwise offer to sign and relay it again while the first call
-// may still land.
+// How this browser answered an approval request whose call goes through Decentraland's relayer, kept by the request's id
+// until the request expires. The auth server takes the first outcome posted for a request and keeps answering that the
+// request is there until the app reads it, so a page of this browser open on it (a reload, another tab) can't tell from
+// the server that it was answered: without this record it would offer to sign and relay the call again while the first
+// call may still land, or tell the app the request was declined while another tab's call is on its way.
 //
-// Claims are serialized across tabs with a Web Lock named after the request, which the submitting page holds from the
-// claim until the relayer's answer is recorded: only one page submits, and a page that finds the lock held waits for
-// that answer instead of guessing it. The browser releases the lock when the submitting page goes away, so a record
-// still without an outcome once another page holds the lock was left by a page that never heard back: its outcome is
-// unknown. While the lock is held, the submitting page may still record a hash (a tab the browser froze, say), so no
-// other page settles the outcome for it.
+// Every answer a page gives for such a request goes through the record and a Web Lock named after the request: the
+// relayed call (the page holds the lock from its claim until the relayer's answer is recorded), and a denial, a wallet's
+// refusal or a failure (recorded under the lock). Only one page answers; a page that finds the lock held or a record
+// there follows what that page did instead of answering too. The browser releases the lock when the submitting page goes
+// away, so a record still without an outcome once another page holds the lock was left by a page that never heard back:
+// its outcome is unknown. While the lock is held, the submitting page may still record a hash (a tab the browser froze,
+// say), so no other page settles the outcome for it.
 import type { OutcomeError } from "./auth-request-recovery";
 
 const PREFIX = "dcl:auth:relayed-call:v1:";
@@ -16,21 +18,37 @@ const LOCK_PREFIX = "dcl-auth-relay:";
 /** How long a record lasts when the request's own expiry can't be read. */
 const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
-/** What the app is to be told: the transaction's hash, or that its outcome is unknown. */
+/** What the app is to be told: the transaction's hash, or an error (unknown outcome, refusal, failure). */
 export type SubmissionOutcome = { result: string } | { error: OutcomeError };
+
+/**
+ * How the request ended, which is what a page shows for it: the call was sent (its hash), its outcome is unknown, the
+ * request was declined (on the page or in the wallet), or it failed with nothing sent.
+ */
+export type Ending = "sent" | "unknown" | "denied" | "failed";
+
+const ENDINGS: readonly Ending[] = ["sent", "unknown", "denied", "failed"];
+
+/** An outcome and how it ended. */
+export type Settlement = { outcome: SubmissionOutcome; ending: Ending };
 
 export type RelayedSubmission = {
   sender: string;
   /** Null while the call is being submitted, or when its page went away before the relayer answered. */
   outcome: SubmissionOutcome | null;
-  /** Whether the app has been told the outcome. */
+  /** How it ended, once there is an outcome. */
+  ending: Ending | null;
+  /**
+   * Whether the app has been told. A record told without an outcome is one whose outcome this browser couldn't store:
+   * the page that knew it told the app.
+   */
   delivered: boolean;
   /** The request's expiry, in epoch milliseconds: the record is kept until then. */
   expiresAt: number;
 };
 
-/** A submission whose outcome is recorded: the relayer's answer, or unknown. */
-export type SettledSubmission = RelayedSubmission & { outcome: SubmissionOutcome };
+/** A record whose outcome is known. */
+export type SettledSubmission = RelayedSubmission & Settlement;
 
 /** A claim on a request's submission: the lock is held until `release`, which is safe to call more than once. */
 export type SubmissionClaim = { release: () => void };
@@ -59,16 +77,32 @@ function isOutcome(value: unknown): value is SubmissionOutcome {
 
 function parse(raw: string): RelayedSubmission {
   try {
-    const parsed = JSON.parse(raw) as { sender?: unknown; outcome?: unknown; delivered?: unknown; expiresAt?: unknown };
+    const parsed = JSON.parse(raw) as {
+      sender?: unknown;
+      outcome?: unknown;
+      ending?: unknown;
+      delivered?: unknown;
+      expiresAt?: unknown;
+    };
+    const outcome = isOutcome(parsed.outcome) ? parsed.outcome : null;
+    // An outcome recorded without its ending is read as the relayer's: a hash was sent, anything else is unknown.
+    const ending = !outcome
+      ? null
+      : ENDINGS.includes(parsed.ending as Ending)
+        ? (parsed.ending as Ending)
+        : "result" in outcome
+          ? "sent"
+          : "unknown";
     return {
       sender: typeof parsed.sender === "string" ? parsed.sender : "",
-      outcome: isOutcome(parsed.outcome) ? parsed.outcome : null,
-      delivered: parsed.delivered === true && isOutcome(parsed.outcome),
+      outcome,
+      ending,
+      delivered: parsed.delivered === true,
       // A record without a readable expiry is kept: dropping it could offer the call again.
       expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : Number.POSITIVE_INFINITY,
     };
   } catch {
-    return { sender: "", outcome: null, delivered: false, expiresAt: Number.POSITIVE_INFINITY };
+    return { sender: "", outcome: null, ending: null, delivered: false, expiresAt: Number.POSITIVE_INFINITY };
   }
 }
 
@@ -80,6 +114,10 @@ function write(requestId: string, record: RelayedSubmission): boolean {
   } catch {
     return false;
   }
+}
+
+function lifetime(expiresAt: number, now: number): number {
+  return Number.isFinite(expiresAt) ? expiresAt : now + FALLBACK_LIFETIME_MS;
 }
 
 /** Drops the records of requests that have expired: no page can approve those again. */
@@ -96,10 +134,15 @@ function pruneExpired(now: number): void {
   }
 }
 
+/** The record as a settled one, when its outcome is known. */
+export function asSettled(record: RelayedSubmission): SettledSubmission | null {
+  return record.outcome && record.ending ? { ...record, outcome: record.outcome, ending: record.ending } : null;
+}
+
 /**
- * The submission recorded for `requestId`, or null when there is none, or it expired with its request. A record that
- * can't be read is still one: it was written before a call was posted, so it reads as a submission whose outcome is
- * unknown. Storage that can't be read at all holds none, since nothing is relayed without writing one first.
+ * The record for `requestId`, or null when there is none, or it expired with its request. A record that can't be read
+ * is still one: it was written before a call was posted, so it reads as a submission whose outcome is unknown. Storage
+ * that can't be read at all holds none, since nothing is relayed without writing one first.
  */
 export function readRelayedSubmission(requestId: string, now: number = Date.now()): RelayedSubmission | null {
   let raw: string | null;
@@ -122,7 +165,8 @@ export function readRelayedSubmission(requestId: string, now: number = Date.now(
  * request's expiry, in epoch milliseconds (NaN when it can't be read). The claim takes the request's lock without
  * waiting, then, under it, checks the request is still alive and records the submission:
  * - a claim, holding the lock until it is released, once the relayer's answer is recorded;
- * - `taken` when another page holds the lock (it is submitting) or a submission is already recorded: nothing is posted;
+ * - `taken` when another page holds the lock (it is answering) or the request was already answered here: nothing is
+ *   posted;
  * - `expired` when the request has expired (a wallet that answered after it did): nothing is recorded or posted;
  * - `unavailable` when this browser has no Web Locks or can't store the record: nothing is posted.
  */
@@ -153,8 +197,9 @@ export async function claimRelayedSubmission(
         const recorded = write(requestId, {
           sender,
           outcome: null,
+          ending: null,
           delivered: false,
-          expiresAt: Number.isFinite(expiresAt) ? expiresAt : now + FALLBACK_LIFETIME_MS,
+          expiresAt: lifetime(expiresAt, now),
         });
         if (!recorded) {
           resolve("unavailable");
@@ -170,27 +215,65 @@ export async function claimRelayedSubmission(
 }
 
 /**
- * Waits up to `waitMs` for a page submitting `requestId`'s call to record the relayer's answer and let go of the lock,
- * then reads the record while holding the lock itself:
+ * Records `sender`'s answer for `requestId` that sends nothing through the relayer: a denial, a wallet's refusal, a
+ * failure. Under the request's lock, taken without waiting:
+ * - `answered` once it is recorded: no page of this browser submits the call or answers after it;
+ * - `taken` when another page holds the lock (it is submitting or answering) or the request was already answered here:
+ *   this answer is dropped, and that page's is the one to follow;
+ * - `unrecorded` when this browser has no Web Locks or can't store the record. No page of this browser can claim the
+ *   call's submission without both, so the answer stands alone.
+ */
+export async function answerRelayedRequest(
+  requestId: string,
+  sender: string,
+  expiresAt: number,
+  answer: Settlement,
+): Promise<"answered" | "taken" | "unrecorded"> {
+  const locks = lockManager();
+  if (!locks) return "unrecorded";
+  return new Promise((resolve) => {
+    locks
+      .request(lockName(requestId), { ifAvailable: true }, async (lock) => {
+        if (!lock) {
+          resolve("taken");
+          return;
+        }
+        const now = Date.now();
+        pruneExpired(now);
+        if (readRelayedSubmission(requestId, now) !== null) {
+          resolve("taken");
+          return;
+        }
+        const recorded = write(requestId, { sender, ...answer, delivered: false, expiresAt: lifetime(expiresAt, now) });
+        resolve(recorded ? "answered" : "unrecorded");
+      })
+      .catch(() => resolve("unrecorded"));
+  });
+}
+
+/**
+ * Waits up to `waitMs` for a page answering `requestId` to record its answer and let go of the lock, then reads the
+ * record while holding the lock itself:
  * - the record, once it holds an outcome;
- * - the record, settled with `orphaned`, when it holds none: the page that submitted it went away before the relayer
- *   answered, so the call may or may not have landed;
+ * - `delivered` when the page that held it told the app an outcome this browser couldn't store;
+ * - the record, settled with `orphaned` (unknown), when it holds none: the page that submitted it went away before the
+ *   relayer answered, so the call may or may not have landed;
  * - null when there is no record: the other page sent nothing and let go;
  * - `pending` when the wait ended with the lock still held: the other page is still submitting, or the browser froze it,
- *   and it may yet record a hash. Nothing is settled for it.
+ *   or it is still telling the app an outcome it couldn't store. Nothing is settled for it.
  */
 export async function awaitRelayedSubmission(
   requestId: string,
   waitMs: number,
   orphaned: SubmissionOutcome,
-): Promise<SettledSubmission | null | "pending"> {
+): Promise<SettledSubmission | null | "delivered" | "pending"> {
   const locks = lockManager();
   // Without Web Locks no page here could have claimed a submission, and none can be known to have let go: a record
   // without an outcome is left as it is.
   if (!locks) {
     const record = readRelayedSubmission(requestId);
     if (!record) return null;
-    return record.outcome ? { ...record, outcome: record.outcome } : "pending";
+    return asSettled(record) ?? (record.delivered ? "delivered" : "pending");
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), waitMs);
@@ -198,32 +281,42 @@ export async function awaitRelayedSubmission(
     return await locks.request(lockName(requestId), { signal: controller.signal }, async () => {
       const record = readRelayedSubmission(requestId);
       if (!record) return null;
-      if (record.outcome) return { ...record, outcome: record.outcome };
-      const settled = { ...record, outcome: orphaned, delivered: false };
-      write(requestId, settled);
-      return settled;
+      const known = asSettled(record);
+      if (known) return known;
+      if (record.delivered) return "delivered";
+      const unknown: SettledSubmission = { ...record, outcome: orphaned, ending: "unknown", delivered: false };
+      write(requestId, unknown);
+      return unknown;
     });
   } catch {
-    // The wait ended before the lock was free (or the lock couldn't be asked for): the submitting page still holds it.
+    // The wait ended before the lock was free (or the lock couldn't be asked for): the page answering still holds it.
     return "pending";
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Records what the app is to be told. Best effort: the claimed record already holds back a second submission. */
-export function settleRelayedSubmission(requestId: string, outcome: SubmissionOutcome): void {
+/**
+ * Records what became of the call the page claimed, which still holds the lock. False when storage refuses it: the
+ * outcome is then only in that page, which keeps the lock until the app has been told.
+ */
+export function settleRelayedSubmission(requestId: string, settlement: Settlement): boolean {
   const record = readRelayedSubmission(requestId);
-  if (record) write(requestId, { ...record, outcome, delivered: false });
+  return record !== null && write(requestId, { ...record, ...settlement, delivered: false });
 }
 
-/** Records that the app has been told: the record stays, as the request's marker, until the request expires. */
-export function markRelayedSubmissionDelivered(requestId: string): void {
+/**
+ * Records that the app has been told: the record stays, as the request's marker, until the request expires. An outcome
+ * the record couldn't hold is stored with it if it fits now; otherwise the record only says the app was told.
+ */
+export function markRelayedSubmissionDelivered(requestId: string, told?: Settlement): void {
   const record = readRelayedSubmission(requestId);
-  if (record?.outcome) write(requestId, { ...record, delivered: true });
+  if (!record) return;
+  if (!record.outcome && told && write(requestId, { ...record, ...told, delivered: true })) return;
+  write(requestId, { ...record, delivered: true });
 }
 
-/** Forgets the submission: nothing of it went out, so a new approval may submit the call. */
+/** Forgets the submission: nothing of it went out and nothing was answered, so a new approval may submit the call. */
 export function forgetRelayedSubmission(requestId: string): void {
   try {
     localStorage.removeItem(key(requestId));

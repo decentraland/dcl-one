@@ -114,13 +114,17 @@ import {
 import { isDecentralandCollection, relayChainFor, trustedRpc } from "../lib/auth-relay-contracts";
 import { RELAY_POST_DEADLINE_MS, relayReviewedCall } from "../lib/auth-request-relay";
 import {
+  answerRelayedRequest,
+  asSettled,
   awaitRelayedSubmission,
   claimRelayedSubmission,
   forgetRelayedSubmission,
   markRelayedSubmissionDelivered,
   readRelayedSubmission,
   settleRelayedSubmission,
+  type Ending,
   type SettledSubmission,
+  type Settlement,
   type SubmissionClaim,
   type SubmissionOutcome,
 } from "../lib/auth-relayed-submissions";
@@ -379,6 +383,12 @@ type Phase =
   | "client_login_error"
   | "lookup_unavailable";
 
+/** What a page shows for a request as it ended in this browser (auth-relayed-submissions.ts). */
+const ENDING_PHASE: Record<Ending, Phase> = { sent: "done", unknown: "unconfirmed", denied: "denied", failed: "error" };
+
+/** The app's answer for a request the reader declined, on the page or in the wallet. */
+const DECLINED: Settlement = { outcome: { error: { code: RPC_USER_REJECTED, message: "Request rejected" } }, ending: "denied" };
+
 export default function AuthRequestRoute() {
   const loaded = useLoaderData<typeof loader>() as LoadedRequest;
   return <AuthRequestPage key={loaded.id} loaded={loaded} />;
@@ -525,43 +535,60 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     setAttempt((n) => n + 1);
   }, []);
 
-  // Tells the app what became of a relayed call this browser submitted. The record stays as the request's marker until
-  // the request expires; a report that doesn't get through leaves it undelivered, to be delivered again.
+  // The outcome this page itself recorded or gave for a relayed request, to tell the app again from here; and the claim
+  // it keeps while that outcome is only here (storage refused it), until the app has been told.
+  const knownRef = useRef<({ sender: string } & Settlement) | null>(null);
+  const heldClaimRef = useRef<SubmissionClaim | null>(null);
+  useEffect(() => {
+    const held = heldClaimRef;
+    return () => held.current?.release();
+  }, []);
+
+  // Tells the app how the request ended in this browser. The record stays as the request's marker until the request
+  // expires; a report that doesn't get through leaves it undelivered, to be delivered again. Once the app has been told,
+  // a claim kept for an outcome storage refused is let go.
   const deliverSubmission = useCallback(
-    async (sender: string, outcome: SubmissionOutcome) => {
+    async (sender: string, { outcome, ending }: Settlement) => {
       setDelivery("delivering");
       const delivered = await authApi.deliverOutcome(loaded.id, { sender, ...outcome });
-      if (delivered) markRelayedSubmissionDelivered(loaded.id);
+      if (delivered) {
+        markRelayedSubmissionDelivered(loaded.id, { outcome, ending });
+        heldClaimRef.current?.release();
+        heldClaimRef.current = null;
+      }
       if (mountedRef.current) setDelivery(delivered ? "delivered" : "failed");
     },
     [authApi, loaded.id],
   );
 
-  // A relayed call this browser submitted for the request, with its outcome settled: what became of it is shown, and
-  // delivered unless the app already has it, instead of anything to approve.
+  // How a relayed request ended in this browser, as recorded: shown, and delivered unless the app already has it,
+  // instead of anything to approve.
   const showSubmission = useCallback(
     async (submission: SettledSubmission, fallbackSender: string) => {
-      const { outcome } = submission;
-      setPhase("result" in outcome ? "done" : "unconfirmed");
+      const { outcome, ending } = submission;
+      if (ending === "failed" && "error" in outcome) setError(outcome.error.message);
+      setPhase(ENDING_PHASE[ending]);
       if (submission.delivered) {
         setDelivery("delivered");
         return;
       }
-      await deliverSubmission(submission.sender || fallbackSender, outcome);
+      await deliverSubmission(submission.sender || fallbackSender, { outcome, ending });
     },
     [deliverSubmission],
   );
 
-  // A relayed call another page of this browser submitted, or is submitting: that page holds the request's lock until
-  // the relayer's answer is recorded, so its answer is waited for rather than guessed. Once this page holds the lock, a
-  // record still without an outcome was left by a page that never heard back, and is settled as unknown; no record at
-  // all means that page sent nothing and let go, so the request is looked up again. A page still holding the lock when
-  // the wait ends may yet record a hash: nothing is settled or told for it, and the reader can check again.
+  // A relayed request another page of this browser answered, or is answering: a page submitting its call holds the
+  // request's lock until the relayer's answer is recorded, so its answer is waited for rather than guessed. Once this
+  // page holds the lock, a record still without an outcome was left by a page that never heard back, and is settled as
+  // unknown; no record at all means that page sent nothing and let go, so the request is looked up again. A page still
+  // holding the lock when the wait ends may yet record a hash: nothing is settled or told for it, and the reader can
+  // check again.
   const followSubmission = useCallback(
     async (fallbackSender: string) => {
       const recorded = readRelayedSubmission(loaded.id);
-      if (recorded?.outcome) {
-        await showSubmission({ ...recorded, outcome: recorded.outcome }, fallbackSender);
+      const known = recorded && asSettled(recorded);
+      if (known) {
+        await showSubmission(known, fallbackSender);
         return;
       }
       setPhase("submitting_elsewhere");
@@ -569,6 +596,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       if (!mountedRef.current) return;
       if (settled === "pending") {
         setPhase("still_submitting");
+        return;
+      }
+      // The page that held the request told the app an outcome this browser couldn't keep.
+      if (settled === "delivered") {
+        setPhase("fulfilled");
         return;
       }
       if (!settled) {
@@ -580,9 +612,51 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     [showSubmission, onLookAgain, loaded.id],
   );
 
+  // "Tell the app again" and "Check again": an outcome this page knows is told again from here; any other is followed.
   const onFollowSubmission = useCallback(() => {
+    const known = knownRef.current;
+    if (known) {
+      void deliverSubmission(known.sender, { outcome: known.outcome, ending: known.ending });
+      return;
+    }
     void followSubmission(request?.sender ?? "");
-  }, [followSubmission, request]);
+  }, [deliverSubmission, followSubmission, request]);
+
+  // Gives the request a terminal answer that sends nothing through the relayer: a denial, the wallet's refusal, a
+  // failure. For a relayed request it goes through the request's lock and record first (auth-relayed-submissions.ts),
+  // so a page that loses to another one (submitting the call, or answered first) follows that page instead of telling
+  // the app something else. `show` shows this page's own answer.
+  const answerRequest = useCallback(
+    async (sender: string, answer: Settlement, show: () => void) => {
+      if (route?.kind !== "relayed" || !request) {
+        await authApi.reportOutcome(loaded.id, { sender, ...answer.outcome });
+        show();
+        return;
+      }
+      const given = await answerRelayedRequest(loaded.id, sender, Date.parse(request.expiration), answer);
+      if (given === "taken") {
+        await followSubmission(sender);
+        return;
+      }
+      knownRef.current = { sender, ...answer };
+      show();
+      await deliverSubmission(sender, answer);
+    },
+    [route, request, authApi, loaded.id, followSubmission, deliverSubmission],
+  );
+
+  // Records what became of the call this page claimed and posted, lets go of the request's lock, and tells the app. An
+  // outcome storage refuses stays here instead, with the lock, until the app has been told it: a page waiting on the
+  // lock would otherwise call it unknown.
+  const settleClaim = useCallback(
+    async (claim: SubmissionClaim, sender: string, settlement: Settlement) => {
+      knownRef.current = { sender, ...settlement };
+      if (settleRelayedSubmission(loaded.id, settlement)) claim.release();
+      else heldClaimRef.current = claim;
+      await deliverSubmission(sender, settlement);
+    },
+    [loaded.id, deliverSubmission],
+  );
 
   useEffect(() => {
     if (framed !== false || !startsRequestRecovery(loaded) || startedRef.current) return;
@@ -738,12 +812,14 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       // An email or social account signs here, with the site's session; any other account in a browser wallet.
       const signer = approvalSignerFor(request.sender ?? null, sessionFacts());
       if (signer.kind !== "browser" && previewIncomplete(request)) {
-        await authApi.reportOutcome(loaded.id, {
-          sender: signer.account,
-          error: { code: UNSUPPORTED_METHOD, message: TOO_LARGE_FOR_PAGE },
-        });
-        setError(TOO_LARGE_FOR_PAGE);
-        setPhase("error");
+        await answerRequest(
+          signer.account,
+          { outcome: { error: { code: UNSUPPORTED_METHOD, message: TOO_LARGE_FOR_PAGE } }, ending: "failed" },
+          () => {
+            setError(TOO_LARGE_FOR_PAGE);
+            setPhase("error");
+          },
+        );
         return;
       }
       // The last check before a page-signed signature: the reviewed request, still alive, for the same account the site
@@ -847,12 +923,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
         const wallet = buildWalletRequest(request, sender);
         if (!wallet.ok) {
-          await authApi.reportOutcome(loaded.id, {
-            sender,
-            error: rejectionOutcome(wallet.rejection),
+          const { rejection } = wallet;
+          await answerRequest(sender, { outcome: { error: rejectionOutcome(rejection) }, ending: "failed" }, () => {
+            setRejection(rejection);
+            setPhase("unsupported");
           });
-          setRejection(wallet.rejection);
-          setPhase("unsupported");
           return;
         }
 
@@ -938,10 +1013,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // A relayed call's hash is recorded before the app is told: a report that doesn't get through is delivered
           // again, from this page or after a reload, and never by relaying the call a second time.
           if (submission.claim) {
-            const sent = { result: String(result) };
-            settleRelayedSubmission(loaded.id, sent);
-            submission.claim.release();
-            await deliverSubmission(sender, sent);
+            const claim = submission.claim;
+            submission.claim = null;
+            await settleClaim(claim, sender, { outcome: { result: String(result) }, ending: "sent" });
             return;
           }
           const res = await authApi.postOutcome(loaded.id, { sender, result });
@@ -959,27 +1033,36 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             setDelivery("failed");
             return;
           }
-          // The relayer has the signed call, or may have, and nothing says it wasn't sent: it may still land. Neither a
-          // failure nor a fresh approval would be true to that, so the app is told the outcome is unknown, which also
-          // answers the request. The record stays until that report gets through, so a reload offers nothing to approve.
-          if (err instanceof MetaTransactionError && err.indeterminate) {
-            const unknown = unconfirmedOutcome(err);
-            settleRelayedSubmission(loaded.id, unknown);
-            submission.claim?.release();
-            setPhase("unconfirmed");
-            await deliverSubmission(sender, unknown);
-            return;
-          }
-          // Nothing of a claimed call went out (the relayer said `not_sent`, or it failed before the post): its record
-          // would only hold back a new approval.
-          if (submission.claim) {
-            forgetRelayedSubmission(loaded.id);
-            submission.claim.release();
-          }
           // The relay wraps what went wrong in a MetaTransactionError; the wallet's own error, when there was one, is its
           // cause, and carries the code the app is told.
           const cause = err instanceof MetaTransactionError && err.cause !== undefined ? err.cause : err;
-          // Another page, or an earlier attempt, submitted the call first: what became of it is shown instead.
+          const claim = submission.claim;
+          submission.claim = null;
+          if (claim) {
+            // The relayer has the signed call, or may have, and nothing says it wasn't sent: it may still land. Neither a
+            // failure nor a fresh approval would be true to that, so the app is told the outcome is unknown, which also
+            // answers the request. The record keeps it, so a reload offers nothing to approve.
+            if (err instanceof MetaTransactionError && err.indeterminate) {
+              setPhase("unconfirmed");
+              await settleClaim(claim, sender, { outcome: unconfirmedOutcome(err), ending: "unknown" });
+              return;
+            }
+            // Nothing was posted: the request expired, or the reader cancelled, once the signature was in. The request
+            // isn't answered, so its record would only hold back a new approval.
+            if (cause instanceof SignedAfterExpiry || pairingAborted?.aborted) {
+              forgetRelayedSubmission(loaded.id);
+              claim.release();
+            } else {
+              // The relayer refused the call and said nothing of it was sent (`not_sent`): that refusal is the request's
+              // answer, recorded under the claim as a hash would be.
+              const message = (err as Error)?.message ?? "The relayer couldn't send the transaction.";
+              setError(message);
+              setPhase("error");
+              await settleClaim(claim, sender, { outcome: { error: { code: failureCode(cause), message } }, ending: "failed" });
+              return;
+            }
+          }
+          // Another page, or an earlier attempt, answered first: what became of the request is shown instead.
           if (cause instanceof SubmissionTaken) {
             await followSubmission(sender);
             return;
@@ -1006,18 +1089,17 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             if (mountedRef.current) setPhase("ready");
             return;
           }
+          // The wallet refused, or failed before anything was sent. For a relayed request that answer goes through its
+          // lock and record: a page that lost to another one follows it.
           if (isUserRejection(cause)) {
-            await authApi.reportOutcome(loaded.id, {
-              sender,
-              error: { code: RPC_USER_REJECTED, message: "Request rejected" },
-            });
-            setPhase("denied");
+            await answerRequest(sender, DECLINED, () => setPhase("denied"));
             return;
           }
           const message = (err as Error)?.message ?? "The wallet couldn't complete the request.";
-          await authApi.reportOutcome(loaded.id, { sender, error: { code: failureCode(cause), message } });
-          setError(message);
-          setPhase("error");
+          await answerRequest(sender, { outcome: { error: { code: failureCode(cause), message } }, ending: "failed" }, () => {
+            setError(message);
+            setPhase("error");
+          });
         } finally {
           // Whatever happened, the lock goes once this attempt is over; the browser would release it with the page too.
           submission.claim?.release();
@@ -1035,7 +1117,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     credits,
     purchaseDeadline,
     purchaseChainId,
-    deliverSubmission,
+    settleClaim,
+    answerRequest,
     followSubmission,
     callbackAcknowledged,
     phase,
@@ -1054,20 +1137,26 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     if (!request) return;
 
     await runExclusive(isDenyingRef, async () => {
-      setPhase("denied");
+      const relayed = route?.kind === "relayed";
+      // A relayed request this browser already answered, or is answering: what became of it is shown instead.
+      if (relayed && readRelayedSubmission(loaded.id)) {
+        await followSubmission(request.sender ?? "");
+        return;
+      }
+      if (!relayed) setPhase("denied");
       const signer = approvalSignerFor(request.sender ?? null, sessionFacts());
       const connected = signer.kind === "browser" ? await getConnectedAddress().catch(() => null) : signer.account;
       const sender = denialSender(request, connected);
-      if (sender) {
-        await authApi
-          .postOutcome(loaded.id, {
-            sender,
-            error: { code: RPC_USER_REJECTED, message: "Request rejected" },
-          })
-          .catch(() => null);
+      // Through the request's lock and record, as any other answer to it: a page submitting its call, or one that
+      // answered first, wins, and this one follows it.
+      if (relayed && sender) {
+        await answerRequest(sender, DECLINED, () => setPhase("denied"));
+        return;
       }
+      setPhase("denied");
+      if (sender) await authApi.postOutcome(loaded.id, { sender, ...DECLINED.outcome }).catch(() => null);
     });
-  }, [request, loaded.id, authApi]);
+  }, [request, route, loaded.id, authApi, followSubmission, answerRequest]);
 
   // A deep-link sign-in hands the app this browser's own session, whatever it signed in with (a wallet, email or a
   // social provider), as upstream's page posts the identity its login made. Only a visitor without a live session is
@@ -1334,7 +1423,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <>
         <TransferOutcome review={transfer} outcome={phase === "done" ? "sent" : "cancelled"} />
-        {phase === "done" && delivery === "failed" ? (
+        {delivery === "failed" ? (
           <div style={card}>
             <DeliveryRetry onRetry={onFollowSubmission} />
           </div>
@@ -1345,7 +1434,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   if (phase === "denied") {
     return (
-      <Terminal title="You declined the request">Nothing was signed or sent. You can close this tab.</Terminal>
+      <Terminal
+        title="You declined the request"
+        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
+      >
+        Nothing was signed or sent. You can close this tab.
+      </Terminal>
     );
   }
 
@@ -1362,7 +1456,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   if (phase === "error") {
     return (
-      <Terminal title="The request couldn't be completed">
+      <Terminal
+        title="The request couldn't be completed"
+        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
+      >
         {error ?? "The wallet reported an error."}
       </Terminal>
     );

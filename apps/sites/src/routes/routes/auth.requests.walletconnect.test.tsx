@@ -663,7 +663,7 @@ describe("a tip relayed through Decentraland", () => {
     );
   });
 
-  it("reports a relayer's not_sent refusal as a failure, and keeps nothing that would hold back a new approval", async () => {
+  it("reports a relayer's not_sent refusal as the request's answer, and a reload shows it rather than offer it again", async () => {
     const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
     const notSent = { ok: false, not_sent: true, error: "invalid_transaction", message: "Transaction failed: dropped", code: "expectation_failed" };
     const calls = serve(tipRequest, async () => new Response(JSON.stringify(notSent), { status: 400 }));
@@ -677,11 +677,15 @@ describe("a tip relayed through Decentraland", () => {
         error: { message: "Transaction failed: dropped" },
       }),
     );
-    expect(submissionRecords()).toEqual([]);
+    await waitFor(() => expect(submission()).toMatchObject({ ending: "failed", delivered: true }));
     view.unmount();
-    // Were the request still pending, a reload would offer it again: nothing of it went out.
+    // The app has its answer, though the server still shows the request until the app reads it: a reload shows the
+    // refusal, and offers nothing to approve that the server would then refuse to record.
     open();
-    expect(await screen.findByRole("button", { name: /Confirm/ })).toBeTruthy();
+    expect(await screen.findByText("Transaction failed: dropped")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
+    expect(calls.filter((c) => c.url.endsWith("/outcome"))).toHaveLength(1);
+    expect(relayerPosts(calls)).toHaveLength(1);
   });
 });
 

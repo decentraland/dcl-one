@@ -48,13 +48,17 @@ const tipRequest = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to
 type Call = { url: string; method: string; body: unknown };
 
 /**
- * The node: the auth API holds the request pending until an outcome is posted, then answers that it was fulfilled; the
- * relayer answers each post when the test says so.
+ * The node. Its auth API, as `services/catalyst/explore/src/api/auth_api` runs it: a request is pending until an outcome
+ * is posted, then signed. A signed request still looks up as 200, and a second outcome is refused as "already has a
+ * response", until the app reads the outcome; only then is the request fulfilled (410). The relayer answers each post
+ * when the test says so.
  */
 function node() {
   const calls: Call[] = [];
   const relayAnswers: Array<(res: Response) => void> = [];
-  let answered = false;
+  let status: "pending" | "signed" | "fulfilled" = "pending";
+  let accepted: unknown = null;
+  let outcomeDown = false;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -63,14 +67,18 @@ function node() {
       calls.push({ url, method: init?.method ?? "GET", body });
       const json = (value: unknown, status = 200) =>
         new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+      const fulfilled = () => json({ error: `Request with id "${REQUEST_ID}" has already been fulfilled` }, 410);
       if (url.endsWith(`/v2/requests/${REQUEST_ID}`)) {
-        if (answered) return json({ error: "The request has already been fulfilled" }, 400);
+        if (status === "fulfilled") return fulfilled();
         return json({ expiration: new Date(Date.now() + 120_000).toISOString(), code: 7, sender: ACCOUNT, ...tipRequest });
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) {
-        if (answered) return json({ error: "The request has already been fulfilled" }, 400);
-        answered = true;
+        if (outcomeDown) return json({ error: "unavailable" }, 503);
+        if (status === "fulfilled") return fulfilled();
+        if (status === "signed") return json({ error: `Request with id "${REQUEST_ID}" already has a response` }, 400);
+        status = "signed";
+        accepted = body;
         return json({});
       }
       if (url === "/transactions-api/v1/transactions") return new Promise<Response>((resolve) => relayAnswers.push(resolve));
@@ -87,28 +95,43 @@ function node() {
   return {
     calls,
     relayPosts: () => calls.filter((c) => c.url === "/transactions-api/v1/transactions"),
+    /** Every outcome posted, whether the auth API took it or not. */
     outcomes: () => calls.filter((c) => c.url.endsWith("/outcome")).map((c) => c.body),
+    /** The outcome the auth API took: the one the app reads. */
+    accepted: () => accepted,
     /** The relayer answers its oldest unanswered post with the transaction's hash. */
     sendHash: () => relayAnswers.shift()?.(new Response(JSON.stringify({ ok: true, txHash: TX_HASH }))),
-    /** The request is answered elsewhere: another device, say. */
+    /** Another device answered the request, and the app read that answer. */
     answerElsewhere: () => {
-      answered = true;
+      status = "fulfilled";
+    },
+    /** The auth API refuses outcomes (503) while down. */
+    setOutcomeDown: (down: boolean) => {
+      outcomeDown = down;
     },
   };
 }
 
-/** A browser wallet whose signatures the test gives, in the order they were asked for. */
+/** A browser wallet whose prompts the test answers, in the order they were opened: signed, or refused. */
 function browserWallet() {
-  const pending: Array<() => void> = [];
+  const pending: Array<{ sign: () => void; refuse: () => void }> = [];
   const request = vi.fn(async ({ method }: { method: string; params?: unknown[] }) => {
     if (method === "eth_accounts" || method === "eth_requestAccounts") return [ACCOUNT];
-    if (method === "eth_signTypedData_v4") return new Promise<string>((resolve) => pending.push(() => resolve(SIGNATURE)));
+    if (method === "eth_signTypedData_v4") {
+      return new Promise<string>((resolve, reject) =>
+        pending.push({
+          sign: () => resolve(SIGNATURE),
+          refuse: () => reject(Object.assign(new Error("User rejected the request."), { code: 4001 })),
+        }),
+      );
+    }
     throw new Error(`unexpected ${method}`);
   });
   (window as { ethereum?: unknown }).ethereum = { request };
   return {
     signatures: () => request.mock.calls.filter(([{ method }]) => method === "eth_signTypedData_v4").length,
-    sign: () => pending.shift()?.(),
+    sign: () => pending.shift()?.sign(),
+    refuse: () => pending.shift()?.refuse(),
   };
 }
 
@@ -214,7 +237,7 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(relay.outcomes()).toHaveLength(1);
   });
 
-  it("asks for no signature once the request was answered elsewhere, without a record in this browser", async () => {
+  it("asks for no signature once another device's answer was read by the app, without a record in this browser", async () => {
     const relay = node();
     const wallet = browserWallet();
     const page = openPage();
@@ -313,6 +336,129 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(page.getByText(/nothing was sent/)).toBeTruthy();
     expect(relay.relayPosts()).toHaveLength(0);
     expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+  });
+});
+
+describe("a relayed tip one page declines while another one approves it", () => {
+  const isHash = (body: unknown) => (body as { result?: string }).result === TX_HASH;
+
+  it("leaves the hash as the app's only outcome when a page loaded earlier declines while the call is with the relayer", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await second.findByRole("button", { name: "Confirm & send" });
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+
+    // The second page still shows the tip as it loaded it. Its Cancel loses to the call already submitted.
+    fireEvent.click(second.getByRole("button", { name: "Cancel" }));
+    expect(await second.findByText(/is being sent from another tab/)).toBeTruthy();
+    expect(relay.outcomes()).toHaveLength(0);
+
+    relay.sendHash();
+    expect(await first.findByText(/tip sent to/)).toBeTruthy();
+    expect(await second.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    expect(relay.outcomes().every(isHash)).toBe(true);
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+
+  it("leaves the hash as the app's only outcome when a second wallet prompt is refused while the call is with the relayer", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    await confirm(second);
+    await waitFor(() => expect(wallet.signatures()).toBe(2));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+
+    // The second prompt is refused while the first page's call is with the relayer: that refusal isn't the answer.
+    wallet.refuse();
+    expect(await second.findByText(/is being sent from another tab/)).toBeTruthy();
+    expect(relay.outcomes()).toHaveLength(0);
+
+    relay.sendHash();
+    expect(await first.findByText(/tip sent to/)).toBeTruthy();
+    expect(await second.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    expect(relay.outcomes().every(isHash)).toBe(true);
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+
+  it("relays nothing for a signature given after another page's decline won", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await second.findByRole("button", { name: "Cancel" });
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+
+    // The second page declines while the first one's prompt is open.
+    fireEvent.click(second.getByRole("button", { name: "Cancel" }));
+    expect(await second.findByText(/Tip Cancelled/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, error: { code: -32003, message: "Request rejected" } }));
+    // The auth API still shows the request (the app hasn't read the answer): only this browser's record says it was
+    // answered.
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ ending: "denied", delivered: true });
+
+    // The prompt is signed afterwards: the signature isn't relayed, and the page shows the decline.
+    wallet.sign();
+    expect(await first.findByText(/Tip Cancelled/)).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(1);
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+  });
+});
+
+describe("a relayed tip's hash this browser can't store", () => {
+  it("keeps it, and the lock, until the app is told it, then lets a waiting page know the app was told", async () => {
+    submitterWait.ms = 50;
+    const relay = node();
+    relay.setOutcomeDown(true);
+    const setItem = Storage.prototype.setItem;
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === RECORD_KEY && value.includes(TX_HASH)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, name, value);
+    });
+    onTestFinished(() => refuse.mockRestore());
+    const wallet = browserWallet();
+    const first = openPage();
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+    relay.sendHash();
+    expect(await first.findByText(/tip sent to/)).toBeTruthy();
+    // Neither the record nor the app took the hash: it is only in this page, which keeps the request's lock.
+    expect(await first.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: false });
+    expect(locks.isHeld(LOCK)).toBe(true);
+
+    // Another page waits on the lock, and tells the app nothing.
+    const second = openPage();
+    expect(await second.findByText(/is still being sent from another tab/)).toBeTruthy();
+    expect(relay.outcomes().every((body) => (body as { result?: string }).result === TX_HASH)).toBe(true);
+
+    // The auth API is back: the page tells the app the hash it kept, and lets go.
+    relay.setOutcomeDown(false);
+    fireEvent.click(first.getByRole("button", { name: "Tell the app again" }));
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: true });
+
+    // The waiting page finds the app told, and tells it nothing else.
+    fireEvent.click(second.getByRole("button", { name: "Check again" }));
+    expect(await second.findByText("This request was already handled")).toBeTruthy();
+    expect(relay.outcomes().every((body) => (body as { result?: string }).result === TX_HASH)).toBe(true);
+    expect(wallet.signatures()).toBe(1);
+    expect(relay.relayPosts()).toHaveLength(1);
   });
 });
 
