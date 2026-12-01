@@ -93,7 +93,7 @@ const COPY = {
   bodyShape: "Body shape",
   shape: { unisex: "Both", male: "Male", female: "Female" } as Record<OutfitBodyShape, string>,
   previewEmpty: "Pick items to see them on the mannequin.",
-  previewUnavailable: "This browser can't draw the mannequin. The outfit still saves.",
+  previewUnavailable: "The preview is unavailable. You can still edit and save your outfit.",
   needName: "Give the outfit a name to save it.",
   empty: "No outfits yet — create the first one.",
   cardPreview: "Card preview",

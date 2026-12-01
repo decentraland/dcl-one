@@ -38,15 +38,15 @@ afterEach(() => {
   device.webgl = true;
 });
 
-test("without WebGL the stage says the preview can't show, and the list still works", () => {
+test("without WebGL the stage says the preview is unavailable, and the list still works", () => {
   device.webgl = false;
   render(<FittingRoom items={ITEMS} onClose={() => {}} />);
   expect(screen.queryByTitle("3D preview")).toBeNull();
-  expect(screen.getByRole("status")).toHaveTextContent("The preview can't show here.");
+  expect(screen.getByRole("status")).toHaveTextContent("The preview is unavailable.");
   const hat = screen.getByRole("checkbox", { name: /Hat/ });
   fireEvent.click(hat);
   expect(hat).not.toBeChecked();
-  expect(screen.getByRole("status")).toHaveTextContent("The preview can't show here.");
+  expect(screen.getByRole("status")).toHaveTextContent("The preview is unavailable.");
 });
 
 test("the ticked items go on a default mannequin through Unity's builder mode, and unticking one updates the scene in place", () => {
