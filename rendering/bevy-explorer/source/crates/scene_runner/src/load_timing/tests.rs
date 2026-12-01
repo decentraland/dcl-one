@@ -7,7 +7,8 @@ use web_time::Instant;
 use super::*;
 use crate::{
     initialize_scene::{
-        LiveScenes, PointerResult, PortableScenes, SceneHash, SceneLoading, ScenePointers,
+        LiveScenes, PointerResult, PortableScenes, RequiredScenes, SceneHash, SceneLoading,
+        ScenePointers,
     },
     renderer_context::RendererSceneContext,
 };
@@ -30,8 +31,9 @@ fn world() -> World {
     world.init_resource::<LiveScenes>();
     world.init_resource::<FirstRingTiming>();
     world.init_resource::<Arrivals>();
+    world.init_resource::<RequiredScenes>();
     // the lifecycle's last pass was around the player's parcel
-    world.resource_mut::<LiveScenes>().required.around = Some(IVec2::ZERO);
+    world.resource_mut::<RequiredScenes>().around = Some(IVec2::ZERO);
     let mut pointers = ScenePointers::default();
     pointers.insert(
         IVec2::ZERO,
@@ -87,8 +89,7 @@ fn scene(world: &mut World, hash: &str, parcels: &[IVec2], tick: u32) -> Entity 
         .scenes
         .insert(hash.to_owned(), root);
     world
-        .resource_mut::<LiveScenes>()
-        .required
+        .resource_mut::<RequiredScenes>()
         .hashes
         .insert(hash.to_owned());
     root
@@ -152,8 +153,7 @@ fn the_log_line_and_first_ring_wait_for_a_neighbour_the_lifecycle_holds_back() {
         },
     );
     world
-        .resource_mut::<LiveScenes>()
-        .required
+        .resource_mut::<RequiredScenes>()
         .hashes
         .insert("east".to_owned());
 
@@ -386,8 +386,7 @@ fn an_arrival_waits_for_a_neighbour_not_spawned_yet() {
     );
     world.insert_resource(Arrivals(1));
     world
-        .resource_mut::<LiveScenes>()
-        .required
+        .resource_mut::<RequiredScenes>()
         .hashes
         .insert("east".to_owned());
     scene(&mut world, "home", &[IVec2::ZERO], 7);
@@ -461,12 +460,12 @@ fn the_lifecycle_set_of_another_parcel_holds_the_first_ring() {
     world.insert_resource(Arrivals(1));
     scene(&mut world, "home", &[IVec2::ZERO], 7);
     // the lifecycle's last pass saw the player one parcel away
-    world.resource_mut::<LiveScenes>().required.around = Some(IVec2::NEG_X);
+    world.resource_mut::<RequiredScenes>().around = Some(IVec2::NEG_X);
 
     world.run_system_once(report_scene_load_times).unwrap();
     assert!(world.resource::<FirstRingTiming>().ready.is_none());
 
-    world.resource_mut::<LiveScenes>().required.around = Some(IVec2::ZERO);
+    world.resource_mut::<RequiredScenes>().around = Some(IVec2::ZERO);
     world.run_system_once(report_scene_load_times).unwrap();
     assert!(world.resource::<FirstRingTiming>().ready.is_some());
 }
@@ -495,7 +494,7 @@ fn a_new_arrival_keeps_the_last_ready_one_until_its_own_ring_is_ready() {
     let mut player = world.query_filtered::<&mut GlobalTransform, With<PrimaryUser>>();
     *player.single_mut(&mut world).unwrap() =
         GlobalTransform::from_translation(Vec3::new(168.0, 0.0, -8.0));
-    world.resource_mut::<LiveScenes>().required.around = Some(away);
+    world.resource_mut::<RequiredScenes>().around = Some(away);
     world.insert_resource(Arrivals(2));
 
     world.run_system_once(report_scene_load_times).unwrap();

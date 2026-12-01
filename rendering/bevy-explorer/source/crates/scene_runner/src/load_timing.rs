@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use web_time::Instant;
 
 use crate::{
-    initialize_scene::{NoParcelScene, SceneHash, SceneLoading},
+    initialize_scene::{NoParcelScene, RequiredScenes, SceneHash, SceneLoading},
     renderer_context::{RendererSceneContext, FROZEN_BLOCK, STARTUP_TICKS},
     ring_parcels,
     update_world::gltf_container::GLTF_LOADING,
@@ -67,7 +67,7 @@ pub struct FirstRingTiming {
 /// The first ring was ready at `at`, in world after arrival number `arrival` ([`Arrivals`]): the
 /// first frame of that arrival when it was already loaded, else the frame it completed. Each of
 /// the nine parcels around the player is resolved, and empty, its scene one the lifecycle does
-/// not load there (`LiveScenes::required`: banned, or outside the load distance and the live
+/// not load there ([`RequiredScenes`]: banned, or outside the load distance and the live
 /// ring), or its scene spawned and ready.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FirstRingReady {
@@ -114,6 +114,7 @@ pub fn report_scene_load_times(
     player: Query<(Entity, &GlobalTransform, Has<OutOfWorld>), With<PrimaryUser>>,
     arrivals: Res<Arrivals>,
     containing_scene: ContainingScene,
+    required: Res<RequiredScenes>,
     scenes: Query<(
         Entity,
         &SceneHash,
@@ -146,7 +147,6 @@ pub fn report_scene_load_times(
     // one rule for the log line and `firstRing`, from the parcels, not the spawned scenes: the
     // lifecycle defers a neighbour's spawn until the player's scene has loaded. The lifecycle runs
     // later in the frame: its set is judged only around the parcel it saw
-    let required = &containing_scene.live_scenes.required;
     let first_ring_ready = required.around == Some(player_parcel)
         && ring_parcels(player_parcel, 1).all(|parcel| {
             match containing_scene.parcel_hash(parcel) {
