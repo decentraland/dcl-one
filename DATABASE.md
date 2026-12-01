@@ -3983,8 +3983,10 @@ correctly indexed view of the same Polygon deployment.
     - An attempt makes four such reads at most, and the search starts again
       from the newest once nothing covering is left under the mark.
   - They come from one deployment, with no indexing errors and no GraphQL
-    errors. The scan is kept in `shop.curation_attestation`; its position
-    there is only a scheduling hint.
+    errors. A pin keeps only a deployment id the subgraph could name (1 to
+    100 letters and digits, as an IPFS CID). The scan is kept in
+    `shop.curation_attestation`; its position there is only a scheduling
+    hint.
   - A curation matches a candidate with no row by collection, log index and
     block time. Its id, hash field and approval must agree with the event.
   - Only candidates at or below the pin are the scan's. An attempt reads
@@ -4068,7 +4070,8 @@ correctly indexed view of the same Polygon deployment.
   whole one. A subgraph that fails or stalls backs the repair off on its own
   (`retry_after`, 30 seconds doubling, at most an hour), and the walk goes on
   publishing. So does an attempt that fails on its own first reads, without
-  counting a failure, and only for the scan it began on, never a successor's.
+  counting a failure, and only for the scan it began on, never a successor's
+  (one on the same scan after a handover waits that backoff, 30 seconds).
 - **Every completed request is kept.** A step that takes several requests
   goes on, in the next attempt, from the last one that completed:
   - the pin's search mark;
@@ -4108,9 +4111,10 @@ correctly indexed view of the same Polygon deployment.
 
   A count that cannot be read is null, never 0; so is every count while the
   collections walk has no cursor. One read serves the `/v1/indexes` calls of
-  thirty seconds for its database server and name; a call waits only on the
-  read in flight for its own database. A read that takes more than two
-  seconds, the wait for a connection included, answers null counts.
+  thirty seconds for its database (host, port, socket and name); a call
+  waits only on the read in flight for its own database. A read that takes
+  more than two seconds, the wait for a connection included, answers null
+  counts, and serves only five seconds.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:
@@ -4121,21 +4125,24 @@ correctly indexed view of the same Polygon deployment.
     has work; the negatives check reuses its rows. `repair_counts` runs once
     per `/v1/indexes` read (shared for thirty seconds, cut at two) and once at
     startup on an owner without a subgraph.
-  - **The idle check.** Every gate attempt first reads the repair's row.
-    When there is nothing to do, the attempt reads no candidate. There are
-    two such cases:
-    - an attempt found nothing owed less than a minute ago
-      (`debt_checked_at`). The next debt check then runs up to the
-      finalized height, so any debt, whatever stored it, shows up within a
-      minute.
-    - the scan pinned on the walk as it stands (the walk's cursor is read
-      for this case only) is finished, its negatives are checked, its
-      re-scan isn't due, and no staged event is waiting. A residual of
-      disputes counts.
+  - **The idle check.** Every gate attempt first reads the repair's row
+    alone. If an attempt found nothing to do less than a minute ago
+    (`debt_checked_at`), this one reads nothing else. Otherwise it checks
+    the debt (`rowless_candidates`, up to the finalized height). There is
+    nothing to do when:
+    - nothing is owed; or
+    - the scan pinned on the walk as it stands is finished, its negatives
+      are checked, no staged event is waiting, and every owed candidate is
+      accounted for by it: staged, disputed by it, or deferred. A residual
+      of disputes counts.
 
-    The steady state therefore costs one debt check a minute (100 to
-    160 ms) while nothing is owed, and none with a quiet scan, apart from
-    the daily re-scan.
+    An owed candidate that a finished scan doesn't account for is debt that
+    scan never saw: an event stored since without its row, or one newly
+    finalized. Its curation may be in the subgraph unread, so a new scan is
+    pinned and the pages are read again. Any debt, whatever stored it,
+    therefore shows up within a minute. The steady state costs one debt
+    check a minute (100 to 160 ms), a residual of disputes included, apart
+    from the daily re-scan.
   - **Measured cost.** On mainnet's volume, synthetic (about 3 million
     `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to

@@ -86,9 +86,10 @@
 //!   holds another transaction, or none. A single request goes plain, no
 //!   send carries more requests than the round's size, an endpoint seen to
 //!   refuse arrays gets plain requests only, and a round a slow endpoint
-//!   cut with nothing settled is halved for the next. An attempt with
-//!   nothing to do ([`idle`]: a finished scan with nothing waiting, or
-//!   nothing owed a minute ago at most) reads no candidate.
+//!   cut with nothing settled is halved for the next. An attempt within a
+//!   minute of one that found nothing to do (nothing owed, or a finished scan
+//!   with nothing waiting and every owed candidate accounted for) reads no
+//!   candidate ([`idle`]); debt a finished scan never saw gets a new scan.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -158,6 +159,21 @@ macro_rules! same_event {
          AND e.content_hash IS NOT DISTINCT FROM u.ch AND e.metadata IS NOT DISTINCT FROM u.m"
     };
 }
+
+/// Whether any of the positions `$2`/`$3` has no row and is unaccounted
+/// for by scan `$4`: not staged, not disputed by it, not deferred. `$1` is
+/// the network. A finished scan with its negatives checked accounts for all
+/// it owed; such a position is debt it never saw (stored since, or newly
+/// finalized), which only a new scan can read.
+const UNACCOUNTED: &str = "SELECT EXISTS (SELECT 1 FROM UNNEST($2::bigint[], $3::int[]) AS o(b, l) \
+     WHERE NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                       WHERE x.network = $1 AND x.block_number = o.b AND x.log_index = o.l) \
+       AND NOT EXISTS (SELECT 1 FROM shop.curation_attestation_staged s \
+                       WHERE s.network = $1 AND s.block_number = o.b AND s.log_index = o.l) \
+       AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
+                       WHERE d.network = $1 AND d.block_number = o.b AND d.log_index = o.l AND d.scan_id = $4) \
+       AND NOT EXISTS (SELECT 1 FROM shop.curation_attestation_retry r \
+                       WHERE r.network = $1 AND r.block_number = o.b AND r.log_index = o.l))";
 
 /// The checked identity of a candidate: a digest (keccak-256) of its
 /// position and every field its log is checked against
@@ -381,59 +397,29 @@ async fn backed_off(db: Db<'_>) -> anyhow::Result<(bool, i64)> {
     Ok(state.unwrap_or((false, 0)))
 }
 
-/// How long after an attempt found nothing owed the next one checks the
-/// debt again (the candidates scan, 100 to 160 ms on mainnet's volume, up
-/// to the finalized height then): any debt, whatever stored it, shows up
-/// within this.
+/// How long after an attempt left nothing to do (nothing owed, or a
+/// finished scan with nothing waiting) the next one checks the debt again:
+/// the candidates scan, 100 to 160 ms on mainnet's volume, up to the
+/// finalized height then. Any debt, whatever stored it, shows up within
+/// this, and the steady state, a residual of disputes included, costs one
+/// debt check per this much time.
 const DEBT_RECHECK: Duration = Duration::from_secs(60);
 
-/// Whether the repair has nothing to do now, read without the candidates
-/// scan:
-/// - an attempt found nothing owed less than [`DEBT_RECHECK`] ago
-///   ([`owed_nothing`]); or
-/// - the scan pinned on the walk as it stands is finished, its negatives
-///   checked, its re-scan not due, and no staged curation waits (one with
-///   no row, not disputed by the scan, not deferred), a residual of
-///   disputes included.
-///
-/// The repair's own row is read first, and the walk only for the second
-/// case, so an attempt with work to do reads the walk first in its own
-/// snapshot ([`start`]).
+/// Whether an attempt left nothing to do less than [`DEBT_RECHECK`] ago
+/// ([`nothing_to_do`]): then this one reads nothing else.
 async fn idle(db: Db<'_>) -> anyhow::Result<bool> {
     let mut tx = db.begin().await?;
-    let row: Option<(bool, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT coalesce(a.debt_checked_at > timezone('UTC', now()) - make_interval(secs => $3), false), \
-                a.walk_owner, a.walk_epoch, \
-                (a.finished_at IS NOT NULL AND a.negatives_at IS NOT NULL \
-                 AND a.negatives_at >= timezone('UTC', now()) - make_interval(secs => $2) \
-                 AND NOT EXISTS ( \
-                     SELECT 1 FROM shop.curation_attestation_staged s \
-                     LEFT JOIN shop.curation_attestation_retry r ON r.network = s.network \
-                          AND r.block_number = s.block_number AND r.log_index = s.log_index \
-                     WHERE s.network = a.network \
-                       AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                                       WHERE x.network = s.network AND x.block_number = s.block_number \
-                                         AND x.log_index = s.log_index) \
-                       AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
-                                       WHERE d.network = s.network AND d.block_number = s.block_number \
-                                         AND d.log_index = s.log_index AND d.scan_id = a.scan_id) \
-                       AND (r.retry_after IS NULL OR r.retry_after <= timezone('UTC', now())))) \
-         FROM shop.curation_attestation a WHERE a.network = $1",
+    let recent: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.curation_attestation \
+                        WHERE network = $1 \
+                          AND debt_checked_at > timezone('UTC', now()) - make_interval(secs => $2))",
     )
     .bind(ChainNet::Matic.db_name())
-    .bind(RESCAN_AFTER.as_secs_f64())
     .bind(DEBT_RECHECK.as_secs_f64())
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let idle = match row {
-        Some((true, ..)) => true,
-        Some((false, Some(owner), Some(epoch), true)) => {
-            reads_token(&mut *tx, ChainNet::Matic).await? == Some((owner, epoch))
-        }
-        _ => false,
-    };
     tx.commit().await?;
-    Ok(idle)
+    Ok(recent)
 }
 
 /// [`idle`] for tests, within a five-second budget.
@@ -450,10 +436,10 @@ pub(super) async fn idle_now(pool: &PgPool) -> bool {
     idle(db).await.unwrap()
 }
 
-/// Records that the attempt that `seen` the repair found nothing owed, so
+/// Records that the attempt that `seen` the repair left nothing to do, so
 /// that [`idle`] skips the debt check for [`DEBT_RECHECK`]. Fenced as the
 /// other scheduling writes ([`scheduling`]).
-async fn owed_nothing(db: Db<'_>, seen: Seen) -> anyhow::Result<()> {
+async fn nothing_to_do(db: Db<'_>, seen: Seen) -> anyhow::Result<()> {
     let Some(mut tx) = scheduling(db, seen).await? else {
         return Ok(());
     };
@@ -591,6 +577,9 @@ struct Start {
     rescan_due: bool,
     failures: i32,
     chunk: i64,
+    /// Whether the scan, finished with its negatives checked, leaves an owed
+    /// candidate unaccounted for ([`UNACCOUNTED`]).
+    unaccounted: bool,
 }
 
 async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
@@ -615,6 +604,18 @@ async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
     .bind(CONFIRM_CHUNK)
     .fetch_one(&mut *tx)
     .await?;
+    let unaccounted = match &scan {
+        Some(scan) if scan.finished && scan.negatives_done => {
+            sqlx::query_scalar(UNACCOUNTED)
+                .bind(ChainNet::Matic.db_name())
+                .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
+                .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
+                .bind(scan.id)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+        _ => false,
+    };
     tx.commit().await?;
     Ok(Some(Start {
         owed,
@@ -624,6 +625,7 @@ async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
         rescan_due,
         failures,
         chunk,
+        unaccounted,
     }))
 }
 
@@ -653,15 +655,18 @@ async fn run(
     };
     *seen = Some(saw);
     if start.owed.is_empty() {
-        return owed_nothing(db, saw).await;
+        return nothing_to_do(db, saw).await;
     }
     // The scan goes on while the walk it was pinned on stands; a finished
-    // one starts again once due, an unfinished one after failing
-    // [`REPIN_AFTER_FAILURES`] attempts in a row.
+    // one starts again once due, or once debt it never saw shows up (a
+    // curation of an event stored since may be in the subgraph, unread), an
+    // unfinished one after failing [`REPIN_AFTER_FAILURES`] attempts in a
+    // row.
     let mut scan = match start.scan {
         Some(scan)
             if scan.walk == start.walk
                 && !(scan.finished && start.rescan_due)
+                && !(scan.finished && scan.negatives_done && start.unaccounted)
                 && (scan.finished || start.failures < REPIN_AFTER_FAILURES) =>
         {
             scan
@@ -676,6 +681,16 @@ async fn run(
         },
     };
     let mut chunk = start.chunk;
+    let positions: Vec<(i64, i32)> = start
+        .owed
+        .iter()
+        .map(|c| (c.block_number, c.log_index))
+        .collect();
+    // A finished scan with nothing waiting: this attempt's debt check found
+    // nothing to do, and the next comes a minute later.
+    if nothing_waits(db, &scan, &positions).await? {
+        return nothing_to_do(db, saw).await;
+    }
     // Only what the pinned view can attest: at or below its block.
     let owed: Vec<Candidate> = start
         .owed
@@ -692,6 +707,38 @@ async fn run(
         settle_negatives(db, rpc, graph, &scan, &owed, &mut chunk, done).await?;
     }
     Ok(())
+}
+
+/// Whether `scan` has nothing left to do for the candidates it was owed
+/// (`owed`, their positions): it is finished with its negatives checked,
+/// no staged curation waits (one with no row, not disputed by it, not
+/// deferred), and none of them is unaccounted for ([`UNACCOUNTED`]).
+async fn nothing_waits(db: Db<'_>, scan: &Scan, owed: &[(i64, i32)]) -> anyhow::Result<bool> {
+    let net = ChainNet::Matic.db_name();
+    let mut tx = db.begin().await?;
+    let checked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.curation_attestation \
+                        WHERE network = $1 AND scan_id = $2 \
+                          AND finished_at IS NOT NULL AND negatives_at IS NOT NULL)",
+    )
+    .bind(net)
+    .bind(scan.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if !checked || !staged_due(db, scan, 1, &[]).await?.is_empty() {
+        return Ok(false);
+    }
+    let mut tx = db.begin().await?;
+    let unaccounted: bool = sqlx::query_scalar(UNACCOUNTED)
+        .bind(net)
+        .bind(owed.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(owed.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+        .bind(scan.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(!unaccounted)
 }
 
 async fn load_scan(conn: &mut PgConnection) -> anyhow::Result<Option<Scan>> {
@@ -829,8 +876,8 @@ async fn pin(
                 );
                 let deployment = meta["deployment"]
                     .as_str()
-                    .filter(|d| !d.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment"))?;
+                    .filter(|d| is_deployment(d))
+                    .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment id"))?;
                 let scan = Scan {
                     id: 0,
                     walk: seen.walk,
@@ -972,7 +1019,7 @@ fn check_meta(meta: &Value, scan: &Scan) -> anyhow::Result<()> {
         meta["deployment"].as_str() == Some(scan.deployment.as_str()),
         "the subgraph answered from deployment {}, not the pinned {}",
         clip(&meta["deployment"].to_string()),
-        scan.deployment
+        clip(&scan.deployment)
     );
     anyhow::ensure!(
         number == Some(scan.block_number) && hash.as_deref() == Some(scan.block_hash.as_str()),
@@ -992,7 +1039,7 @@ fn meta_hash(meta: &Value, block: i64, scan: &Scan) -> Result<String, String> {
         return Err(format!(
             "deployment {}, not the pinned {}",
             clip(&meta["deployment"].to_string()),
-            scan.deployment
+            clip(&scan.deployment)
         ));
     }
     if meta["hasIndexingErrors"] != Value::Bool(false) {
@@ -1131,6 +1178,13 @@ fn attestation_of(c: &Value) -> Result<Attestation, &'static str> {
             .ok_or("no curator address")?,
         id,
     })
+}
+
+/// Whether `s` can be a subgraph deployment id (an IPFS CID such as
+/// `Qm…`): 1 to 100 ASCII letters and digits. The pin keeps only such a
+/// one, so what every later check and line quotes is bounded.
+fn is_deployment(s: &str) -> bool {
+    (1..=100).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// Whether `s` is a lowercase address (`0x` and 40 hex digits).
@@ -2490,22 +2544,35 @@ const STATUS_FOR: Duration = Duration::from_secs(30);
 /// last statement: past it, the counts are unknown.
 const STATUS_WITHIN: Duration = Duration::from_secs(2);
 
-/// One database's last status read and when, behind its own lock: a call
-/// waits on the read in flight for its database only.
-type StatusSlot = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, Value)>>>;
+/// How long a status read that failed (unknown counts) serves: a brief
+/// stall is not reported for the whole [`STATUS_FOR`].
+#[cfg(not(test))]
+const STATUS_FAILED_FOR: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const STATUS_FAILED_FOR: Duration = Duration::from_secs(1);
 
-/// The status slots, by database server and name.
+/// One database's last status read, when, and for how long it serves,
+/// behind its own lock: a call waits on the read in flight for its database
+/// only.
+type StatusSlot = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, Duration, Value)>>>;
+
+/// The status slots, by database endpoint (host, port, socket) and name.
 static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The repair's state for `/v1/indexes` ([`read_status`]), read at most once
-/// every [`STATUS_FOR`] per database.
+/// The repair's state for `/v1/indexes` ([`read_status_or_unknown`]), read
+/// at most once every [`STATUS_FOR`] per database (a read that failed, once
+/// every [`STATUS_FAILED_FOR`]).
 pub async fn status(pool: &PgPool) -> Value {
     let options = pool.connect_options();
     let database = format!(
-        "{}:{}/{}",
+        "{}:{}{}/{}",
         options.get_host(),
         options.get_port(),
+        options
+            .get_socket()
+            .map(|socket| format!(" {}", socket.display()))
+            .unwrap_or_default(),
         options.get_database().unwrap_or_default()
     );
     let slot = STATUS
@@ -2515,37 +2582,46 @@ pub async fn status(pool: &PgPool) -> Value {
         .or_default()
         .clone();
     let mut last = slot.lock().await;
-    if let Some((at, status)) = last.as_ref()
-        && at.elapsed() < STATUS_FOR
+    if let Some((at, serves, status)) = last.as_ref()
+        && at.elapsed() < *serves
     {
         return status.clone();
     }
-    let status = read_status(pool).await;
-    *last = Some((Instant::now(), status.clone()));
+    let (status, read) = read_status_or_unknown(pool).await;
+    let serves = if read { STATUS_FOR } else { STATUS_FAILED_FOR };
+    *last = Some((Instant::now(), serves, status.clone()));
     status
+}
+
+/// [`read_status_or_unknown`] for tests, uncached, without whether it was
+/// read.
+#[cfg(test)]
+pub(super) async fn read_status(pool: &PgPool) -> Value {
+    read_status_or_unknown(pool).await.0
 }
 
 /// The repair's state, read in one snapshot within [`STATUS_WITHIN`] (the
 /// wait for a connection included): the counts at or below the collections
-/// walk's cursor, the disagreements, the deferred events, and the scan. A
-/// count it cannot read (in time) is unknown (null), never 0: so is every
-/// count while the walk has no cursor.
-pub(super) async fn read_status(pool: &PgPool) -> Value {
+/// walk's cursor, the disagreements, the deferred events, and the scan, and
+/// whether it was read. A count it cannot read (in time) is unknown (null),
+/// never 0: so is every count while the walk has no cursor.
+async fn read_status_or_unknown(pool: &PgPool) -> (Value, bool) {
     let read = match tokio::time::timeout(STATUS_WITHIN, status_snapshot(pool)).await {
         Ok(read) => read,
         Err(_) => Err(anyhow::anyhow!("no answer within {STATUS_WITHIN:?}")),
     };
     match read {
-        Ok(status) => status,
+        Ok(status) => (status, true),
         Err(e) => {
             tracing::warn!(
                 error = %format!("{e:#}"),
                 "collections matic: the curation repair's status could not be read"
             );
-            json!({
+            let unknown = json!({
                 "through": null, "rowless": null, "unresolved": null, "unknownCollections": null,
                 "disagreed": null, "deferred": null, "scan": null,
-            })
+            });
+            (unknown, false)
         }
     }
 }
@@ -2626,32 +2702,37 @@ mod tests {
     use super::*;
 
     /// Text the subgraph answers is bounded wherever a diagnostic quotes it:
-    /// a deployment of several kilobytes gives a line of a few hundred bytes,
-    /// in the pin's check and in a negative's height check alike.
+    /// a deployment of several kilobytes, answered or pinned, gives a line of
+    /// a few hundred bytes, in the pin's check and in a negative's height
+    /// check alike.
     #[test]
     fn diagnostics_bound_the_subgraphs_text() {
         let tail = "untrusted-tail";
-        let foreign = "x".repeat(8192) + tail;
-        let scan = Scan {
+        let long = "x".repeat(8192) + tail;
+        let scan = |deployment: &str| Scan {
             id: 1,
             walk: (1, 0),
-            deployment: "known".into(),
+            deployment: deployment.to_string(),
             block_number: 10,
             block_hash: format!("0x{:064x}", 1),
             last_id: String::new(),
             finished: false,
             negatives_done: false,
         };
-        let meta = json!({ "hasIndexingErrors": false, "deployment": foreign,
-                           "block": { "number": 10, "hash": scan.block_hash } });
-        let pinned = check_meta(&meta, &scan).unwrap_err().to_string();
-        let height = meta_hash(&meta, 10, &scan).unwrap_err();
-        for why in [pinned, height] {
-            assert!(
-                why.len() < 400 && !why.contains(tail),
-                "{} bytes",
-                why.len()
-            );
+        for (answered, pinned) in [(long.as_str(), "known"), ("other", long.as_str())] {
+            let scan = scan(pinned);
+            let meta = json!({ "hasIndexingErrors": false, "deployment": answered,
+                               "block": { "number": 10, "hash": scan.block_hash } });
+            for why in [
+                check_meta(&meta, &scan).unwrap_err().to_string(),
+                meta_hash(&meta, 10, &scan).unwrap_err(),
+            ] {
+                assert!(
+                    why.len() < 400 && !why.contains(tail),
+                    "{} bytes",
+                    why.len()
+                );
+            }
         }
     }
 }
