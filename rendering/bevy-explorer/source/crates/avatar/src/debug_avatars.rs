@@ -12,7 +12,10 @@ use dcl_component::proto_components::sdk::components::PbAvatarShape;
 use rand::{rngs::StdRng, seq::IteratorRandom, Rng, SeedableRng};
 use serde_json::json;
 
-use crate::{nametag::NametagContent, AvatarProcessed, AvatarSelection, AvatarShape};
+use crate::{
+    movement_pose::MovementPoseActive, nametag::NametagContent, AvatarProcessed, AvatarSelection,
+    AvatarShape,
+};
 
 /// Enough to find where frame time breaks down, well past the Max Avatars setting's range (1 to 100).
 const MAX_DEMOS: usize = 1024;
@@ -138,6 +141,7 @@ impl Plugin for DebugAvatarsPlugin {
                     ("Drawn in a view this frame", "drawn"),
                     ("Max avatars this session", "cap"),
                     ("Catalog wearables", "catalog"),
+                    ("Applied scene movement pose", "movementPose"),
                 ],
                 actions: &[
                     ("Show every avatar", "/avatar_demo cap all"),
@@ -349,7 +353,7 @@ fn demo_command(
     mut cmd: ConsoleCommand<DemoCommand>,
     mut commands: Commands,
     mut creator: ResMut<Creator>,
-    player: Query<&GlobalTransform, With<PrimaryUser>>,
+    player: Query<(&GlobalTransform, Has<MovementPoseActive>), With<PrimaryUser>>,
     mut demos: Query<(Entity, &mut AvatarSelection), With<DemoAvatar>>,
     config: Res<AppConfig>,
     mut session: ResMut<SessionGraphics>,
@@ -427,7 +431,7 @@ fn demo_command(
                 cmd.reply_failed(format!("choose a positive count that keeps the demo population at or below {MAX_DEMOS}"));
                 return;
             }
-            let Ok(player) = player.single() else {
+            let Ok((player, _)) = player.single() else {
                 cmd.reply_failed("player unavailable");
                 return;
             };
@@ -529,7 +533,8 @@ fn demo_command(
             }
         }
     }
-    cmd.reply_ok(json!({"count":count, "built":built, "shown":shown, "drawn":drawn, "cap":cap_json(session.max_avatars(&config)), "sessionCap":session.max_avatars.map(cap_json), "layout":creator.layout.name(), "seed":creator.seed, "maleOnly":creator.male_only, "wearables":creator.wearables.join(","), "catalog":creator.catalog.len(), "emote":creator.emote.as_deref().unwrap_or("none")}).to_string());
+    let movement_pose = player.single().is_ok_and(|(_, active)| active);
+    cmd.reply_ok(json!({"count":count, "built":built, "shown":shown, "drawn":drawn, "cap":cap_json(session.max_avatars(&config)), "sessionCap":session.max_avatars.map(cap_json), "layout":creator.layout.name(), "seed":creator.seed, "maleOnly":creator.male_only, "wearables":creator.wearables.join(","), "catalog":creator.catalog.len(), "emote":creator.emote.as_deref().unwrap_or("none"), "movementPose":movement_pose}).to_string());
 }
 
 /// Temporarily render a fetched profile's appearance on the local player.

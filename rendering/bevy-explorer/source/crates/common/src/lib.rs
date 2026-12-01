@@ -13,6 +13,7 @@ pub mod memory;
 #[cfg(test)]
 mod memory_tests;
 pub mod movement_clip;
+pub mod movement_pose;
 pub mod partition;
 pub mod perf;
 pub mod platform_ban;

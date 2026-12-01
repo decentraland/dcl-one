@@ -75,6 +75,7 @@ mod ik_debug;
 pub mod jump_marker;
 pub mod mask_material;
 pub mod material_cache;
+mod movement_pose;
 #[cfg(feature = "explorer")]
 pub mod nametag;
 #[cfg(feature = "explorer")]
@@ -1604,7 +1605,7 @@ fn process_avatar(
     ),
     mut emote_loader: CollectibleManager<Emote>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
-    (name_and_parent, local_transforms, previous_avatar, previous_animator, mut reports): (
+    (name_and_parent, local_transforms, previous_avatar, previous_animator, primaries, mut reports): (
         Query<(&Name, &ChildOf)>,
         Query<(&Transform, &ChildOf)>,
         Query<&PreviousAvatar>,
@@ -1617,6 +1618,7 @@ fn process_avatar(
                 With<AnimationTransitions>,
             ),
         >,
+        Query<(), With<PrimaryUser>>,
         EventWriter<AvatarLoadReport>,
     ),
 ) {
@@ -1966,6 +1968,10 @@ fn process_avatar(
                 warn!("no attach points");
             }
 
+            let mut pose_rig = primaries
+                .contains(root_player_entity.parent())
+                .then(|| movement_pose::MovementPoseRig::for_body(&def.body_shape))
+                .flatten();
             // add AnimationTargets
             for (bone, ent) in target_armature_entities.iter() {
                 let mut path = VecDeque::default();
@@ -1989,6 +1995,10 @@ fn process_avatar(
                     continue;
                 }
                 let id = AnimationTargetId::from_names(path.into_iter());
+                if let (Some(rig), Ok((local, _))) = (pose_rig.as_mut(), local_transforms.get(*ent))
+                {
+                    rig.bind_bone(bone, id, *local);
+                }
 
                 // hips and legs stay with locomotion under an upper-body emote (`MaskedEmote`)
                 if LOWER_BODY_BONES.contains(&bone.as_str()) {
@@ -2008,6 +2018,9 @@ fn process_avatar(
                 id: AnimationTargetId::from_name(&Name::new("Armature")),
                 player: root_player_entity.parent(),
             });
+            if let Some(rig) = pose_rig.filter(movement_pose::MovementPoseRig::is_complete) {
+                commands.entity(avatar_ent).try_insert(rig);
+            }
         }
 
         // color the components of wearables

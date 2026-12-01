@@ -25,6 +25,7 @@ use collectibles::{
 use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
 use common::{
     dynamics::landed,
+    movement_pose::LocalMovementPose,
     sets::SceneSets,
     structs::{
         AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand, EmoteLifecycle,
@@ -45,6 +46,7 @@ use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission
 
 use crate::{
     hover_glow::{can_glow, set_hover_glows},
+    movement_pose::{MovementPoseActive, MovementPosePlayer, MovementPoseRig},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape,
 };
 
@@ -157,6 +159,10 @@ impl MaskedEmote {
 
 pub struct AvatarAnimationPlugin;
 
+/// Consume the authoritative movement request after the scene has published it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChooseAvatarAnimation;
+
 impl Plugin for AvatarAnimationPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlayerEmoteTriggered>();
@@ -166,7 +172,7 @@ impl Plugin for AvatarAnimationPlugin {
                 // `file_emote_downloads` sits between choosing this frame's emotes and starting
                 // their loads, so an emote's hash has its owner when its first request is queued
                 (
-                    animate,
+                    animate.in_set(ChooseAvatarAnimation),
                     file_emote_downloads,
                     play_current_emote,
                     play_masked_emote,
@@ -1180,7 +1186,7 @@ type PlayerQuery<'w, 's> = Query<
 struct PlayParams<'w, 's> {
     scene_spawner: ResMut<'w, SceneSpawner>,
     graphs: ResMut<'w, Assets<AnimationGraph>>,
-    anim_clips: Res<'w, Assets<AnimationClip>>,
+    anim_clips: ResMut<'w, Assets<AnimationClip>>,
     sounds: Res<'w, Assets<bevy_kira_audio::AudioSource>>,
     emitters: Query<'w, 's, &'static mut AudioEmitter>,
     prop_details: Query<'w, 's, (Option<&'static Name>, &'static Transform, &'static ChildOf)>,
@@ -1953,8 +1959,10 @@ fn play_current_emote(
         &Children,
         Option<&PrimaryUser>,
         Option<&mut EmoteControl>,
+        Option<&LocalMovementPose>,
+        Has<MovementPoseActive>,
     )>,
-    definitions: Query<&AvatarDefinition>,
+    definitions: Query<(&AvatarDefinition, Option<&MovementPoseRig>)>,
     mut emote_loader: CollectibleManager<Emote>,
     mut gltfs: ResMut<Assets<Gltf>>,
     mut players: PlayerQuery,
@@ -1967,7 +1975,10 @@ fn play_current_emote(
         Local<HashMap<Entity, SpawnedExtras>>,
         Local<HashMap<Entity, (Entity, InstanceId)>>,
     ),
-    mut params: PlayParams,
+    (mut params, mut locomotion_players): (
+        PlayParams,
+        Local<HashMap<Entity, Option<MovementPosePlayer>>>,
+    ),
     (mut feedback, mut frozen_feedback): (
         ResMut<SceneDrivenAnimationFeedback>,
         Local<Option<SceneDrivenAnimationFeedbackState>>,
@@ -1975,11 +1986,23 @@ fn play_current_emote(
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
-        q.iter_mut()
+    for (
+        entity,
+        mut active_emote,
+        target_entity,
+        children,
+        maybe_primary,
+        mut control,
+        pose,
+        pose_active,
+    ) in q.iter_mut()
     {
         debug!("emote {}", active_emote.urn);
-        let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
+        let Some((definition, rig)) = children.iter().flat_map(|c| definitions.get(c).ok()).next()
+        else {
+            if pose_active {
+                commands.entity(entity).remove::<MovementPoseActive>();
+            }
             warn!("no definition");
             continue;
         };
@@ -2010,6 +2033,57 @@ fn play_current_emote(
         let ent = target_entity.0;
         let bodyshape = &definition.render.body_shape;
         let active_emote = &mut *active_emote;
+        if active_emote.source != ActiveEmoteSource::TriggeredEmote {
+            if let (
+                Some(pose),
+                Some(rig),
+                Some(_),
+                Ok((mut player, Some(mut transitions), _, Some(graph))),
+            ) = (pose, rig, maybe_primary, players.get_mut(ent))
+            {
+                let cached = locomotion_players.entry(entity).or_default();
+                if MovementPosePlayer::bind(
+                    cached,
+                    rig,
+                    graph.id(),
+                    &mut params.graphs,
+                    &mut params.anim_clips,
+                ) {
+                    cached
+                        .as_mut()
+                        .unwrap()
+                        .play(&mut player, &mut transitions, &pose.0);
+                    if !pose_active {
+                        commands.entity(entity).try_insert(MovementPoseActive);
+                    }
+                    if let Some(extras) = spawned_extras.remove(&entity).or(stand_in_extras.take())
+                    {
+                        retire_extras(
+                            &mut commands,
+                            &mut params.scene_spawner,
+                            &mut retiring_extras,
+                            entity,
+                            extras,
+                        );
+                    }
+                    if let Some((old_wrapper, old_scene)) = retiring_extras.remove(&entity) {
+                        params.scene_spawner.despawn_instance(old_scene);
+                        if let Ok(mut commands) = commands.get_entity(old_wrapper) {
+                            commands.despawn();
+                        }
+                    }
+                    *frozen_feedback = None;
+                    feedback.state = None;
+                    continue;
+                }
+            }
+        }
+        if let Some(previous) = locomotion_players.get_mut(&entity).and_then(Option::as_mut) {
+            active_emote.restart |= std::mem::take(&mut previous.active);
+        }
+        if pose_active {
+            commands.entity(entity).remove::<MovementPoseActive>();
+        }
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
@@ -2173,6 +2247,7 @@ fn play_current_emote(
         }
     }
 
+    locomotion_players.retain(|avatar, _| q.contains(*avatar));
     // extras of avatars that weren't handled this frame (despawned, or no longer emoting) go
     for extras in prev_spawned_extras.into_values() {
         despawn_extras(&mut commands, &mut params.scene_spawner, extras);

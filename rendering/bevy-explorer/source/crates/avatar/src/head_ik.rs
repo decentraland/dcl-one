@@ -7,6 +7,7 @@ use dcl_component::transform_and_parent::DclTranslation;
 
 use crate::{
     animate::{is_emoting, ActiveEmote, MaskedEmote},
+    movement_pose::MovementPoseActive,
     point_at_ik::apply_point_at_ik,
     AvatarShape,
 };
@@ -197,6 +198,7 @@ fn apply_head_ik(
             &HeadSync,
             &PointAtSync,
             Option<(&ActiveEmote, &MaskedEmote)>,
+            Has<MovementPoseActive>,
         ),
         With<AvatarShape>,
     >,
@@ -222,7 +224,13 @@ fn apply_head_ik(
 
     let mut writes: Vec<(Entity, Quat)> = Vec::new();
 
-    for (avatar_entity, mut rig, head_sync, point_at, emotes) in &mut avatars {
+    for (avatar_entity, mut rig, head_sync, point_at, emotes, pose_active) in &mut avatars {
+        if pose_active {
+            rig.yaw_offset_deg = 0.0;
+            rig.pitch_deg = 0.0;
+            rig.prev_dcl_avatar_yaw = None;
+            continue;
+        }
         // Avatar body forward (DCL convention: sign-flipped Y from bevy
         // world). Used as the constraint reference and as the neutral pose
         // we blend back to when the gaze input is off or out of range.

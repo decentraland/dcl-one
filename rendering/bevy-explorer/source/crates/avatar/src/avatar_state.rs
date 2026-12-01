@@ -9,6 +9,7 @@ use collectibles::{
     Collectibles, Emote,
 };
 use common::{
+    movement_pose::LocalMovementPose,
     structs::{EmoteMask, PlayerAddress, PrimaryUser},
     util::AsH160,
 };
@@ -20,6 +21,7 @@ use serde_json::{json, Value};
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource, EmotePlayback, MaskedEmote},
     avatar_texture::BoothAvatar,
+    movement_pose::MovementPoseActive,
     requested_body, AvatarDefinition, AvatarLoadFailures, AvatarLoaded, AvatarProcessed,
     AvatarSelection, PreviousAvatar,
 };
@@ -41,6 +43,7 @@ impl Plugin for AvatarStatePlugin {
                 ("Equipped emotes", "selected.emotes"),
                 ("Animation", "emote.urn"),
                 ("Animation source", "emote.source"),
+                ("Applied scene movement pose", "movementPose"),
             ],
             actions: &[(
                 "Play wave",
@@ -274,6 +277,8 @@ fn avatar_state_cmd(
         Option<&PreviousAvatar>,
         Option<(&ActiveEmote, &MaskedEmote)>,
         Has<PrimaryUser>,
+        Has<LocalMovementPose>,
+        Has<MovementPoseActive>,
         Has<ForeignPlayer>,
         Option<&PlayerAddress>,
         Option<&SceneEntity>,
@@ -315,6 +320,8 @@ fn avatar_state_cmd(
         previous,
         emote,
         is_primary,
+        movement_pose_received,
+        movement_pose,
         is_foreign,
         address,
         scene_entity,
@@ -402,6 +409,8 @@ fn avatar_state_cmd(
         };
         if command.panel {
             let mut state = report.to_json();
+            state["movementPoseReceived"] = json!(movement_pose_received);
+            state["movementPose"] = json!(movement_pose);
             state["unavailable"] = json!({
                 "rendered": render_reason,
                 "emote": "No active full-body animation.",

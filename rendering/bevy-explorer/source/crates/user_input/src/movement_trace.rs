@@ -122,7 +122,13 @@ impl Plugin for MovementTracePlugin {
             .add_systems(PreUpdate, press_scenario_keys.before(InputSystem))
             .add_systems(
                 Update,
-                (read_consumed_input, drive_camera.after(update_camera)).in_set(SceneSets::Input),
+                drive_camera.after(update_camera).in_set(SceneSets::Input),
+            )
+            .add_systems(
+                Update,
+                read_consumed_input
+                    .after(SceneSets::Input)
+                    .before(SceneSets::RunLoop),
             )
             .add_systems(
                 PostUpdate,
@@ -983,6 +989,13 @@ impl Phase {
     }
 }
 
+#[derive(Default)]
+struct RecordedInput {
+    consumed: ConsumedInput,
+    buttons: u32,
+    camera_yaw: Option<f64>,
+}
+
 struct Run {
     scenario: Scenario,
     fps: u32,
@@ -1006,7 +1019,7 @@ struct Run {
     settle_started: f64,
     started_utc: String,
     /// this frame's input as read in `Update`
-    consumed: Option<ConsumedInput>,
+    consumed: Option<RecordedInput>,
     /// the frame lines not yet handed out by `drain`
     frames: Vec<String>,
     /// frames `drain` handed out
@@ -1605,22 +1618,32 @@ fn press_scenario_keys(
 }
 
 /// The movement input the scenes are given this frame.
-fn read_consumed_input(mut trace: ResMut<MovementTrace>, input: InputManager) {
+fn read_consumed_input(
+    mut trace: ResMut<MovementTrace>,
+    input: InputManager,
+    camera: Query<&Transform, With<PrimaryCamera>>,
+) {
     let Some(run) = trace.run.as_mut() else {
         return;
     };
     let down = |action| input.is_down(action, InputPriority::Scene);
-    run.consumed = Some(
-        ConsumedInput::from_actions(
-            down(CommonInputAction::IaForward),
-            down(CommonInputAction::IaBackward),
-            down(CommonInputAction::IaLeft),
-            down(CommonInputAction::IaRight),
-            down(CommonInputAction::IaWalk),
-            down(CommonInputAction::IaModifier),
-        )
-        .with_jump(down(CommonInputAction::IaJump)),
-    );
+    let forward = down(CommonInputAction::IaForward);
+    let backward = down(CommonInputAction::IaBackward);
+    let left = down(CommonInputAction::IaLeft);
+    let right = down(CommonInputAction::IaRight);
+    let walk = down(CommonInputAction::IaWalk);
+    let sprint = down(CommonInputAction::IaModifier);
+    run.consumed = Some(RecordedInput {
+        consumed: ConsumedInput::from_actions(forward, backward, left, right, walk, sprint)
+            .with_jump(down(CommonInputAction::IaJump)),
+        buttons: u32::from(forward)
+            | (u32::from(backward) << 1)
+            | (u32::from(left) << 2)
+            | (u32::from(right) << 3)
+            | (u32::from(walk) << 4)
+            | (u32::from(sprint) << 5),
+        camera_yaw: camera.single().ok().map(|camera| sdk_yaw(camera.rotation)),
+    });
 }
 
 /// Turns the camera for the whole run, settling included, unless it is free: to the scenario's
@@ -1706,7 +1729,8 @@ fn record_frame(
     // a scenario without jumps neither compares nor writes the jump key, unless the run records
     // free play
     let uses_jump = run.scenario.uses_jump() || run.camera == CameraControl::Free;
-    let consumed = run.consumed.take().unwrap_or_default();
+    let sampled_input = run.consumed.take().unwrap_or_default();
+    let consumed = sampled_input.consumed;
     let consumed = consumed.with_jump(uses_jump && consumed.jump);
     // the movement scene's animation request this frame; its urn names the clip it plays
     let scene_anim = scene_anim.and_then(|anim| anim.active.as_ref());
@@ -1881,6 +1905,7 @@ fn record_frame(
                 "{{\"type\":\"frame\",\"i\":{},\"t\":{},\"dt\":{},\"in\":{},",
                 "\"pos\":{},\"vel\":{},\"grounded\":{},",
                 "\"yaw_avatar\":{},\"yaw_camera\":{},\"extra\":{{\"kind\":\"{}\",",
+                "\"engine_frame\":{},\"input_buttons\":{},\"input_camera_yaw\":{},",
                 "\"vel_requested\":{},\"vel_external\":{},\"scene_tick\":{},{}{}",
                 "\"locomotion\":{}{}{}}}}}"
             ),
@@ -1894,6 +1919,9 @@ fn record_frame(
             num(yaw_avatar),
             num(yaw_camera),
             consumed.gait.name(),
+            frame.0,
+            sampled_input.buttons,
+            num(sampled_input.camera_yaw.unwrap_or(f64::NAN)),
             sdk_vector(step.requested_velocity),
             sdk_vector(step.external_velocity),
             scene_tick as u8,

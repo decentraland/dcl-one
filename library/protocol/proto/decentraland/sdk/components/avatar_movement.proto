@@ -15,6 +15,51 @@ message PBAvatarMovement {
   optional MovementAnimation animation = 5;                 // if set, the engine plays this animation instead of selecting one from velocity heuristics
   optional float tilt_pitch = 6;                            // render-only forward/back lean in degrees, applied on top of `orientation` (rotation about the avatar's local X axis). Does not affect the physics capsule (stays upright) or the facing other clients read. Defaults to 0.
   optional float tilt_roll = 7;                             // render-only sideways lean in degrees, applied on top of `orientation` (rotation about the avatar's local Z axis). Same constraints as tilt_pitch. Useful e.g. for glider banking. Defaults to 0.
+  optional MovementPose local_pose = 8;                     // optional local-only locomotion pose for the primary avatar; honored for the active startup portable
+  optional MovementInputRequest input_frames = 9;            // request locally sampled movement input while this startup portable controls movement
+}
+
+message MovementInputRequest {
+  optional uint32 acknowledged_frame = 1;                   // latest engine input frame consumed by the scene, inclusive; omit to keep unacknowledged history
+}
+
+// A sample for the stock BaseMale/BaseFemale armatures. Rotations use each bone's
+// parent-local glTF coordinates. Omitted bones use the rig's bind pose. The hips
+// offset, in parent-local glTF units, is relative to the stock rig's bind pose.
+message MovementPose {
+  repeated MovementBoneRotation rotations = 1;
+  optional decentraland.common.Vector3 hips_offset = 2;
+}
+
+message MovementBoneRotation {
+  MovementPoseBone bone = 1;
+  decentraland.common.Quaternion rotation = 2;
+}
+
+enum MovementPoseBone {
+  MPB_UNSPECIFIED = 0;
+  MPB_HIPS = 1;
+  MPB_SPINE = 2;
+  MPB_SPINE_1 = 3;
+  MPB_SPINE_2 = 4;
+  MPB_NECK = 5;
+  MPB_HEAD = 6;
+  MPB_LEFT_SHOULDER = 7;
+  MPB_LEFT_ARM = 8;
+  MPB_LEFT_FOREARM = 9;
+  MPB_LEFT_HAND = 10;
+  MPB_RIGHT_SHOULDER = 11;
+  MPB_RIGHT_ARM = 12;
+  MPB_RIGHT_FOREARM = 13;
+  MPB_RIGHT_HAND = 14;
+  MPB_LEFT_UP_LEG = 15;
+  MPB_LEFT_LEG = 16;
+  MPB_LEFT_FOOT = 17;
+  MPB_LEFT_TOE_BASE = 18;
+  MPB_RIGHT_UP_LEG = 19;
+  MPB_RIGHT_LEG = 20;
+  MPB_RIGHT_FOOT = 21;
+  MPB_RIGHT_TOE_BASE = 22;
 }
 
 // Describes the animation the movement scene wants the avatar to play.

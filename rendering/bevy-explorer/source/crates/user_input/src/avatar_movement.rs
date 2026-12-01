@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, sync::Arc};
 
 use bevy::{
     diagnostic::FrameCount,
@@ -9,6 +9,7 @@ use bevy::{
 use common::{
     dynamics::{landed, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS, PLAYER_GROUND_THRESHOLD},
     inputs::MOVE_SET,
+    movement_pose::{LocalMovementPose, MovementPoseSample},
     sets::{PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
@@ -20,9 +21,9 @@ use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            AvatarAnimationState, ColliderLayer, MovementAnimation, PbAvatarLocomotionSettings,
-            PbAvatarMovement, PbAvatarMovementInfo, PbPhysicsCombinedForce,
-            PbPhysicsCombinedImpulse,
+            AvatarAnimationState, ColliderLayer, MovementAnimation, MovementInputRequest,
+            PbAvatarLocomotionSettings, PbAvatarMovement, PbAvatarMovementInfo,
+            PbPhysicsCombinedForce, PbPhysicsCombinedImpulse,
         },
     },
     DclReader, DclWriter, SceneComponentId, SceneEntityId,
@@ -46,6 +47,10 @@ use scene_runner::{
     },
     ContainingScene, SceneEntity, SceneUpdates,
 };
+
+use input_frames::{record_movement_input, MovementInputFeed};
+
+mod input_frames;
 
 pub struct AvatarMovementPlugin;
 
@@ -75,8 +80,15 @@ impl Plugin for AvatarMovementPlugin {
         app.init_resource::<CollisionPush>();
         app.init_resource::<CentralCollisions>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
+        app.init_resource::<MovementInputFeed>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
+        app.add_systems(
+            Update,
+            record_movement_input
+                .after(SceneSets::Input)
+                .before(SceneSets::RunLoop),
+        );
 
         app.add_systems(
             Update,
@@ -89,9 +101,11 @@ impl Plugin for AvatarMovementPlugin {
                 update_priority_scene.after(
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
-                update_scene_driven_animation.after(
-                    ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                ),
+                update_scene_driven_animation
+                    .after(
+                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                    )
+                    .before(avatar::animate::ChooseAvatarAnimation),
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
@@ -170,15 +184,32 @@ fn update_priority_scene(
 // `SceneDrivenAnim` component for the avatar animation system to consume.
 fn update_scene_driven_animation(
     mut commands: Commands,
-    player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
+    player: Query<
+        (
+            Entity,
+            &ActivePlayerComponent<AvatarMovement>,
+            Option<&LocalMovementPose>,
+        ),
+        With<PrimaryUser>,
+    >,
     scenes: Query<&RendererSceneContext>,
     portables: Res<PortableScenes>,
     ipfas: IpfsAssetServer,
     mut logged_failures: Local<HashSet<String>>,
 ) {
-    let Ok((primary, active)) = player.single() else {
+    let Ok((primary, active, previous_pose)) = player.single() else {
         return;
     };
+    let pose = active.component.local_pose.as_ref().and_then(|sample| {
+        let scene = scenes.get(active.scene()).ok()?;
+        is_startup_portable(scene, &portables).then(|| sample.clone())
+    });
+    if let Some(pose) = pose {
+        commands.entity(primary).try_insert(LocalMovementPose(pose));
+    } else if previous_pose.is_some() {
+        commands.entity(primary).remove::<LocalMovementPose>();
+    }
+
     let request = (|| {
         let anim = active.component.animation.as_ref()?;
         let scene_ent = active.scene();
@@ -260,6 +291,8 @@ pub struct AvatarMovement {
     pub walk_success: Option<bool>,
     /// scene-driven movement animation request; if absent, engine falls back to velocity-based selection
     pub animation: Option<MovementAnimation>,
+    pub local_pose: Option<Arc<MovementPoseSample>>,
+    pub input_frames: Option<MovementInputRequest>,
     /// render-only lean (degrees) composed on top of `orientation`; does not affect physics
     /// or the yaw broadcast to other clients. 0 = upright.
     pub tilt_pitch: f32,
@@ -283,6 +316,8 @@ impl Default for AvatarMovement {
             ground_direction: Vec3::NEG_Y,
             walk_success: None,
             animation: None,
+            local_pose: None,
+            input_frames: None,
             tilt_pitch: 0.0,
             tilt_roll: 0.0,
         }
@@ -328,6 +363,11 @@ impl From<PbAvatarMovement> for AvatarMovement {
                 .unwrap_or(Vec3::NEG_Y),
             walk_success: value.walk_success,
             animation: value.animation,
+            local_pose: value
+                .local_pose
+                .and_then(MovementPoseSample::from_wire)
+                .map(Arc::new),
+            input_frames: value.input_frames,
             tilt_pitch: value.tilt_pitch.unwrap_or_default(),
             tilt_roll: value.tilt_roll.unwrap_or_default(),
         }
@@ -1090,15 +1130,26 @@ fn broadcast_movement_info(
         (
             Option<&ActivePlayerComponent<AvatarLocomotionSettings>>,
             Option<&ActivePlayerComponent<InputModifier>>,
+            Option<&ActivePlayerComponent<AvatarMovement>>,
         ),
         With<PrimaryUser>,
     >,
     feedback: Res<SceneDrivenAnimationFeedback>,
-    mut scenes: Query<(&mut RendererSceneContext, &MovementPeriod)>,
+    mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
+    portables: Res<PortableScenes>,
+    mut input_feed: ResMut<MovementInputFeed>,
     time: Res<Time>,
     mut buf: Local<Vec<u8>>,
 ) {
-    let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
+    let (maybe_locomotion, maybe_modifier, movement) =
+        active_components.single().unwrap_or_default();
+    let input_request = movement.and_then(|active| {
+        active
+            .component
+            .input_frames
+            .as_ref()
+            .map(|request| (active.scene(), request.acknowledged_frame))
+    });
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
     info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
@@ -1117,7 +1168,8 @@ fn broadcast_movement_info(
 
     debug!("broadcast {:?}", info.0);
 
-    for (mut context, period) in scenes.iter_mut() {
+    let mut prepared = false;
+    for (entity, mut context, period) in scenes.iter_mut() {
         let mut scene_info = info.0.clone();
         scene_info.previous_step_time = period.time as f32;
         scene_info.requested_velocity = period.requested_velocity;
@@ -1134,14 +1186,17 @@ fn broadcast_movement_info(
             target.z -= context.base.y as f32 * PARCEL_SIZE;
         }
 
-        buf.clear();
-        DclWriter::new(&mut buf).write(&scene_info);
-        context.crdt_store.force_update(
-            SceneComponentId::AVATAR_MOVEMENT_INFO,
-            CrdtType::LWW_ANY,
-            SceneEntityId::PLAYER,
-            Some(&mut DclReader::new(&buf)),
-        );
+        if let Some((owner, ack)) = input_request
+            .filter(|(owner, _)| *owner == entity && is_startup_portable(&context, &portables))
+        {
+            input_feed.prepare(owner, ack, scene_info);
+            prepared = true;
+        } else {
+            write_movement_info(&mut context, &mut buf, &scene_info);
+        }
+    }
+    if !prepared {
+        input_feed.clear();
     }
 
     info.0 = PbAvatarMovementInfo {
@@ -1155,7 +1210,23 @@ fn broadcast_movement_info(
         walk_target: None,
         walk_threshold: None,
         active_animation_state: None,
+        movement_input: None,
     }
+}
+
+fn write_movement_info(
+    context: &mut RendererSceneContext,
+    buffer: &mut Vec<u8>,
+    info: &PbAvatarMovementInfo,
+) {
+    buffer.clear();
+    DclWriter::new(buffer).write(info);
+    context.crdt_store.force_update(
+        SceneComponentId::AVATAR_MOVEMENT_INFO,
+        CrdtType::LWW_ANY,
+        SceneEntityId::PLAYER,
+        Some(&mut DclReader::new(buffer)),
+    );
 }
 
 // A scene that was sent an update this frame has seen everything applied so far, so its

@@ -22,6 +22,19 @@ message PBAvatarMovementInfo {
   optional decentraland.common.Vector3 walk_target = 8;    // if set, the movement scene should walk the player to this scene-relative position
   optional float walk_threshold = 9;                        // stop distance for walk_target; considered reached when within this distance
   optional AvatarAnimationState active_animation_state = 10; // current state of a scene-driven movement animation. Absent when the engine is using its velocity-based fallback. `playback_time` freezes while a triggerSceneEmote is overriding the animation.
+  optional MovementInputTail movement_input = 11;            // present only for the active startup portable requesting input with AvatarMovement.input_frames
+}
+
+message MovementInputTail {
+  optional uint32 dropped_through_frame = 1;                 // inclusive latest frame skipped by the engine; present until acknowledged
+  repeated MovementInputFrame frames = 2;                     // oldest first, at most 32 unacknowledged frames
+}
+
+message MovementInputFrame {
+  uint32 frame = 1;                                         // engine FrameCount, wrapping at 2^32
+  float dt = 2;                                             // engine movement step duration in seconds
+  uint32 buttons = 3;                                       // gameplay action bits: forward 1, backward 2, left 4, right 8, walk 16, modifier (sprint) 32
+  float camera_yaw = 4;                                     // observed camera transform at the scene input seam, SDK degrees clockwise from north (-180, 180]
 }
 
 // Mirror of the scene-driven movement animation currently playing, reported by the engine.
