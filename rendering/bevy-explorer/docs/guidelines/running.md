@@ -73,13 +73,15 @@ certificates are checked against the operating system's trust store.
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
 
-The gateway flag leaves Pulse, social RPC, Ethereum RPC and storage on their explicit
+The gateway flag leaves Pulse, social RPC, Ethereum RPC, storage and Credits on their explicit
 overrides or base-domain defaults. The default base domain is `decentraland.org`.
 Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private deployment with
 `--pulse-server <host[:port]>`, `--social-rpc wss://example.org/social-rpc`,
 `--ethereum-rpc wss://example.org/rpc` and `--storage https://storage.example.org`
 as appropriate for that deployment. Storage delegates authorize an origin, so select
-the intended storage origin explicitly. The authentication page and public Reels links
+the intended storage origin explicitly. A headless server that pays scene Credits signs its
+Credits requests the same way: set `--credits https://credits.example.org` when it is not the
+base domain's, over HTTPS only. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
 and `--reels https://example.org/reels` when needed.
 
@@ -417,7 +419,10 @@ State, in every build:
   why, waiting for the endpoint flag, or waiting for the GPU's texture formats), `formats` (the
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
-  wearable or emote), `served` (variants downloaded and read from the cache), `servedByFormat`
+  wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
+  (per scene, wearable and emote: the textures and `.glb` models whose latest read a variant
+  answered, of all such files, each counted once and with variants off too, where `served`
+  counts every serve, reloads included), `servedByFormat`
   (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
@@ -535,9 +540,19 @@ State, in every build:
   as `--deep-link` does at launch, and answers once the realm or the teleport is set. Sign-in links
   are not handled.
 
-- `/tree_wind [true|false]`: whether the landscape's trees and bushes sway in the wind. Still,
-  they stand in their rest pose, so two frames of them agree whenever they were taken; the visual
-  scenarios hold them still for their frames.
+- `/tree_wind [true|false]`: whether the landscape's trees, bushes, grass, flowers and reeds sway
+  in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
+  were taken; the visual scenarios hold them still for their frames. The debug panel's
+  "Landscape" section toggles it ("Tree wind").
+- `/landscape [ground|trees|grass] [true|false]`: the landscape layers as JSON:
+  `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
+  reeds), `treeCount`, `grassParcels` (empty parcels carrying grass), `grassTufts` (grass tufts in
+  their meshes), `loadDistance` (the scene load distance), `landscapeDistance` (how far the
+  landscape reaches, in m), `treeWind` (whether the landscape sways, as `/tree_wind` sets it) and
+  `groundTextures` (`loading`, `loaded` or `failed`: the ground, sand and cliff textures; until
+  one loads, or if it fails, its part of the ground or cliffs is drawn in a flat colour). With a
+  layer and a value it shows or hides that layer, in preview mode only. The debug panel's
+  "Landscape" section binds it.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the

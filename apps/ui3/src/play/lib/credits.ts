@@ -1,13 +1,11 @@
 // /play's Credits balance for the shared HUD (`@hud-host`'s `credits`): the app asks the web shell, which signs the
-// read as the login's account (the in-world Shop's `shop.balance`). Outside the shell (a credentialless embed)
+// read as the login's account (the in-world Shop's own balance read). Outside the shell (a credentialless embed)
 // there is no login to sign with, so no balance shows.
 import type { HostCredits } from '@explorer-core/hostContract'
 import { inShell, onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from '@dcl/one-ui/apps/shop/creditsProtocol'
-import { parseOperationEvent, SHOP_EVENT, SHOP_METHODS, SHOP_PROTOCOL, type ShopBalance } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { parseOperationEvent, SHOP_EVENT } from '@dcl/one-ui/apps/shop/shopProtocol'
 
-/** Reading the balance signs a request in the shell; give it longer than an identity answer. */
-const BALANCE_TIMEOUT_MS = 15_000
 /** The shell loads its Buy Credits code on the first request; it answers as soon as its dialog is up. */
 const OPEN_TIMEOUT_MS = 30_000
 
@@ -15,23 +13,37 @@ export const credits: HostCredits | null = inShell
   ? {
       async balance() {
         try {
-          const answer = await shellRequest<ShopBalance | null>(SHOP_METHODS.balance, undefined, BALANCE_TIMEOUT_MS)
-          return answer?.v === SHOP_PROTOCOL && Number.isFinite(answer.credits) ? answer.credits : null
+          // The Shop's own read, loaded when first asked for: none of the Shop's reads load with the host.
+          const { readBalance } = await import('@dcl/one-ui/apps/shop/balance')
+          const answer = await readBalance()
+          return answer != null && Number.isFinite(answer.credits) ? answer.credits : null
         } catch {
           return null
         }
       },
       onChange(fn) {
-        // A purchase that succeeded spent Credits; a pack order that was granted added some.
+        // A purchase that succeeded spent Credits: once for each, however often the shell repeats its event, and
+        // not for a NAME's rehearsal, which spends none.
+        const spent = new Set<string>()
         const stopSpent = onShellMessage(SHOP_EVENT, (m) => {
-          if (parseOperationEvent(m)?.state === 'succeeded') fn()
+          const op = parseOperationEvent(m)
+          if (op?.state !== 'succeeded' || (op.name !== undefined && op.mode === 'simulation') || spent.has(op.operation)) return
+          spent.add(op.operation)
+          fn()
         })
+        // A pack order that was granted added some.
         const stopBought = onShellMessage(CREDITS_EVENT, (m) => {
           if (isCreditsEvent(m)) fn()
         })
+        // Credits bought on the site's page, in another tab, show once the player is back on this one.
+        const back = (): void => {
+          if (document.visibilityState === 'visible') fn()
+        }
+        document.addEventListener('visibilitychange', back)
         return () => {
           stopSpent()
           stopBought()
+          document.removeEventListener('visibilitychange', back)
         }
       },
       async canBuy() {

@@ -32,7 +32,7 @@ describe("/play's Credits balance", () => {
   it("is the shell's shop.balance answer", async () => {
     shell.request.mockResolvedValue({ v: SHOP_PROTOCOL, credits: 1250 })
     expect(await credits.balance()).toBe(1250)
-    expect(shell.request).toHaveBeenCalledWith('shop.balance', undefined, 15_000)
+    expect(shell.request.mock.calls.map(([method]) => method)).toEqual(['shop.balance'])
   })
 
   it('is none for a guest or nobody, another protocol version, a malformed answer, and a shell that fails', async () => {
@@ -53,6 +53,11 @@ describe("/play's Credits balance", () => {
     expect(changed).not.toHaveBeenCalled()
     post(operation('succeeded'))
     expect(changed).toHaveBeenCalledTimes(1)
+    // the shell repeats an operation's event (its success dialog's choice): it is one purchase
+    post({ ...operation('succeeded'), next: 'backpack' })
+    expect(changed).toHaveBeenCalledTimes(1)
+    post({ ...operation('succeeded'), operation: 'op2' })
+    expect(changed).toHaveBeenCalledTimes(2)
     stop()
     expect(shell.handlers.has(SHOP_EVENT)).toBe(false)
   })
@@ -83,5 +88,31 @@ describe("/play's Credits balance", () => {
     shell.request.mockResolvedValue({ v: CREDITS_PROTOCOL })
     await credits.buy('keyboard')
     expect(shell.request).toHaveBeenLastCalledWith('credits.open', { v: CREDITS_PROTOCOL, input: 'keyboard' }, 30_000)
+  })
+
+  it('does not change for a NAME’s rehearsal, which spends nothing', () => {
+    const changed = vi.fn()
+    credits.onChange(changed)
+    const post = shell.handlers.get(SHOP_EVENT)!
+    post({ type: SHOP_EVENT, v: SHOP_PROTOCOL, operation: 'name1', buyer: BUYER, state: 'succeeded', items: [], name: 'somename', mode: 'simulation' })
+    expect(changed).not.toHaveBeenCalled()
+    post({ type: SHOP_EVENT, v: SHOP_PROTOCOL, operation: 'name2', buyer: BUYER, state: 'succeeded', items: [], name: 'somename', mode: 'live' })
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('changes when the page shows again (Credits bought in another tab), and not as it is hidden', () => {
+    const changed = vi.fn()
+    const stop = credits.onChange(changed)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(changed).not.toHaveBeenCalled()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(changed).toHaveBeenCalledTimes(1)
+    stop()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(changed).toHaveBeenCalledTimes(1)
+    visibility.mockRestore()
   })
 })
