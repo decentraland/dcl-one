@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -445,7 +446,8 @@ class V8GuardTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def v8(self, profile='release', host=None, library='librusty_v8.a', checksum=True, version='150.4.0', search=None):
+    def v8(self, profile='release', host=None, library='librusty_v8.a', checksum=True, version='150.4.0', search=None,
+           directive='cargo:'):
         """The layout v8's build script and Cargo leave; with --target the script's compile records go to the host profile."""
         url = self.URL.format(version)
         if version == '150.4.0':
@@ -453,7 +455,7 @@ class V8GuardTest(unittest.TestCase):
         else:
             line, sum_text = f'static lib URLs: ["{url}"]', f'url {url}\narchive-sha256 0abc\nsha256 1def\n'
         search = self.target / profile / 'gn_out/obj' if search is None else search
-        output = f'{line}\n' + (f'cargo:rustc-link-search={search}\n' if search else '') + 'cargo:rustc-link-lib=static=rusty_v8\n'
+        output = f'{line}\n' + (f'{directive}rustc-link-search={search}\n' if search else '') + f'{directive}rustc-link-lib=static=rusty_v8\n'
         self.write(f'{profile}/build/v8-{self.RUN}/output', output)
         self.write(f'{profile}/.fingerprint/v8-{self.RUN}/run-build-script-build-script-build')
         self.write(f'{profile}/.fingerprint/v8-{self.LIB}/lib-v8')
@@ -498,6 +500,10 @@ class V8GuardTest(unittest.TestCase):
         self.v8(profile='x86_64-pc-windows-msvc/release', library='rusty_v8.lib', checksum=False)
         self.assert_kept('ci-test', 'release', 'x86_64-pc-windows-msvc/release')
 
+    def test_the_cargo_double_colon_directive_links_the_library_too(self):
+        self.v8(version='152.2.0', directive='cargo::')
+        self.assert_kept('release')
+
     def test_a_cross_build_judges_the_target_profile_and_leaves_the_host_compile_records(self):
         self.v8(profile='x86_64-unknown-linux-gnu/release', host='release')
         self.assert_kept('x86_64-unknown-linux-gnu/release')
@@ -529,6 +535,37 @@ class V8GuardTest(unittest.TestCase):
                 patch('sys.stdout', new_callable=io.StringIO) as stdout:
             self.assertEqual(cache.main(), 0)
         self.assertRegex(stdout.getvalue(), r'^::warning::could not repair the v8 build records in \S+: .*Access is denied\n$')
+
+    def test_a_gn_out_that_cannot_be_removed_leaves_no_fresh_record(self):
+        self.v8(search=self.target.parent / 'moved/target/release/gn_out/obj')
+        remove = cache.remove
+
+        def refuse_gn_out(path, removed):
+            if path.name == 'gn_out':
+                raise PermissionError(13, 'Access is denied')
+            remove(path, removed)
+        with patch.object(cache, 'remove', side_effect=refuse_gn_out):
+            lines = cache.guard_v8(self.target)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('::warning::could not repair the v8 build records in '), lines)
+        self.assertEqual(self.records(), [])
+
+    def test_a_linked_build_or_fingerprint_folder_is_not_walked(self):
+        outside = self.target.parent / 'outside'
+        (outside / f'v8-{self.LIB}').mkdir(parents=True)
+        (outside / f'v8-{self.LIB}/lib-v8').write_text('x')
+        self.v8(library=None)
+        shutil.rmtree(self.target / 'release/.fingerprint')
+        os.symlink(outside, self.target / 'release/.fingerprint', target_is_directory=True)
+        cache.guard_v8(self.target)
+        self.assertTrue((outside / f'v8-{self.LIB}/lib-v8').exists())
+        self.assertFalse(list((self.target / 'release/build').glob('v8-*')))
+        self.v8(profile='ci-test', library=None)
+        linked = self.target.parent / 'ci-test-build'
+        shutil.move(str(self.target / 'ci-test/build'), str(linked))
+        os.symlink(linked, self.target / 'ci-test/build', target_is_directory=True)
+        cache.guard_v8(self.target)
+        self.assertEqual(len(list(linked.glob('v8-*'))), 2)
 
     def test_a_profile_without_a_v8_build_script_output_is_left_alone(self):
         self.write('release/deps/libbevy_ecs-0123456789abcdef.rlib')

@@ -76,7 +76,7 @@ KEEP_IN_TARGET = ('CACHEDIR.TAG', '.rustc_info.json')
 MESSAGES = 'cargo-messages'
 UNIT_HASH = re.compile(r'-([0-9a-f]{16})(?=\.|$)')
 V8_LIBRARIES = ('librusty_v8.a', 'rusty_v8.lib')
-V8_SEARCH = re.compile(r'^cargo:rustc-link-search=(?:native=)?(.+?)\s*$', re.M)
+V8_SEARCH = re.compile(r'^cargo::?rustc-link-search=(?:native=)?(.+?)\s*$', re.M)
 
 
 def digest(*parts):
@@ -259,6 +259,11 @@ def v8_library_problem(profile, outputs):
     return None
 
 
+def v8_entries(folder):
+    """v8's entries in a profile folder; a linked folder is never walked."""
+    return sorted(folder.glob('v8-*')) if folder.is_dir() and not folder.is_symlink() else []
+
+
 def guard_v8(target):
     """Remove gn_out and v8's build records from each profile whose v8 build script output gn_out cannot serve; one line per such profile."""
     if not target.is_dir():
@@ -266,7 +271,8 @@ def guard_v8(target):
     lines = []
     # With --target the host profile holds only the script's compile records; gn_out lies beside the run output.
     for profile in profiles(target):
-        outputs = [entry / 'output' for entry in sorted((profile / 'build').glob('v8-*')) if (entry / 'output').is_file()]
+        build = v8_entries(profile / 'build')
+        outputs = [entry / 'output' for entry in build if (entry / 'output').is_file()]
         if not outputs:
             continue
         try:
@@ -275,7 +281,8 @@ def guard_v8(target):
                 lines.append(f'{profile}: v8 library present, records kept')
                 continue
             removed = []
-            for entry in [profile / 'gn_out', *sorted((profile / 'build').glob('v8-*')), *sorted((profile / '.fingerprint').glob('v8-*'))]:
+            # Fingerprints first: once they are gone the script reruns, whatever a failed removal leaves.
+            for entry in [*v8_entries(profile / '.fingerprint'), *build, profile / 'gn_out']:
                 if entry.exists() or entry.is_symlink():
                     remove(entry, removed)
             lines.append(f'{profile}: {problem}; removed gn_out and the v8 script, run and library records ({len(removed)} entries)')
