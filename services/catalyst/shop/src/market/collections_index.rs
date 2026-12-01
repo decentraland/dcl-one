@@ -1632,8 +1632,11 @@ enum Outcome {
     /// was not read before the deadline.
     Placed(i32),
     /// A request it needed failed or timed out, or the chain's answer did
-    /// not hold it (the index, when found).
+    /// not hold it (the index, when found in this attempt's logs).
     Failed(Option<i32>),
+    /// The index it kept from an earlier attempt gave another transaction,
+    /// or none: forgotten, so the next attempt finds it again in the logs.
+    Mislaid,
     /// Not asked before the deadline.
     Untried,
 }
@@ -1728,8 +1731,11 @@ async fn curation_envelopes(
 ///   `eth_getLogs`: the log at the event's index, from its collection, of
 ///   its kind, with its hash. Once found it is kept, so a later attempt
 ///   reads only the transaction.
-/// - **The answer** counts only when its hash is the event's: a hash names
-///   one transaction, so its sender and input are the curator's evidence.
+/// - **The answer** counts only when its hash is the event's own: a hash
+///   names one transaction, so its sender and input are the curator's
+///   evidence. Events at one position share its read, each checked against
+///   its own hash. A kept index that gives another transaction, or none, is
+///   forgotten, so the next attempt finds the event in the logs again.
 /// - **The write** requires the row to be the version read and its hash
 ///   unchanged: a rewind or a replacement since the read leaves the event
 ///   unresolved, to be read again. The read transaction's other unresolved
@@ -1878,16 +1884,14 @@ async fn read_chunk(
             },
         })
         .collect();
-    let mut positions: BTreeMap<(i64, i32), &str> = BTreeMap::new();
+    let mut positions: BTreeSet<(i64, i32)> = BTreeSet::new();
     for (p, outcome) in rows.iter().zip(&outcomes) {
         if let Outcome::Placed(index) = outcome {
-            positions
-                .entry((p.block, *index))
-                .or_insert(p.tx_hash.as_str());
+            positions.insert((p.block, *index));
         }
     }
     let requests: Vec<(&str, Value)> = positions
-        .keys()
+        .iter()
         .map(|(block, index)| {
             (
                 "eth_getTransactionByBlockNumberAndIndex",
@@ -1896,41 +1900,47 @@ async fn read_chunk(
         })
         .collect();
     let replies = curation_envelopes(rpc, &requests, deadline, cap).await;
-    let mut read: HashMap<(i64, i32), Outcome> = HashMap::new();
-    for (((block, index), hash), reply) in positions.iter().zip(replies) {
-        let outcome = match reply {
-            Reply::Untried => Outcome::Placed(*index),
-            Reply::Failed => Outcome::Failed(Some(*index)),
-            Reply::Answer(tx) => match (
+    // What each position answered: the transaction's hash and curator, a
+    // failure, or nothing yet. Shared by the rows at a position, but each
+    // row takes it only if the hash is its own.
+    let mut answered: HashMap<(i64, i32), Reply> = HashMap::new();
+    for (position, reply) in positions.iter().zip(replies) {
+        answered.insert(*position, reply);
+    }
+    for (p, outcome) in rows.iter().zip(outcomes.iter_mut()) {
+        let Outcome::Placed(index) = *outcome else {
+            continue;
+        };
+        let kept = p.tx_index.is_some();
+        *outcome = match answered.get(&(p.block, index)) {
+            None | Some(Reply::Untried) => Outcome::Placed(index),
+            Some(Reply::Answer(tx)) => match (
                 tx.get("hash").and_then(Value::as_str),
                 tx.get("from").and_then(Value::as_str),
                 tx.get("input").and_then(Value::as_str),
             ) {
-                (Some(answered), Some(from), Some(input))
-                    if answered.eq_ignore_ascii_case(hash) =>
-                {
-                    Outcome::Read(*index, curations::curator_of(from, input))
+                (Some(hash), Some(from), Some(input)) if hash.eq_ignore_ascii_case(&p.tx_hash) => {
+                    Outcome::Read(index, curations::curator_of(from, input))
                 }
-                _ => Outcome::Failed(Some(*index)),
+                // Another transaction, or none, at the position: a kept
+                // one is forgotten; one just found in the logs is not kept.
+                (Some(_), ..) if !kept => Outcome::Failed(None),
+                _ if kept => Outcome::Mislaid,
+                _ => Outcome::Failed(Some(index)),
             },
+            Some(Reply::Failed) if kept => Outcome::Mislaid,
+            Some(Reply::Failed) => Outcome::Failed(Some(index)),
         };
-        read.insert((*block, *index), outcome);
-    }
-    for (p, outcome) in rows.iter().zip(outcomes.iter_mut()) {
-        if let Outcome::Placed(index) = *outcome
-            && let Some(found) = read.get(&(p.block, index))
-        {
-            *outcome = found.clone();
-        }
     }
     outcomes
 }
 
 /// Saves a chunk's outcomes: each read event resolved, if its row is still
 /// the version read with the same hash, with the other unresolved events of
-/// its transaction in its block; each found index kept on its row (same
-/// fence); each failed event deferred ([`defer`]); an event not reached left
-/// as it was. The events resolved.
+/// its transaction in its block; each index found in the logs kept on its
+/// row, and each mislaid one forgotten (same fence); each failed or mislaid
+/// event deferred ([`defer`]); an event not reached left as it was. The
+/// events resolved.
 async fn save_chunk(
     pool: &PgPool,
     rows: &[Pending],
@@ -2015,10 +2025,31 @@ async fn save_chunk(
         .execute(pool)
         .await?;
     }
+    let mislaid: Vec<&Pending> = rows
+        .iter()
+        .zip(outcomes)
+        .filter(|(_, o)| matches!(o, Outcome::Mislaid))
+        .map(|(p, _)| p)
+        .collect();
+    if !mislaid.is_empty() {
+        sqlx::query(
+            "UPDATE shop.collection_event_tx x SET tx_index = NULL \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[]) AS u(b, l, h, v) \
+             WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l AND NOT x.resolved \
+               AND x.tx_hash = u.h AND x.xmin::text = u.v",
+        )
+        .bind(net)
+        .bind(mislaid.iter().map(|p| p.block).collect::<Vec<_>>())
+        .bind(mislaid.iter().map(|p| p.log_index).collect::<Vec<_>>())
+        .bind(mislaid.iter().map(|p| p.tx_hash.as_str()).collect::<Vec<_>>())
+        .bind(mislaid.iter().map(|p| p.version.as_str()).collect::<Vec<_>>())
+        .execute(pool)
+        .await?;
+    }
     let failed: Vec<&Pending> = rows
         .iter()
         .zip(outcomes)
-        .filter(|(_, o)| matches!(o, Outcome::Failed(_)))
+        .filter(|(_, o)| matches!(o, Outcome::Failed(_) | Outcome::Mislaid))
         .map(|(p, _)| p)
         .collect();
     if !failed.is_empty() {
@@ -5596,6 +5627,137 @@ mod tests {
         writer.commit().await.unwrap();
         let read = reader.await.unwrap().unwrap();
         assert_eq!(read[CREATED], curations::Newest::Uncurated, "{read:?}");
+    }
+
+    /// Two `SetApproved` events in block 100 (CREATED's at log 8, hash 11;
+    /// OLDER's at log 7, hash 22), whose transactions an endpoint first
+    /// placed wrong: CREATED's at index 0. An attempt against an endpoint
+    /// that knows neither transaction keeps that index on CREATED's row.
+    /// Then the endpoint recovers: CREATED's transaction at index 1, OLDER's
+    /// at 0, each a committee call by its collection. With `second`, OLDER's
+    /// event is walked too; with `vacated`, the chain holds no transaction at
+    /// index 0 at all.
+    async fn misplaced_position(second: bool, vacated: bool) -> Option<(PgPool, String)> {
+        let pool = crate::db::scratch::isolated_pool(2).await?;
+        let rows = [(8, CREATED, 11u64), (7, OLDER, 22u64)].map(|(log, collection, hash)| {
+            CollectionEvent {
+                block_number: 100,
+                log_index: log,
+                block_time: 100,
+                kind: KIND_SET_APPROVED,
+                contract_address: collection.into(),
+                flag: Some(true),
+                tx_hash: Some(format!("0x{hash:064x}")),
+                ..Default::default()
+            }
+        });
+        let http = crate::http::Outbound::for_tests();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &rows[..1])
+            .await
+            .unwrap();
+        drop(conn);
+        let (unknowing, _) = curation_rpc(json!({}), logs_of(&rows[..1])).await;
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &unknowing))
+                .await
+                .unwrap(),
+            0
+        );
+        let kept: Option<i32> =
+            sqlx::query_scalar("SELECT tx_index FROM shop.collection_event_tx WHERE log_index = 8")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, Some(0), "the index found, kept");
+        if second {
+            let mut conn = pool.acquire().await.unwrap();
+            insert_events(&mut conn, ChainNet::Matic, &rows[1..])
+                .await
+                .unwrap();
+        }
+        let mut logs = logs_of(if vacated { &rows[..1] } else { &rows[..] });
+        logs[0]["transactionIndex"] = json!("0x1");
+        let mut txs = json!({});
+        for row in &rows {
+            txs[row.tx_hash.as_deref().unwrap()] = json!({
+                "from": row.contract_address,
+                "input": format!("0x81c9308e{}", "00".repeat(96)),
+            });
+        }
+        retry_now(&pool).await;
+        Some((pool, curation_rpc(txs, logs).await.0))
+    }
+
+    /// A kept index that now gives another transaction, or none, is
+    /// forgotten, and the next attempt finds the event in the logs again and
+    /// resolves it.
+    #[tokio::test]
+    async fn a_kept_position_that_moved_is_found_again() {
+        for vacated in [false, true] {
+            let Some((pool, url)) = misplaced_position(false, vacated).await else {
+                return;
+            };
+            assert_found_again(&pool, &url).await;
+        }
+    }
+
+    async fn assert_found_again(pool: &PgPool, url: &str) {
+        let pool = pool.clone();
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, url);
+        let mut passes = Vec::new();
+        for _ in 0..3 {
+            passes.push(resolve_curators(&pool, &rpc).await.unwrap());
+            retry_now(&pool).await;
+        }
+        assert_eq!(passes, [0, 1, 0]);
+        assert_eq!(
+            latest_at(&pool, CREATED, 100)
+                .await
+                .flatten()
+                .map(|c| c.curator),
+            Some(CREATED.to_string())
+        );
+    }
+
+    /// Events at one position share its read, but each takes it only for its
+    /// own transaction: OLDER's resolves, and CREATED's, whose kept index now
+    /// gives OLDER's transaction, never takes OLDER's curator.
+    #[tokio::test]
+    async fn events_at_one_position_each_take_only_their_own_transaction() {
+        let Some((pool, url)) = misplaced_position(true, false).await else {
+            return;
+        };
+        let http = crate::http::Outbound::for_tests();
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(latest_at(&pool, CREATED, 100).await, None);
+        assert_eq!(
+            latest_at(&pool, OLDER, 100)
+                .await
+                .flatten()
+                .map(|c| c.curator),
+            Some(OLDER.to_string())
+        );
+        retry_now(&pool).await;
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            latest_at(&pool, CREATED, 100)
+                .await
+                .flatten()
+                .map(|c| c.curator),
+            Some(CREATED.to_string())
+        );
     }
 
     /// A rewind takes the transactions with their events.

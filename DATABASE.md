@@ -3971,13 +3971,16 @@ attempt, the least tried first, then the oldest:
 - A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
   kind, and with its hash. Once found, the index is kept on the row, so a
-  later attempt reads only the transaction.
+  later attempt reads only the transaction. A kept index whose position
+  then gives another transaction, or none, is forgotten, and the next
+  attempt finds the event in the logs again.
 - The transaction is read by its position, with
   `eth_getTransactionByBlockNumberAndIndex`. An endpoint answers that from
   the block's own data; a pruned node keeps the hash lookup only for recent
   blocks and answers an old hash with `null`. The answer counts only when
-  its hash is the row's: a hash names one transaction, so its sender and
-  input are the curator's evidence.
+  its hash is the row's own: a hash names one transaction, so its sender and
+  input are the curator's evidence. Rows at one position share its read,
+  each checked against its own hash.
 - The save requires the row to be the version read (`xmin`) and its hash
   unchanged: a rewind or a replacement between the read and the save leaves
   the event unresolved, to be read again. The read transaction's other
