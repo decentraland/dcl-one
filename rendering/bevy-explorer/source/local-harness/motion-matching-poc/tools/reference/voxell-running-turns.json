@@ -1,0 +1,12 @@
+{
+  "id": "voxell-running-turns",
+  "fps": 60,
+  "settle": 1,
+  "duration": 5.5,
+  "events": [
+    { "t": 0,    "fwd": 1, "right": 0,  "sprint": true },
+    { "t": 1.35, "fwd": 0, "right": 1,  "sprint": true },
+    { "t": 3.0,  "fwd": 0, "right": -1, "sprint": true },
+    { "t": 4.75, "fwd": 0, "right": 0,  "sprint": false }
+  ]
+}

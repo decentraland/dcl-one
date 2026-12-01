@@ -1,0 +1,8 @@
+{
+  "id": "circle-keys", "settle": 1, "duration": 4.5, "camera_yaw": 0,
+  "events": [
+    {"t":0, "fwd":1, "right":0}, {"t":1.05, "fwd":0, "right":1},
+    {"t":1.53, "fwd":-1, "right":0}, {"t":2.01, "fwd":0, "right":-1},
+    {"t":2.49, "fwd":1, "right":0}, {"t":3.7, "fwd":0, "right":0}
+  ]
+}

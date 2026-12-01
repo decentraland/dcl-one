@@ -1,0 +1,11 @@
+{
+  "id": "orpan-turn-in-place",
+  "settle": 1,
+  "duration": 5.5,
+  "events": [
+    {"t": 0, "fwd": 1},
+    {"t": 0.3, "fwd": 0},
+    {"t": 1.5, "fwd": 0, "turn": 1},
+    {"t": 3.75, "fwd": 0, "turn": 0}
+  ]
+}

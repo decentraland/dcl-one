@@ -1,0 +1,84 @@
+--- a/Source/main.cpp
++++ b/Source/main.cpp
+@@ -37,6 +37,7 @@
+ #include "path_editor.h"
+ #include "render_util.h"
+ #include "selftest.h"
++#include "simple-pose-dump.h"
+
+ namespace fs = std::filesystem;
+
+@@ -170,6 +171,7 @@
+     LoadDatabase(argc, argv);
+     SetupDefaultPath();
+     ResetCharacter();
++    if (st_.enabled) { cam.SetMode(OrbitCamera::Mode::Free); show_ui = false; }
+     cam.SnapToActive();
+     if (st_.enabled) {
+       if (!db_ok_) { return EXIT_FAILURE; }
+@@ -326,6 +328,7 @@
+         h = w * 9 / 16;
+       }
+     }
++    if (st_.enabled) { glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); w = 640; h = 360; }
+     window_ = glfwCreateWindow(w, h, "Motion Matching Demo", nullptr, nullptr);
+     if (!window_) {
+       glfwTerminate();
+@@ -967,8 +970,17 @@
+     st_.search_ms_max = std::max(st_.search_ms_max, search_ms_);
+     ++st_.tick;
+     if (st_.stage == 0) {
++      DumpSimplePose(st_.dir, st_.phase, st_.tick, player);
+       const selftest::Phase& ph = st_.script[st_.phase];
+       const int nticks = static_cast<int>(ph.seconds * mm::kFps);
++      if (st_.phase > 0) {
++        std::printf("TRACE,%d,%d,%.6f,%.6f,%.6f,%.6f,%.9f,%.6f,%.6f,%d\n",
++            st_.phase, st_.tick, player.pos_x, player.pos_z, player.vel_x, player.vel_z,
++            player.yaw, sim.goal_vx, sim.goal_vz, player.frame);
++      }
++      if (st_.phase == 4 || st_.phase == 5 || ((st_.phase == 2 || st_.phase == 8) && st_.tick <= 42)) {
++        st_.screenshot = "reverse-" + std::to_string(st_.phase) + "-" + std::to_string(st_.tick);
++      }
+       if (st_.tick > nticks * 0.45) {  // after the character had time to react
+         const double speed = std::hypot(player.vel_x, player.vel_z);
+         const double goal = std::hypot(sim.goal_vx, sim.goal_vz);
+--- a/Source/selftest.h
++++ b/Source/selftest.h
+@@ -36,15 +36,27 @@
+
+ inline std::vector<Phase> ControllerScript() {
+   return {
+-      {"idle", 2.0f, {}, "01_idle"},
+-      {"walk forward", 4.0f, {0.f, 1.f, 0.f, false, 0.f}, "02_walk"},
+-      {"turn right", 3.0f, {1.f, 0.f, 0.f, false, 0.f}, "02b_turn"},
+-      {"run forward", 4.0f, {0.f, 1.f, 1.f, false, 0.f}, "03_run"},
+-      {"run + orbit camera", 3.0f, {0.f, 1.f, 1.f, false, 0.6f}, nullptr, 75.f},  // the goal keeps rotating
+-      {"stop", 2.5f, {}, nullptr},
+-      {"strafe left", 3.0f, {-1.f, 0.f, 0.f, true, 0.f}, "04_strafe"},
+-      {"walk back toward camera", 3.0f, {0.f, -1.f, 0.f, false, 0.f}, nullptr},
+-      {"half stick", 3.0f, {0.f, 0.5f, 0.f, false, 0.f}, nullptr},
+-      {"stop", 2.5f, {}, "05_stop"},
++    {"idle settle", 1.0f, {}, nullptr},
++    {"walk right", 1.5f, {1.f, 0.f, 0.f}, nullptr},
++    {"walk left", 1.5f, {-1.f, 0.f, 0.f}, nullptr},
++    {"settle", 1.0f, {}, nullptr},
++    {"jog right", 1.5f, {1.f, 0.f, .55f}, nullptr},
++    {"jog left", 1.5f, {-1.f, 0.f, .55f}, nullptr},
++    {"settle", 1.0f, {}, nullptr},
++    {"run right", 1.5f, {1.f, 0.f, 1.f}, nullptr},
++    {"run left", 1.5f, {-1.f, 0.f, 1.f}, nullptr},
++    {"idle", 2.f, {}, nullptr},
++    {"walk straight", 4.f, {0.f, 1.f, 0.f}, nullptr},
++    {"walk right", 2.f, {1.f, 0.f, 0.f}, nullptr},
++    {"walk reverse", 2.5f, {-1.f, 0.f, 0.f}, nullptr},
++    {"idle", 2.f, {}, nullptr},
++    {"jog straight", 4.f, {0.f, 1.f, .55f}, nullptr},
++    {"jog right", 2.f, {1.f, 0.f, .55f}, nullptr},
++    {"jog reverse", 2.5f, {-1.f, 0.f, .55f}, nullptr},
++    {"idle", 2.f, {}, nullptr},
++    {"run straight", 4.f, {0.f, 1.f, 1.f}, nullptr},
++    {"run right", 2.f, {1.f, 0.f, 1.f}, nullptr},
++    {"run reverse", 2.5f, {-1.f, 0.f, 1.f}, nullptr},
++    {"idle", 2.f, {}, nullptr},
+   };
+ }

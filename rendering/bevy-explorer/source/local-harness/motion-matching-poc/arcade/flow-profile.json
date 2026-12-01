@@ -1,0 +1,5 @@
+{
+  "Walk": { "brake": 0.0666666667, "plant": 0.05, "push": 0.1833333333, "yawStart": 0.015, "yawEnd": 0.24, "minSpeed": 0.65 },
+  "Jog": { "brake": 0.15, "plant": 0.05, "push": 0.25, "yawStart": 0.02, "yawEnd": 0.36, "minSpeed": 3 },
+  "Run": { "brake": 0.1833333333, "plant": 0.0666666667, "push": 0.3, "yawStart": 0.025, "yawEnd": 0.43, "minSpeed": 4 }
+}

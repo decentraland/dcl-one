@@ -1,0 +1,9 @@
+nodeLinker: hoisted
+overrides:
+  '@dcl/asset-packs': 2.15.3
+  '@dcl/quests-client>@dcl/sdk': 7.27.1-33247605236.commit-732120a
+minimumReleaseAge: 1440
+allowBuilds:
+  '@dcl/sdk-commands': false
+  esbuild: false
+  protobufjs: false

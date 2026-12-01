@@ -1,0 +1,5 @@
+{
+  "extends": "@dcl/sdk/types/tsconfig.ecs7.json",
+  "compilerOptions": { "strict": true, "allowImportingTsExtensions": true },
+  "include": ["src/**/*.ts"]
+}

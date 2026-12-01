@@ -1,0 +1,12 @@
+{
+  "ecs7": true,
+  "runtimeVersion": "7",
+  "display": { "title": "Motion Matching PoC", "description": "Grounded locomotion and 180 degree reversals" },
+  "contact": { "name": "", "email": "" },
+  "main": "bin/game.js",
+  "scene": { "base": "0,0", "parcels": ["0,0"] },
+  "spawnPoints": [{ "name": "Start", "default": true, "position": { "x": 8, "y": 0, "z": 8 }, "cameraTarget": { "x": 8, "y": 1, "z": 14 } }],
+  "requiredPermissions": [],
+  "featureToggles": { "portableExperiences": "enabled" },
+  "portableExperiences": "enabled"
+}

@@ -1,0 +1,21 @@
+{
+  "name": "dcl-motion-matching-poc",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "dependencies": {
+    "@dcl/js-runtime": "7.27.1-33247605236.commit-732120a",
+    "@dcl/sdk": "7.27.1-33247605236.commit-732120a"
+  },
+  "scripts": {
+    "build": "sdk-commands build --skip-install",
+    "host": "node tools/explorer-host.mjs",
+    "references": "node tools/explorer-host.mjs --references",
+    "parity": "node tools/smoke.mjs --references --arcade --review",
+    "parity:rig-host": "node tools/reference/native-rig-host.mjs",
+    "preview": "sdk-commands start --port 8127 --no-browser --no-client --skip-build --no-watch",
+    "replay": "node --disable-warning=ExperimentalWarning tools/replay.mjs",
+    "smoke": "node tools/smoke.mjs"
+  }
+}
