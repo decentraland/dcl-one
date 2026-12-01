@@ -153,9 +153,9 @@ export function satelliteChunkCenter(col: number, row: number): { x: number; y: 
 
 // ---- satellite detail pyramid ----------------------------------------------
 
-// Past the base chunks (level 3 below) the same 8×8 grid has a pyramid of finer tiles: level L
-// splits it into 2^L × 2^L tiles of 1024 px, `i` counting east and `j` south from the atlas's
-// top-left corner. Level 3 is one base chunk; level 8 is 1.25 parcels per tile. The tiles are
+// Over the base chunks the same 8×8 grid has a pyramid of satellite tiles: level L splits it into
+// 2^L × 2^L tiles, `i` counting east and `j` south from the atlas's top-left corner. Level 3 covers
+// one base chunk with a newer capture than the chunk's own image; level 8 is 1.25 parcels per tile. The tiles are
 // Basis KTX2 files the engine decodes, listed per section (one section per base chunk) in a
 // manifest. Rects here are in parcel space — the atlas's own axes, x east and y north — and a
 // parcel-space unit is exactly one map unit divided by `PARCEL_UNITS`.
@@ -167,6 +167,8 @@ export const DETAIL_TILE_PX = 1024
 export const BASE_PX_PER_PARCEL = DETAIL_TILE_PX / PARCELS_PER_TILE
 /** The most tiles a view may ask for; a finer level than this allows is stepped down from. */
 export const MAX_DETAIL_TILES = 64
+/** The most level-3 tiles a view may ask for, nearest its centre; the base chunks cover the rest. */
+export const MAX_BASE_LEVEL_TILES = 16
 
 export interface ParcelRect {
   xMin: number
@@ -227,8 +229,9 @@ const rangeCount = (r: TileRange): number => (r.i1 - r.i0 + 1) * (r.j1 - r.j0 + 
 
 /**
  * The detail tiles a view needs: the level `levelFor` picks, stepped down until the rect covers at
- * most `MAX_DETAIL_TILES`. Level 3 spans the same 8×8 grid as the base chunks but is a newer
- * capture, so it is drawn over them at every zoom; the whole grid at level 3 is 64 tiles.
+ * most `MAX_DETAIL_TILES`. Level 3 is a newer capture of the base chunks, so it is drawn over them
+ * at every zoom, but only the `MAX_BASE_LEVEL_TILES` nearest the rect's centre: a view of the whole
+ * city keeps the older chunks at its edges rather than decoding all 64 tiles.
  */
 export function planDetail(rect: ParcelRect, screenPxPerParcel: number): { level: number; tiles: TileId[] } {
   let level = levelFor(screenPxPerParcel)
@@ -242,7 +245,15 @@ export function planDetail(rect: ParcelRect, screenPxPerParcel: number): { level
   for (let j = range.j0; j <= range.j1; j++) {
     for (let i = range.i0; i <= range.i1; i++) tiles.push({ level, i, j })
   }
-  return { level, tiles }
+  if (level > DETAIL_BASE_LEVEL || tiles.length <= MAX_BASE_LEVEL_TILES) return { level, tiles }
+  const cx = (rect.xMin + rect.xMax) / 2
+  const cy = (rect.yMin + rect.yMax) / 2
+  const distance = (t: TileId): number => {
+    const r = tileRect(t)
+    return Math.hypot((r.xMin + r.xMax) / 2 - cx, (r.yMin + r.yMax) / 2 - cy)
+  }
+  const nearest = tiles.map((t) => ({ t, d: distance(t) })).sort((a, b) => a.d - b.d)
+  return { level, tiles: nearest.slice(0, MAX_BASE_LEVEL_TILES).map(({ t }) => t) }
 }
 
 /** A tile's parcel-space rect. */

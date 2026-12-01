@@ -1,4 +1,4 @@
-// The full-screen map's deep-zoom satellite imagery: which detail tiles the view needs, their
+// The full-screen map's satellite tile imagery, drawn over the base chunks: which detail tiles the view needs, their
 // loading through the engine, and the decoded images kept for drawing. A plain store, read with
 // useSyncExternalStore, so a tile arriving re-renders only the layer that draws them.
 //
