@@ -4,16 +4,28 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeFunctionData } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
 import { MANA_ABI } from "../lib/auth-relay-abis";
+import type { SubmissionOutcome } from "../lib/auth-relayed-submissions";
 import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
+});
+
+// A page waits three minutes for another tab's submission: a test that holds a page past that wait shortens it.
+const submitterWait = vi.hoisted(() => ({ ms: null as number | null }));
+vi.mock("../lib/auth-relayed-submissions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/auth-relayed-submissions")>();
+  return {
+    ...actual,
+    awaitRelayedSubmission: (requestId: string, waitMs: number, orphaned: SubmissionOutcome) =>
+      actual.awaitRelayedSubmission(requestId, submitterWait.ms ?? waitMs, orphaned),
+  };
 });
 
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
@@ -28,6 +40,7 @@ const POLYGON_MANA = "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4";
 const SIGNATURE = `0x${"ab".repeat(64)}1b`;
 const TX_HASH = `0x${"cd".repeat(32)}`;
 const RECORD_KEY = `dcl:auth:relayed-call:v1:${REQUEST_ID}`;
+const LOCK = `dcl-auth-relay:${REQUEST_ID}`;
 
 const tip = encodeFunctionData({ abi: MANA_ABI, functionName: "transfer", args: [RECIPIENT, 10n ** 19n] });
 const tipRequest = { method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: POLYGON_MANA, data: tip }] };
@@ -148,6 +161,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  submitterWait.ms = null;
   locks.uninstall();
   cleanup();
   vi.unstubAllGlobals();
@@ -236,6 +250,40 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(relay.relayPosts()).toHaveLength(1);
   });
 
+  it("tells the app nothing while the submitting page holds on past the wait, and gives it the hash once that page answers", async () => {
+    submitterWait.ms = 50;
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+
+    // The first page still holds the request when the second one's wait ends: its relayer hasn't answered, or the
+    // browser froze it. It may yet record a hash, so the second page settles nothing for it.
+    const second = openPage();
+    expect(await second.findByText(/is still being sent from another tab/)).toBeTruthy();
+    expect(second.queryByRole("button", { name: "Confirm & send" })).toBeNull();
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: false });
+    // Checking again while the first page still holds on waits again, and settles nothing either.
+    fireEvent.click(second.getByRole("button", { name: "Check again" }));
+    expect(second.getByText(/is being sent from another tab/)).toBeTruthy();
+    expect(await second.findByText(/is still being sent from another tab/)).toBeTruthy();
+    expect(relay.outcomes()).toHaveLength(0);
+
+    // The first page hears back, records the hash and lets go: the app gets the hash.
+    relay.sendHash();
+    expect(await first.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(relay.outcomes()).toEqual([{ sender: ACCOUNT, result: TX_HASH }]));
+    fireEvent.click(second.getByRole("button", { name: "Check again" }));
+    expect(await second.findByText(/tip sent to/)).toBeTruthy();
+    expect(relay.outcomes()).toEqual([{ sender: ACCOUNT, result: TX_HASH }]);
+    expect(wallet.signatures()).toBe(1);
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+
   it("calls the outcome unknown once the page that submitted it is gone without an answer", async () => {
     const relay = node();
     browserWallet();
@@ -265,5 +313,47 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(page.getByText(/nothing was sent/)).toBeTruthy();
     expect(relay.relayPosts()).toHaveLength(0);
     expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+  });
+});
+
+describe("a relayed tip whose wallet answers after the request expired", () => {
+  /** From now on the clock reads `ahead` ms later, or only once `when` holds. */
+  function clockJumps(ahead: number, when: () => boolean = () => true) {
+    const now = Date.now.bind(Date);
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now() + (when() ? ahead : 0));
+    onTestFinished(() => spy.mockRestore());
+  }
+
+  it("relays nothing for a signature given after the request expired, and shows it expired", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await confirm(page);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    // The wallet's prompt stays open past the request's two minutes.
+    clockJumps(121_000);
+    wallet.sign();
+    expect(await page.findByText("This request expired")).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+  });
+
+  it("relays nothing when the request expires between the claim and the post", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await confirm(page);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    // The request lapses just after this page claimed its submission, before the post.
+    clockJumps(121_000, () => localStorage.getItem(RECORD_KEY) !== null);
+    wallet.sign();
+    expect(await page.findByText("This request expired")).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(0);
+    // Nothing went out: the claim is let go.
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
   });
 });

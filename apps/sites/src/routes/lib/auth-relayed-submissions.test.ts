@@ -31,7 +31,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function claimed(claim: SubmissionClaim | "taken" | "unavailable"): SubmissionClaim {
+function claimed(claim: SubmissionClaim | "taken" | "expired" | "unavailable"): SubmissionClaim {
   if (typeof claim === "string") throw new Error(`expected a claim, got ${claim}`);
   return claim;
 }
@@ -72,6 +72,17 @@ describe("a relayed submission's claim", () => {
     expect(typeof (await claimRelayedSubmission(REQUEST, SENDER, later()))).toBe("object");
   });
 
+  it("isn't made once the request has expired, so a signature the wallet gave late isn't posted", async () => {
+    expect(await claimRelayedSubmission(REQUEST, SENDER, Date.now() - 1)).toBe("expired");
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(await claimRelayedSubmission(REQUEST, SENDER, Date.now())).toBe("expired");
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(localStorage.getItem(`dcl:auth:relayed-call:v1:${REQUEST}`)).toBeNull();
+    // A request whose expiry can't be read is kept for a day, as before.
+    claimed(await claimRelayedSubmission(REQUEST, SENDER, Number.NaN)).release();
+    expect(readRelayedSubmission(REQUEST)?.expiresAt).toBeGreaterThan(Date.now() + 60 * 60 * 1000);
+  });
+
   it("isn't made where the record can't be stored, or the browser has no Web Locks: the call isn't posted", async () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
@@ -89,29 +100,45 @@ describe("a relayed submission's claim", () => {
 describe("waiting for another page's submission", () => {
   it("reads the outcome the submitting page records before it lets go", async () => {
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
-    const waiting = awaitRelayedSubmission(REQUEST, 5_000);
+    const waiting = awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN);
     settleRelayedSubmission(REQUEST, { result: HASH });
     claim.release();
     expect(await waiting).toMatchObject({ outcome: { result: HASH } });
   });
 
-  it("finds no outcome when the submitting page went away first, or the wait ended", async () => {
+  it("settles the outcome as unknown, holding the lock, once the submitting page went away without an answer", async () => {
     // A page that never heard back: its record, and no lock.
     claimed(await claimRelayedSubmission(REQUEST, SENDER, later())).release();
-    expect(await awaitRelayedSubmission(REQUEST, 5_000)).toMatchObject({ outcome: null });
+    expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toMatchObject({ outcome: UNKNOWN, delivered: false });
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: UNKNOWN, delivered: false });
+  });
 
-    const letGo = locks.hold(LOCK);
-    await Promise.resolve();
-    expect(await awaitRelayedSubmission(REQUEST, 20)).toMatchObject({ outcome: null });
-    letGo();
+  it("settles nothing while the submitting page still holds the lock past the wait, and reads its hash once it lets go", async () => {
+    // A submitting page the browser froze: its record, and the lock it still holds.
+    const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
+    expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("pending");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
+    expect(locks.isHeld(LOCK)).toBe(true);
+
+    // It wakes up with the relayer's answer.
+    settleRelayedSubmission(REQUEST, { result: HASH });
+    claim.release();
+    expect(await awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN)).toMatchObject({ outcome: { result: HASH } });
   });
 
   it("finds nothing when the other page sent nothing and let go", async () => {
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
-    const waiting = awaitRelayedSubmission(REQUEST, 5_000);
+    const waiting = awaitRelayedSubmission(REQUEST, 5_000, UNKNOWN);
     forgetRelayedSubmission(REQUEST);
     claim.release();
     expect(await waiting).toBeNull();
+  });
+
+  it("settles nothing without Web Locks, where no page can be known to have let go", async () => {
+    claimed(await claimRelayedSubmission(REQUEST, SENDER, later())).release();
+    locks.uninstall();
+    expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("pending");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
   });
 });
 

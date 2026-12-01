@@ -120,7 +120,7 @@ import {
   markRelayedSubmissionDelivered,
   readRelayedSubmission,
   settleRelayedSubmission,
-  type RelayedSubmission,
+  type SettledSubmission,
   type SubmissionClaim,
   type SubmissionOutcome,
 } from "../lib/auth-relayed-submissions";
@@ -324,6 +324,9 @@ const SUBMITTER_WAIT_MS = RELAY_POST_DEADLINE_MS + 30_000;
 /** Another page, or an earlier attempt, submitted this request's relayed call: this one sends nothing. */
 class SubmissionTaken extends Error {}
 
+/** The wallet gave its signature after the request expired: the call isn't sent, and the request shows as expired. */
+class SignedAfterExpiry extends Error {}
+
 /** The request was answered, expired or couldn't be looked up when it was checked again, right before the signature. */
 class RequestNotPending extends Error {
   constructor(readonly status: Exclude<LoadResult, { kind: "ok" }>) {
@@ -366,6 +369,8 @@ type Phase =
   | "unconfirmed"
   // Another page of this browser is submitting the request's relayed call: its answer is waited for.
   | "submitting_elsewhere"
+  // That page still hadn't recorded an answer when the wait ended, and still holds the request: checked again on request.
+  | "still_submitting"
   | "deeplink_checking"
   | "deeplink_redirecting"
   | "deeplink_ready"
@@ -533,12 +538,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   );
 
   // A relayed call this browser submitted for the request, with its outcome settled: what became of it is shown, and
-  // delivered unless the app already has it, instead of anything to approve. A record whose page went away before the
-  // relayer answered is settled here as unknown.
+  // delivered unless the app already has it, instead of anything to approve.
   const showSubmission = useCallback(
-    async (submission: RelayedSubmission, fallbackSender: string) => {
-      const outcome = submission.outcome ?? unconfirmedOutcome(null);
-      if (submission.outcome === null) settleRelayedSubmission(loaded.id, outcome);
+    async (submission: SettledSubmission, fallbackSender: string) => {
+      const { outcome } = submission;
       setPhase("result" in outcome ? "done" : "unconfirmed");
       if (submission.delivered) {
         setDelivery("delivered");
@@ -546,23 +549,28 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       }
       await deliverSubmission(submission.sender || fallbackSender, outcome);
     },
-    [deliverSubmission, loaded.id],
+    [deliverSubmission],
   );
 
   // A relayed call another page of this browser submitted, or is submitting: that page holds the request's lock until
-  // the relayer's answer is recorded, so its answer is waited for rather than guessed. A record still without an outcome
-  // once the wait is over was left by a page that never heard back. No record at all means that page sent nothing and
-  // let go: the request is looked up again.
+  // the relayer's answer is recorded, so its answer is waited for rather than guessed. Once this page holds the lock, a
+  // record still without an outcome was left by a page that never heard back, and is settled as unknown; no record at
+  // all means that page sent nothing and let go, so the request is looked up again. A page still holding the lock when
+  // the wait ends may yet record a hash: nothing is settled or told for it, and the reader can check again.
   const followSubmission = useCallback(
     async (fallbackSender: string) => {
       const recorded = readRelayedSubmission(loaded.id);
       if (recorded?.outcome) {
-        await showSubmission(recorded, fallbackSender);
+        await showSubmission({ ...recorded, outcome: recorded.outcome }, fallbackSender);
         return;
       }
       setPhase("submitting_elsewhere");
-      const settled = await awaitRelayedSubmission(loaded.id, SUBMITTER_WAIT_MS);
+      const settled = await awaitRelayedSubmission(loaded.id, SUBMITTER_WAIT_MS, unconfirmedOutcome(null));
       if (!mountedRef.current) return;
+      if (settled === "pending") {
+        setPhase("still_submitting");
+        return;
+      }
       if (!settled) {
         onLookAgain();
         return;
@@ -572,7 +580,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     [showSubmission, onLookAgain, loaded.id],
   );
 
-  const onRetryDelivery = useCallback(() => {
+  const onFollowSubmission = useCallback(() => {
     void followSubmission(request?.sender ?? "");
   }, [followSubmission, request]);
 
@@ -901,11 +909,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                   // nothing left to cancel.
                   onSigned: async () => {
                     if (pairingAborted?.aborted) throw new WalletError(REQUEST_CHANGED, 4100);
+                    // The claim checks the request's expiry under the lock: a wallet may answer long after it was asked.
                     const claim = await claimRelayedSubmission(loaded.id, sender, Date.parse(request.expiration));
                     if (claim === "taken") throw new SubmissionTaken();
+                    if (claim === "expired") throw new SignedAfterExpiry();
                     if (claim === "unavailable") throw new Error(SUBMISSION_NOT_RECORDED);
                     submission.claim = claim;
                     if (pairingAborted?.aborted) throw new WalletError(REQUEST_CHANGED, 4100);
+                    // And again right before the post, which follows in this same turn.
+                    if (expired()) throw new SignedAfterExpiry();
                     if (pairingAborted) cancelPairingRef.current = null;
                     if (mountedRef.current) setWalletConnectWaiting(false);
                   },
@@ -970,6 +982,11 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // Another page, or an earlier attempt, submitted the call first: what became of it is shown instead.
           if (cause instanceof SubmissionTaken) {
             await followSubmission(sender);
+            return;
+          }
+          // The signature came back after the request expired: nothing was sent, and the request can't be answered.
+          if (cause instanceof SignedAfterExpiry) {
+            if (mountedRef.current) setPhase("expired");
             return;
           }
           // Checked again right before the signature, the request was no longer pending: nothing was signed or sent, and
@@ -1319,7 +1336,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         <TransferOutcome review={transfer} outcome={phase === "done" ? "sent" : "cancelled"} />
         {phase === "done" && delivery === "failed" ? (
           <div style={card}>
-            <DeliveryRetry onRetry={onRetryDelivery} />
+            <DeliveryRetry onRetry={onFollowSubmission} />
           </div>
         ) : null}
       </>
@@ -1336,7 +1353,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return (
       <Terminal
         title="Approved"
-        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onRetryDelivery} /> : undefined}
+        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
       >
         {"You're all set. Return to the app that asked for this. You can close this tab."}
       </Terminal>
@@ -1361,12 +1378,22 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     );
   }
 
+  if (phase === "still_submitting") {
+    const what = transfer?.kind === "tip" ? "This tip" : transfer?.kind === "gift" ? "This gift" : "This request";
+    return (
+      <Terminal title={`${what} is still being sent from another tab`} action={<CheckAgain onCheck={onFollowSubmission} />}>
+        Another tab of this browser handed it to Decentraland and hasn&#x2019;t heard back yet. That tab may be asleep: open
+        it, or check again here in a moment. Nothing more needs approving.
+      </Terminal>
+    );
+  }
+
   if (phase === "unconfirmed") {
     const what = transfer?.kind === "tip" ? "the tip" : transfer?.kind === "gift" ? "the gift" : "it";
     return (
       <Terminal
         title={`We couldn't confirm ${what} was sent`}
-        action={delivery === "failed" ? <DeliveryRetry onRetry={onRetryDelivery} /> : undefined}
+        action={delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
       >
         Your wallet signed it and it went to Decentraland to be sent, but Decentraland couldn&#x2019;t say whether it went
         out, so it may still go through. Check your wallet&#x2019;s activity before you try again, so it isn&#x2019;t sent twice.
@@ -1737,6 +1764,17 @@ export function ApprovalCard({
         This page approves a single request from a Decentraland app. Your wallet key never leaves
         your wallet.
       </p>
+    </div>
+  );
+}
+
+/** A submission another tab still holds: looked at again on request, with nothing signed, sent or told meanwhile. */
+function CheckAgain({ onCheck }: { onCheck: () => void }) {
+  return (
+    <div style={{ marginTop: 16 }}>
+      <button style={button} onClick={onCheck}>
+        Check again
+      </button>
     </div>
   );
 }

@@ -618,6 +618,27 @@ describe("a tip relayed through Decentraland", () => {
     await waitFor(() => expect(submission()).toMatchObject({ outcome: { result: TX_HASH }, delivered: true }));
   });
 
+  it("relays nothing when the phone signs after the request expired, and shows it expired", async () => {
+    let sign!: (signature: string) => void;
+    const send = vi.fn(() => new Promise<unknown>((resolve) => (sign = resolve)));
+    const wc = pairing(send);
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    open();
+    await confirmTip();
+    wc.approve();
+    await waitFor(() => expect(send).toHaveBeenCalledWith("eth_signTypedData_v4", expect.any(Array)));
+    // The phone's prompt stays open past the request's two minutes.
+    const now = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 121_000);
+    onTestFinished(() => clock.mockRestore());
+    sign(RELAY_SIGNATURE);
+    expect(await screen.findByText("This request expired")).toBeTruthy();
+    expect(relayerPosts(calls)).toHaveLength(0);
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(submissionRecords()).toEqual([]);
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
   it("relays nothing when this browser can't keep a record of the submission first", async () => {
     const setItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
