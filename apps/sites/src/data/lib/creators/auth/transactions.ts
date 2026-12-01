@@ -1,7 +1,7 @@
-// On-chain reads and writes, kept inside the sealed auth module (CONVENTIONS.md, seam 1) so the
-// provider never leaks: consumers describe a call (contract + method + args) and get a tx hash back.
-// Writes go as a Polygon meta-transaction through the relayer, and from the wallet itself, on the
-// contract's chain, only once the relayer refuses one.
+/**
+ * On-chain reads and writes, kept inside the sealed auth module so the provider never leaks.
+ * @remarks CONVENTIONS.md seam 1: consumers describe a call (contract, method, args) and get a tx hash back.
+ */
 import {
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
@@ -65,17 +65,29 @@ export async function readContract<T>(contract: ContractData, method: string, ar
   return result as T
 }
 
+const currentHost = () => (typeof window === 'undefined' ? '' : window.location.host)
+
 /** The meta-transaction relay: the environment's on a Decentraland host, else that of the node serving the page. */
-export const relayUrl = (host = typeof window === 'undefined' ? '' : window.location.host) =>
+export const relayUrl = (host = currentHost()) =>
   isDecentralandHost(host) ? config.get('TRANSACTIONS_API_URL') : `${catalystUrl()}/transactions-api/v1`
 
 /**
- * Sends the call and resolves with the transaction hash (not the receipt). It goes through the relayer, which pays
- * the gas. Only an answer that proves the relayer signed nothing (`RelayRefusedError`) offers the wallet the
- * contract's chain to send it itself; a creator who declines that, and a wallet whose estimate says the call would
- * revert, get the relayer's refusal. An email or social account only signs typed data, so it is offered nothing.
+ * Sends the call by the path its host offers.
+ * @returns the transaction hash, not the receipt.
+ * @remarks On a Decentraland host, whose relay answers no refusal it sent nothing for, a web3 wallet already on
+ *   the contract's chain sends the call itself and every other call is relayed. On a node host it is relayed, and
+ *   only an answer proving the relay signed nothing (`RelayRefusedError`) offers the wallet the contract's chain;
+ *   a creator who declines that, and a wallet whose estimate says the call would revert, get the relay's refusal.
+ *   An email or social account only signs typed data, so it is offered nothing.
  */
 export async function sendContractTransaction(session: Session, call: ContractCall): Promise<string> {
+  if (isDecentralandHost(currentHost())) {
+    if (session.kind !== 'managed') {
+      const chainId = await readWalletChainId(session)
+      if (chainId === Number(call.contract.chainId)) return sendFromWallet(session, chainId, call)
+    }
+    return relayContractTransaction(session, call)
+  }
   try {
     return await relayContractTransaction(session, call)
   } catch (refusal) {
