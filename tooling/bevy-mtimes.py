@@ -7,21 +7,24 @@ of every run, changed or not. Crates from git or crates.io are judged by version
 and the forked crates are git dependencies; the one path copy is the Bevy tree that the Bevy crate
 tests build and that `common`'s tests read.
 
-  record <target-dir>   after the build: each build input's git blob id and mtime, and each
-                        directory's mtime with the id of the input names it holds, into every
-                        profile's .fingerprint directory, so the manifest travels in the same
-                        cache archive as the artifacts it vouches for
+  record <target-dir>   after the build: each build input's git blob id and mtime, each
+                        directory's mtime with the id of the input names it holds, and the time
+                        of the record itself, which no output of the build is newer than, into
+                        every profile's .fingerprint directory, so the manifest travels in the
+                        same cache archive as the artifacts it vouches for
   restore <target-dir>...
                         after the checkout and the cache restores, before Cargo runs: each file
                         whose blob id still matches gets its recorded mtime back, and so does each
                         directory that holds the same input names; a changed or new file keeps
                         the checkout's time, so Cargo rebuilds what depends on it. A job that
-                        builds several targets names them all in one restore: a file or directory
-                        gets a time only when every manifest records it unchanged, and then the
-                        newest of their times. A restore per target would let an older manifest
-                        that matches the checkout give a file a time older than the build of
-                        another target that compiled different bytes, and that target would
-                        keep its stale output.
+                        builds several targets names them all in one restore. A file or directory
+                        then takes the newest time of the manifests that record it unchanged, only
+                        when that time is later than the record of every manifest that does not:
+                        a target built from other bytes sees it newer than its build, and one
+                        built from these bytes does not. Otherwise it keeps the checkout's time.
+                        A restore per target would let an older manifest that matches the
+                        checkout give a file a time older than the build of another target that
+                        compiled different bytes, and that target would keep its stale output.
 
 A tracked file's blob id comes from the index. The Bevy tree that `tooling/patched-sources.py` writes for
 the Bevy crate tests and `common`'s tests is not tracked, so its blob ids are those of the bytes on disk, stamp included.
@@ -46,6 +49,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TREE = 'rendering/bevy-explorer/bevy'
@@ -108,7 +112,7 @@ def record(root, target):
     files, folders = ({path: [name, (Path(root) / path).stat().st_mtime_ns] for path, name in group.items()
                        if (Path(root) / path).exists()}
                       for group in (inputs, directories(inputs)))
-    text = json.dumps({'trees': TREES, 'files': files, 'directories': folders}, sort_keys=True)
+    text = json.dumps({'trees': TREES, 'files': files, 'directories': folders, 'recorded': time.time_ns()}, sort_keys=True)
     profiles = fingerprint_dirs(target)
     for profile in profiles:
         (profile / MANIFEST).write_text(text)
@@ -125,11 +129,19 @@ def restore(root, *targets):
             manifests.append(json.loads(found[0].read_text()))
 
     def agreed(group, path, name):
-        """The newest recorded time when every manifest records `path` as `name`; otherwise None."""
-        entries = [manifest.get(group, {}).get(path) for manifest in manifests]
-        if not entries or any(not entry or entry[0] != name for entry in entries):
+        """The newest time of the manifests that record `path` as `name`, when it is later than the record of every
+        manifest that does not; otherwise None. A manifest from before records were timed never yields to one."""
+        matching, other = [], []
+        for manifest in manifests:
+            entry = manifest.get(group, {}).get(path)
+            if entry and entry[0] == name:
+                matching.append(entry[1])
+            else:
+                other.append(manifest.get('recorded', float('inf')))
+        if not matching:
             return None
-        return max(entry[1] for entry in entries)
+        mtime = max(matching)
+        return mtime if all(mtime > recorded for recorded in other) else None
 
     inputs = blobs(root)
     restored = left = 0

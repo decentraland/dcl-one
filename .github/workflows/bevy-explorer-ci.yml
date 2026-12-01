@@ -1161,9 +1161,9 @@ jobs:
           key: avatar-preview-target-v1-${{ hashFiles('rendering/avatar-preview/Cargo.lock', 'rendering/avatar-preview/Cargo.toml',
             'rendering/avatar-preview/.cargo/config.toml', 'rendering/bevy-explorer/vendor/**') }}
           restore-keys: avatar-preview-target-v1-
-      # One restore for both targets: a file gets a cached time only when both manifests record it
-      # unchanged, so a manifest older than the other target's build cannot hide a changed input.
-      # A target whose cache was not restored holds no manifest.
+      # One restore for both targets: a manifest older than the other target's build cannot give a
+      # changed input a time older than that build. A target whose cache was not restored holds no
+      # manifest.
       - name: Restore the path dependencies' cached file times
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target

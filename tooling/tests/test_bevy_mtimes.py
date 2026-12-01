@@ -1,10 +1,13 @@
 """The path dependencies keep their cached build across CI checkouts, and only unchanged files count."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -208,6 +211,108 @@ class BevyMtimesTest(unittest.TestCase):
         self.checkout_now()
         self.assertEqual(mtimes.restore(self.root, self.target, self.root / 'rendering/avatar-preview/target'), (4, 0))
         self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
+
+    def preview_target(self):
+        preview = self.root / 'rendering/avatar-preview/target'
+        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True, exist_ok=True)
+        return preview
+
+    def edit_manifest(self, target, change):
+        for manifest in Path(target).glob('**/.fingerprint/' + mtimes.MANIFEST):
+            recorded = json.loads(manifest.read_text())
+            change(recorded)
+            manifest.write_text(json.dumps(recorded))
+
+    def test_a_file_changed_after_an_older_manifest_keeps_the_newer_build_time(self):
+        # The preview's manifest predates a change the engine compiled: the engine keeps its time, the preview
+        # sees the file newer than its build.
+        preview = self.preview_target()
+        mtimes.record(self.root, preview)
+        self.edit_manifest(preview, lambda m: m.update(recorded=1_700_000_050 * SECOND))
+        self.write(RPC, 'pub fn import_changed() {}\n')
+        self.commit()
+        self.set_mtime(RPC, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 0))
+        self.assertEqual(self.mtime(RPC), 1_700_000_100 * SECOND)
+
+    def test_a_disagreeing_manifest_without_a_record_time_leaves_the_checkout_time(self):
+        preview = self.preview_target()
+        mtimes.record(self.root, preview)
+        self.edit_manifest(preview, lambda m: m.pop('recorded'))
+        self.write(RPC, 'pub fn import_changed() {}\n')
+        self.commit()
+        self.set_mtime(RPC, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        now = self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (3, 1))
+        self.assertEqual(self.mtime(RPC), now)
+
+    def test_a_path_one_manifest_lacks_counts_as_disagreeing(self):
+        preview = self.preview_target()
+        self.set_mtime(DUI, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, preview)
+        mtimes.record(self.root, self.target)
+        self.edit_manifest(preview, lambda m: m['files'].pop(DUI))
+        now = self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (3, 1))
+        self.assertEqual(self.mtime(DUI), now)
+        self.edit_manifest(preview, lambda m: m.update(recorded=1_600_000_000 * SECOND))
+        mtimes.restore(self.root, self.target, preview)
+        self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
+
+    def test_directories_follow_the_same_rule_across_manifests(self):
+        same, grown = (f'library/protocol/proto/decentraland/{name}' for name in ('common', 'sdk'))
+        for directory in (same, grown):
+            self.write(directory + '/first.proto', 'message First {}\n')
+        self.commit()
+        preview = self.preview_target()
+        for name in (same, grown):
+            self.set_mtime(name, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, preview)
+        self.write(grown + '/second.proto', 'message Second {}\n')
+        self.commit()
+        for name in (same, grown):
+            self.set_mtime(name, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        now = self.checkout_now()
+        mtimes.restore(self.root, self.target, preview)
+        # The same names: the newest time. Other names in a manifest recorded later than this time: the checkout's.
+        self.assertEqual(self.mtime(same), 1_700_000_100 * SECOND)
+        self.assertEqual(self.mtime(grown), now)
+
+    def test_a_manifest_without_directories_leaves_them_the_checkout_time(self):
+        folder = 'rendering/bevy-explorer/source/src'
+        preview = self.preview_target()
+        self.set_mtime(folder, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, preview)
+        mtimes.record(self.root, self.target)
+        self.edit_manifest(preview, lambda m: (m.pop('directories'), m.pop('recorded')))
+        now = self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 0))
+        self.assertEqual(self.mtime(folder), now)
+
+    def test_the_command_line_restores_several_targets_and_records_one(self):
+        preview = self.preview_target()
+        self.set_mtime(DUI, 1_700_000_000 * SECOND)
+        root, argv = mtimes.ROOT, sys.argv
+        self.addCleanup(setattr, mtimes, 'ROOT', root)
+        self.addCleanup(setattr, sys, 'argv', argv)
+        mtimes.ROOT = self.root
+        for target in (self.target, preview):
+            sys.argv = ['bevy-mtimes.py', 'record', str(target)]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(mtimes.main(), 0)
+        self.checkout_now()
+        sys.argv = ['bevy-mtimes.py', 'restore', str(self.target), str(preview)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mtimes.main(), 0)
+        self.assertIn('4 unchanged input(s)', out.getvalue())
+        self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
+        sys.argv = ['bevy-mtimes.py', 'record', str(self.target), str(preview)]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            mtimes.main()
 
     def materialise(self):
         """What `tooling/patched-sources.py materialise bevy` leaves for the Bevy crate tests: an ignored tree and its stamp."""
