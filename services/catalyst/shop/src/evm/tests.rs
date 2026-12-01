@@ -2980,19 +2980,25 @@ enum RpcFault {
     /// The relayer's own gas estimation reverts (the buyer's simulation passes): the relay has
     /// reserved the slot and refuses before it signs or sends anything.
     RevertTheRelayersEstimate,
-    /// The node refuses the send ("nonce too low") without taking it, and the lookups of its hash
+    /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
     RefuseTheSend,
-    /// The node refuses the send ("nonce too low"), and a lookup of its hash answers neither a
+    /// The node refuses the send ([`A_REFUSAL`]), and a lookup of its hash answers neither a
     /// result nor an error.
     RefuseTheSendAndBlankTheLookup,
-    /// The send reaches the node, and the caller gets "nonce too low", as from a gateway whose
-    /// retry reached the node after the first copy mined; the lookup finds the transaction.
+    /// The send reaches the node, and the caller gets [`A_REFUSAL`] from another backend (one whose
+    /// state predates the wallet's last top-up); the lookup finds the transaction.
     RefuseASendTheNodeTook,
+    /// The node answers "nonce too low" without taking the send, and the lookups of its hash answer
+    /// an explicit `null`: our own first copy, taken by another backend, can cause that answer.
+    AnswerNonceTooLow,
     /// The send reaches the node, and the caller gets "already known", as from a gateway that
     /// retried it.
     AnswerAlreadyKnown,
 }
+
+/// A refusal the node answers only about the transaction's own bytes or the relayer wallet.
+const A_REFUSAL: &str = "insufficient funds for gas * price + value";
 
 async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) -> String {
     async fn handle(
@@ -3030,8 +3036,14 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             (
                 RpcFault::RefuseTheSend | RpcFault::RefuseTheSendAndBlankTheLookup,
                 "eth_sendRawTransaction",
-            ) => return rpc_error("nonce too low: next nonce 6, tx nonce 5"),
-            (RpcFault::RefuseTheSend, "eth_getTransactionByHash" | "eth_getTransactionReceipt") => {
+            ) => return rpc_error(A_REFUSAL),
+            (RpcFault::AnswerNonceTooLow, "eth_sendRawTransaction") => {
+                return rpc_error("nonce too low: next nonce 6, tx nonce 5");
+            }
+            (
+                RpcFault::RefuseTheSend | RpcFault::AnswerNonceTooLow,
+                "eth_getTransactionByHash" | "eth_getTransactionReceipt",
+            ) => {
                 return result(Value::Null);
             }
             (RpcFault::RefuseTheSendAndBlankTheLookup, "eth_getTransactionByHash") => {
@@ -3062,13 +3074,12 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                         .into_response();
                 }
                 RpcFault::AnswerTheSendWithARevert => return revert.into_response(),
-                RpcFault::RefuseASendTheNodeTook => {
-                    return rpc_error("nonce too low: next nonce 6, tx nonce 5");
-                }
+                RpcFault::RefuseASendTheNodeTook => return rpc_error(A_REFUSAL),
                 RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
                 RpcFault::RevertTheRelayersEstimate
                 | RpcFault::RefuseTheSend
-                | RpcFault::RefuseTheSendAndBlankTheLookup => {}
+                | RpcFault::RefuseTheSendAndBlankTheLookup
+                | RpcFault::AnswerNonceTooLow => {}
             }
         }
         let status = StatusCode::from_u16(answer.status().as_u16()).unwrap();
@@ -3183,9 +3194,9 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     assert_eq!(rows, 0, "the slot is released");
 }
 
-/// The node refused the send ("nonce too low", as when another transaction took the relayer's
-/// nonce) and holds neither the transaction nor a receipt for it: nothing went out, so the relay
-/// answers `not_sent` and releases the buyer's quota slot.
+/// The node refused the send for a reason about the wallet (it cannot pay for the gas) and holds
+/// neither the transaction nor a receipt for it: nothing went out, so the relay answers `not_sent`
+/// and releases the buyer's quota slot.
 #[tokio::test]
 async fn a_send_the_node_refused_and_does_not_hold_frees_the_slot() {
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
@@ -3215,6 +3226,25 @@ async fn a_refused_send_whose_lookup_is_unclear_keeps_the_slot() {
     }
     let ((status, body), sent, rows, hash) =
         relay_through(RpcFault::RefuseTheSendAndBlankTheLookup).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 504, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(rows, 1, "the reservation still counts against the quota");
+    assert_eq!(hash, None, "no hash was observed");
+}
+
+/// "nonce too low" can be our own first copy's doing (a gateway retry reaching a backend after
+/// another backend took and mined it), and a lookup can miss that copy: even with both lookups
+/// answering `null`, the relay answers 504 and keeps the slot.
+#[tokio::test]
+async fn a_nonce_too_low_answer_keeps_the_slot_even_when_the_lookup_finds_nothing() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, hash) = relay_through(RpcFault::AnswerNonceTooLow).await;
     assert_eq!(sent, 0, "nothing reached the node");
     assert_eq!(status, 504, "{body}");
     assert!(body.get("not_sent").is_none(), "{body}");
