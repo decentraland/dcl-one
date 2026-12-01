@@ -12,8 +12,8 @@
 //! - **Attest.** The subgraph's `Curation` names the transaction and the
 //!   curator of a candidate event. Every page, with its `_meta`, is read at
 //!   one finalized block the walk retained (a `shop.chain_checkpoint` of the
-//!   collections walk, the newest the subgraph serves), of one deployment,
-//!   without indexing errors. A
+//!   collections walk, the newest the subgraph serves, found by a search that
+//!   resumes across attempts), of one deployment, without indexing errors. A
 //!   curation matches a candidate with no row by collection, log index and
 //!   block time; its id, its hash field and its approval must agree with the
 //!   event. Two candidates for one curation, or none, are no match.
@@ -65,8 +65,14 @@
 //!   `lock_timeout` and `statement_timeout` end by the deadline); a failure
 //!   backs the repair off on its own (`retry_after`), and the walk goes on
 //!   publishing. Its network calls stop a fifth of the budget early, so
-//!   every round they complete is saved, and a round a slow endpoint cut
-//!   with nothing settled is halved for the next.
+//!   every round they complete is saved, and each is capped at half the
+//!   budget, so that window always fits one. What each completed call read
+//!   is kept for the next attempt to resume from, under the same fences:
+//!   the pin search's mark, a negative's proven height, and an event's
+//!   checked log position (`shop.curation_attestation_log`, forgotten once
+//!   that position holds another transaction, or none). A single request
+//!   goes plain, and a round a slow endpoint cut with nothing settled is
+//!   halved for the next.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -103,8 +109,11 @@ const CONFIRM_CHUNK: i64 = 100;
 /// its pin may be one the subgraph no longer serves.
 const REPIN_AFTER_FAILURES: i32 = 3;
 
-/// Checkpoints a pin tries, newest first, at most.
+/// Subgraph reads a pin makes per attempt, at most.
 const PIN_CANDIDATES: i64 = 4;
+
+/// The subgraph's `_meta` at a block hash.
+const META_AT_HASH: &str = "query($h: Bytes!) { _meta(block: { hash: $h }) { deployment hasIndexingErrors block { number hash } } }";
 
 /// Blocks per subgraph `_meta` batch of the negatives check.
 const META_BATCH: usize = 50;
@@ -176,8 +185,8 @@ enum Verdict {
 /// attempt cut short leaves no statement waiting behind it either. Its
 /// network calls stop at `calls_end`, a fifth of the budget earlier, so what
 /// they read is saved before the deadline, and each RPC request waits
-/// `call_cap` (a third of the budget) at most: one cut short by `calls_end`
-/// first was not tried, one past `call_cap` failed.
+/// `call_cap` (half the budget, as each subgraph read) at most: one cut
+/// short by `calls_end` first was not tried, one past `call_cap` failed.
 #[derive(Clone, Copy)]
 struct Db<'a> {
     pool: &'a PgPool,
@@ -249,7 +258,7 @@ pub(super) async fn attest_within(
         pool,
         deadline: now + budget,
         calls_end: now + budget - budget / 5,
-        call_cap: budget / 3,
+        call_cap: budget / 2,
     };
     let graph = Budgeted {
         graph,
@@ -272,6 +281,12 @@ pub(super) async fn attest_within(
         _ => Ok(done),
     }
 }
+
+/// The subgraph answered a query with GraphQL errors: it refused it (a
+/// block it does not serve, say), as opposed to failing to answer.
+#[derive(Debug, thiserror::Error)]
+#[error("subgraph: {0}")]
+struct GraphRefused(String);
 
 /// The attempt ran out of its budget: not a failure of either source, so
 /// the repair does not back off for it.
@@ -492,17 +507,20 @@ async fn fenced(db: Db<'_>, scan: &Scan) -> anyhow::Result<Option<Tx>> {
 }
 
 /// Pins a new scan at a checkpoint of the collections walk that the
-/// subgraph serves: at or below `finalized` and the subgraph's own indexed
-/// block (a subgraph trailing the walk serves none past it), at or above
-/// every owed event, the newest first, [`PIN_CANDIDATES`] at most. The
-/// checkpoints are read with the walk's owner generation and epoch in one
+/// subgraph serves: at or below `finalized`, at or above every owed event,
+/// the newest first, read with the walk's owner generation and epoch in one
 /// statement, and pinned only on the walk the candidates `owed` were read on
 /// (`walk`). The first the subgraph's `_meta` at its hash confirms (same
 /// number and hash, no indexing errors, the deployment it answers from,
-/// which every page must then share) is written in one transaction fenced
-/// like [`fenced`] by that walk, under a new scan id, with the old scan's
-/// staging, deferrals and proven heights dropped. `None` when the walk moved
-/// since.
+/// which every page must then share) is written ([`write_pin`]): in the
+/// common case, one subgraph read.
+///
+/// The search resumes across attempts: each refused checkpoint lowers
+/// `pin_below` on the scan's row, so the next try starts under it, and after
+/// the first refusal the subgraph's own indexed block lowers it past every
+/// checkpoint the subgraph has not reached. [`PIN_CANDIDATES`] subgraph
+/// reads per attempt at most; with no covering checkpoint left under the
+/// mark, it starts again from the newest. `None` when the walk moved since.
 async fn pin(
     db: Db<'_>,
     graph: Budgeted<'_>,
@@ -512,89 +530,126 @@ async fn pin(
 ) -> anyhow::Result<Option<Scan>> {
     let net = ChainNet::Matic.db_name();
     let highest = owed.iter().map(|c| c.block_number).max().unwrap_or(0);
-    let head = graph
-        .call(
-            "{ _meta { deployment hasIndexingErrors block { number } } }",
-            json!({}),
+    let mut reads = 0;
+    let mut head_read = false;
+    loop {
+        let mut tx = db.begin().await?;
+        let found: Option<(i64, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+            "SELECT c.owner_generation, coalesce(w.epoch, 0), k.block_number, k.block_hash \
+             FROM shop.chain_cursor c \
+             LEFT JOIN shop.collection_walk w ON w.network = c.network \
+             LEFT JOIN shop.curation_attestation a ON a.network = c.network \
+             LEFT JOIN LATERAL (SELECT p.block_number, p.block_hash FROM shop.chain_checkpoint p \
+                                WHERE p.indexer = c.indexer AND p.network = c.network \
+                                  AND p.block_number <= $2 AND p.block_number >= $3 \
+                                  AND (a.pin_below IS NULL OR p.block_number < a.pin_below) \
+                                ORDER BY p.block_number DESC LIMIT 1) k ON true \
+             WHERE c.indexer = 'collections' AND c.network = $1",
         )
+        .bind(net)
+        .bind(finalized)
+        .bind(highest)
+        .fetch_optional(&mut *tx)
         .await?;
-    let head = &head["_meta"];
-    anyhow::ensure!(
-        head["hasIndexingErrors"] == Value::Bool(false),
-        "the subgraph reports indexing errors"
-    );
-    let deployment = head["deployment"]
-        .as_str()
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment"))?
-        .to_string();
-    let indexed = head["block"]["number"]
-        .as_i64()
-        .ok_or_else(|| anyhow::anyhow!("the subgraph names no indexed block"))?;
-    let mut tx = db.begin().await?;
-    let found: Option<(i64, i64, Vec<i64>, Vec<String>)> = sqlx::query_as(
-        "SELECT c.owner_generation, coalesce(w.epoch, 0), \
-                coalesce(k.numbers, '{}'::bigint[]), coalesce(k.hashes, '{}'::text[]) \
-         FROM shop.chain_cursor c \
-         LEFT JOIN shop.collection_walk w ON w.network = c.network \
-         LEFT JOIN LATERAL ( \
-             SELECT array_agg(p.block_number ORDER BY p.block_number DESC) AS numbers, \
-                    array_agg(p.block_hash ORDER BY p.block_number DESC) AS hashes \
-             FROM (SELECT q.block_number, q.block_hash FROM shop.chain_checkpoint q \
-                   WHERE q.indexer = c.indexer AND q.network = c.network \
-                     AND q.block_number <= $2 AND q.block_number >= $3 \
-                   ORDER BY q.block_number DESC LIMIT $4) p) k ON true \
-         WHERE c.indexer = 'collections' AND c.network = $1",
-    )
-    .bind(net)
-    .bind(finalized.min(indexed))
-    .bind(highest)
-    .bind(PIN_CANDIDATES)
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let Some((owner, epoch, numbers, hashes)) = found else {
-        anyhow::bail!("the collections walk has no cursor");
-    };
-    if (owner, epoch) != walk {
-        return Ok(None);
-    }
-    let mut refused: Vec<String> = Vec::new();
-    let mut pinned: Option<Scan> = None;
-    for (block_number, block_hash) in numbers.into_iter().zip(hashes) {
-        let candidate = Scan {
-            id: 0,
-            walk,
-            deployment: deployment.clone(),
-            block_number,
-            block_hash: block_hash.to_ascii_lowercase(),
-            last_id: String::new(),
-            finished: false,
-            negatives_done: false,
+        tx.commit().await?;
+        let Some((owner, epoch, number, hash)) = found else {
+            anyhow::bail!("the collections walk has no cursor");
         };
-        let served = graph
-            .call(
-                "query($h: Bytes!) { _meta(block: { hash: $h }) { deployment hasIndexingErrors block { number hash } } }",
-                json!({ "h": candidate.block_hash }),
-            )
-            .await;
-        match served.and_then(|data| check_meta(&data["_meta"], &candidate)) {
-            Ok(()) => {
-                pinned = Some(candidate);
-                break;
+        if (owner, epoch) != walk {
+            return Ok(None);
+        }
+        let (Some(block_number), Some(block_hash)) = (number, hash) else {
+            set_pin_below(db, None).await?;
+            anyhow::bail!(
+                "the subgraph serves no checkpoint of the collections walk covering the owed history; the search starts again from the newest"
+            );
+        };
+        if reads >= PIN_CANDIDATES {
+            anyhow::bail!(
+                "the subgraph refused {reads} reads of the collections walk's checkpoints; the search goes on at {block_number} and below"
+            );
+        }
+        reads += 1;
+        // Only an answer moves the search on: a refusal, or a block other than
+        // the checkpoint. A subgraph that fails to answer fails the attempt.
+        let refused = match graph.call(META_AT_HASH, json!({ "h": block_hash })).await {
+            Err(e) if e.is::<GraphRefused>() => format!("{e:#}"),
+            Err(e) => return Err(e),
+            Ok(data) => {
+                let meta = &data["_meta"];
+                anyhow::ensure!(
+                    meta["hasIndexingErrors"] == Value::Bool(false),
+                    "the subgraph reports indexing errors"
+                );
+                let deployment = meta["deployment"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment"))?;
+                let scan = Scan {
+                    id: 0,
+                    walk,
+                    deployment: deployment.to_string(),
+                    block_number,
+                    block_hash: block_hash.to_ascii_lowercase(),
+                    last_id: String::new(),
+                    finished: false,
+                    negatives_done: false,
+                };
+                match check_meta(meta, &scan) {
+                    Ok(()) => return write_pin(db, scan).await,
+                    Err(e) => format!("{e:#}"),
+                }
             }
-            Err(e) if out_of_budget(&e) => return Err(e),
-            Err(e) => refused.push(format!("{block_number}: {e:#}")),
+        };
+        tracing::info!(
+            block = block_number,
+            why = %refused,
+            "collections matic: the subgraph does not serve this checkpoint; the pin tries an older one"
+        );
+        set_pin_below(db, Some(block_number)).await?;
+        if !head_read && reads < PIN_CANDIDATES {
+            head_read = true;
+            reads += 1;
+            match graph
+                .call("{ _meta { block { number } } }", json!({}))
+                .await
+            {
+                Ok(head) => {
+                    if let Some(indexed) = head["_meta"]["block"]["number"].as_i64()
+                        && indexed < block_number
+                    {
+                        set_pin_below(db, Some(indexed.saturating_add(1))).await?;
+                    }
+                }
+                Err(e) if e.is::<GraphRefused>() => {}
+                Err(e) => return Err(e),
+            }
         }
     }
-    let Some(mut scan) = pinned else {
-        anyhow::bail!(
-            "the subgraph (indexed to {indexed}) serves no checkpoint of the collections walk covering the owed history{}{}",
-            if refused.is_empty() { "" } else { ": " },
-            refused.join("; ")
-        );
-    };
-    let (owner, epoch) = walk;
+}
+
+/// Keeps where the pin's search goes on (`None`: from the newest).
+async fn set_pin_below(db: Db<'_>, below: Option<i64>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO shop.curation_attestation (network, pin_below) VALUES ($1, $2) \
+         ON CONFLICT (network) DO UPDATE SET pin_below = EXCLUDED.pin_below",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(below)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Writes the pin `scan`, in one transaction fenced like [`fenced`] by its
+/// walk, under a new scan id, with the old scan's staging, deferrals, proven
+/// heights and log evidence dropped and the search mark cleared. `None` when the walk
+/// moved since.
+async fn write_pin(db: Db<'_>, mut scan: Scan) -> anyhow::Result<Option<Scan>> {
+    let net = ChainNet::Matic.db_name();
+    let (owner, epoch) = scan.walk;
     let mut tx = db.begin().await?;
     // The scan's row first, then the reads lock, as every write takes them.
     sqlx::query("SELECT 1 FROM shop.curation_attestation WHERE network = $1 FOR UPDATE")
@@ -617,7 +672,8 @@ async fn pin(
          ON CONFLICT (network) DO UPDATE SET scan_id = a.scan_id + 1, \
              walk_owner = EXCLUDED.walk_owner, walk_epoch = EXCLUDED.walk_epoch, \
              deployment = EXCLUDED.deployment, block_number = EXCLUDED.block_number, \
-             block_hash = EXCLUDED.block_hash, last_id = '', finished_at = NULL, negatives_at = NULL \
+             block_hash = EXCLUDED.block_hash, last_id = '', finished_at = NULL, negatives_at = NULL, \
+             pin_below = NULL \
          RETURNING scan_id",
     )
     .bind(net)
@@ -638,6 +694,10 @@ async fn pin(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM shop.curation_attestation_height WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM shop.curation_attestation_log WHERE network = $1")
         .bind(net)
         .execute(&mut *tx)
         .await?;
@@ -706,7 +766,8 @@ struct Budgeted<'a> {
 
 impl Budgeted<'_> {
     /// One call. Cut short by the deadline it is [`OutOfBudget`]; past its
-    /// own `cap` the subgraph stalled, a failure the repair backs off for.
+    /// own `cap` the subgraph stalled, a failure the repair backs off for;
+    /// answered with GraphQL errors it is [`GraphRefused`].
     async fn call(&self, query: &str, variables: Value) -> anyhow::Result<Value> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -715,7 +776,7 @@ impl Budgeted<'_> {
         let wait = left.min(self.cap);
         match tokio::time::timeout(
             wait,
-            crate::chain_index::graph::graph_query(
+            crate::chain_index::graph::graph_query_classified(
                 self.graph.index,
                 self.graph.url,
                 query,
@@ -724,7 +785,11 @@ impl Budgeted<'_> {
         )
         .await
         {
-            Ok(answer) => answer.map_err(|e| anyhow::anyhow!("subgraph: {e}")),
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(crate::chain_index::graph::GraphQueryError::Refused(e))) => {
+                Err(GraphRefused(e).into())
+            }
+            Ok(Err(e)) => Err(anyhow::anyhow!("subgraph: {e}")),
             Err(_) if wait < self.cap => Err(OutOfBudget.into()),
             Err(_) => Err(anyhow::anyhow!(
                 "the subgraph did not answer within {:?}",
@@ -963,6 +1028,7 @@ async fn confirm_staged(
         .map(|c| ((c.block_number, c.log_index), c))
         .collect();
     let mut tried: Vec<(i64, i32)> = Vec::new();
+    let mut kept = kept_evidence(db).await?;
     loop {
         if Instant::now() >= db.calls_end {
             return Ok(false);
@@ -1018,11 +1084,14 @@ async fn confirm_staged(
                 )),
             }
         }
-        verdicts.extend(confirm_attested(rpc, &unique, db.calls_end, db.call_cap).await);
+        let (read, evidence) =
+            confirm_attested(rpc, &unique, &kept, db.calls_end, db.call_cap).await;
+        verdicts.extend(read);
         let next = next_chunk(*chunk, pending.len(), &verdicts);
-        let Some(saved) = save(db, scan, &verdicts, next).await? else {
+        let Some(saved) = save(db, scan, &verdicts, next, &evidence).await? else {
             return Ok(false);
         };
+        remember(&mut kept, &verdicts, evidence);
         *chunk = next;
         done.confirmed += saved.written;
         done.disagreed += saved.disputed;
@@ -1110,7 +1179,8 @@ async fn settle_negatives(
             !deferred.contains(&at)
         })
         .collect();
-    if negatives(db, rpc, graph, scan, &left, proven, chunk, done).await? && !waiting {
+    let kept = kept_evidence(db).await?;
+    if negatives(db, rpc, graph, scan, &left, proven, kept, chunk, done).await? && !waiting {
         let Some(mut tx) = fenced(db, scan).await? else {
             return Ok(());
         };
@@ -1208,28 +1278,48 @@ fn log_of_candidate<'l>(
     }
 }
 
+/// Each event's log evidence, kept across attempts: the transaction (hash,
+/// index in its block) its log at its position gave, once that log passed
+/// every check, by event position.
+type Kept = HashMap<(i64, i32), (String, i32)>;
+
+/// What a confirmation learned besides its verdicts: evidence to keep
+/// (events whose log passed every check but whose transaction was not read)
+/// and kept evidence to forget (a position that no longer holds that
+/// transaction, so the log is read again).
+#[derive(Default)]
+struct Evidence {
+    keep: Vec<((i64, i32), (String, i32))>,
+    forget: Vec<(i64, i32)>,
+}
+
 /// The block logs and the transactions behind `wanted` (each candidate with
 /// the hash it must carry, if known, and the block hash its log must sit
 /// in, if known), read through the walk's RPC before `deadline`, each
-/// request waiting `cap` at most: per
-/// candidate, the transaction's hash, index and what it is to the
-/// committee ([`curations::committee_call`]), or why not.
+/// request waiting `cap` at most: per candidate, the transaction's hash,
+/// index and what it is to the committee ([`curations::committee_call`]),
+/// or why not. An event with `kept` evidence skips its log and reads only
+/// its transaction; one whose log is read but not its transaction gives
+/// evidence to keep, so every completed request counts.
 async fn confirm(
     rpc: &Rpc<'_>,
     wanted: &[(&Candidate, Option<&str>, Option<&str>)],
+    kept: &Kept,
     deadline: Instant,
     cap: Duration,
-) -> Vec<Result<(String, i32, Committee), Verdict>> {
+) -> (Vec<Result<(String, i32, Committee), Verdict>>, Evidence) {
     let topics: Vec<String> = curations::TX_KINDS
         .iter()
         .filter_map(|k| tx_kind_topic(k))
         .collect();
     let mut blocks: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
     for (c, ..) in wanted {
-        blocks
-            .entry(c.block_number)
-            .or_default()
-            .insert(c.collection.clone());
+        if !kept.contains_key(&(c.block_number, c.log_index)) {
+            blocks
+                .entry(c.block_number)
+                .or_default()
+                .insert(c.collection.clone());
+        }
     }
     let requests: Vec<(&str, Value)> = blocks
         .iter()
@@ -1243,8 +1333,13 @@ async fn confirm(
         .copied()
         .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
         .collect();
-    let mut placed: Vec<Result<(String, i32), Verdict>> = Vec::with_capacity(wanted.len());
+    // Each event's transaction (hash, index) and whether it was kept.
+    let mut placed: Vec<Result<(String, i32, bool), Verdict>> = Vec::with_capacity(wanted.len());
     for (c, hash, block_hash) in wanted {
+        if let Some((h, i)) = kept.get(&(c.block_number, c.log_index)) {
+            placed.push(Ok((h.clone(), *i, true)));
+            continue;
+        }
         placed.push(match logs.get(&c.block_number) {
             Some(Reply::Answer(Value::Array(list))) => {
                 match log_of_candidate(c, list, *block_hash) {
@@ -1257,8 +1352,10 @@ async fn confirm(
                         let index =
                             hex_field(log, "transactionIndex").and_then(|i| i32::try_from(i).ok());
                         match (found, index, *hash) {
-                            (Some(found), Some(index), None) => Ok((found, index)),
-                            (Some(found), Some(index), Some(h)) if h == found => Ok((found, index)),
+                            (Some(found), Some(index), None) => Ok((found, index, false)),
+                            (Some(found), Some(index), Some(h)) if h == found => {
+                                Ok((found, index, false))
+                            }
                             (Some(found), Some(_), Some(h)) => Err(Verdict::Disagreed(format!(
                                 "contradicts: the chain's log at block {} log index {} is in transaction {found}; the subgraph's curation names {h}",
                                 c.block_number, c.log_index
@@ -1278,7 +1375,7 @@ async fn confirm(
     let positions: BTreeSet<(i64, i32)> = wanted
         .iter()
         .zip(&placed)
-        .filter_map(|((c, ..), p)| p.as_ref().ok().map(|(_, i)| (c.block_number, *i)))
+        .filter_map(|((c, ..), p)| p.as_ref().ok().map(|(_, i, _)| (c.block_number, *i)))
         .collect();
     let requests: Vec<(&str, Value)> = positions
         .iter()
@@ -1294,17 +1391,21 @@ async fn confirm(
         .copied()
         .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
         .collect();
-    wanted
-        .iter()
-        .zip(placed)
-        .map(|((c, ..), p)| {
-            let (hash, index) = p?;
-            match answers.get(&(c.block_number, index)) {
-                Some(Reply::Answer(tx)) => match (
-                    tx.get("hash").and_then(Value::as_str),
-                    tx.get("from").and_then(Value::as_str),
-                    tx.get("input").and_then(Value::as_str),
-                ) {
+    let mut evidence = Evidence::default();
+    let mut outcomes = Vec::with_capacity(wanted.len());
+    for ((c, ..), p) in wanted.iter().zip(placed) {
+        let (hash, index, was_kept) = match p {
+            Ok(p) => p,
+            Err(v) => {
+                outcomes.push(Err(v));
+                continue;
+            }
+        };
+        let event = (c.block_number, c.log_index);
+        outcomes.push(match answers.get(&(c.block_number, index)) {
+            Some(Reply::Answer(tx)) => {
+                let shown = tx.get("hash").and_then(Value::as_str);
+                match (shown, tx.get("from").and_then(Value::as_str), tx.get("input").and_then(Value::as_str)) {
                     (Some(h), Some(from), Some(input)) if h.eq_ignore_ascii_case(&hash) => {
                         match curations::committee_call(from, input) {
                             Some(call) => Ok((hash, index, call)),
@@ -1313,6 +1414,12 @@ async fn confirm(
                             None => Err(Verdict::Unsettled),
                         }
                     }
+                    // Another transaction, or none, at a kept position: the
+                    // position is forgotten and the log read again.
+                    _ if was_kept && !shown.is_some_and(|h| h.eq_ignore_ascii_case(&hash)) => {
+                        evidence.forget.push(event);
+                        Err(Verdict::Unsettled)
+                    }
                     (Some(h), ..) if !h.eq_ignore_ascii_case(&hash) => {
                         Err(Verdict::Disagreed(format!(
                             "contradicts: the chain's transaction at block {} index {index} is {h}; the log at log index {} names {hash}",
@@ -1320,12 +1427,21 @@ async fn confirm(
                         )))
                     }
                     _ => Err(Verdict::Unsettled),
-                },
-                Some(Reply::Untried) => Err(Verdict::Untried),
-                _ => Err(Verdict::Unsettled),
+                }
             }
-        })
-        .collect()
+            // Not answered: the log's evidence is kept for the next try.
+            reply => {
+                if !was_kept {
+                    evidence.keep.push((event, (hash, index)));
+                }
+                match reply {
+                    Some(Reply::Untried) => Err(Verdict::Untried),
+                    _ => Err(Verdict::Unsettled),
+                }
+            }
+        });
+    }
+    (outcomes, evidence)
 }
 
 /// Confirms each attested candidate: the transaction the subgraph names,
@@ -1333,15 +1449,16 @@ async fn confirm(
 async fn confirm_attested<'c>(
     rpc: &Rpc<'_>,
     matched: &[(&'c Candidate, Attestation)],
+    kept: &Kept,
     deadline: Instant,
     cap: Duration,
-) -> Vec<(&'c Candidate, Verdict)> {
+) -> (Vec<(&'c Candidate, Verdict)>, Evidence) {
     let wanted: Vec<(&Candidate, Option<&str>, Option<&str>)> = matched
         .iter()
         .map(|(c, a)| (*c, Some(a.tx_hash.as_str()), None))
         .collect();
-    let read = confirm(rpc, &wanted, deadline, cap).await;
-    matched
+    let (read, evidence) = confirm(rpc, &wanted, kept, deadline, cap).await;
+    let verdicts = matched
         .iter()
         .zip(read)
         .map(|((c, a), r)| {
@@ -1369,7 +1486,8 @@ async fn confirm_attested<'c>(
             };
             (*c, verdict)
         })
-        .collect()
+        .collect();
+    (verdicts, evidence)
 }
 
 /// The candidates the subgraph has no curation for: confirmed against the
@@ -1380,8 +1498,9 @@ async fn confirm_attested<'c>(
 /// blocks a round ([`META_BATCH`] at most), each saved as it completes. A
 /// height the subgraph proved is kept for the scan
 /// (`shop.curation_attestation_height`, `proven` as read) as soon as it is
-/// read, so an attempt cut after it asks only the RPC again: every step a
-/// slow endpoint completes is kept. Whether every one was settled.
+/// read, and so is each event's checked log (`kept`, [`Evidence`]), so an
+/// attempt cut after either goes on from it: every step a slow endpoint
+/// completes is kept. Whether every one was settled.
 #[allow(
     clippy::too_many_arguments,
     reason = "one attempt's inputs and its tally"
@@ -1393,6 +1512,7 @@ async fn negatives(
     scan: &Scan,
     left: &[&Candidate],
     mut proven: HashMap<i64, String>,
+    mut kept: Kept,
     chunk: &mut i64,
     done: &mut Attested,
 ) -> anyhow::Result<bool> {
@@ -1458,7 +1578,7 @@ async fn negatives(
             .iter()
             .filter_map(|c| Some((*c, None, Some(hashes.get(&c.block_number)?.as_str()))))
             .collect();
-        let read = confirm(rpc, &wanted, db.calls_end, db.call_cap).await;
+        let (read, evidence) = confirm(rpc, &wanted, &kept, db.calls_end, db.call_cap).await;
         let mut verdicts: Vec<(&Candidate, Verdict)> = in_batch
             .iter()
             .filter(|c| !hashes.contains_key(&c.block_number))
@@ -1490,14 +1610,46 @@ async fn negatives(
             settled = false;
         }
         let next = next_chunk(*chunk, batch.len(), &verdicts);
-        let Some(saved) = save(db, scan, &verdicts, next).await? else {
+        let Some(saved) = save(db, scan, &verdicts, next, &evidence).await? else {
             return Ok(false);
         };
+        remember(&mut kept, &verdicts, evidence);
         *chunk = next;
         done.negatives += saved.written;
         done.disagreed += saved.disputed;
     }
     Ok(settled)
+}
+
+/// The log evidence kept for the scan ([`Kept`]).
+async fn kept_evidence(db: Db<'_>) -> anyhow::Result<Kept> {
+    let mut tx = db.begin().await?;
+    let rows: Vec<(i64, i32, String, i32)> = sqlx::query_as(
+        "SELECT block_number, log_index, tx_hash, tx_index FROM shop.curation_attestation_log \
+         WHERE network = $1",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(b, l, h, i)| ((b, l), (h, i)))
+        .collect())
+}
+
+/// `kept` after a save of `verdicts` and `evidence`: what was kept added,
+/// what was forgotten or settled (confirmed, disputed) dropped.
+fn remember(kept: &mut Kept, verdicts: &[(&Candidate, Verdict)], evidence: Evidence) {
+    for (c, v) in verdicts {
+        if matches!(v, Verdict::Confirmed { .. } | Verdict::Disagreed(_)) {
+            kept.remove(&(c.block_number, c.log_index));
+        }
+    }
+    for event in evidence.forget {
+        kept.remove(&event);
+    }
+    kept.extend(evidence.keep);
 }
 
 /// Keeps the heights the subgraph proved (height, block hash) for the scan,
@@ -1743,13 +1895,15 @@ struct Saved {
 /// its block time), with that event's disagreement and deferral cleared in
 /// the same statement; each disagreement recorded; each event whose
 /// evidence was missing deferred (30 seconds, doubling, at most an hour);
-/// and the next round's size, `chunk`. `None`, with nothing written, when
-/// the scan or the walk moved.
+/// the next round's size, `chunk`; and the log `evidence`: kept, or
+/// forgotten along with that of every event settled. `None`, with nothing
+/// written, when the scan or the walk moved.
 async fn save(
     db: Db<'_>,
     scan: &Scan,
     verdicts: &[(&Candidate, Verdict)],
     chunk: i64,
+    evidence: &Evidence,
 ) -> anyhow::Result<Option<Saved>> {
     let net = ChainNet::Matic.db_name();
     let Some(mut tx) = fenced(db, scan).await? else {
@@ -1835,6 +1989,40 @@ async fn save(
         .bind(net)
         .bind(deferred.iter().map(|(b, _)| *b).collect::<Vec<_>>())
         .bind(deferred.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+    }
+    let dropped: Vec<(i64, i32)> = verdicts
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Confirmed { .. } | Verdict::Disagreed(_)))
+        .map(|(c, _)| (c.block_number, c.log_index))
+        .chain(evidence.forget.iter().copied())
+        .collect();
+    if !dropped.is_empty() {
+        sqlx::query(
+            "DELETE FROM shop.curation_attestation_log g USING UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
+             WHERE g.network = $1 AND g.block_number = u.b AND g.log_index = u.l",
+        )
+        .bind(net)
+        .bind(dropped.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(dropped.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !evidence.keep.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index) \
+             SELECT $1, u.b, u.l, u.h, u.i FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[]) AS u(b, l, h, i) \
+             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             ON CONFLICT (network, block_number, log_index) DO UPDATE \
+             SET tx_hash = EXCLUDED.tx_hash, tx_index = EXCLUDED.tx_index",
+        )
+        .bind(net)
+        .bind(evidence.keep.iter().map(|((b, _), _)| *b).collect::<Vec<_>>())
+        .bind(evidence.keep.iter().map(|((_, l), _)| *l).collect::<Vec<_>>())
+        .bind(evidence.keep.iter().map(|(_, (h, _))| h.as_str()).collect::<Vec<_>>())
+        .bind(evidence.keep.iter().map(|(_, (_, i))| *i).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
     }

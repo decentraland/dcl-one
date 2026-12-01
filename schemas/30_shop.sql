@@ -18008,7 +18008,9 @@ CREATE INDEX collection_event_tx_hash_idx
 -- before a scan is pinned, when the pin columns are NULL; three failures in
 -- a row pin an unfinished scan again). `confirm_chunk` is the size of the
 -- confirmation's rounds, halved after a round a slow endpoint cut with
--- nothing settled and doubled back, to 100, after a whole one.
+-- nothing settled and doubled back, to 100, after a whole one. `pin_below`
+-- is where a pin's search for a checkpoint the subgraph serves goes on:
+-- only checkpoints under it are tried (NULL: from the newest).
 CREATE TABLE shop.curation_attestation (
     network text PRIMARY KEY,
     scan_id bigint NOT NULL DEFAULT 0,
@@ -18023,6 +18025,7 @@ CREATE TABLE shop.curation_attestation (
     retry_after timestamp without time zone,
     failures integer NOT NULL DEFAULT 0,
     confirm_chunk integer NOT NULL DEFAULT 100,
+    pin_below bigint,
     CONSTRAINT curation_attestation_network CHECK (network = 'matic'),
     CONSTRAINT curation_attestation_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_pinned CHECK (num_nulls(walk_owner, walk_epoch, deployment, block_number, block_hash) IN (0, 5)),
@@ -18063,6 +18066,26 @@ CREATE TABLE shop.curation_attestation_height (
     CONSTRAINT curation_attestation_height_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_height_scan FOREIGN KEY (network)
         REFERENCES shop.curation_attestation (network) ON DELETE CASCADE
+);
+
+-- A candidate event's log evidence for the current scan: the transaction
+-- (hash, index in its block) its log at its position gave, once that log
+-- passed every check (the stored event's fields, and the attested hash or
+-- the proven block hash), kept while the transaction is not read yet, so an
+-- attempt cut after the log goes on from it. A position that no longer
+-- holds that transaction is forgotten, and the log read again. Cleared when
+-- a new scan is pinned; it goes with its event.
+CREATE TABLE shop.curation_attestation_log (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    tx_hash text NOT NULL,
+    tx_index integer NOT NULL,
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT curation_attestation_log_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT curation_attestation_log_index CHECK (tx_index >= 0),
+    CONSTRAINT curation_attestation_log_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
 );
 
 -- A candidate event of the current scan whose evidence a request did not

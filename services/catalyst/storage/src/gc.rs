@@ -345,6 +345,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a Polygon block hash the subgraph proved at a height",
     ),
     (
+        "shop.curation_attestation_log.tx_hash",
+        "a transaction hash",
+    ),
+    (
         "shop.collection_event.content_hash",
         "the content hash a collection's item records on chain; the item's deployment references its blobs",
     ),

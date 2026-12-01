@@ -3969,9 +3969,16 @@ correctly indexed view of the same Polygon deployment.
 - **Attest.** The subgraph's `Curation` names the transaction and the curator.
   - Every page and its `_meta` are read at one finalized block the walk
     retained: the newest `shop.chain_checkpoint` of the collections walk the
-    subgraph serves. It is at or below the finalized block and the
-    subgraph's own indexed block, and at or above every candidate. The four
-    newest such checkpoints are tried in turn.
+    subgraph serves, at or below the finalized block and at or above every
+    candidate.
+    - The newest is tried first, one subgraph read when it is served.
+    - A refusal (a GraphQL error, or another block) lowers `pin_below` on the
+      scan's row, so the search goes on under it, in that attempt or the
+      next. The subgraph's own indexed block then lowers it past every
+      checkpoint the subgraph hasn't reached.
+    - A subgraph that fails to answer fails the attempt instead.
+    - An attempt makes four such reads at most, and the search starts again
+      from the newest once nothing covering is left under the mark.
   - They come from one deployment, with no indexing errors and no GraphQL
     errors. The scan is kept in `shop.curation_attestation`; its position
     there is only a scheduling hint.
@@ -4031,14 +4038,26 @@ correctly indexed view of the same Polygon deployment.
 - **Bounded.** An attempt spends at most 10 seconds, its database waits
   included: the whole attempt is cut at its deadline, and each of its
   transactions sets `lock_timeout` and `statement_timeout` to the time left,
-  so no statement of a cut attempt goes on waiting. Network calls stop a
+  so no statement of a cut attempt goes on waiting. A single RPC request
+  goes plain, never as a batch of one. Network calls stop a
   fifth of the budget early, so every round they complete is saved. Each
-  subgraph call takes at most half the budget, each RPC request a third.
+  subgraph call and each RPC request takes at most half the budget.
   The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
   round a slow endpoint cut with nothing settled, and double back after a
   whole one. A subgraph that fails or stalls backs the repair
   off on its own (`retry_after`, 30 seconds doubling, at most an hour), and
   the walk goes on publishing.
+- **Every completed request is kept.** A step that takes several requests
+  goes on, in the next attempt, from the last one that completed:
+  - the pin's search mark;
+  - each page, with the scan's position;
+  - each proven height;
+  - each event's checked log (`shop.curation_attestation_log`: its
+    transaction's hash and index, kept until the transaction is read).
+
+  So a source slow enough that one request fills an attempt still finishes
+  every step. A kept position that no longer holds its transaction is
+  forgotten, and the log read again.
 - **Re-scans.** A finished scan starts again, at a newer pin, at most once a
   day while candidates still have no row: a day after its negatives check,
   or after its end while some negative was never proven. It reads disputed
