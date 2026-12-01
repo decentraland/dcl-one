@@ -1474,7 +1474,7 @@ jobs:
         env:
           VERSION: ${{ needs.publish-web.outputs.version }}
         run: |
-          tags=$(curl -fsS --retry 5 --retry-delay 15 --retry-max-time 120 --max-time 10 \
+          tags=$(curl -fsS --retry 5 --retry-connrefused --retry-delay 15 --retry-max-time 120 --max-time 10 \
             'https://registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags')
           next=$(jq -er .next <<< "$tags")
           run_id='^[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)\.commit-'

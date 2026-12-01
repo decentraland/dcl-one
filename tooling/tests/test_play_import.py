@@ -1262,10 +1262,11 @@ class PlayImportTests(unittest.TestCase):
         with patch.object(play, 'api', return_value=run(run_attempt=2, status='in_progress', conclusion=None)), \
                 self.assertRaisesRegex(RuntimeError, 'still pending'):
             play.verify_production(receipt)
-        with patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
-                {'total_count': 1, 'artifacts': [{**record, 'id': 2}]}]), \
-                self.assertRaisesRegex(ValueError, 'missing, expired or changed'):
-            play.verify_production(receipt)
+        for artifacts in ([{**record, 'id': 2}], [record, {**record, 'id': 2}]):
+            with self.subTest(artifacts=artifacts), patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
+                    {'total_count': len(artifacts), 'artifacts': artifacts}]), \
+                    self.assertRaisesRegex(ValueError, 'missing, expired or changed'):
+                play.verify_production(receipt)
         receipt.write_text(json.dumps({**json.loads(receipt.read_text()), 'run_attempt': 2}))
         with patch.object(play, 'api', return_value=run()), self.assertRaisesRegex(ValueError, 'identity changed'):
             play.verify_production(receipt)
