@@ -33,6 +33,9 @@
 # And with one setting, which changes nothing QuickJS does until it is set: how many calls and
 # jumps of a script go by between two calls of the interrupt handler
 # (`quickjs-interrupt-period.patch`, for `src/profile.rs`).
+# And with runtime hooks for the bytecode-to-wasm micro-JIT (`quickjs-wasm-jit.patch`, for
+# `src/jit.rs`): monotonic shape IDs, prototype invalidation epoch, inline-cache helpers, and
+# hot-function dispatch with OSR fallback back to `JS_CallInternal`.
 # The copy is made under `js-guest/target`, again whenever the patches change.
 #
 # `rquickjs-sys` builds QuickJS for wasm32 against a libc it carries, so all it needs is a C

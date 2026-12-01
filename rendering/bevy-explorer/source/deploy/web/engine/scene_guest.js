@@ -267,6 +267,8 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
 
   // What only the guest shipped with the engine is given: a scene's own module that imports
   // from `dcl_engine` fails to instantiate, like any import outside `dcl`.
+  let guest;
+  let jitEnv;
   if (source !== undefined) {
     const text = encoder.encode(source);
     imports.dcl_engine = {
@@ -277,6 +279,29 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
       profile_put: (ptr, len) => {
         noted = view(ptr, len).slice();
       },
+      jit_compile: (ptr, len) => {
+        try {
+          if (!jitEnv) {
+            const table = guest.__indirect_function_table;
+            if (!(table instanceof WebAssembly.Table)) return -1;
+            jitEnv = { memory: guest.memory, table };
+            for (const [k, v] of Object.entries(guest)) {
+              if (k.startsWith("jit_") && typeof v === "function") jitEnv[k] = v;
+            }
+          }
+          const bytes = view(ptr, len).slice();
+          const mod = new WebAssembly.Module(bytes);
+          const inst = new WebAssembly.Instance(mod, { e: jitEnv });
+          const f = inst.exports.f;
+          const g = inst.exports.g;
+          const table = guest.__indirect_function_table;
+          const idx = table.grow(g ? 2 : 1, f);
+          if (g) table.set(idx + 1, g);
+          return idx;
+        } catch {
+          return -1;
+        }
+      },
     };
   }
 
@@ -284,7 +309,7 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
   const instantiated = await WebAssembly.instantiate(code, imports);
   // bytes answer with { module, instance }, a compiled module with the instance itself
   const instance = instantiated.instance ?? instantiated;
-  const guest = instance.exports;
+  guest = instance.exports;
   memory = guest.memory;
   if (!(memory instanceof WebAssembly.Memory)) {
     throw new GuestFatal("the guest exports no memory");

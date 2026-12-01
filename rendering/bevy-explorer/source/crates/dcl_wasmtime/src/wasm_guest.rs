@@ -347,6 +347,9 @@ struct Host {
     sampler: Option<Sampler>,
     // what the guest handed over as it stopped noting where its script's time goes
     noted: Option<Vec<u8>>,
+    // dynamic side-module linker & indirect table for the interpreter guest's micro-JIT
+    jit_linker: Option<Linker<Host>>,
+    jit_table: Option<wasmtime::Table>,
 }
 
 impl Host {
@@ -686,6 +689,51 @@ fn engine_imports(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             Ok(())
         },
     )?;
+    linker.func_wrap(
+        "dcl_engine",
+        "jit_compile",
+        |mut caller: Caller<'_, Host>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
+            let bytes = {
+                let (data, _) = memory(&mut caller)?;
+                read(data, ptr, len)?.to_vec()
+            };
+            let Some(jit_linker) = caller.data().jit_linker.clone() else {
+                return Ok(-1);
+            };
+            let Some(table) = caller.data().jit_table else {
+                return Ok(-1);
+            };
+            let Ok(chunk) = Module::new(caller.engine(), &bytes) else {
+                return Ok(-1);
+            };
+            let Ok(inst) = jit_linker.instantiate(&mut caller, &chunk) else {
+                return Ok(-1);
+            };
+            let Some(f) = inst.get_func(&mut caller, "f") else {
+                return Ok(-1);
+            };
+            let g = inst.get_func(&mut caller, "g");
+            let count = if g.is_some() { 2 } else { 1 };
+            let Ok(base) = table.grow(&mut caller, count, wasmtime::Ref::Func(None)) else {
+                return Ok(-1);
+            };
+            if table
+                .set(&mut caller, base, wasmtime::Ref::Func(Some(f)))
+                .is_err()
+            {
+                return Ok(-1);
+            }
+            if let Some(g) = g {
+                if table
+                    .set(&mut caller, base + 1, wasmtime::Ref::Func(Some(g)))
+                    .is_err()
+                {
+                    return Ok(-1);
+                }
+            }
+            Ok(base as i32)
+        },
+    )?;
     Ok(())
 }
 
@@ -736,11 +784,11 @@ impl Guest {
     ) -> wasmtime::Result<Self> {
         let mut linker = Linker::new(&ENGINE);
         imports(&mut linker)?;
-        let module = match code {
-            Code::Scene(wasm) => Module::new(&ENGINE, wasm)?,
+        let (module, is_interpreter) = match code {
+            Code::Scene(wasm) => (Module::new(&ENGINE, wasm)?, false),
             Code::Interpreter(module) => {
                 engine_imports(&mut linker)?;
-                module
+                (module, true)
             }
         };
 
@@ -771,10 +819,13 @@ impl Guest {
                 sync_result: Vec::new(),
                 limits: StoreLimitsBuilder::new()
                     .memory_size(MAX_GUEST_MEMORY_BYTES)
+                    .table_elements(65_536)
                     .build(),
                 started: Instant::now(),
                 sampler,
                 noted: None,
+                jit_linker: None,
+                jit_table: None,
             },
         );
         store.limiter(|host| &mut host.limits);
@@ -799,6 +850,26 @@ impl Guest {
 
         // an import outside `dcl`, or one this host does not have, fails here
         let instance = linker.instantiate(&mut store, &module)?;
+        if is_interpreter {
+            if let (Some(mem), Some(table)) = (
+                instance.get_memory(&mut store, "memory"),
+                instance.get_table(&mut store, "__indirect_function_table"),
+            ) {
+                let jit_exports: Vec<(String, Extern)> = instance
+                    .exports(&mut store)
+                    .filter(|e| e.name().starts_with("jit_"))
+                    .map(|e| (e.name().to_owned(), e.into_extern()))
+                    .collect();
+                let mut jit_linker = Linker::new(&ENGINE);
+                jit_linker.define(&store, "e", "memory", mem)?;
+                jit_linker.define(&store, "e", "table", table)?;
+                for (name, ext) in jit_exports {
+                    jit_linker.define(&store, "e", &name, ext)?;
+                }
+                store.data_mut().jit_linker = Some(jit_linker);
+                store.data_mut().jit_table = Some(table);
+            }
+        }
         let version = instance
             .get_typed_func::<(), i32>(&mut store, "dcl_abi_version")?
             .call(&mut store, ())?;
@@ -1573,15 +1644,23 @@ mod tests {
         panic!("{difference}");
     }
 
+    static TEST_GUEST: Lazy<Module> = Lazy::new(|| {
+        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
+            .expect("build the interpreter guest first");
+        Module::new(&ENGINE, wasm).unwrap()
+    });
+
+    fn test_guest_module() -> Module {
+        TEST_GUEST.clone()
+    }
+
     fn differences_from_v8(
         source: &str,
         engine: &impl Fn() -> Engine,
         ticks: usize,
         exact: bool,
     ) -> Result<(), String> {
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = || SceneJsFile(std::sync::Arc::new(source.to_owned()));
         let guest = play_against(
             engine(),
@@ -1763,18 +1842,14 @@ mod tests {
     }
 
     fn interpret(source: String, files: &[(&str, Vec<u8>)], ticks: usize) -> Vec<String> {
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(source));
         play_engine(Code::Interpreter(module), scene_js, files, ticks)
     }
 
     /// What a script logs in the interpreter guest, against `engine`.
     fn interpret_against(engine: Engine, source: String, ticks: usize) -> Vec<String> {
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(source));
         play_against(
             engine,
@@ -2003,9 +2078,7 @@ mod tests {
                 await crdtSendToRenderer({ data: new Uint8Array(0) });
             };
         "#;
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(source.to_owned()));
         let played = play_against(
             Engine::with_files(&[]),
@@ -2053,9 +2126,7 @@ mod tests {
                 await crdtSendToRenderer({ data: new Uint8Array(0) });
             };
         "#;
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(source.to_owned()));
         // each answer hands the scene a second, so this covers five updates
         let engine = Engine {
@@ -2124,9 +2195,7 @@ mod tests {
                 sorts();
             };
         "#;
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(source.to_owned()));
         let engine = Engine {
             profiles: Some((2, 5000)),
@@ -2165,9 +2234,7 @@ mod tests {
     #[test]
     #[ignore = "needs the guest built: see scene-runtime/README.md"]
     fn a_profile_names_places_in_the_files_a_bundle_was_built_from() {
-        let wasm = std::fs::read(format!("{GUESTS}/built/js_guest.wasm"))
-            .expect("build the interpreter guest first");
-        let module = Module::new(&ENGINE, wasm).unwrap();
+        let module = test_guest_module();
         let scene_js = SceneJsFile(std::sync::Arc::new(
             include_str!("wasm_guest/tests/profiled_scene.js").to_owned(),
         ));

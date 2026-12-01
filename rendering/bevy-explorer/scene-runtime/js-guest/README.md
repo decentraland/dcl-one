@@ -107,6 +107,13 @@ handed where the scene's time went. How the hosts run it and what it can call is
   (`quickjs-plain-places.patch`), so the place one object had a field at is tried on the
   next, and the name is looked up only where that was not it. A field an object does not have
   for itself, a getter and a proxy are asked for by name, as before.
+- `src/jit.rs`, `src/jit_ops.rs`: runtime bytecode-to-wasm micro-JIT for hot QuickJS
+  functions (`quickjs-wasm-jit.patch`). Once a normal function crosses the call threshold it is
+  compiled into a Wasm 1.0 side-module sharing the guest's `memory` and growable
+  `__indirect_function_table` via the `dcl_engine.jit_compile` host import. Eligible functions
+  emit a register-resident fast entry called directly through `call_indirect`; unsupported
+  opcodes deopt back into `JS_CallInternal` at the exact bytecode PC, and if the host refuses
+  compilation the function keeps running in the interpreter.
 - `src/profile.rs`: where a scene's script time goes, for `/scene_profile`. Between
   `dcl_profile_start(interval_ms)` and `dcl_profile_stop()`, which a host calls between entry
   points, the running script's stack is noted each `interval_ms` of the time the guest spends
@@ -158,9 +165,10 @@ that tells whether two objects were made alike, for `src/places.rs`),
 `quickjs-json-plain.patch` (`JSON.stringify` with no
 replacer and no gap writes ordinary objects and arrays from how the interpreter keeps them),
 `quickjs-fill-in-place.patch` (`Array.prototype.fill` sets the entries an array holds in
-place, whether it keeps them in a row or as properties) and `quickjs-trim-last.patch` (an
+place, whether it keeps them in a row or as properties), `quickjs-trim-last.patch` (an
 array whose last entry is deleted, as `splice` deletes, goes on keeping its entries in a
-row).
+row) and `quickjs-wasm-jit.patch` (runtime hooks, inline-cache helpers and hot-function
+dispatch for `src/jit.rs`).
 The copy is made again whenever a patch changes. `rquickjs` builds QuickJS for
 `wasm32-unknown-unknown` against a libc it carries, so the build needs only a C compiler that
 targets wasm32 and `protoc`. Apple's clang does not target wasm32; the script uses Homebrew's

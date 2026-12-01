@@ -29,6 +29,11 @@ const HOST_APIS: [&str; 4] = ["http", "web_socket", "intl", "local_storage"];
 fn main() {
     // the interpreter recurses on this module's own stack
     println!("cargo:rustc-link-arg-cdylib=-zstack-size=4194304");
+    // export a growable indirect function table for the runtime bytecode-to-wasm JIT
+    println!("cargo:rustc-link-arg-cdylib=--export-table");
+    println!("cargo:rustc-link-arg-cdylib=--growable-table");
+    // build as a Wasm reactor (don't wrap every export in a .command_export that calls __stdio_exit)
+    println!("cargo:rustc-link-arg-cdylib=--export=__wasm_call_ctors");
 
     println!("cargo:rerun-if-env-changed=DCL_ONE_ROOT");
     println!("cargo:rerun-if-env-changed=PROTOC");

@@ -68,6 +68,8 @@ mod decode;
 mod ecs;
 mod input;
 mod intl;
+mod jit;
+mod jit_ops;
 mod number;
 mod places;
 mod profile;
