@@ -6,12 +6,10 @@ import { CatalystError } from "@/data/lib/catalyst/client";
 import type { Place } from "@/data/lib/catalyst/places/index";
 import { isMobileRequest, loadLivePlayers } from "@/data/lib/catalyst/places/live-players.server";
 import { loadPlaceTravel, loadWorldScenes } from "@/data/lib/catalyst/places/world-scenes";
-import { placeHref } from "../places/cards";
 
 /**
  * The scene page's data for the place `find` reads: travel, players in it now and, for a world, its scenes.
- * `path` is the page's own path; with `id`, a place whose canonical page is elsewhere (another id, or a World's
- * page) redirects there.
+ * `path` is the page's own path; with `id`, a place the API resolves to another id redirects to that id's page.
  */
 export async function loadPlaceDetail(request: Request, context: Readonly<RouterContextProvider>, find: (signal: AbortSignal) => Promise<Place | null>, { path, id }: { path: string; id?: string }) {
   const { sid, wrap, data } = await pageLoaderWith(request, context, { variant: "base" }, async () => {
@@ -24,11 +22,10 @@ export async function loadPlaceDetail(request: Request, context: Readonly<Router
   const { place, unavailable } = data;
   const url = new URL(request.url);
 
-  // A derive-era parcel id (the places API resolves it to the row serving that parcel today) and a
-  // World's name under `/places/<name>` get one canonical URL, so crawlers and bookmarks stop
-  // carrying the other spelling forward.
-  if (id !== undefined && place && placeHref(place) !== path) {
-    return redirect(`${placeHref(place)}${url.search}`, 301);
+  // A derive-era parcel id (the places API resolves it to the row serving that parcel today)
+  // gets one canonical URL, so crawlers and bookmarks stop carrying the retired id forward.
+  if (id !== undefined && place && place.id !== id) {
+    return redirect(`/places/${encodeURIComponent(place.id)}${url.search}`, 301);
   }
 
   const refreshRealm = url.searchParams.get("retry_travel") === "1";

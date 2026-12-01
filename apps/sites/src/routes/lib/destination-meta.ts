@@ -3,7 +3,7 @@ import type { MetaDescriptor } from "react-router";
 import { readJumpTarget } from "@/data/lib/catalyst/jump/jump";
 import type { Event } from "@/data/lib/catalyst/places/events";
 import type { Place } from "@/data/lib/catalyst/schema";
-import { placeHref } from "@/features/places/cards";
+import { placeHref } from "@/data/lib/catalyst/places/place-path";
 
 import { SITE_NAME, absoluteUrl, notFoundMeta, oneLine, socialMeta, SCHEMA_ORG, absoluteImage } from "./social-meta";
 

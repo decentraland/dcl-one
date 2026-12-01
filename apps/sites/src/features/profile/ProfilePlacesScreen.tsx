@@ -19,10 +19,10 @@ import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
 import { shortAddress } from "@/data/lib/catalyst/format/address";
 import { sceneJumpUrl, worldJumpUrl } from "@/data/lib/catalyst/places/presence";
+import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { placeLocation, type ProfilePlace } from "@/data/lib/catalyst/places/profile-places";
 import { normalizeAddress, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { openSignIn } from "../components/auth/signin-store";
-import { placeHref } from "../places/cards";
 
 import { useMyFavoritePlaces, usePlaceOwners, useProfilePlaces } from "./hooks";
 import { GET_A_NAME_HREF, MANAGE_WORLD_HREF, ProfileShell, type ProfileShellTab } from "./ProfileShell";
