@@ -2,7 +2,7 @@ import type { Scene } from '@dcl/schemas';
 import { getProjectWorldName } from '/@/lib/project-world';
 import { captureException } from '@sentry/electron/renderer';
 
-import { shouldUpdateDependencies } from './utils';
+import { FORCE_UPDATE_SDK_VERSIONS, FORCE_UPDATE_TAG, shouldUpdateDependencies } from './utils';
 import { actions } from './index';
 import { fs, npm, pkg, scene, settings, skills, workspace } from '#preload';
 
@@ -68,11 +68,19 @@ export const fetchSdkCommandsVersion = createAsyncThunk(
   }),
 );
 
+const getForcedSdkPackages = async (path: string) => {
+  const installed = await pkg.getPackageVersion(path, PACKAGES.SDK_PACKAGE);
+  if (!installed || !FORCE_UPDATE_SDK_VERSIONS.includes(installed)) return null;
+  return [PACKAGES.SDK_PACKAGE, PACKAGES.JS_RUNTIME].map(name => `${name}@${FORCE_UPDATE_TAG}`);
+};
+
 export const installProject = createAsyncThunk(
   'npm/install',
   async ({ path, packages }: { path: string; packages?: string[] }, { dispatch }) => {
     try {
       await npm.install(path, packages);
+      const forced = packages ? null : await getForcedSdkPackages(path);
+      if (forced) await npm.install(path, forced);
     } catch (error) {
       captureException(error, {
         tags: { source: 'workspace', event: 'npm-install' },
@@ -180,7 +188,13 @@ export const runProject = createAsyncThunk(
 
     try {
       dependencyAvailableUpdates = hasNodeModules
-        ? await workspace.getOutdatedPackages(project.path)
+        ? await (async () => {
+            const forced = await getForcedSdkPackages(project.path);
+            if (forced) {
+              await dispatch(installProject({ path: project.path, packages: forced })).unwrap();
+            }
+            return workspace.getOutdatedPackages(project.path);
+          })()
         : await (async () => {
             await dispatch(installProject({ path: project.path })).unwrap();
             return workspace.getOutdatedPackages(project.path);
