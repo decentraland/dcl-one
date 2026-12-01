@@ -95,6 +95,20 @@ describe("when the server asks the node about itself", () => {
     });
   });
 
+  describe("and the node answers unhealthy, as a node whose content sync is behind does", () => {
+    beforeEach(() => {
+      about = () =>
+        new Response(JSON.stringify({ configurations: { networkId: 11155111 } }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+    });
+
+    it("should give the network id its answer carries, since that is static config", async () => {
+      await expect(nodeAbout()).resolves.toMatchObject({ networkId: 11155111 });
+    });
+  });
+
   describe("and the node fails", () => {
     beforeEach(() => {
       about = () => new Response("down", { status: 503 });
