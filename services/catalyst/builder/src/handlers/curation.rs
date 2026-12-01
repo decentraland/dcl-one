@@ -21,11 +21,14 @@ use crate::http::{ApiData, ApiError};
 use crate::kept::Since;
 use crate::onchain::{self, CommitteeMemberOut, ReviewRowOut};
 
-/// `data` payload of `GET /v1/collections/curation`.
+/// `data` payload of `GET /v1/collections/curation`. `collections` is `null`
+/// on a node that cannot list the queue (it does not read both collections
+/// subgraphs, or the read failed), never an empty queue there; `committee`
+/// is always listed.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "builder/"))]
 pub struct CurationCollectionsOut {
-    pub collections: Vec<ReviewRowOut>,
+    pub collections: Option<Vec<ReviewRowOut>>,
     pub committee: Vec<CommitteeMemberOut>,
 }
 
@@ -63,12 +66,19 @@ fn parse_uuid(raw: &str) -> Result<Uuid, ApiError> {
 }
 
 /// The curation queue: the committee's current members (503 when it can't
-/// tell) and the collections under review from the collections subgraphs
-/// (empty without a reader).
+/// tell) and the collections under review from the collections subgraphs.
+/// A node that does not read both of them, or whose read of them fails,
+/// cannot list the queue: it answers its committee with `collections: null`,
+/// never an empty queue, since Sites reads that committee from this route to
+/// grant the Creator Hub curator seat.
 pub async fn get_curation_collections(
     State(state): State<SharedState>,
     _: Admin,
 ) -> Result<Json<ApiData<CurationCollectionsOut>>, ApiError> {
+    let reader = state
+        .market
+        .as_ref()
+        .filter(|m| onchain::configured(Some(m)));
     let committee = state
         .committee
         .members(&state, Since::read())
@@ -76,13 +86,15 @@ pub async fn get_curation_collections(
         .iter()
         .map(CommitteeMemberOut::from)
         .collect();
-    let collections = match state
-        .market
-        .as_ref()
-        .filter(|m| onchain::configured(Some(m)))
-    {
-        Some(market) => onchain::collections_under_review(market).await?,
-        None => Vec::new(),
+    let collections = match reader {
+        Some(market) => match onchain::collections_under_review(market).await {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                tracing::warn!(%error, "curation queue unavailable: answering the committee alone");
+                None
+            }
+        },
+        None => None,
     };
 
     Ok(Json(ApiData::ok(CurationCollectionsOut {
@@ -405,7 +417,7 @@ mod tests {
         use serde_json::json;
 
         let envelope = ApiData::ok(CurationCollectionsOut {
-            collections: Vec::new(),
+            collections: Some(Vec::new()),
             committee: Vec::new(),
         });
         let old = json!({
@@ -415,6 +427,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&envelope).unwrap(),
             json!({ "ok": true, "data": old }),
+        );
+
+        let unavailable = ApiData::ok(CurationCollectionsOut {
+            collections: None,
+            committee: Vec::new(),
+        });
+        assert_eq!(
+            serde_json::to_value(&unavailable).unwrap(),
+            json!({ "ok": true, "data": { "committee": [], "collections": Value::Null } }),
         );
 
         let item = ItemStatusPatchOut {
@@ -444,5 +465,45 @@ mod tests {
             "updated": 2u64,
         });
         assert_eq!(serde_json::to_value(&bulk).unwrap(), old_bulk);
+    }
+
+    /// A node that cannot list the queue answers its committee with
+    /// `collections: null`, never an empty queue: with one collections
+    /// reader of the two the listing merges, and with both when the read
+    /// fails. Sites reads that committee from this route to grant the
+    /// Creator Hub curator seat.
+    #[tokio::test]
+    async fn a_queue_it_cannot_list_answers_the_committee_with_collections_null() {
+        use crate::tests::support::{FakeCommittee, committee_index, state_without_db};
+
+        const MEMBER: &str = "0x00000000000000000000000000000000000000bb";
+        let fake = FakeCommittee::with(&[MEMBER]);
+        let one = committee_index(&fake).await;
+        let both = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
+            eth_collections_subgraph_url: one.settings.matic_collections_subgraph_url.clone(),
+            ..one.settings.clone()
+        });
+        both.allow_loopback_for_tests();
+
+        for market in [one, both] {
+            let state = state_without_db(Some(market)).await;
+            let answer = get_curation_collections(State(state), Admin::for_tests())
+                .await
+                .expect("the committee is answered")
+                .0;
+            assert!(
+                answer.data.collections.is_none(),
+                "a queue it cannot list is null, not empty"
+            );
+            assert_eq!(
+                answer
+                    .data
+                    .committee
+                    .iter()
+                    .map(|m| m.address.as_str())
+                    .collect::<Vec<_>>(),
+                vec![MEMBER]
+            );
+        }
     }
 }
