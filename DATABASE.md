@@ -3990,12 +3990,15 @@ NULL, not `strict`) reads as unknown until the gate checks it again:
   checked row is `strict` or unresolved, so it is never read again, and a
   restart goes on with the rows left.
 - **Its share of the gate.** The check takes a third of the curation budget.
-  It picks at most half the resolver's page of due rows (100), each with the
-  other unchecked rows at its position, due or not, and takes at most 200
-  rows in all: whole positions up to that, the first one partly only if it
-  alone is larger. Positions past it wait for a later attempt, and their
-  rows are logged at info. It reads 10 positions per chunk. The share bounds
-  it whole:
+  Its work is positions, one read each: it picks up to 100 due positions
+  (half the resolver's page), the least tried first, then the oldest, by
+  their first due row, and adds the other unchecked rows at each, due or
+  not, for the fence. A due row another writer holds is not picked while it
+  is held (`SKIP LOCKED`). An attempt holds 200 rows at most: the due rows of
+  the positions picked come before any row waiting its retry, so waiting rows
+  never push picked work out, and a position with more due rows than that is
+  taken alone, up to it. Rows past the bound wait for a later attempt and are
+  logged at info. It reads 10 positions per chunk. The share bounds it whole:
   - its requests stop a quarter of the share before its end, each waiting a
     quarter of the share at most, so a stalled batch and a stalled request
     still leave time for the requests after them and for the save;
@@ -4290,13 +4293,17 @@ correctly indexed view of the same Polygon deployment.
   means a Merkle proof of the block in its checkpoint (`bor_getRootHash` over
   sub-ranges), then receipt-trie and transaction-trie proofs.
 
-**Resolution.** The gate then reads the unresolved rows. It picks up to 200
-due rows per attempt, the least tried first, then the oldest, and takes
-with each the other unresolved rows of its transaction in its block, due or
-not, each with its version: one read of a transaction serves all its rows.
-An attempt takes at most 400 rows in all: whole transactions up to that, the
-first one partly only if it alone is larger. Transactions past it wait for
-a later attempt, and their rows are logged at info.
+**Resolution.** The gate then reads the unresolved rows. Its work is
+transactions, one read each however many events they carry: it picks up to
+200 due transactions per attempt, the least tried first, then the oldest, by
+their first due row. A due row another writer holds is not picked while it
+is held (`SKIP LOCKED`), so it never sits at the head of the line. With each
+transaction picked come its other unresolved rows in its block, due or not,
+each with its version: one read of a transaction serves all its rows. An
+attempt holds 400 rows at most: the due rows of the transactions picked come
+before any row waiting its retry, so waiting rows never push picked work
+out, and a transaction with more due rows than that is taken alone, up to
+it. Rows past the bound wait for a later attempt and are logged at info.
 - A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
   kind, and with its hash. Once found, the index is kept on the row, so a

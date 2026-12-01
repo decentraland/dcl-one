@@ -1605,43 +1605,31 @@ pub async fn gate(
     Ok(None)
 }
 
-/// Due curation events the resolution picks per gate attempt, at most (the
-/// check half as many). Each brings the other unresolved events of its
-/// transaction in its block, due or not, so an attempt can save more rows,
-/// up to [`rows_per_attempt`].
+/// Due transactions the resolution picks per gate attempt, at most (the check
+/// half as many positions): the unit of work, one read each, whatever its
+/// number of events. Their other events, due or not, come with them for the
+/// fence, up to [`rows_per_attempt`].
 const TXS_PER_GATE: i64 = 200;
 
-/// The rows an attempt takes at most for a `page` of picked rows, its
-/// expansion to their transactions' (or positions') other rows included:
-/// twice the page.
+/// The rows an attempt holds at most, for its memory, for a `page` of due
+/// transactions (or positions): twice the page. The due rows of the work
+/// picked fill it before any row waiting its retry, so the cut drops waiting
+/// rows first; a transaction with more due rows than this is taken alone,
+/// up to it, and the rest of its rows come in a later attempt.
 fn rows_per_attempt(page: i64) -> i64 {
     page.saturating_mul(2).max(1)
 }
 
-/// `rows` (at most `cap + 1`, in priority order) as whole groups of
-/// consecutive rows `same` puts together, at most `cap` rows: a group the cap
-/// cuts waits for a later attempt, unless it is the first, which is then
-/// taken up to the cap (alone, it is larger than the cap). With the rows
-/// left out of `total`, the number the selection matched.
-fn whole_groups<T>(
-    rows: Vec<T>,
-    cap: usize,
-    total: usize,
-    same: impl Fn(&T, &T) -> bool,
-) -> (Vec<Vec<T>>, usize) {
-    let cut = rows.len() > cap && same(&rows[cap - 1], &rows[cap]);
+/// `rows` as groups of consecutive rows `same` puts together, in order.
+fn groups<T>(rows: Vec<T>, same: impl Fn(&T, &T) -> bool) -> Vec<Vec<T>> {
     let mut groups: Vec<Vec<T>> = Vec::new();
-    for row in rows.into_iter().take(cap) {
+    for row in rows {
         match groups.last_mut() {
             Some(at) if same(&at[0], &row) => at.push(row),
             _ => groups.push(vec![row]),
         }
     }
-    if cut && groups.len() > 1 {
-        groups.pop();
-    }
-    let kept: usize = groups.iter().map(Vec::len).sum();
-    (groups, total.saturating_sub(kept))
+    groups
 }
 
 /// Transactions (the resolution) or positions (the check) read and saved
@@ -1977,9 +1965,10 @@ async fn resolve_curators_within(
     resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3).await
 }
 
-/// Reads the transactions not resolved yet, `page` events at
-/// most ([`TXS_PER_GATE`] in the gate), the least tried first, then the oldest: each one's curator by the
-/// subgraph's rule, read strictly ([`curations::committee_call`]).
+/// Reads the transactions not resolved yet, `page` due transactions at most
+/// ([`TXS_PER_GATE`] in the gate), the one with the least tried due event
+/// first, then the oldest: each one's curator by the subgraph's rule, read
+/// strictly ([`curations::committee_call`]).
 ///
 /// - **Settled only when proven.** A committee call naming a curator
 ///   resolves the event with it; a well-formed transaction that calls no
@@ -2006,21 +1995,25 @@ async fn resolve_curators_within(
 ///   forgotten, so the next attempt finds the event in the logs again.
 /// - **The write** requires the row to be the version read and its hash
 ///   unchanged: a rewind or a replacement since the read leaves the event
-///   unresolved, to be read again. The selection takes, with each event, the
-///   other unresolved events of its transaction in its block (due or not,
-///   past the page or not), each with its version, and a chunk holds whole
-///   transactions: one read serves them, each checked against its own log
-///   and hash and written through its own fenced write. There is no other
-///   write: an event changed since the selection gets nothing.
+///   unresolved, to be read again. The selection takes, with each
+///   transaction picked, its other unresolved events in its block (due or
+///   not), each with its version, up to [`rows_per_attempt`]: the due events
+///   of every transaction picked first, so the waiting ones never push picked
+///   work out. A transaction's events stay together in a chunk: one read
+///   serves them, each checked against its own log and hash and written
+///   through its own fenced write. There is no other write: an event changed
+///   since the selection gets nothing.
 /// - **Fairness.** Each event has its own outcome ([`Outcome`]): only one
 ///   whose own request failed, timed out or was answered without it is
 ///   deferred ([`defer`]), so a stalled block or transaction never holds
 ///   the events read with it. An event taken while its retry is ahead keeps
 ///   its retry state when its transaction's read fails. A chunk whose save
 ///   fails has its due events deferred, and the next chunk runs.
-/// - **Locks.** Each save locks its rows first (`FOR UPDATE SKIP LOCKED`):
-///   a row another writer holds is skipped, never waited on, and read again
-///   by a later attempt.
+/// - **Locks.** The selection skips a due event another writer holds
+///   (`FOR UPDATE SKIP LOCKED`), so it never takes a transaction's slot while
+///   it is held. Each save locks its rows first the same way: a row another
+///   writer holds is skipped, never waited on, and read again by a later
+///   attempt.
 /// - **Time.** Transactions are read and saved [`TXS_PER_CHUNK`] at a time,
 ///   with all their events. No request starts in the last tenth of the window
 ///   to `deadline`, which is kept for the save, each waits `cap` at most
@@ -2060,35 +2053,54 @@ async fn resolve_share(
     // read is saved within it.
     let window = deadline.saturating_duration_since(std::time::Instant::now());
     let calls_end = deadline - window / 10;
-    // The events due, the least tried first, then the oldest, and with each
-    // the other unresolved events of its transaction in its block, all with
-    // their versions: one read of the transaction serves them all, and each
-    // write is fenced on its own row.
+    // The work: the due transactions, the one with the least tried, then the
+    // oldest, due event first, `page` of them. A due event another writer
+    // holds is not picked while it is held (`SKIP LOCKED`), so it never sits
+    // at the head of the queue. Then, for the fence, every unresolved event
+    // of those transactions in their blocks, each with its version, up to
+    // the attempt's rows: the due events of every transaction picked before
+    // any event waiting its retry, so the waiting ones never push picked
+    // work out. Each transaction's events come together, for its one read.
+    // The selection's row locks end with its transaction, committed at once,
+    // so the saves after the reads find the rows free.
+    let mut tx = bounded(pool, deadline, cap).await?;
     let rows = sqlx::query(
-        "WITH picked AS ( \
-             SELECT block_number, tx_hash, \
-                    row_number() OVER (ORDER BY attempts, block_number, log_index) AS rank \
+        "WITH due AS ( \
+             SELECT block_number, log_index, tx_hash, attempts \
              FROM shop.collection_event_tx \
              WHERE network = $1 AND NOT resolved \
                AND (retry_after IS NULL OR retry_after <= timezone('UTC', now())) \
-             ORDER BY attempts, block_number, log_index LIMIT $2), \
-         txs AS (SELECT block_number, tx_hash, min(rank) AS rank FROM picked GROUP BY 1, 2) \
-         SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
-                e.kind, e.contract_address, \
-                coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
-                count(*) OVER () AS total \
-         FROM shop.collection_event_tx x \
-         JOIN txs t ON t.block_number = x.block_number AND t.tx_hash = x.tx_hash \
-         JOIN shop.collection_event e \
-           ON e.network = x.network AND e.block_number = x.block_number AND e.log_index = x.log_index \
-         WHERE x.network = $1 AND NOT x.resolved \
-         ORDER BY t.rank, x.log_index LIMIT $3",
+             ORDER BY attempts, block_number, log_index LIMIT $3 \
+             FOR UPDATE SKIP LOCKED), \
+         ranked AS ( \
+             SELECT block_number, tx_hash, \
+                    row_number() OVER (ORDER BY attempts, block_number, log_index) AS rank \
+             FROM due), \
+         txs AS ( \
+             SELECT block_number, tx_hash, min(rank) AS rank FROM ranked \
+             GROUP BY 1, 2 ORDER BY 3 LIMIT $2), \
+         kept AS ( \
+             SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, \
+                    x.xmin::text AS version, e.kind, e.contract_address, t.rank, \
+                    coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
+                    count(*) OVER () AS total \
+             FROM shop.collection_event_tx x \
+             JOIN txs t ON t.block_number = x.block_number AND t.tx_hash = x.tx_hash \
+             JOIN shop.collection_event e \
+               ON e.network = x.network AND e.block_number = x.block_number \
+              AND e.log_index = x.log_index \
+             WHERE x.network = $1 AND NOT x.resolved \
+             ORDER BY waiting, t.rank, x.log_index LIMIT $3) \
+         SELECT block_number, log_index, tx_hash, tx_index, version, kind, contract_address, \
+                waiting, total \
+         FROM kept ORDER BY rank, waiting, log_index",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
-    .bind(rows_per_attempt(page) + 1)
-    .fetch_all(&mut *bounded(pool, deadline, cap).await?)
+    .bind(rows_per_attempt(page))
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     let total: i64 = match rows.first() {
         Some(row) => {
             use sqlx::Row;
@@ -2114,14 +2126,9 @@ async fn resolve_share(
             waiting: row.try_get("waiting")?,
         });
     }
-    // Whole transactions, up to the attempt's rows, so a transaction's
-    // events share its read; the rest wait for a later attempt.
-    let (txs, left) = whole_groups(
-        pending,
-        casts::page(rows_per_attempt(page)),
-        casts::page(total),
-        |a, b| a.block == b.block && a.tx_hash == b.tx_hash,
-    );
+    // A transaction's events together, so they share its read.
+    let left = casts::page(total).saturating_sub(rows.len());
+    let txs = groups(pending, |a, b| a.block == b.block && a.tx_hash == b.tx_hash);
     if left > 0 {
         tracing::info!(
             left,
@@ -2485,8 +2492,8 @@ async fn defer_each(
 
 /// The gate's curation step: [`recheck_until`] and [`resolve_curators_until`]
 /// within one [`CURATION_BUDGET`], each with its own share, so neither
-/// starves the other. The re-check takes at most half the resolver's events
-/// ([`TXS_PER_GATE`]) and a third of the budget, bounded whole (its requests
+/// starves the other. The re-check takes at most half the resolver's
+/// transactions, as positions ([`TXS_PER_GATE`]), and a third of the budget, bounded whole (its requests
 /// and its database waits), and goes first, so an event it returns to
 /// unresolved can be read in the same attempt; the resolver takes the rest
 /// of the budget, two thirds at least, and reads the events never tried
@@ -2597,7 +2604,9 @@ pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Re
 /// could not tell from no call. Every node can: each is read by its stored
 /// position through the walk's RPC (`eth_getTransactionByBlockNumberAndIndex`),
 /// with the resolver's pacing ([`curation_envelopes`], [`TXS_PER_CHUNK`]),
-/// the least tried first, then the oldest, and checked against its own hash.
+/// `page` due positions at most, the one with the least tried due row first,
+/// then the oldest, and checked against its own hash. A due row another
+/// writer holds is not picked while it is held (`SKIP LOCKED`).
 ///
 /// - A transaction that calls no committee function keeps the row resolved
 ///   and marks it `strict`.
@@ -2615,8 +2624,10 @@ pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Re
 ///   is deferred on its own backoff (`reason` `rpc`), so the next attempt
 ///   reads the rows behind it.
 /// - The transaction's other legacy rows at its position are read with it:
-///   the selection takes them, each with its version, and each takes the
-///   verdict through its own write, fenced as every write here. A row
+///   the selection takes them, each with its version, up to
+///   [`rows_per_attempt`] (the due rows of every position picked first), and
+///   each takes the verdict through its own write, fenced as every write
+///   here. A row
 ///   written since (a rewind, a replacement) is left alone and read again.
 ///
 /// **Bounded whole** (one third of [`CURATION_BUDGET`]): its requests stop a
@@ -2674,45 +2685,55 @@ async fn recheck_share(
     let share = deadline.saturating_duration_since(std::time::Instant::now());
     let calls_end = deadline - share / 4;
     let cap = share / 4;
-    // The rows due, the least tried first, then the oldest, and with each
-    // the other legacy rows of its transaction at its position, all with
-    // their versions: one read of a position serves them all, and each
-    // write is fenced on its own row.
+    // The work: the due positions, the one with the least tried, then the
+    // oldest, due row first, `page` of them. A due row another writer holds
+    // is not picked while it is held (`SKIP LOCKED`). Then, for the fence,
+    // every legacy row of those transactions at those positions, each with
+    // its version, up to the attempt's rows: the due rows of every position
+    // picked before any row waiting its retry, so the waiting ones never
+    // push picked work out. Each position's rows come together, for its one
+    // read. The selection's row locks end with its transaction, committed at
+    // once, so the saves after the reads find the rows free.
     let mut tx = bounded(pool, deadline, cap).await?;
     let rows: Vec<Legacy> = sqlx::query_as(
-        "WITH picked AS ( \
-             SELECT block_number, tx_hash, tx_index, \
-                    row_number() OVER (ORDER BY attempts, block_number, log_index) AS rank \
+        "WITH due AS ( \
+             SELECT block_number, log_index, tx_hash, tx_index, attempts \
              FROM shop.collection_event_tx \
              WHERE network = $1 AND resolved AND curator IS NULL AND NOT strict \
                AND (retry_after IS NULL OR retry_after <= timezone('UTC', now())) \
-             ORDER BY attempts, block_number, log_index LIMIT $2), \
+             ORDER BY attempts, block_number, log_index LIMIT $3 \
+             FOR UPDATE SKIP LOCKED), \
+         ranked AS ( \
+             SELECT block_number, tx_hash, tx_index, \
+                    row_number() OVER (ORDER BY attempts, block_number, log_index) AS rank \
+             FROM due), \
          positions AS ( \
-             SELECT block_number, tx_hash, tx_index, min(rank) AS rank FROM picked GROUP BY 1, 2, 3) \
-         SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
-                coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
-                count(*) OVER () AS total \
-         FROM shop.collection_event_tx x \
-         JOIN positions p ON p.block_number = x.block_number AND p.tx_hash = x.tx_hash \
-                         AND p.tx_index = x.tx_index \
-         WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
-         ORDER BY p.rank, x.log_index LIMIT $3",
+             SELECT block_number, tx_hash, tx_index, min(rank) AS rank FROM ranked \
+             GROUP BY 1, 2, 3 ORDER BY 4 LIMIT $2), \
+         kept AS ( \
+             SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, \
+                    x.xmin::text AS version, p.rank, \
+                    coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
+                    count(*) OVER () AS total \
+             FROM shop.collection_event_tx x \
+             JOIN positions p ON p.block_number = x.block_number AND p.tx_hash = x.tx_hash \
+                             AND p.tx_index = x.tx_index \
+             WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+             ORDER BY waiting, p.rank, x.log_index LIMIT $3) \
+         SELECT block_number, log_index, tx_hash, tx_index, version, waiting, total \
+         FROM kept ORDER BY rank, waiting, log_index",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
-    .bind(rows_per_attempt(page) + 1)
+    .bind(rows_per_attempt(page))
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     let total = rows.first().map_or(0, |r| r.total);
-    let (positions, left) = whole_groups(
-        rows,
-        casts::page(rows_per_attempt(page)),
-        casts::page(total),
-        |a, b| {
-            a.block_number == b.block_number && a.tx_index == b.tx_index && a.tx_hash == b.tx_hash
-        },
-    );
+    let left = casts::page(total).saturating_sub(rows.len());
+    let positions = groups(rows, |a, b| {
+        a.block_number == b.block_number && a.tx_index == b.tx_index && a.tx_hash == b.tx_hash
+    });
     if left > 0 {
         tracing::info!(
             left,
@@ -5574,6 +5595,8 @@ mod tests {
         tx_stalled: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose transaction reads answer a JSON-RPC error.
         tx_errors: std::sync::Mutex<BTreeSet<u64>>,
+        /// Transaction reads asked for, by block and index.
+        tx_asked: std::sync::Mutex<Vec<(u64, u64)>>,
         /// Blocks whose `eth_getLogs` answers no log at all, as a backend
         /// that lags or has pruned the block does.
         empty_logs: std::sync::Mutex<BTreeSet<u64>>,
@@ -5617,6 +5640,7 @@ mod tests {
                 "eth_getTransactionByHash" => Value::Null,
                 "eth_getTransactionByBlockNumberAndIndex" => {
                     let (block, index) = (number(&p[0]), number(&p[1]));
+                    chain.tx_asked.lock().unwrap().push((block, index));
                     if chain.tx_errors.lock().unwrap().contains(&block) {
                         return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "unavailable" } });
                     }
@@ -13122,33 +13146,443 @@ mod tests {
         }
     }
 
-    /// An attempt takes whole transactions (or positions) up to its rows: a
-    /// group the cap cuts waits whole for a later attempt, unless it is the
-    /// first, which is taken up to the cap; the rows left out are counted.
+    /// The attempt's row bound, for its memory.
     #[test]
-    fn an_attempt_takes_whole_groups_up_to_its_rows() {
-        let same = |a: &(u8, u8), b: &(u8, u8)| a.0 == b.0;
-        assert_eq!(
-            whole_groups(vec![(1, 1), (2, 1), (2, 2)], 4, 3, same),
-            (vec![vec![(1, 1)], vec![(2, 1), (2, 2)]], 0),
-            "under the cap"
-        );
-        assert_eq!(
-            whole_groups(vec![(1, 1), (2, 1), (2, 2)], 2, 4, same),
-            (vec![vec![(1, 1)]], 3),
-            "the cut group waits whole"
-        );
-        assert_eq!(
-            whole_groups(vec![(1, 1), (1, 2), (2, 1)], 2, 3, same),
-            (vec![vec![(1, 1), (1, 2)]], 1),
-            "a cap at a group's end keeps it"
-        );
-        assert_eq!(
-            whole_groups(vec![(1, 1), (1, 2), (1, 3)], 2, 5, same),
-            (vec![vec![(1, 1), (1, 2)]], 3),
-            "a first group larger than the cap, up to it"
-        );
+    fn an_attempt_holds_twice_its_page_in_rows() {
         assert_eq!(rows_per_attempt(TXS_PER_GATE), 400);
         assert_eq!(rows_per_attempt(recheck_page(TXS_PER_GATE)), 200);
+    }
+
+    async fn run_oversized_failure(legacy: bool) {
+        let pool = crate::db::scratch::isolated_pool(3).await.unwrap();
+        let fixture = curation_fixture();
+        legacy_curations(&pool, &fixture).await;
+        if !legacy {
+            sqlx::query("UPDATE shop.collection_event_tx SET resolved = false")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let cap = rows_per_attempt(if legacy {
+            recheck_page(TXS_PER_GATE)
+        } else {
+            TXS_PER_GATE
+        });
+        for table in ["collection_event", "collection_event_tx"] {
+            let sql = format!(
+                "INSERT INTO shop.{table} SELECT (jsonb_populate_record(NULL::shop.{table}, to_jsonb(e) || jsonb_build_object('log_index', g))).* FROM shop.{table} e CROSS JOIN generate_series(1000, 1000+$1::int-1) g WHERE e.network='matic' AND block_number=97163148 AND log_index=(SELECT min(log_index) FROM shop.{table} WHERE network='matic' AND block_number=97163148)"
+            );
+            assert_eq!(
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(cap as i32)
+                    .execute(&pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                cap as u64
+            );
+        }
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain.tx_errors.lock().unwrap().insert(97_163_148);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        for _ in 0..3 {
+            if legacy {
+                recheck_curators(&pool, &rpc).await.unwrap();
+            } else {
+                resolve_curators(&pool, &rpc).await.unwrap();
+            }
+        }
+        let (waiting, untried, healthy): (i64,i64,i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE block_number=97163148 AND attempts>0), count(*) FILTER (WHERE block_number=97163148 AND attempts=0), count(*) FILTER (WHERE block_number<>97163148 AND (attempts>0 OR strict)) FROM shop.collection_event_tx"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            (waiting, untried, healthy),
+            (cap + 1, 0, 4),
+            "(deferred siblings, never-tried siblings, healthy events processed)"
+        );
+    }
+    #[tokio::test]
+    async fn large_failing_resolver_transaction_does_not_hide_due_events() {
+        run_oversized_failure(false).await;
+    }
+    #[tokio::test]
+    async fn large_failing_legacy_position_does_not_hide_due_events() {
+        run_oversized_failure(true).await;
+    }
+
+    #[tokio::test]
+    async fn one_locked_event_cannot_hide_a_healthy_group_that_fits_the_cap() {
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+        let fixture = curation_fixture();
+        legacy_curations(&pool, &fixture).await;
+        sqlx::query("UPDATE shop.collection_event_tx SET resolved=false")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cap = rows_per_attempt(TXS_PER_GATE);
+        // The second transaction already has two events. Make it exactly one cap.
+        for table in ["collection_event", "collection_event_tx"] {
+            let sql = format!(
+                "INSERT INTO shop.{table} SELECT (jsonb_populate_record(NULL::shop.{table}, to_jsonb(e) || jsonb_build_object('log_index', g))).* FROM shop.{table} e CROSS JOIN generate_series(1000, 1000+$1::int-3) g WHERE e.network='matic' AND block_number=97732792 AND log_index=9"
+            );
+            assert_eq!(
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(cap as i32)
+                    .execute(&pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                (cap - 2) as u64
+            );
+        }
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM shop.collection_event_tx WHERE block_number=97163148 FOR UPDATE",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let mut counts = Vec::new();
+        for _ in 0..3 {
+            counts.push(resolve_curators(&pool, &rpc).await.unwrap());
+        }
+        writer.rollback().await.unwrap();
+        let first = resolve_curators(&pool, &rpc).await.unwrap();
+        let next = resolve_curators(&pool, &rpc).await.unwrap();
+        assert!(
+            counts.iter().sum::<usize>() > 0,
+            "resolved while lock stood: {counts:?}; after release: {first}, {next}"
+        );
+    }
+
+    /// The rows a pass of the resolution, or of the check (`legacy`), takes
+    /// at most.
+    fn pass_rows(legacy: bool) -> i64 {
+        rows_per_attempt(page_of(legacy))
+    }
+
+    /// The fixture's events, unresolved (`legacy` false) or as rows resolved
+    /// before the strict rule (`legacy` true).
+    async fn curations_of(legacy: bool) -> PgPool {
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+        legacy_curations(&pool, &curation_fixture()).await;
+        if !legacy {
+            sqlx::query("UPDATE shop.collection_event_tx SET resolved = false")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    /// `copies` more events of `block`'s transaction, copied from its event
+    /// at `log_index`, at log indexes `first..`.
+    async fn copy_event(pool: &PgPool, block: i64, log_index: i32, first: i32, copies: i64) {
+        for table in ["collection_event", "collection_event_tx"] {
+            let sql = format!(
+                "INSERT INTO shop.{table} SELECT (jsonb_populate_record(NULL::shop.{table}, \
+                     to_jsonb(e) || jsonb_build_object('log_index', g))).* \
+                 FROM shop.{table} e CROSS JOIN generate_series($3::int, $3::int + $4::int - 1) g \
+                 WHERE e.network = 'matic' AND e.block_number = $1 AND e.log_index = $2"
+            );
+            let added = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(block)
+                .bind(log_index)
+                .bind(first)
+                .bind(copies)
+                .execute(pool)
+                .await
+                .unwrap()
+                .rows_affected();
+            assert_eq!(added, copies as u64);
+        }
+    }
+
+    /// One pass of the resolution, or of the check (`legacy`), of `page`
+    /// transactions (positions).
+    async fn one_pass(pool: &PgPool, rpc: &Rpc<'_>, legacy: bool, page: i64) {
+        one_pass_by(pool, rpc, legacy, page, TXS_PER_CHUNK).await;
+    }
+
+    /// [`one_pass`], `chunk` transactions (positions) read at a time.
+    async fn one_pass_by(pool: &PgPool, rpc: &Rpc<'_>, legacy: bool, page: i64, chunk: usize) {
+        let budget = std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + budget;
+        if legacy {
+            recheck_until(pool, rpc, page, chunk, deadline)
+                .await
+                .unwrap();
+        } else {
+            resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The page of a pass of the resolution, or of the check (`legacy`).
+    fn page_of(legacy: bool) -> i64 {
+        if legacy {
+            recheck_page(TXS_PER_GATE)
+        } else {
+            TXS_PER_GATE
+        }
+    }
+
+    /// The rows of `block` (all but it, `other`) a pass has read: `strict`
+    /// once read, `attempts` once deferred or flipped; and those it has not.
+    async fn progress_at(pool: &PgPool, block: i64, other: bool) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE strict OR attempts > 0), \
+                    count(*) FILTER (WHERE NOT strict AND attempts = 0) \
+             FROM shop.collection_event_tx \
+             WHERE network = 'matic' AND (block_number = $1) <> $2",
+        )
+        .bind(block)
+        .bind(other)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A transaction first in line with one due event and more events
+    /// waiting their retry than a pass takes rows: its waiting events never
+    /// push the due work behind it out. In one pass its due event is read
+    /// (and deferred, its read failing) and every other due event is read
+    /// too; the waiting events keep their retry, in the resolution and in
+    /// the check alike.
+    #[tokio::test]
+    async fn waiting_events_ahead_never_push_the_due_ones_out() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let pool = curations_of(legacy).await;
+            let waiting = pass_rows(legacy) + 50;
+            copy_event(&pool, 97_163_148, 413, 1000, waiting).await;
+            sqlx::query(
+                "UPDATE shop.collection_event_tx SET attempts = 1, \
+                     retry_after = timezone('UTC', now()) + interval '6 hours' \
+                 WHERE block_number = 97163148 AND log_index >= 1000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            chain.tx_errors.lock().unwrap().insert(97_163_148);
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            let page = page_of(legacy);
+            one_pass(&pool, &rpc, legacy, page).await;
+            assert_eq!(
+                progress_at(&pool, 97_163_148, true).await,
+                (4, 0),
+                "the due events behind it, legacy {legacy}"
+            );
+            let (_, _, strict, reason, attempts) = settlement_of(&pool, 97_163_148, 413).await;
+            assert_eq!(
+                (strict, reason.as_deref(), attempts),
+                (false, Some("rpc"), 1),
+                "its due event deferred, legacy {legacy}"
+            );
+            let untouched: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM shop.collection_event_tx \
+                 WHERE block_number = 97163148 AND log_index >= 1000 \
+                   AND attempts = 1 AND reason IS NULL AND NOT strict \
+                   AND retry_after > timezone('UTC', now())",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                untouched, waiting,
+                "the waiting events' retry, legacy {legacy}"
+            );
+        }
+    }
+
+    /// A row another writer holds, first in line, in a transaction whose
+    /// other events are due, ahead of a transaction of exactly a pass's
+    /// rows: the large transaction is read in the first pass and done by the
+    /// next, and the held row is read once it is free, in the resolution and
+    /// in the check alike.
+    #[tokio::test]
+    async fn a_held_row_ahead_never_holds_a_large_transaction_back() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let pool = curations_of(legacy).await;
+            let rows = pass_rows(legacy);
+            copy_event(&pool, 97_732_792, 9, 1000, rows - 2).await;
+            copy_event(&pool, 97_163_148, 413, 2000, 2).await;
+            let mut writer = pool.begin().await.unwrap();
+            sqlx::query(
+                "SELECT 1 FROM shop.collection_event_tx \
+                 WHERE block_number = 97163148 AND log_index = 413 FOR UPDATE",
+            )
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            let (url, _) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            let page = page_of(legacy);
+            one_pass(&pool, &rpc, legacy, page).await;
+            let (read, _) = progress_at(&pool, 97_732_792, false).await;
+            assert!(
+                read > 0,
+                "the large transaction read in the first pass, legacy {legacy}"
+            );
+            one_pass(&pool, &rpc, legacy, page).await;
+            assert_eq!(
+                progress_at(&pool, 97_732_792, false).await,
+                (rows, 0),
+                "the large transaction done by the next pass, legacy {legacy}"
+            );
+            assert_eq!(
+                progress_at(&pool, 97_163_148, false).await,
+                (2, 1),
+                "its free events read, the held one left as it was, legacy {legacy}"
+            );
+            writer.rollback().await.unwrap();
+            one_pass(&pool, &rpc, legacy, page).await;
+            assert_eq!(
+                progress_at(&pool, 97_163_148, false).await,
+                (3, 0),
+                "the held row read once free, legacy {legacy}"
+            );
+        }
+    }
+
+    /// A transaction whose only due row another writer holds never takes a
+    /// pass's slot while it is held, however few transactions a pass reads,
+    /// and a pass's slots count transactions, not rows: passes of one
+    /// transaction each read the three behind it, one per pass, in the
+    /// resolution and in the check alike.
+    #[tokio::test]
+    async fn a_held_row_never_takes_the_head_slot_pass_after_pass() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let pool = curations_of(legacy).await;
+            let mut writer = pool.begin().await.unwrap();
+            sqlx::query(
+                "SELECT 1 FROM shop.collection_event_tx \
+                 WHERE block_number = 97163148 AND log_index = 413 FOR UPDATE",
+            )
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+            let (url, _) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            // 97,732,792 (two events), then 97,732,808, then 97,780,435.
+            for read in [2, 3, 4] {
+                one_pass(&pool, &rpc, legacy, 1).await;
+                assert_eq!(
+                    progress_at(&pool, 97_163_148, true).await,
+                    (read, 4 - read),
+                    "one transaction behind it per pass, legacy {legacy}"
+                );
+            }
+            assert_eq!(
+                progress_at(&pool, 97_163_148, false).await,
+                (0, 1),
+                "the held row left as it was, legacy {legacy}"
+            );
+            writer.rollback().await.unwrap();
+        }
+    }
+
+    /// A transaction is one read a pass, its events waiting their retry
+    /// included: they come with its due event, and take the verdict of the
+    /// same read, even a transaction at a time, in the resolution and in the
+    /// check alike.
+    #[tokio::test]
+    async fn a_transaction_is_read_once_a_pass_with_its_waiting_events() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let pool = curations_of(legacy).await;
+            copy_event(&pool, 97_163_148, 413, 1000, 5).await;
+            sqlx::query(
+                "UPDATE shop.collection_event_tx SET attempts = 1, \
+                     retry_after = timezone('UTC', now()) + interval '6 hours' \
+                 WHERE block_number = 97163148 AND log_index >= 1000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let (url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            one_pass_by(&pool, &rpc, legacy, page_of(legacy), 1).await;
+            let reads = chain
+                .tx_asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(block, _)| *block == 97_163_148)
+                .count();
+            assert_eq!(reads, 1, "one read of the transaction, legacy {legacy}");
+            // Resolved under the strict rule, or kept (strict) or returned
+            // (unresolved) by the check.
+            let settled: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM shop.collection_event_tx \
+                 WHERE block_number = 97163148 \
+                   AND CASE WHEN $1 THEN strict OR NOT resolved ELSE resolved AND strict END",
+            )
+            .bind(legacy)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                settled, 6,
+                "every event of it took the read, legacy {legacy}"
+            );
+        }
+    }
+
+    /// A transaction with more due events than a pass holds rows is taken
+    /// alone, up to them: the rest of it, and the transactions behind it,
+    /// come in the next pass, in the resolution and in the check alike.
+    #[tokio::test]
+    async fn a_transaction_larger_than_a_pass_is_taken_alone_up_to_its_rows() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let pool = curations_of(legacy).await;
+            let rows = pass_rows(legacy);
+            copy_event(&pool, 97_163_148, 413, 1000, rows + 10).await;
+            let (url, _) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            one_pass(&pool, &rpc, legacy, page_of(legacy)).await;
+            assert_eq!(
+                progress_at(&pool, 97_163_148, false).await,
+                (rows, 11),
+                "the pass's rows of it, legacy {legacy}"
+            );
+            assert_eq!(
+                progress_at(&pool, 97_163_148, true).await,
+                (0, 4),
+                "taken alone, legacy {legacy}"
+            );
+            one_pass(&pool, &rpc, legacy, page_of(legacy)).await;
+            assert_eq!(
+                progress_at(&pool, 97_163_148, false).await,
+                (rows + 11, 0),
+                "the rest of it, legacy {legacy}"
+            );
+            assert_eq!(
+                progress_at(&pool, 97_163_148, true).await,
+                (4, 0),
+                "the transactions behind it, legacy {legacy}"
+            );
+        }
     }
 }
