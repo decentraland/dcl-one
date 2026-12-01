@@ -57,11 +57,26 @@ const results: LoadingTimeResults = {
   teleports: []
 }
 
-/** Replace a file whole: a run killed while writing leaves the previous version. */
+const RENAME_ATTEMPTS = 5
+const RENAME_RETRY_MS = 200
+
+/** Replace a file whole: a run killed while writing leaves the previous version. A rename that
+ *  another process blocks for a moment (`EPERM`, `EBUSY` or `EACCES` on Windows, an antivirus
+ *  scan holding the file) is tried again, up to `RENAME_ATTEMPTS` times. */
 async function replaceFile(file: string, text: string): Promise<void> {
   await writeFile(`${file}.tmp`, text)
-  await rename(`${file}.tmp`, file)
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rename(`${file}.tmp`, file)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= RENAME_ATTEMPTS || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error
+      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS * attempt))
+    }
+  }
 }
+
 
 /** The readings so far, kept after each one: a failed write (a file held open on the runner) is
  *  logged, and the next reading's write or the final one tries again. */
@@ -127,4 +142,6 @@ try {
   ending.release()
 }
 
+// a final write that still fails ends the run non-zero: the files may hold an earlier write's
+// readings, which the workflow must not judge as this run's
 process.stdout.write(await persist())

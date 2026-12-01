@@ -227,7 +227,7 @@ pnpm run loading-time --config <file> --out <dir> --deadline-minutes 30
 
 It writes `results.json` and `summary.md` to `report/loading-time/` after every reading, each replaced whole.
 `results.json` holds each reading; `slow`, the readings over their threshold; and `unmeasured`,
-the readings not taken, with their errors. The script prints the summary and exits 0 whatever the readings. Past the
+the readings not taken, with their errors. The script prints the summary and exits 0 whatever the readings; a file the runner holds briefly is written again, and a final write that still fails exits non-zero, so the workflow never judges an earlier write's readings. Past the
 deadline (30 minutes by default, well under the workflow step's 45, since an abandoned boot can finish its current wait first) a boot in progress is
 abandoned and the readings left are recorded as skipped. A client without `firstRing` fails its
 first reading at once, and the readings after it are not attempted. A failed boot keeps its
