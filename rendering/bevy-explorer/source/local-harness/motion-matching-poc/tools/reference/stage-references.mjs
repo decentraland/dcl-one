@@ -19,8 +19,11 @@ const gaspBoth=gaspEnabled && process.env.MM_GASP_VARIANT === 'both'
 const gaspWorldLane=gaspEnabled && process.env.MM_GASP_WORLD_LANE === '1'
 const gaspGroundDrive=Boolean(gaspEnabled && groundedMovement && process.env.MM_GASP_GROUND_DRIVE === '1')
 const gaspInputFrames=Boolean(gaspEnabled&&process.env.MM_GASP_INPUT_FRAMES==='1')
+const gaspFreestyle=Boolean(gaspInputFrames&&process.env.MM_GASP_FREESTYLE==='1')
 const gaspLiveDirectory=process.env.MM_GASP_LIVE_DIR
 const gaspLiveEnabled=Boolean(gaspEnabled && !gaspCmc && !groundedMovement && gaspLiveDirectory)
+const gaspTraversalDirectory=gaspLiveEnabled?process.env.MM_GASP_TRAVERSAL_DIR:undefined
+const gaspTraversalPlayback=gaspTraversalDirectory?process.env.MM_GASP_TRAVERSAL_PLAYBACK_DIR:undefined
 const gasp=resolve(root,'.local/night-gasp',gaspCmc ? 'export-cmc' : 'export')
 const gaspCmcDirectory=resolve(root,'.local/night-gasp/export-cmc')
 const kinemaEnabled=process.env.MM_KINEMA === '1'
@@ -119,6 +122,10 @@ for (const [name, input] of [
       return files.map(async file=>['gasp-live/'+file,await readFile(resolve(gaspLiveDirectory,file))])
     })),
   ] : []),
+  ...await Promise.all(gaspTraversalDirectory?['chooser.json','PSD_Traversal.json','PSD_Traversal.f32'].map(async file=>
+    ['gasp-traversal/'+file,await readFile(resolve(gaspTraversalDirectory,file))]):[]),
+  ...await Promise.all(gaspTraversalPlayback?['montages.json','clips.json','clips.bin','root-tracks.bin','clip-timing.json'].map(async file=>
+    ['gasp-traversal/'+file,await readFile(resolve(gaspTraversalPlayback,file))]):[]),
   ...await Promise.all(['meta.json','poses.bin','features.bin'].map(async file =>
     ['o3de/'+file, await readFile(resolve(root,'.local/o3de-port-data',file))])),
   ...await Promise.all(['meta.json','poses.bin','features.bin'].map(async file =>
@@ -201,6 +208,7 @@ await Promise.all([
     '\nexport const gaspGroundDrive = '+gaspGroundDrive+
     '\nexport const gaspInputFrames = '+gaspInputFrames+
     '\nexport const gaspLiveEnabled = '+gaspLiveEnabled+
+    '\nexport const gaspFreestyle = '+gaspFreestyle+
     '\nexport const kinemaEnabled = '+kinemaEnabled+
     '\nexport const referenceLinks = '+JSON.stringify(referenceLinks)+
     "\nexport const groundedMovement: '' | 'baseline' | 'root' | 'edges' = "+JSON.stringify(groundedMovement)+

@@ -61,8 +61,8 @@ function measure(rows, verification, walkControl) {
     const observed = native.sync.MoverDefaultSyncState
     const reference = readGroundCommand(row)
     const derived = intent.read(readPlayerControl(row), row.dt)
-    for (const [name, value] of Object.entries(derived)) {
-      const error = Math.abs(value - reference[name])
+    for (const name of Object.keys(consumedInputPeaks)) {
+      const error = Math.abs(derived[name] - reference[name])
       if (error > consumedInputPeaks[name].error) consumedInputPeaks[name] = {error, tick: row.tick}
     }
     const sdk = verification === 'raw-input' ? drive.step(readPlayerControl(row), row.dt)

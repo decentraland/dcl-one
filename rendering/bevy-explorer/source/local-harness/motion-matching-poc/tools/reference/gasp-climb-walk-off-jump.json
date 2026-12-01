@@ -1,0 +1,21 @@
+{
+  "id": "gasp-climb-walk-off-jump",
+  "fps": 60,
+  "settle": 0.5,
+  "duration": 7.5,
+  "camera_yaw": 0,
+  "bevySpawn": [154, 0, 5, 0],
+  "events": [
+    { "t": 0, "right": 0, "fwd": 0 },
+    { "t": 0.125, "right": 0, "fwd": 1 },
+    { "t": 0.99, "right": 0, "fwd": 1, "jump": true },
+    { "t": 1.07, "right": 0, "fwd": 1, "jump": false },
+    { "t": 5.12, "right": 0, "fwd": 0 },
+    { "t": 5.75, "right": -1, "fwd": 0 },
+    { "t": 6.28, "right": 0, "fwd": 0 },
+    { "t": 6.6, "right": 0, "fwd": 0, "jump": true },
+    { "t": 6.68, "right": 0, "fwd": 0, "jump": false }
+  ],
+  "captureTimes": [2.5, 4.2, 4.45, 4.7, 5.1, 5.5, 6.6, 6.9],
+  "gaspTraversalExpected": { "action": 3 }
+}

@@ -3,10 +3,12 @@
 #include "Animation/AnimClassInterface.h"
 #include "Animation/AnimationAsset.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "BlendStack/AnimNode_BlendStack.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DefaultMovementSet/CharacterMoverComponent.h"
+#include "DefaultMovementSet/InstantMovementEffects/BasicInstantMovementEffects.h"
 #include "Dom/JsonObject.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
@@ -24,6 +26,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "MotionWarpingComponent.h"
 #include "MoverComponent.h"
 #include "MoverDataModelTypes.h"
 #include "MoverSimulationTypes.h"
@@ -39,6 +42,9 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UnrealClient.h"
+#include "UObject/StructOnScope.h"
+#include "UObject/UObjectIterator.h"
+#include "UObject/UnrealType.h"
 
 #if WITH_EDITOR
 #include "PoseSearch/Trace/PoseSearchTraceLogger.h"
@@ -83,6 +89,41 @@ FValues TransformValues(const FTransform& Transform)
 void AddObject(FValues& Objects, FRow Object)
 {
     Objects.Add(MakeShared<FJsonValueObject>(MoveTemp(Object)));
+}
+
+bool RecordTraversalCheckInputs(APawn& Pawn, const FRow& Record)
+{
+    static const FName FunctionName(TEXT("GetTraversalCheckInputs"));
+    UFunction* Function = Pawn.FindFunction(FunctionName);
+    if (!Function || Function->NumParms != 1) return false;
+    const auto* Result = CastField<FStructProperty>(Function->GetReturnProperty());
+    if (!Result || !Result->Struct ||
+        Result->Struct->GetPathName() != TEXT("/Game/Blueprints/Data/S_TraversalCheckInputs.S_TraversalCheckInputs"))
+        return false;
+
+    FStructOnScope Parameters(Function);
+    uint8* Memory = Parameters.GetStructMemory();
+    Pawn.ProcessEvent(Function, Memory);
+    const void* Fields = Result->ContainerPtrToValuePtr<void>(Memory);
+    FRow Inputs = Row();
+    for (TFieldIterator<FProperty> It(Result->Struct); It; ++It)
+    {
+        const FProperty* Field = *It;
+        const FString Name = Field->GetAuthoredName();
+        const void* Value = Field->ContainerPtrToValuePtr<void>(Fields);
+        if (const auto* Number = CastField<FNumericProperty>(Field))
+        {
+            Inputs->SetNumberField(Name, Number->IsFloatingPoint()
+                ? Number->GetFloatingPointPropertyValue(Value) : static_cast<double>(Number->GetSignedIntPropertyValue(Value)));
+        }
+        else if (const auto* Struct = CastField<FStructProperty>(Field); Struct && Struct->Struct == TBaseStructure<FVector>::Get())
+        {
+            AddVector(Inputs, *Name, *static_cast<const FVector*>(Value));
+        }
+    }
+    if (Inputs->Values.Num() != 6) return false;
+    Record->SetObjectField(TEXT("traversalCheckInputs"), MoveTemp(Inputs));
+    return true;
 }
 
 #if WITH_EDITOR
@@ -395,6 +436,8 @@ public:
         bAllowCmc = FParse::Param(Command, TEXT("GaspAllowCmc"));
         bCycleStockPawn = FParse::Param(Command, TEXT("GaspCycleStockPawn"));
         bSelfTest = FParse::Param(Command, TEXT("GaspSelfTest"));
+        bExportTraversalIndexes = FParse::Param(Command, TEXT("GaspTraversalIndexes"));
+        bRecordTraversalCheckInputs = FParse::Param(Command, TEXT("GaspTraversalCheckInputs"));
         bHeadless = FParse::Param(Command, TEXT("nullrhi"));
         if (Destination.IsEmpty() || !LoadTape())
         {
@@ -430,6 +473,21 @@ private:
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Tape) || !Tape) return false;
         const FValues* Values = nullptr;
         if (!Tape->TryGetArrayField(TEXT("frames"), Values)) return false;
+        if (Tape->HasField(TEXT("spawn")))
+        {
+            const FRow* Spawn = nullptr;
+            const FValues* Center = nullptr;
+            if (!Tape->TryGetObjectField(TEXT("spawn"), Spawn) ||
+                !(*Spawn)->TryGetArrayField(TEXT("capsuleCenterCm"), Center) || Center->Num() != 3 ||
+                !(*Spawn)->TryGetNumberField(TEXT("yawDegrees"), SpawnYawDegrees) ||
+                !FMath::IsFinite(SpawnYawDegrees)) return false;
+            for (const auto& Coordinate : *Center)
+            {
+                if (!Coordinate.IsValid() || Coordinate->Type != EJson::Number ||
+                    !FMath::IsFinite(Coordinate->AsNumber())) return false;
+            }
+            SpawnCenter = FVector((*Center)[0]->AsNumber(), (*Center)[1]->AsNumber(), (*Center)[2]->AsNumber());
+        }
         for (const auto& Value : *Values)
         {
             const FRow Frame = Value->AsObject();
@@ -578,6 +636,7 @@ private:
             if (auto* Mesh = FindMesh(Pawn, MeshName))
                 Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
         }
+        if (SpawnCenter.IsSet() && !PositionStockMover(PC, Pawn)) return;
         if (Waited++ < BootFrames)
         {
             if (Waited == BootFrames) FApp::SetFixedDeltaTime(FrameSeconds[0]);
@@ -601,6 +660,19 @@ private:
         bPreviousWalk = Walk;
         Key(PC, SprintKey, Frame->GetBoolField(TEXT("sprint")));
         Key(PC, JumpKey, Frame->GetBoolField(TEXT("jump")));
+        if (JumpKey != EKeys::MiddleMouseButton)
+        {
+            bool bStrafe = false;
+            Frame->TryGetBoolField(TEXT("strafe"), bStrafe);
+            Key(PC, EKeys::MiddleMouseButton, bStrafe != bPreviousStrafe);
+            bPreviousStrafe = bStrafe;
+        }
+        if (JumpKey != EKeys::RightMouseButton)
+        {
+            bool bAim = false;
+            Frame->TryGetBoolField(TEXT("aim"), bAim);
+            Key(PC, EKeys::RightMouseButton, bAim);
+        }
         double Yaw = 0.0;
         if (Frame->TryGetNumberField(TEXT("cameraYawDegrees"), Yaw))
         {
@@ -610,6 +682,44 @@ private:
         }
         TRACE_BOOKMARK(TEXT("GASP tape tick %d"), Tick);
         ActiveWorld = World;
+    }
+
+    bool PositionStockMover(APlayerController* PC, APawn* Pawn)
+    {
+        if (bSpawnReached) return true;
+        if (SpawnWait == 0)
+        {
+            auto* Mover = Pawn->FindComponentByClass<UMoverComponent>();
+            if (!Mover)
+            {
+                Fail(TEXT("A positioned tape requires the stock Mover pawn"));
+                return false;
+            }
+            auto Teleport = MakeShared<FTeleportEffect>();
+            Teleport->TargetLocation = SpawnCenter.GetValue();
+            Teleport->TargetRotation = FRotator(0, SpawnYawDegrees, 0);
+            Teleport->bUseActorRotation = false;
+            Mover->QueueInstantMovementEffect(Teleport);
+            PC->SetControlRotation(Teleport->TargetRotation);
+        }
+        else
+        {
+            const FVector Offset = Pawn->GetActorLocation() - SpawnCenter.GetValue();
+            if (Offset.SizeSquared2D() <= 1.0 && FMath::Abs(Offset.Z) <= 5.0 &&
+                FMath::Abs(FMath::FindDeltaAngleDegrees(Pawn->GetActorRotation().Yaw, SpawnYawDegrees)) <= 1.0)
+            {
+                bSpawnReached = true;
+                Waited = 0;
+                FApp::SetFixedDeltaTime(BootFrames > 0 ? StepSeconds : FrameSeconds[0]);
+                return false;
+            }
+        }
+        if (++SpawnWait > 120)
+        {
+            Fail(*FString::Printf(TEXT("Stock Mover spawn expected %s at yaw %.1f; observed %s at yaw %.1f"),
+                *SpawnCenter->ToString(), SpawnYawDegrees, *Pawn->GetActorLocation().ToString(), Pawn->GetActorRotation().Yaw));
+        }
+        return false;
     }
 
     void RecordHeader(UWorld* World, APlayerController* PC, APawn* Pawn)
@@ -638,7 +748,9 @@ private:
         Header->SetBoolField(TEXT("nullRhi"), bHeadless);
         Header->SetBoolField(TEXT("selfTest"), bSelfTest);
         Header->SetBoolField(TEXT("sampledTime"), bSampledTime);
+        if (bRecordTraversalCheckInputs) Header->SetBoolField(TEXT("traversalCheckInputs"), true);
         Header->SetNumberField(TEXT("fps"), 60);
+        if (SpawnCenter.IsSet()) Header->SetArrayField(TEXT("startActor"), TransformValues(Pawn->GetActorTransform()));
         Header->SetObjectField(TEXT("tape"), Tape);
         Write(MoveTemp(Header));
         if (bSelfTest) return;
@@ -705,17 +817,41 @@ private:
             }
             if (const auto* CharacterMover = Cast<UCharacterMoverComponent>(Mover))
                 Record->SetBoolField(TEXT("grounded"), CharacterMover->IsOnGround());
+            if (SpawnCenter.IsSet())
+            {
+                FHitResult Floor;
+                if (Mover->TryGetFloorCheckHitResult(Floor) && Floor.IsValidBlockingHit())
+                {
+                    FRow Contact = Row();
+                    AddVector(Contact, TEXT("point"), Floor.ImpactPoint);
+                    AddVector(Contact, TEXT("normal"), Floor.ImpactNormal);
+                    if (const UPrimitiveComponent* Surface = Floor.GetComponent())
+                        Contact->SetStringField(TEXT("surface"), Surface->GetPathName());
+                    Record->SetObjectField(TEXT("floorContact"), MoveTemp(Contact));
+                }
+            }
         }
         else if (CMC)
         {
             Record->SetStringField(TEXT("movementMode"), CMC->GetMovementName());
             Record->SetBoolField(TEXT("grounded"), CMC->IsMovingOnGround());
         }
+        if (bRecordTraversalCheckInputs && (!Mover || !RecordTraversalCheckInputs(*Pawn, Record)))
+        {
+            Fail(TEXT("Expected the stock Mover GetTraversalCheckInputs function and its six trace fields"));
+            return;
+        }
         RecordInput(PC, Record);
         if (Mesh)
         {
             RecordMesh(Mesh, Record);
             RecordAllStacks(Pawn, Record);
+            if (SpawnCenter.IsSet()) RecordMontage(Mesh->GetAnimInstance(), Record);
+        }
+        if (Record->HasField(TEXT("activeMontage")))
+        {
+            RecordWarpTargets(Pawn, Record);
+            if (bExportTraversalIndexes) ExportTraversalIndexes();
         }
         Write(MoveTemp(Record));
         if (!bHeadless && !ShotsDir.IsEmpty() && CaptureTicks.Contains(Tick))
@@ -777,6 +913,46 @@ private:
         Record->SetObjectField(TEXT("joints"), MoveTemp(Joints));
     }
 
+    void ExportTraversalIndexes()
+    {
+        if (SearchDirectory.IsEmpty()) return;
+        bool bFound = false;
+        for (TObjectIterator<UPoseSearchDatabase> It; It; ++It)
+        {
+            const FString Path = It->GetPathName();
+            if (!Path.Contains(TEXT("CHT_TraversalMontages_Mover")) || ExportedIndexes.Contains(Path)) continue;
+            if (ExportSearchIndex(**It, SearchDirectory))
+            {
+                ExportedIndexes.Add(Path);
+                bFound = true;
+            }
+        }
+        if (bFound) bExportTraversalIndexes = false;
+    }
+
+    void RecordWarpTargets(const APawn* Pawn, const FRow& Record)
+    {
+        const auto* Warping = Pawn->FindComponentByClass<UMotionWarpingComponent>();
+        if (!Warping || Warping->GetWarpTargets().IsEmpty()) return;
+        const FRow Targets = MakeShared<FJsonObject>();
+        for (const FMotionWarpingTarget& Target : Warping->GetWarpTargets())
+            Targets->SetArrayField(Target.Name.ToString(), TransformValues(Target.GetTargetTrasform()));
+        Record->SetObjectField(TEXT("warpTargets"), Targets);
+    }
+
+    void RecordMontage(UAnimInstance* Anim, const FRow& Record)
+    {
+        const UAnimMontage* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+        const FAnimMontageInstance* Instance = Montage ? Anim->GetActiveInstanceForMontage(Montage) : nullptr;
+        if (!Instance) return;
+        FRow State = Row();
+        State->SetStringField(TEXT("asset"), Montage->GetPathName());
+        State->SetNumberField(TEXT("phaseSec"), Instance->GetPosition());
+        State->SetNumberField(TEXT("weight"), Instance->GetWeight());
+        State->SetNumberField(TEXT("playRate"), Instance->GetPlayRate());
+        Record->SetObjectField(TEXT("activeMontage"), MoveTemp(State));
+    }
+
     void RecordAllStacks(APawn* Pawn, FRow Record)
     {
         FValues Sources;
@@ -809,15 +985,21 @@ private:
     FRow Tape;
     TArray<FRow> Frames;
     TArray<double> FrameSeconds;
+    TOptional<FVector> SpawnCenter;
     TSet<FKey> Held;
     TSet<int32> CaptureTicks;
     FKey WalkKey = EKeys::LeftControl, SprintKey = EKeys::LeftShift, JumpKey = EKeys::SpaceBar, CycleKey;
     FDelegateHandle Pre, Post;
     TWeakObjectPtr<UWorld> ActiveWorld;
     int32 Tick = 0, Waited = 0, BootFrames = 60, CycleDelay = 0, CycleAttempts = 0;
-    double SampledTime = 0.0;
+    int32 SpawnWait = 0;
+    double SampledTime = 0.0, SpawnYawDegrees = 0.0;
     bool bSampledTime = false;
     bool bDone = false, bAllowCmc = false, bHeadless = false, bWalkToggle = false, bPreviousWalk = false;
     bool bSelfTest = false, bSelfTestConfigured = false, bCycleStockPawn = false;
+    bool bSpawnReached = false;
+    bool bExportTraversalIndexes = false;
+    bool bRecordTraversalCheckInputs = false;
+    bool bPreviousStrafe = false;
 };
 IMPLEMENT_MODULE(FGaspNativeTrace, GaspNativeTrace)

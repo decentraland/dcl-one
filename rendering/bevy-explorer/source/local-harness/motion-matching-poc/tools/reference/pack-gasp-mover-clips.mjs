@@ -14,6 +14,7 @@ const pose = new Float32Array(source.buffer,source.byteOffset,source.byteLength/
 const stride = meta.bones.length*7
 assert(pose.length % stride === 0, 'Invalid Unreal pose bank size')
 const indexDirectory = value('--index-dir')
+const axisPositions = options.includes('--axis-positions')
 let selection = meta.clips, blendSpaces = meta.blendSpaces
 if (indexDirectory) {
   const chooser = await readFile(join(indexDirectory,'mover-chooser.json'),'utf8')
@@ -41,22 +42,41 @@ function forEachSample(callback) {
   for (const [index,clip] of selection.entries()) {
     for (let frame=0; frame<clips[index].count; frame++) {
       const start = (clip.first+Math.min(clip.count-1,frame*step))*stride
-      for (let i=start;i<start+stride;i+=7) callback(i)
+      for (let joint=0,axis=0;joint<stride;joint+=7,axis+=3) callback(start+joint,axis)
     }
   }
 }
 
 let maxPosition = 0
-forEachSample(i=>{maxPosition=Math.max(maxPosition,Math.abs(pose[i]),Math.abs(pose[i+1]),Math.abs(pose[i+2]))})
+const positionCount = meta.bones.length * 3
+const minimum = axisPositions ? new Float64Array(positionCount).fill(Infinity) : undefined
+const maximum = axisPositions ? new Float64Array(positionCount).fill(-Infinity) : undefined
+forEachSample((i,axis)=>{
+  for(let n=0;n<3;n++){
+    const position=pose[i+n]
+    maxPosition=Math.max(maxPosition,Math.abs(position))
+    if(minimum&&maximum){
+      minimum[axis+n]=Math.min(minimum[axis+n],position)
+      maximum[axis+n]=Math.max(maximum[axis+n],position)
+    }
+  }
+})
 const positionStepCm = Math.max(.02,Math.ceil(maxPosition/32767*1000)/1000)
 assert(positionStepCm<=.1,'Raw root track exceeds supported GASP pose precision')
+const axes = minimum && maximum && {
+  centerCm: Array.from(minimum, (least,index)=>(least+maximum[index])/2),
+  stepCm: Array.from(minimum, (least,index)=>(maximum[index]-least)/65534),
+}
+assert(!axes||axes.stepCm.every(step=>step>=0&&step<=.1),'A bone axis exceeds the supported GASP pose precision')
 const packed = new Int16Array(first*stride)
 let cursor=0,maxTranslationErrorCm=0,maxRotationErrorDeg=0
-forEachSample(index=>{
+forEachSample((index,axis)=>{
   for (let i=0;i<3;i++) {
-    const component=pose[index+i], quantized=Math.round(component/positionStepCm)
+    const component=pose[index+i]
+    const center=axes?.centerCm[axis+i]??0, positionStep=axes?.stepCm[axis+i]??positionStepCm
+    const quantized=positionStep>0?Math.round((component-center)/positionStep):0
     packed[cursor+i]=quantized
-    maxTranslationErrorCm=Math.max(maxTranslationErrorCm,Math.abs(component-quantized*positionStepCm))
+    maxTranslationErrorCm=Math.max(maxTranslationErrorCm,Math.abs(component-(quantized*positionStep+center)))
   }
   let dot=0,sourceLength=0,packedLength=0
   for (let i=3;i<7;i++) {
@@ -73,7 +93,8 @@ forEachSample(index=>{
 })
 assert.equal(cursor,packed.length)
 await mkdir(output,{recursive:true})
-await writeFile(join(output,'clips.json'),JSON.stringify({...meta,rate,clips,blendSpaces,encoding:{format:'i16',positionStepCm}}))
+const encoding={format:'i16',positionStepCm,...(axes&&{positionQuantizers:[axes]})}
+await writeFile(join(output,'clips.json'),JSON.stringify({...meta,rate,clips,blendSpaces,encoding}))
 await writeFile(join(output,'clips.bin'),packed)
 console.log(JSON.stringify({rate,clips:clips.length,rawBytes:source.length,packedBytes:packed.byteLength,
-  positionStepCm,maxTranslationErrorCm,maxRotationErrorDeg}))
+  ...(axes?{maxPositionStepCm:Math.max(...axes.stepCm)}:{positionStepCm}),maxTranslationErrorCm,maxRotationErrorDeg}))

@@ -1,4 +1,6 @@
 import {angleDelta, trajectoryYaw} from './pose-history.ts'
+import {gaspAimOffsetYaw} from './aim-offset.ts'
+import type {GaspMovementDirection} from './ground-facing.ts'
 import type {ChooserContext} from './pose-chooser.ts'
 import type {PoseTransform} from './pose-query.ts'
 
@@ -10,6 +12,8 @@ export type GaspGroundAnimationInputs = {
   velocityZ: number
   gait: 0 | 1 | 2
   offsetRootYaw: number
+  aimYaw?: number
+  movementDirection?: GaspMovementDirection
   trajectoryAt: (time: number) => PoseTransform
   dt: number
 }
@@ -26,7 +30,10 @@ export type GaspGroundAnimationFeatures = {
   circling: boolean
   circlingTime: number
   currentAngularSpeed: number
-  recentDirection: 0 | 1
+  movementDirection: GaspMovementDirection
+  previousDirection: GaspMovementDirection
+  recentDirection: GaspMovementDirection
+  aimOffsetYaw: number
 }
 
 export type GaspGroundPlayback = {
@@ -51,7 +58,7 @@ function trajectoryDelta(sample: GaspGroundAnimationInputs['trajectoryAt'], star
   return angleDelta(trajectoryYaw(sample(Math.fround(end))), trajectoryYaw(sample(Math.fround(start))))
 }
 
-export function gaspGroundAnimationFeatures({velocityX, velocityZ, gait: inputGait, offsetRootYaw,
+export function gaspGroundAnimationFeatures({velocityX, velocityZ, gait: inputGait, offsetRootYaw, aimYaw, movementDirection = 0,
   trajectoryAt, dt}: GaspGroundAnimationInputs, lastCirclingTime: number,
   previousVelocityX = velocityX, previousVelocityZ = velocityZ): GaspGroundAnimationFeatures {
   const speedCm = 100 * Math.hypot(velocityX, velocityZ)
@@ -78,14 +85,17 @@ export function gaspGroundAnimationFeatures({velocityX, velocityZ, gait: inputGa
   const pivotMax = gait === 2 ? 700 : 600
   const pivoting = moving && Math.abs(turnAngle) >= pivotThreshold && speedCm >= pivotMin && speedCm <= pivotMax
   const turnInPlace = !moving && Math.abs(futureFacingDelta) >= 50 && speedCm < 50
+  const aimOffsetYaw = aimYaw === undefined ? 0 : gaspAimOffsetYaw(aimYaw, offsetRootYaw)
   return {moving, speedCm, gait, turnAngle, futureYaw, futureFacingDelta, pivoting, turnInPlace, circling,
-    circlingTime, currentAngularSpeed, recentDirection: 0}
+    circlingTime, currentAngularSpeed, movementDirection, previousDirection: movementDirection, recentDirection: 0, aimOffsetYaw}
 }
 
 export function gaspGroundChooserContext(state: GaspGroundAnimationState, f: GaspGroundAnimationFeatures): ChooserContext {
   return {StateName: state, Stance: 0, Stance_LastFrame: 0, MovementMode_Recent: 0,
-    MovementDirection: 0, MovementDirection_Recent: f.recentDirection, Gait: f.gait,
-    Speed2D: f.speedCm, FutureFacingDelta: f.futureFacingDelta, IsPivoting: f.pivoting, ShouldTurnInPlace: f.turnInPlace}
+    MovementDirection: f.movementDirection, MovementDirection_LastFrame: f.previousDirection,
+    MovementDirection_Recent: f.recentDirection, Gait: f.gait,
+    Speed2D: f.speedCm, FutureFacingDelta: f.futureFacingDelta, IsPivoting: f.pivoting, ShouldTurnInPlace: f.turnInPlace,
+    'AO.X': f.aimOffsetYaw}
 }
 
 export function createGaspGroundAnimationState() {
@@ -93,17 +103,21 @@ export function createGaspGroundAnimationState() {
   let elapsed = 0, recentGait = 0, circlingTime = 0, lastFacingDelta = 0, transitionYaw = 0
   let previousVelocityX = 0, previousVelocityZ = 0
   let recentDirectionAge = .1
+  let movementDirection: GaspMovementDirection = 0, lastDirection: GaspMovementDirection = 0
+  let movementDirectionAge = .1
 
   function reset() {
     state = undefined
     elapsed = recentGait = circlingTime = lastFacingDelta = transitionYaw = 0
     previousVelocityX = previousVelocityZ = 0
     recentDirectionAge = .1
+    movementDirection = lastDirection = 0
+    movementDirectionAge = .1
   }
 
-  function enter(next: GaspGroundAnimationState, yaw: number) {
+  function enter(next: GaspGroundAnimationState, yaw: number, timeInState=0) {
     state = next
-    elapsed = 0
+    elapsed = Math.fround(timeInState)
     if (next === 'Locomotion Transition') transitionYaw = yaw
     return next
   }
@@ -116,9 +130,17 @@ export function createGaspGroundAnimationState() {
     circlingTime = features.circlingTime
     const gaitChanged = gait !== recentGait
     const turningChanged = Math.abs(futureFacingDelta - lastFacingDelta) > 200
+    const directionChanged = features.movementDirection !== movementDirection
+    features.previousDirection = movementDirection
+    if (directionChanged) {
+      lastDirection = movementDirection
+      movementDirection = features.movementDirection
+      movementDirectionAge = 0
+    } else movementDirectionAge = Math.fround(movementDirectionAge + input.dt)
     // The animation graph marks a wrapped facing swing as a recent backward direction.
     recentDirectionAge = turningChanged ? 0 : recentDirectionAge + input.dt
-    features.recentDirection = recentDirectionAge < .1 ? 1 : 0
+    // The .1 s MovementDirection history survives changes in RotationMode.
+    features.recentDirection = recentDirectionAge < .1 ? 1 : movementDirectionAge < .1 ? lastDirection : movementDirection
     recentGait = gait
     lastFacingDelta = futureFacingDelta
     const closeToEnd = !!player && !player.loop && player.durationSeconds - player.phaseSeconds <= .75
@@ -129,7 +151,7 @@ export function createGaspGroundAnimationState() {
     else if (activeLocomotion) {
       if (state === 'Locomotion Transition' && (player?.preferLoop ||
         features.circlingTime > .25)) next = 'Locomotion Loop'
-      else if (player?.reselect || elapsed > 0 && gaitChanged ||
+      else if (player?.reselect || elapsed > 0 && (gaitChanged || directionChanged) ||
         pivoting && !circling && elapsed > (player?.loop ? 0 : .5) ||
         elapsed > 0 && elapsed < .5 && !player?.loop && !circling && Math.abs(angleDelta(futureYaw, transitionYaw)) * DEGREES > 60 ||
         elapsed > 0 && turningChanged) next = 'Locomotion Transition'

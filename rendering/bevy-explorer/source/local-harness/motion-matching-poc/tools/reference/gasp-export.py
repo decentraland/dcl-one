@@ -47,15 +47,27 @@ def sample_runtime(asset, times, options, bones):
         yield (frame.get_bone_pose(name) for name in bone_names)
 
 
-def describe_timing(asset):
+def describe_timing(asset, curve_options=None, curve_hz=0):
     library = unreal.AnimationLibrary
     curves = {}
     curve_type = unreal.RawCurveTrackTypes.RCT_FLOAT
-    for curve in map(str, library.get_animation_curve_names(asset, curve_type)):
-        normalized = curve.casefold()
-        if normalized in ('phase', 'mindynamicplayrate', 'maxdynamicplayrate', 'steeringtargettime') or normalized.startswith(('enable_', 'movedata_')):
-            times, values = library.get_float_keys(asset, curve)
-            curves[normalized] = [[time, value] for time, value in zip(times, values)]
+    names = {str(name).casefold(): name for name in library.get_animation_curve_names(asset, curve_type)}
+    for normalized, curve in names.items():
+        authored = normalized in ('phase', 'mindynamicplayrate', 'maxdynamicplayrate', 'steeringtargettime')
+        procedural = curve_hz and normalized in ('contact_l', 'contact_r', 'disable_additiveleans')
+        if authored or procedural or normalized.startswith(('enable_', 'movedata_')):
+            if curve_hz:
+                curves[normalized] = []
+            else:
+                times, values = library.get_float_keys(asset, curve)
+                curves[normalized] = [[time, value] for time, value in zip(times, values)]
+    if curve_hz and curves:
+        duration = asset.get_play_length()
+        for tick in range(math.ceil(duration * curve_hz - 1e-5) + 1):
+            time = min(tick / curve_hz, duration)
+            pose = asset.get_anim_pose_at_time(time, curve_options)
+            for name, keys in curves.items():
+                keys.append([time, pose.get_curve_weight(names[name])])
     notifies = []
     for event in library.get_animation_notify_events(asset):
         name = str(event.get_editor_property('notify_name'))
@@ -77,7 +89,10 @@ def describe_timing(asset):
             except Exception:
                 item['unresolvedEarlyTransition'] = True
         notifies.append(item)
-    return {'phaseCurve': curves.get('phase', []), 'curves': curves, 'notifies': notifies}
+    timing = {'phaseCurve': curves.get('phase', []), 'curves': curves, 'notifies': notifies}
+    if curve_hz:
+        timing.update(loop=asset.get_editor_property('loop'), curveSampleHz=curve_hz)
+    return timing
 
 
 def main():
@@ -91,9 +106,17 @@ def main():
         manifest_path = Path(request['timingForClips'])
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         timings, root_tracks = {}, array('f')
+        curve_hz = request.get('runtimeCurveHz', 0)
+        curve_options = None
+        if curve_hz:
+            curve_options = unreal.AnimPoseEvaluationOptions()
+            curve_options.set_editor_property('evaluation_type', unreal.AnimDataEvalType.COMPRESSED)
+            curve_options.set_editor_property('optional_skeletal_mesh', unreal.load_asset(MESH))
+            curve_options.set_editor_property('incorporate_root_motion_into_pose', False)
+            curve_options.set_editor_property('evaluate_curves', True)
         for clip in manifest['clips']:
             asset = unreal.load_asset(clip['path'])
-            timing = describe_timing(asset)
+            timing = describe_timing(asset, curve_options, curve_hz)
             if request.get('rootTracks'):
                 timing['rootTrack'] = {'first': len(root_tracks) // 7, 'count': clip['count'], 'rate': manifest['rate']}
                 for tick in range(clip['count']):

@@ -9,6 +9,7 @@ const [folder,...args]=process.argv.slice(2)
 const paths=args.filter(arg=>!arg.startsWith('--'))
 const bootFrames=Number(args.find(arg=>arg.startsWith('--boot-frames='))?.slice(14)??1)
 const dump=args.find(arg=>arg.startsWith('--dump-frames='))?.slice(14)
+const verifyFacing=args.includes('--verify-facing')
 assert(folder&&paths.length,'Pass the prepared live asset directory and independent native GASP traces')
 assert(Number.isInteger(bootFrames)&&bootFrames>0,'Expected positive native boot frame count')
 const read=path=>readFile(join(folder,path))
@@ -25,7 +26,7 @@ const joints=new Set(['root','pelvis','spine_05','neck_02','head',...toes,'hand_
 const degrees=180/Math.PI
 const tiltError=(a,b)=>Math.acos(Math.max(-1,Math.min(1,
   (a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(Math.hypot(...a)*Math.hypot(...b)))))*degrees
-let fail=false
+let fail=false, facingFailed=false
 if(dump)await mkdir(dump,{recursive:true})
 for(const path of paths){
   const [header,...frames]=(await readFile(path,'utf8')).trim().split(/\r?\n/).map(JSON.parse)
@@ -34,6 +35,21 @@ for(const path of paths){
   assert.equal(complete.frames,frames.length)
   const first=frames[0],origin=first.actor
   const floorHeight=first.meshWorld[2]-(meta.footPlacement?gaspSpawnMeshHeightCm:0)
+  // The literal diagnostic tapes reuse the non-movement key channel. Confirm
+  // its stock Enhanced Input action before interpreting it as facing input.
+  const sampledStrafe=frames.some(({input})=>typeof input.strafe==='boolean')
+  const sampledAim=frames.some(({input})=>typeof input.aim==='boolean')
+  const alternateKey=header.tape.keys.jump
+  const literalStrafe=!sampledStrafe&&!sampledAim&&alternateKey==='MiddleMouseButton'
+  const literalAim=!sampledStrafe&&!sampledAim&&alternateKey==='RightMouseButton'
+  const facingBindings=[]
+  if(sampledStrafe||literalStrafe)facingBindings.push(['MiddleMouseButton','IA_Strafe'])
+  if(sampledAim||literalAim)facingBindings.push(['RightMouseButton','IA_Aim'])
+  for(const [button,name] of facingBindings)assert(header.mappings.some(({key,action})=>key===button&&action===`/Game/Input/${name}.${name}`),
+    'Facing tape key is missing the expected native Enhanced Input action')
+  if(verifyFacing)assert(facingBindings.length,'Use a stock strafe or aim tape with its captured mouse binding')
+  if(verifyFacing)assert(meta.aimOffset,'Include the authored Aim Offset bank for a full-body facing comparison')
+  let priorAlternate=false, strafe=false, rotationFrames=0, moverYawMaxDegrees=0
   const walkControl=header.tape.keys.walkToggle?'requested-gait':'physical-key'
   const live=createGaspMoverLive(meta,clips,roots,banks,()=>.5,walkControl)
   const hip=live.joints.findIndex(joint=>joint.name==='pelvis')*3+7
@@ -53,7 +69,15 @@ for(const path of paths){
   for(const row of frames){
     const {forward,right,walk,sprint,cameraYawDegrees}=row.input
     try {
-      const {selection,state}=live.step({forward,right,walk,sprint,cameraYaw:cameraYawDegrees/degrees},row.dt)
+      const alternate=Boolean(row.input.jump)
+      if(sampledStrafe)strafe=Boolean(row.input.strafe)
+      else if(literalStrafe&&alternate&&!priorAlternate)strafe=!strafe
+      priorAlternate=alternate
+      const aim=sampledAim?Boolean(row.input.aim):literalAim&&alternate
+      const rotationMode=aim?'aim':strafe?'strafe':'movement'
+      if(rotationMode!=='movement')rotationFrames++
+      const {selection,state}=live.step({forward,right,walk,sprint,cameraYaw:cameraYawDegrees/degrees,rotationMode,
+        jump:(sampledStrafe||sampledAim)&&alternate},row.dt)
       if(selection)decisions.push({tick:row.tick,state,path:selection.path,phase:selection.phaseSeconds})
     }catch(error){
       failed={tick:row.tick,message:error.message}
@@ -62,6 +86,8 @@ for(const path of paths){
     frameCount++
     motorMax=Math.max(motorMax,Math.hypot(live.state[0]-(row.actor[1]-origin[1])/100,
       live.state[1]-(row.actor[0]-origin[0])/100))
+    const yawDelta=live.state[2]-2*Math.atan2(row.actor[5],row.actor[6])
+    moverYawMaxDegrees=Math.max(moverYawMaxDegrees,Math.abs(Math.atan2(Math.sin(yawDelta),Math.cos(yawDelta))*degrees))
     const native=row.blendStackSources?.find(s=>s.role==='main')?.nodes.find(n=>n.kind==='AnimNode_BlendStack')?.players[0]
     if(native){
       chances++
@@ -127,14 +153,21 @@ for(const path of paths){
   if(dump)await writeFile(join(dump,header.tape.name+'.json'),JSON.stringify(diagnostics))
   const bones=[...metrics.values()].map(({squared,...item})=>({...item,rms:Math.sqrt(squared/frameCount)}))
   const support=expectedFloor.length>10?groundFootSupport(expectedFloor,observedFloor,toes):undefined
-  const pass=!failed&&frameCount===frames.length&&matches===chances&&chances>0&&phaseMax<=1/60&&
-    motorMax<.001&&trunkMax<=5&&bones.filter(bone=>joints.has(bone.name)).every(bone=>bone.max<=3.5)&&
+  const matchesPlayback=!failed&&frameCount===frames.length&&matches===chances&&chances>0&&phaseMax<=1/60&&motorMax<.001
+  const pass=matchesPlayback&&trunkMax<=5&&bones.filter(bone=>joints.has(bone.name)).every(bone=>bone.max<=3.5)&&
     support?.worst?.error<=.035
+  const maxJointErrorCm=bones.reduce((max,bone)=>Math.max(max,bone.max),0)
+  const maxActiveJointErrorCm=bones.reduce((max,bone)=>Math.max(max,bone.activeMax),0)
+  const facingPass=Boolean(facingBindings.length&&rotationFrames&&matchesPlayback&&phaseMax<=.001&&moverYawMaxDegrees<=.25&&
+    maxJointErrorCm<=1&&support?.worst?.error<=.035)
   fail||=!pass
+  facingFailed||=!facingPass
   console.log(JSON.stringify({scenario:header.tape.name,walkControl,bootFrames,frameCount,motorMaxM:motorMax,clipMatches:[matches,chances],
     phaseMaxSeconds:phaseMax,nonIdlePhaseMaxSeconds:nonIdlePhaseMax,firstSelectionMismatch,
     trunkTilt:{maxDegrees:trunkMax,tick:trunkAt},
     boneErrorsCm:bones.filter(bone=>joints.has(bone.name)),allBones:bones,
-    supportWindows:support?.intervals.length,worstSupport:support?.worst,worstToeVelocity,decisions,failed,pass}))
+    supportWindows:support?.intervals.length,worstSupport:support?.worst,worstToeVelocity,decisions,failed,pass,
+    ...(facingBindings.length&&{facing:{action:facingBindings.map(([,action])=>action).join('+'),frames:rotationFrames,
+      moverYawMaxDegrees,maxJointErrorCm,maxActiveJointErrorCm,pass:facingPass}})}))
 }
-if(fail&&args.includes('--verify'))process.exitCode=1
+if(fail&&args.includes('--verify')||facingFailed&&verifyFacing)process.exitCode=1

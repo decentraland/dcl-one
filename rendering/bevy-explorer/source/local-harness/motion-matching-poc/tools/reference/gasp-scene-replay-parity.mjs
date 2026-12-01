@@ -40,13 +40,14 @@ assert.equal(samples.length,new Set(samples.map(row=>row[0])).size,'Duplicate st
 
 const pressed=(mask,bit)=>Number(Boolean(mask&bit))
 const radians=Math.PI/180
-let position=0, angle=0, phase=0, matches=0, compared=0, firstDifference
-for(const [id,dt,buttons,cameraYaw] of samples){
+let position=0, height=0, angle=0, phase=0, matches=0, compared=0, firstDifference
+for(const [id,dt,buttons,cameraYaw,jump,strafe,aim] of samples){
   if(!(dt>0))continue
   live.step({
     forward:pressed(buttons,1)-pressed(buttons,2),
     right:pressed(buttons,8)-pressed(buttons,4),
-    walk:Boolean(buttons&16),sprint:Boolean(buttons&32),cameraYaw:cameraYaw*radians,
+    walk:Boolean(buttons&16),sprint:Boolean(buttons&32),cameraYaw:cameraYaw*radians,jump:Boolean(jump),
+    rotationMode:aim?'aim':strafe?'strafe':'movement',
   },dt)
   const row=byFrame.get(id)
   if(!row)continue
@@ -56,15 +57,18 @@ for(const [id,dt,buttons,cameraYaw] of samples){
   const angleError=Math.abs(Math.atan2(Math.sin(rotation),Math.cos(rotation)))
   const clipMatches=row[14]===live.clip
   const phaseError=clipMatches?Math.abs(row[8]-live.phase):Infinity
+  const heightError=row[18]===undefined?0:Math.abs(row[18]-(live.airState?.height??Infinity))
+  const matchingAir=row[19]===undefined||Boolean(row[19])===live.airState?.airborne
   matches+=Number(clipMatches)
   position=Math.max(position,positionError)
   phase=Math.max(phase,phaseError)
   angle=Math.max(angle,angleError)
-  if(!firstDifference&&(positionError>1e-6||angleError>1e-6||phaseError>1e-6)){
-    firstDifference={id,positionError,angleError,phaseError,expected:[row[14],row[8]],actual:[live.clip,live.phase]}
+  height=Math.max(height,heightError)
+  if(!firstDifference&&(positionError>1e-6||heightError>1e-6||!matchingAir||angleError>1e-6||phaseError>1e-6)){
+    firstDifference={id,positionError,heightError,matchingAir,angleError,phaseError,expected:[row[14],row[8]],actual:[live.clip,live.phase]}
   }
 }
 const result={trace,bootPhase,clockBootFrames,warmup:boot.warmup.length,frozen:boot.frozenCount,arrivals:samples.length,compared,clipMatches:matches,
-  maxPosition:position,maxAngle:angle,maxPhase:phase,firstDifference}
+  maxPosition:position,maxHeight:height,maxAngle:angle,maxPhase:phase,firstDifference}
 console.log(JSON.stringify(result))
 if(firstDifference||compared!==byFrame.size)process.exitCode=1

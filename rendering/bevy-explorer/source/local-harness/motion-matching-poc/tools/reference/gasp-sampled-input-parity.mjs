@@ -7,8 +7,9 @@ const args = process.argv.slice(2)
 const verify = args.includes('--verify')
 const tiers = [6.5, 3, 1]
 const target = Number(args.find(arg=>arg.startsWith('--target-cm='))?.split('=')[1] ?? tiers[0])
+const positionedFixture=args.find(arg=>arg.startsWith('--fixture='))?.slice('--fixture='.length)
 assert(tiers.includes(target), 'Choose --target-cm=6.5, 3, or 1')
-const [tracePath, outputPath, nativePath] = args.filter(arg=>arg!=='--verify'&&!arg.startsWith('--target-cm='))
+const [tracePath, outputPath, nativePath] = args.filter(arg=>arg!=='--verify'&&!arg.startsWith('--target-cm=')&&!arg.startsWith('--fixture='))
 assert(tracePath?.endsWith('.jsonl') && outputPath,
   'Pass the stamped Bevy trace, an output JSON path, and optionally an Unreal trace of the generated tape')
 assert(!verify || nativePath,'Verification requires a matching Unreal trace')
@@ -133,14 +134,23 @@ function observedUpdates(expected, solverByFrame, rigByFrame, frames) {
     missingSolver:missingSolver.slice(0,8),missingRig:missingRig.slice(0,8),maxFrames,maxMilliseconds}
 }
 const engine = await lines(tracePath)
-const frames = engine.filter(row => row.type === 'frame')
+const engineFrames = engine.filter(row => row.type === 'frame')
 const packets = await json(sidecar('input-frames'))
 assert(packets.length && packets.every(packet => packet.dropped === 0))
 const observed = new Map()
-for (const packet of packets) for (const [id, dt, buttons, cameraYawDegrees] of packet.samples) {
+for (const packet of packets) for (const [id, dt, buttons, cameraYawDegrees, jump, strafe, aim] of packet.samples) {
   assert(!observed.has(id), 'SDK sampled the same engine frame twice')
-  observed.set(id, {id, dt, buttons, cameraYawDegrees})
+  assert(jump===undefined||jump===0||jump===1,'Invalid scene jump input')
+  assert(strafe===undefined||strafe===0||strafe===1,'Invalid scene strafe mode')
+  assert(aim===undefined||aim===1,'Invalid scene aim mode')
+  observed.set(id, {id, dt, buttons, cameraYawDegrees, jump:Boolean(jump),strafe:Boolean(strafe),aim:Boolean(aim)})
 }
+const capturedWarmup = await optional(sidecar('warmup'))
+const frozenPrefix = engineFrames.findIndex(row=>observed.has(row.extra.engine_frame))
+assert(frozenPrefix>=0 && frozenPrefix<=(capturedWarmup?.frozenCount??0) &&
+  engineFrames.slice(0,frozenPrefix).every(row=>row.extra.input_buttons===0 && !row.in?.jump),
+  'Missing SDK samples outside the recorded frozen idle prefix')
+const frames=engineFrames.slice(frozenPrefix)
 const byFrame = new Map()
 const samples = frames.map(row => {
   const {engine_frame: id, input_buttons: buttons, input_camera_yaw: yaw} = row.extra
@@ -151,7 +161,6 @@ const samples = frames.map(row => {
   return sample
 })
 assert(samples.length > 10 && byFrame.size === samples.length)
-const capturedWarmup = await optional(sidecar('warmup'))
 const idle = {forward: 0, right: 0, walk: false, sprint: false, jump: false,
   cameraYawDegrees: samples[0].cameraYawDegrees}
 const degrees = 180 / Math.PI
@@ -170,18 +179,26 @@ if (capturedWarmup) {
   warmupInfo={recorded:true,frozenCount,initialCameraYawDegrees:initialCameraYaw*degrees,nativeBootFrames:1}
 }
 const boot = warmup.length
+const fixture=positionedFixture ? await json(positionedFixture) : undefined
+if(fixture){
+  assert(fixture.spawn&&fixture.bevySpawn,'The fixture must pair the Unreal and SDK spawn')
+  const capturedSpawn=engine[0].extra.spawn
+  assert(capturedSpawn?.length===3&&capturedSpawn.every((value,axis)=>Math.abs(value-fixture.bevySpawn[axis])<1e-5),
+    'Captured SDK spawn differs from the fixture')
+}
 const btn = (mask, bit) => Number(Boolean(mask & bit))
 const tape = {name: engine[0].scenario + '-sampled', settle: boot, hz: 60,
   keys: {walk: 'LeftControl', sprint: 'LeftShift', jump: 'SpaceBar', walkToggle: true}, captureTicks: [],
   ...(warmupInfo?{warmup: warmupInfo}:{}),
-  frames: [...warmup, ...samples.map(({id, dt, buttons, cameraYawDegrees}) => ({
+  ...(fixture?{spawn:fixture.spawn}:{}),
+  frames: [...warmup, ...samples.map(({id, dt, buttons, cameraYawDegrees, jump,strafe,aim}) => ({
     engineFrame: id, deltaSeconds: dt, forward: btn(buttons, 1) - btn(buttons, 2),
     right: btn(buttons, 8) - btn(buttons, 4), walk: Boolean(buttons & 16), sprint: Boolean(buttons & 32),
-    jump: false, cameraYawDegrees,
+    jump, cameraYawDegrees,...(strafe?{strafe}:{}),...(aim?{aim}:{}),
   }))]}
 if (!nativePath) {
   await writeFile(outputPath, JSON.stringify(tape) + '\n')
-  console.log(JSON.stringify({scenario: tape.name, frames: samples.length, warmup: warmupInfo,
+  console.log(JSON.stringify({scenario: tape.name, frames: samples.length, frozenPrefix, warmup: warmupInfo,
     deltaMilliseconds: [Math.min(...samples.map(s => s.dt)), Math.max(...samples.map(s => s.dt))].map(dt => dt * 1000)}))
 } else {
   const rows = await lines(nativePath)
@@ -192,16 +209,32 @@ if (!nativePath) {
   const lastIdle = rows[boot]
   assert(lastIdle?.type === 'frame' && lastIdle.tick === boot - 1)
   const origin = lastIdle.actor
-  const [spawnX, , spawnZ] = engine[0].extra.spawn
+  const [spawnX,spawnY,spawnZ] = engine[0].extra.spawn
   const expected = new Map(native.map(row => {
     const capture = byFrame.get(row.input.engineFrame)
     assert(Math.abs(row.dt - observed.get(row.input.engineFrame).dt) < .000001, 'Native replay did not use the frame delta')
-    return [row.input.engineFrame, {t: capture.t, x: (row.actor[1]-origin[1])*.01, z: (row.actor[0]-origin[0])*.01,
+    return [row.input.engineFrame, {t: capture.t, x: (row.actor[1]-origin[1])*.01, y: (row.actor[2]-origin[2])*.01,
+      z: (row.actor[0]-origin[0])*.01,
       vx: row.velocity[1]*.01, vz: row.velocity[0]*.01, yaw: 2*Math.atan2(row.actor[5],row.actor[6])*degrees, row}]
   }))
   const physical = frames.map(row => ({t: row.t, x: row.pos[0]-spawnX, z: row.pos[2]-spawnZ,
-    vx: row.vel[0], vz: row.vel[2], yaw: row.yaw_avatar}))
+    y: row.pos[1]-spawnY,vx: row.vel[0], vz: row.vel[2], yaw: row.yaw_avatar}))
   const capsuleByFrame = new Map(frames.map((row, i) => [row.extra.engine_frame, physical[i]]))
+  const jumpRequested=samples.some(row=>row.jump)
+  let airCapsule
+  if(jumpRequested){
+    const errors=[...expected].map(([frame,native])=>{
+      const actual=capsuleByFrame.get(frame)
+      const vertical=actual.y-native.y
+      return {frame,t:native.t,vertical,error:Math.hypot(actual.x-native.x,vertical,actual.z-native.z)}
+    })
+    const worst=errors.reduce((a,b)=>a.error>=b.error?a:b)
+    const rms=Math.sqrt(errors.reduce((sum,row)=>sum+row.error**2,0)/errors.length)
+    airCapsule={samples:errors.length,worst,rms,
+      verticalMax:Math.max(...errors.map(row=>Math.abs(row.vertical))),
+      nativeAirborne:native.filter(row=>row.grounded===false).length,
+      bevyAirborne:frames.filter(row=>row.grounded===false).length}
+  }
   const worker = await json(sidecar('worker'))
   const workerByTick = new Map(worker.filter(row => expected.has(row[16])).map(row => [row[1], row]))
   const solverByFrame = new Map([...workerByTick.values()].map(row=>[row[16],row]))
@@ -292,6 +325,8 @@ if (!nativePath) {
     const capsule=capsuleCoverage && nativeToCapsule.positionMax<=limit
     const solver=solverCoverage && nativeToSolver.positionMax<=limit
     return [cm,{capsule,solver,movement:capsule && solver,
+      ...(airCapsule?{airCapsule:capsuleCoverage && airCapsule.nativeAirborne>0 &&
+        airCapsule.bevyAirborne>0 && airCapsule.worst.error<=limit}:{}),
       actuation:solverCoverage && solverToCapsule.positionMax<=limit,
       support:rigCoverage && support.observedWindows>=support.nativeWindows*.8 &&
         Boolean(support.worst?.error<=limit),
@@ -301,7 +336,7 @@ if (!nativePath) {
   }))
   const checks=thresholdChecks[target]
   const result = {scenario: tape.name, inputFrames: samples.length, sdkSnapshots: solver.length,
-    nativeToCapsule,nativeToSolver,solverToCapsule,targetCm:target,checks,thresholdChecks,
+    nativeToCapsule,nativeToSolver,solverToCapsule,airCapsule,frozenPrefix,targetCm:target,checks,thresholdChecks,
     coverage:{movement:movementCoverage,capsule:capsuleCoverage,solver:solverCoverage,rightRig:rigCoverage,phase,updates},warmup:warmupInfo,
     clipMatches: [clipTimes.length-different.length,clipTimes.length], firstClipDifferences: different.slice(0,8),
     worstNonIdlePhase:matchedPhase[0],toeSamples:toeErrors.length,toes,worldToes,rigRoot,rootRelativePose,

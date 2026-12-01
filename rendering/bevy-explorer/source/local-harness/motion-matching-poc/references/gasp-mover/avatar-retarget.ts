@@ -47,13 +47,39 @@ export function createGaspAvatarRetarget(
   })
   const toeIndices = bind.flatMap((joint,i)=>joint.name.endsWith('ToeBase') ? [i] : [])
   const hip = bind.findIndex(joint=>joint.name==='Avatar_Hips')
+  const legs=bind.flatMap((joint,i)=>joint.name.endsWith('UpLeg')?[[i,aim[i],aim[aim[i]]]]:[])
   const positions = bind.map(()=>Vector3.Zero())
   const rotations = bind.map(()=>Quaternion.Identity())
   const directions = bind.map(()=>Vector3.Zero())
   const wireRotations = bind.map(joint=>({bone:canonicalBones.indexOf(joint.name)+1,rotation:Quaternion.Identity()}))
-  const wirePose = {rotations:wireRotations,hipsOffset:Vector3.Zero()}
+  const wirePose = {rotations:wireRotations,hipsOffset:Vector3.Zero(),rawHipsOffset:Vector3.Zero()}
 
-  function retarget(componentPose: Float32Array): GaspAvatarPose {
+  function preserveFeet(hipsCorrection:Vector3) {
+    // Fit each leg to the ankle position it would have had without the
+    // transport constraint. Keep the animated knee plane and shoe orientation.
+    for(const [thigh,knee,ankle] of legs){
+      const upper=Vector3.subtract(positions[knee],positions[thigh])
+      const lower=Vector3.subtract(positions[ankle],positions[knee])
+      const goal=Vector3.subtract(Vector3.add(upper,lower),hipsCorrection)
+      const a=Vector3.length(upper),b=Vector3.length(lower),distance=Vector3.length(goal)
+      if(Math.min(a,b,distance)<1e-6)continue
+      const axis=Vector3.scale(goal,1/distance)
+      const pole=Vector3.subtract(upper,Vector3.scale(axis,Vector3.dot(upper,axis)))
+      if(Vector3.lengthSquared(pole)<1e-10)continue
+      const reach=Math.min(a+b-1e-6,Math.max(Math.abs(a-b)+1e-6,distance))
+      const along=(a*a-b*b+reach*reach)/(2*reach)
+      const bent=Vector3.add(Vector3.scale(axis,along),
+        Vector3.scale(Vector3.normalize(pole),Math.sqrt(Math.max(0,a*a-along*along))))
+      const thighRotation=Quaternion.multiply(Quaternion.fromToRotation(upper,bent),rotations[thigh])
+      const shin=Vector3.subtract(Vector3.scale(axis,reach),bent)
+      const kneeRotation=Quaternion.multiply(Quaternion.fromToRotation(lower,shin),rotations[knee])
+      wireRotations[thigh].rotation=Quaternion.normalize(Quaternion.multiply(inverseUnit(rotations[bind[thigh].parent]),thighRotation))
+      wireRotations[knee].rotation=Quaternion.normalize(Quaternion.multiply(inverseUnit(thighRotation),kneeRotation))
+      wireRotations[ankle].rotation=Quaternion.normalize(Quaternion.multiply(inverseUnit(kneeRotation),rotations[ankle]))
+    }
+  }
+
+  function retarget(componentPose: Float32Array): GaspAvatarPose & {rawHipsOffset:Vector3,hipsOffset:Vector3} {
     // The sample's mannequin mesh is mounted at -90° around Unreal Z.
     const s = -Math.SQRT1_2, c = Math.SQRT1_2
     for (let i=0; i<source.length; i++) {
@@ -89,7 +115,15 @@ export function createGaspAvatarRetarget(
     const targetFloor = Math.min(...toeIndices.map(i=>positions[i].y))
     positions[hip].y+=Math.max(-.014,sourceFloor*rest.scale)-targetFloor
     const hips=Vector3.scale(Vector3.rotate(Vector3.subtract(positions[hip],armature.translation),armInverse),1/armature.scale)
-    wirePose.hipsOffset=Vector3.subtract(hips,armature.hips)
+    const offset=Vector3.subtract(hips,armature.hips)
+    const length=Math.hypot(offset.x,offset.y,offset.z)
+    // Keep the pose in transport range during both the action and its handoff.
+    wirePose.rawHipsOffset=offset
+    wirePose.hipsOffset=length>59.99?Vector3.scale(offset,59.99/length):offset
+    if(length>59.99){
+      const correction=Vector3.scale(Vector3.subtract(wirePose.hipsOffset,offset),armature.scale)
+      preserveFeet(Vector3.rotate(correction,armature.rotation))
+    }
     return wirePose
   }
 

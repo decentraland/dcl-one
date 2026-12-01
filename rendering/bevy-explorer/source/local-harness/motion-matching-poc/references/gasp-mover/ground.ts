@@ -1,3 +1,6 @@
+import {createGaspMoverAir, type GaspMoverAirSettings} from './air.ts'
+import {gaspMovementDirection, gaspMovementOffset, type GaspMovementDirection} from './ground-facing.ts'
+
 export interface GaspMoverGroundSettings {
   acceleration: number
   deceleration: number
@@ -38,9 +41,12 @@ export interface GaspMoverControl {
   cameraYaw: number // radians
   walk: boolean
   sprint: boolean
+  jump?: boolean
+  rotationMode?: GaspMoverRotationMode
 }
 
 export type GaspMoverWalkControl = 'requested-gait' | 'physical-key'
+export type GaspMoverRotationMode = 'movement' | 'strafe' | 'aim'
 
 export interface GaspMoverGroundCommand {
   moveX: number
@@ -50,6 +56,8 @@ export interface GaspMoverGroundCommand {
   gait: 0 | 1 | 2
   rotationOffset: number // degrees
   controlRotationRate: number // degrees per second
+  rotationMode?: GaspMoverRotationMode
+  movementDirection?: GaspMovementDirection
 }
 
 /** Enhanced Input updates the pawn after the frame's Mover simulation. */
@@ -57,12 +65,15 @@ export function createGaspMoverGroundIntent(walkControl: GaspMoverWalkControl = 
   const command: GaspMoverGroundCommand = {moveX: 0, moveZ: 0, facingX: 0, facingZ: 1, gait: 0,
     rotationOffset: 0, controlRotationRate: 0}
   let right = 0, forward = 0, cameraYaw = 0, walk = false, sprint = false
+  let rotationMode: GaspMoverRotationMode = 'movement'
   let walkRequest = false, walkPulse = false
   let analogInput = 0, cameraRate = 0
 
   function reset(yaw = 0, camera = 0) {
     right = forward = command.moveX = command.moveZ = 0
     cameraYaw = camera
+    rotationMode = command.rotationMode = 'movement'
+    command.movementDirection = command.rotationOffset = 0
     walk = sprint = walkRequest = walkPulse = false
     analogInput = cameraRate = 0
     command.gait = 0
@@ -71,28 +82,44 @@ export function createGaspMoverGroundIntent(walkControl: GaspMoverWalkControl = 
     command.facingZ = Math.cos(yaw)
   }
 
-  function sampleCached(out: GaspMoverGroundCommand) {
+  function sampleCached(out: GaspMoverGroundCommand, actorYaw = Math.atan2(command.facingX, command.facingZ)) {
     const scale = 1 / Math.max(1, Math.hypot(right, forward))
     const sine = Math.sin(cameraYaw), cosine = Math.cos(cameraYaw)
     out.moveX = Math.round(100 * scale * (cosine * right + sine * forward)) / 100
     out.moveZ = Math.round(100 * scale * (cosine * forward - sine * right)) / 100
     const magnitude = Math.hypot(out.moveX, out.moveZ)
-    if (magnitude > 0) {
+    const aiming = rotationMode === 'aim'
+    const holdsFacing = rotationMode !== 'movement'
+    // Stock strafe sprint requires input within the camera-facing hemisphere,
+    // with an authored -0.1 dot tolerance. Aim keeps run gait while Shift is held.
+    const sprinting = sprint && (!holdsFacing || !aiming && forward * scale > -.1)
+    const previousDirection = command.movementDirection ?? 0
+    out.rotationMode = rotationMode
+    out.movementDirection = 0
+    out.rotationOffset = 0
+    if (magnitude > 0 && !holdsFacing) {
       out.facingX = out.moveX
       out.facingZ = out.moveZ
+    } else if (holdsFacing && (magnitude > 0 || aiming && Math.abs(angleDistance(actorYaw, cameraYaw)) > 60 * radians)) {
+      out.facingX = sine
+      out.facingZ = cosine
     } else {
       const lastMagnitude = Math.hypot(command.facingX, command.facingZ)
       out.facingX = command.facingX / lastMagnitude
       out.facingZ = command.facingZ / lastMagnitude
     }
-    out.gait = sprint ? 2 : walk || analogInput <= .7 ? 0 : 1
-    out.rotationOffset = command.rotationOffset
+    if (magnitude > 0 && holdsFacing) {
+      const angle = Math.atan2(right,forward) / radians
+      out.movementDirection = sprinting ? 0 : gaspMovementDirection(angle, previousDirection, aiming)
+      out.rotationOffset = gaspMovementOffset(angle, out.movementDirection)
+    }
+    out.gait = sprint ? sprinting ? 2 : 1 : walk || analogInput <= .7 ? 0 : 1
     out.controlRotationRate = cameraRate
     return out
   }
 
-  function read(control: Readonly<GaspMoverControl>, dt: number) {
-    sampleCached(command)
+  function read(control: Readonly<GaspMoverControl>, dt: number, actorYaw?: number) {
+    sampleCached(command, actorYaw)
     const analogTarget = Math.hypot(control.right, control.forward)
     const analogDelta = analogTarget - analogInput
     const analogStep = (analogDelta > 0 ? 100 : 2) * float(dt)
@@ -101,6 +128,7 @@ export function createGaspMoverGroundIntent(walkControl: GaspMoverWalkControl = 
     right = control.right
     forward = control.forward
     cameraYaw = control.cameraYaw
+    rotationMode = control.rotationMode ?? 'movement'
     const pulse = walkControl === 'physical-key' ? control.walk : control.walk !== walkRequest
     if (pulse && !walkPulse && !sprint) walk = !walk
     // Both sprint edges clear WantsToWalk in the stock Enhanced Input graph.
@@ -279,7 +307,14 @@ export function createGaspMoverGround(settings: Readonly<GaspMoverGroundSettings
     Object.assign(spring, savedSpring)
   }
 
-  return {state, reset, step, save, restore}
+  function resumeWalking() {
+    spring.x = state.vx
+    spring.z = state.vz
+    spring.ax = spring.az = spring.turn = 0
+    spring.facing = state.yaw
+  }
+
+  return {state, reset, step, save, restore, resumeWalking}
 }
 
 // Static Defaults from BP_MovementMode_Walking and its native SmoothWalkingMode parent.
@@ -306,13 +341,21 @@ const predictorStep = float(1 / 60)
 const predictorStepMs = float(predictorStep * 1000)
 const predictorSolverDt = float(predictorStepMs * float(.001))
 
+export type GaspTraversalDriveStep={
+  x:number,z:number,yaw:number, vx:number,vz:number,angularVelocity:number,
+  height:number,vy:number,supportHeight?:number,falling?:boolean,
+}
+
 /** UE 5.8 GASP walking Blueprint on static flat ground. */
-export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = 'requested-gait') {
+export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = 'requested-gait',
+  options?: {air?: true | Readonly<GaspMoverAirSettings>}) {
   const motor = createGaspMoverGround(flatWalkingSettings)
+  const air = options?.air ? createGaspMoverAir(options.air === true ? undefined : options.air) : undefined
   const intent = createGaspMoverGroundIntent(walkControl)
   let maxSpeed: number = gaitSpeed[0]
   let unspentMilliseconds = 0
   let renderDt = predictorStep
+  let jumpHeld = false, queuedJump = false
   const input: GaspMoverGroundInput = {moveX: 0, moveZ: 0, facingX: 0, facingZ: 1, dt: 0, speedMps: maxSpeed}
   const lastCommand: GaspMoverGroundCommand = {moveX: 0, moveZ: 0, facingX: 0, facingZ: 1, gait: 0,
     rotationOffset: 0, controlRotationRate: 0}
@@ -325,8 +368,12 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
     // the first observed animation frame. Keep its fractional carry at reset.
     for (let i = 0; i < clockBootFrames; i++) consumeMilliseconds(predictorStep)
     renderDt = predictorStep
+    jumpHeld = queuedJump = false
+    air?.reset()
     intent.reset(yaw, camera)
     lastCommand.moveX = lastCommand.moveZ = lastCommand.gait = lastCommand.rotationOffset = lastCommand.controlRotationRate = 0
+    lastCommand.rotationMode = 'movement'
+    lastCommand.movementDirection = 0
     lastCommand.facingX = Math.sin(yaw)
     lastCommand.facingZ = Math.cos(yaw)
     return motor.reset(x, z, yaw)
@@ -358,15 +405,46 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
     input.deceleration = idle ? 10 : 3
     input.turningStrength = float(8 - 4 * sprintAlpha)
     input.facingSmoothing = float(idle ? .2 : movingFacingTime + (.2 - movingFacingTime) * pivotAlpha)
-    input.minAngularVelocity = (currentOffset <= -135 ? command.controlRotationRate : currentOffset >= 135 ? -1000 : -Infinity) * radians
-    input.maxAngularVelocity = (currentOffset >= 135 ? command.controlRotationRate : currentOffset <= -135 ? 1000 : Infinity) * radians
+    // The high-angle turn bounds stay ordered even when a sudden camera
+    // movement arrives faster than the motor's ±1000°/s ceiling.
+    const cameraTurnRate = clamp(command.controlRotationRate, -1000, 1000)
+    input.minAngularVelocity = (currentOffset <= -135 ? cameraTurnRate : currentOffset >= 135 ? -1000 : -Infinity) * radians
+    input.maxAngularVelocity = (currentOffset >= 135 ? cameraTurnRate : currentOffset <= -135 ? 1000 : Infinity) * radians
     maxSpeed = gaitSpeed[command.gait]
     return motor.step(input)
   }
 
-  function stepConsumed(command: Readonly<GaspMoverGroundCommand>, simulationDt: number) {
+  function advanceModes(command: Readonly<GaspMoverGroundCommand>, simulationDt: number,
+    integrationDt = simulationDt, jumpPressed = false) {
+    if (!air) return advance(command, simulationDt, integrationDt)
+    air.clearEvents()
+    if (jumpPressed && !air.state.airborne) air.jump()
+    if (air.state.airborne) {
+      const remaining = air.step(command, motor.state, integrationDt)
+      if (air.state.landed) motor.resumeWalking()
+      if (remaining > 0) {
+        // The falling input has already been produced for this step. Facing
+        // continues to use the cached airborne direction for the refund.
+        const yaw = motor.state.yaw
+        return advance({...command, facingX: Math.sin(yaw), facingZ: Math.cos(yaw),
+          rotationOffset: 0, controlRotationRate: 0}, remaining)
+      }
+      return motor.state
+    }
+    const state = advance(command, simulationDt, integrationDt)
+    air.onWalking(Boolean(state.vx || state.vz || state.angularVelocity))
+    return state
+  }
+
+  function rememberCommand(command: Readonly<GaspMoverGroundCommand>) {
     Object.assign(lastCommand, command)
-    return advance(command, simulationDt)
+    lastCommand.rotationMode = command.rotationMode ?? 'movement'
+    lastCommand.movementDirection = command.movementDirection ?? 0
+  }
+
+  function stepConsumed(command: Readonly<GaspMoverGroundCommand>, simulationDt: number, jumpPressed = false) {
+    rememberCommand(command)
+    return advanceModes(command, simulationDt, simulationDt, jumpPressed)
   }
 
   function accumulatedMilliseconds(dt: number) {
@@ -384,48 +462,78 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
     return float(clamp(milliseconds, 1, 100) * float(.001))
   }
 
-  function step(control: Readonly<GaspMoverControl>, dt: number) {
+  function step(control: Readonly<GaspMoverControl>, dt: number,
+    traversal?:(stepMilliseconds:number)=>GaspTraversalDriveStep|undefined) {
     if (!(dt > 0) || !Number.isFinite(dt)) return motor.state
     renderDt = float(dt)
     const milliseconds = consumeMilliseconds(renderDt)
-    return stepConsumed(intent.read(control, dt), solverSeconds(milliseconds))
+    const jumpPressed = queuedJump
+    if (air) {
+      queuedJump = Boolean(control.jump) && !jumpHeld
+      jumpHeld = Boolean(control.jump)
+    }
+    const command=intent.read(control,dt,motor.state.yaw)
+    const override=traversal?.(milliseconds)
+    if(!override)return stepConsumed(command,solverSeconds(milliseconds),jumpPressed)
+    const {x,z,yaw,vx,vz,angularVelocity,height,vy,supportHeight,falling}=override
+    rememberCommand(command)
+    Object.assign(motor.state,{x,z,yaw,vx,vz,angularVelocity})
+    air?.applyTraversalHeight(height,vy,supportHeight,falling)
+    queuedJump=false
+    if(supportHeight!==undefined&&!falling)motor.resumeWalking()
+    return motor.state
   }
 
   /** One Mover step in scene metres, using the last sampled input. */
-  function predictStepDisplacement(dt: number, out: {x: number; z: number}) {
+  function predictStepDisplacement(dt: number, out: {x: number; z: number; y?: number; speed?:number}) {
     out.x = out.z = 0
+    if(out.y!==undefined)out.y=0
+    if(out.speed!==undefined)out.speed=Math.hypot(motor.state.vx,motor.state.vz)
     if (!(dt > 0) || !Number.isFinite(dt)) return out
 
     const {x, z} = motor.state
+    const height=air?.state.height
     const savedMaxSpeed = maxSpeed
     motor.save()
+    air?.save()
     try {
       const simulationDt = solverSeconds(Math.floor(accumulatedMilliseconds(float(dt))))
-      const predicted = advance(intent.sampleCached(nextCommand), simulationDt)
+      const predicted = advanceModes(intent.sampleCached(nextCommand, motor.state.yaw), simulationDt, simulationDt, queuedJump)
       out.x = predicted.x - x
       out.z = predicted.z - z
+      if(out.y!==undefined&&height!==undefined)out.y=air!.state.height-height
+      if(out.speed!==undefined)out.speed=Math.hypot(predicted.vx,predicted.vz)
     } finally {
       maxSpeed = savedMaxSpeed
       motor.restore()
+      air?.restore()
     }
     return out
   }
 
-  /** Current pose and predicted absolute x/z/yaw triples, with GASP 60 Hz trajectory subsampling. */
-  function predictTrajectory(out: Float64Array, count = 15, secondsPerSample = .1) {
+  /** Current pose and predicted absolute x/z/yaw triples, optionally including capsule heights. */
+  function predictTrajectory(out: Float64Array, count = 15, secondsPerSample = .1, heights?: Float64Array) {
     const {state} = motor
     const sampleStep = float(secondsPerSample)
-    if (!Number.isInteger(count) || count < 0 || !Number.isFinite(sampleStep) || sampleStep <= 0 || out.length < 3 * (count + 1)) {
+    if (!Number.isInteger(count) || count < 0 || !Number.isFinite(sampleStep) || sampleStep <= 0 ||
+        out.length < 3 * (count + 1) || heights && (!air || heights.length <= count)) {
       throw new RangeError('Invalid GASP Mover trajectory sample configuration')
     }
     out[0] = state.x
     out[1] = state.z
     out[2] = state.yaw
+    if (heights) heights[0] = air!.state.height
     const savedMaxSpeed = maxSpeed
+    const airborne = air?.state.airborne
+    // On the floor-contact tick the native trajectory already predicts walking velocity,
+    // while facing retains the falling direction until the first full walking tick.
+    const landingYaw = air?.state.landed ? state.yaw : undefined
     motor.save()
+    air?.save()
     try {
       let lowerTime = renderDt, upperTime = renderDt
       let lowerX = state.x, lowerZ = state.z, lowerYaw = state.yaw
+      let lowerHeight = air?.state.height ?? 0
       let sampleTime = renderDt
       let stepIndex = 0
       for (let i = 1; i <= count; i++) {
@@ -435,21 +543,26 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
           lowerX = state.x
           lowerZ = state.z
           lowerYaw = state.yaw
-          advance(lastCommand, predictorSolverDt, predictorStep)
+          if (heights) lowerHeight = air!.state.height
+          if (airborne) air!.predict(lastCommand, state, predictorSolverDt, predictorStep)
+          else advanceModes(lastCommand, predictorSolverDt, predictorStep)
           upperTime = float(++stepIndex * predictorStepMs * float(.001) + renderDt)
         }
         const weight = clamp(float(float(sampleTime - lowerTime) / float(upperTime - lowerTime)), 0, 1)
         out[3 * i] = lowerX + (state.x - lowerX) * weight
         out[3 * i + 1] = lowerZ + (state.z - lowerZ) * weight
-        out[3 * i + 2] = shortestAngle(lowerYaw + shortestAngle(state.yaw, lowerYaw) * weight, 0)
+        out[3 * i + 2] = landingYaw ?? shortestAngle(lowerYaw + shortestAngle(state.yaw, lowerYaw) * weight, 0)
+        if (heights) heights[i] = lowerHeight + (air!.state.height - lowerHeight) * weight
       }
     } finally {
       maxSpeed = savedMaxSpeed
       motor.restore()
+      air?.restore()
     }
     return out
   }
 
-  return {state: motor.state, command: lastCommand as Readonly<GaspMoverGroundCommand>, step, stepConsumed, reset,
+  return {state: motor.state, airState: air?.state, leaveSupport:air?.leaveSupport,observeFloor:air?.observeFloor,
+    walkingHeight:air?.walkingHeight,command: lastCommand as Readonly<GaspMoverGroundCommand>, step, stepConsumed, reset,
     predictStepDisplacement, predictTrajectory}
 }

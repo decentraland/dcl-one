@@ -172,6 +172,35 @@ export async function compileGaspMoverChooser(directory, banks) {
   return {root: main.path, tables}
 }
 
+export async function compileGaspTraversalChooser(directory, index) {
+  const {tables:authored}=JSON.parse(await readFile(join(directory,'traversal-chooser.json'),'utf8'))
+  const assets=new Set(index.assets.map(asset=>asset.path))
+  const tables=authored.map(source=>{
+    const table={path:source.path,rows:source.rows.map(row=>compileRow(row)??{}),filters:[]}
+    for(const info of source.columns){
+      const column=parseExport(info.text)
+      if(info.type==='PoseSearchColumn'){
+        for(const entry of info.databases??[]){
+          if(entry.path!==index.database)continue
+          const row=table.rows[entry.row]
+          assert(row?.path&&assets.has(row.path),'Missing authored traversal montage in Pose Search')
+          row.bank=entry.path
+        }
+      }else if(info.type==='OutputEnumColumn'){
+        assert.equal(column.InputValue.Binding.DisplayName,'ActionType')
+        table.actions=column.RowValues.map(value=>value.Value??0)
+      }else{
+        const filter=compileFilter(info.type,column)
+        table.filters.push({...filter,key:filter.traceKey})
+      }
+    }
+    return table
+  })
+  const root=tables.find(table=>table.path.endsWith('.CHT_TraversalMontages_Mover'))
+  assert(root?.actions&&root.actions.length===root.rows.length,'Missing authored Mover traversal action rules')
+  return {root:root.path,tables}
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [directory, output] = process.argv.slice(2)
   assert(directory && output, 'Pass a native probe index directory and output JSON')

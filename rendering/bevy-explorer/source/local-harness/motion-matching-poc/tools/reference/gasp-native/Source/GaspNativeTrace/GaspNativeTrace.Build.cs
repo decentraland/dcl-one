@@ -8,7 +8,7 @@ public class GaspNativeTrace : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[]
         {
             "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "Json",
-            "Mover", "PoseSearch", "BlendStack", "AnimGraphRuntime"
+            "Mover", "PoseSearch", "BlendStack", "AnimGraphRuntime", "MotionWarping"
         });
         if (Target.bBuildEditor)
         {

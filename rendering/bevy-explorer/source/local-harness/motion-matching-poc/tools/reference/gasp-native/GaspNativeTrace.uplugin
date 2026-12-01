@@ -12,6 +12,7 @@
     { "Name": "EnhancedInput", "Enabled": true },
     { "Name": "Mover", "Enabled": true },
     { "Name": "PoseSearch", "Enabled": true },
-    { "Name": "BlendStack", "Enabled": true }
+    { "Name": "BlendStack", "Enabled": true },
+    { "Name": "MotionWarping", "Enabled": true }
   ]
 }

@@ -4,7 +4,7 @@ import type {PoseBank} from './pose-selection.ts'
 
 type TrajectoryDrive = {
   state: {x: number, z: number, vx: number, vz: number, yaw: number, angularVelocity: number}
-  predictTrajectory: (result: Float64Array, count: number, secondsPerSample: number) => Float64Array
+  predictTrajectory: (result: Float64Array, count: number, secondsPerSample: number, heights?: Float64Array) => Float64Array
 }
 
 export type GaspPoseSnapshot = {
@@ -61,6 +61,7 @@ export function createGaspMoverPoseHistory(banks: readonly PoseBank[]) {
   const curveNames = [...curves]
   const trajectory = Array.from({length: HISTORY_COUNT + 1 + PREDICTION_COUNT}, blankSample)
   const rawPrediction = new Float64Array(3 * (PREDICTION_COUNT + 1))
+  const capsuleHeights = new Float64Array(PREDICTION_COUNT + 1)
   const histories = {[ROLE]: {trajectory, samples: [], boneMap: bones.map((name, i) => [boneIndex[name], i]),
     curves: curveNames} as RecordedPoseHistory}
   const poseHistory = histories[ROLE]
@@ -78,7 +79,7 @@ export function createGaspMoverPoseHistory(banks: readonly PoseBank[]) {
     poseHistory.samples.length = 0
   }
 
-  function step(drive: TrajectoryDrive, dt: number, meshHeightCm = 0) {
+  function step(drive: TrajectoryDrive, dt: number, meshHeightCm = 0, capsuleVelocityY?: number) {
     const current = trajectory[HISTORY_COUNT]
     dt = Math.fround(dt)
     const {state} = drive
@@ -98,7 +99,7 @@ export function createGaspMoverPoseHistory(banks: readonly PoseBank[]) {
     }
     const deltaX = x - current[0] - state.vz * 100 * dt
     const deltaY = y - current[1] - state.vx * 100 * dt
-    const deltaZ = meshHeightCm - current[2]
+    const deltaZ = meshHeightCm - current[2] - (capsuleVelocityY ?? 0) * 100 * dt
     const groundAngle = angleDelta(yaw, trajectoryYaw(current)) - state.angularVelocity * dt
     const sin = Math.sin(groundAngle), cos = Math.cos(groundAngle)
     const shiftTime = current[7]
@@ -118,13 +119,14 @@ export function createGaspMoverPoseHistory(banks: readonly PoseBank[]) {
       sample[2] += deltaZ
       setYaw(sample, trajectoryYaw(sample) + groundAngle)
     }
-    drive.predictTrajectory(rawPrediction, PREDICTION_COUNT, PREDICTION_INTERVAL)
+    const heights = capsuleVelocityY === undefined ? undefined : capsuleHeights
+    drive.predictTrajectory(rawPrediction, PREDICTION_COUNT, PREDICTION_INTERVAL, heights)
     let time = dt
     for (let i = 0; i <= PREDICTION_COUNT; i++) {
       const sample = trajectory[i + HISTORY_COUNT]
       sample[0] = rawPrediction[3 * i + 1] * 100
       sample[1] = rawPrediction[3 * i] * 100
-      sample[2] = meshHeightCm
+      sample[2] = meshHeightCm + (heights ? (heights[i] - heights[0]) * 100 : 0)
       setYaw(sample, rawPrediction[3 * i + 2] - Math.PI / 2)
       sample[7] = time
       time = Math.fround(time + PREDICTION_INTERVAL)

@@ -1,6 +1,9 @@
 import {composeGaspWorldPose, type GaspClipManifest} from './clip-library.ts'
+import type {GaspMoverAirSettings} from './air.ts'
 import {createGaspClipTiming, type GaspClipTiming} from './clip-timing.ts'
 import {createGaspMoverGroundDrive, type GaspMoverControl,type GaspMoverWalkControl} from './ground.ts'
+import type {GaspTraversalDriveStep} from './ground.ts'
+import type {GaspSceneTraversal} from './traversal-scene-playback.ts'
 import {createGaspMoverPlayback} from './playback.ts'
 import type {GaspMoverChooserData} from './pose-chooser.ts'
 import {createGaspMoverPoseRuntime} from './pose-runtime.ts'
@@ -9,10 +12,11 @@ import type {GaspGroundPlayback} from './pose-state.ts'
 import {trajectoryYaw} from './pose-history.ts'
 import {sampleMoverTrajectory, type PoseTransform} from './pose-query.ts'
 import {createGaspPlanarRootMotionStack,createGaspRootMotionTracks} from './root-motion.ts'
-import {createGaspFlatFootPlacement,type GaspFootPlacementSettings} from './foot-placement.ts'
+import {createGaspFlatFootPlacement,gaspSpawnMeshHeightCm,type GaspFootPlacementSettings} from './foot-placement.ts'
 import {createGaspStrideWarp} from './stride-warp.ts'
 import {createGaspOrientationWarp,gaspOrientationWarpVelocity} from './orientation-warp.ts'
 import {createGaspAdditiveLeans,type GaspAdditiveLeanBank} from './additive-leans.ts'
+import {createGaspAimOffset,type GaspAimOffsetBank} from './aim-offset.ts'
 
 export type GaspLiveManifest = {
   clips: GaspClipManifest
@@ -24,6 +28,8 @@ export type GaspLiveManifest = {
   strideWarp?: boolean
   orientationWarp?: boolean
   additiveLeans?: GaspAdditiveLeanBank
+  aimOffset?: GaspAimOffsetBank
+  air?: {motor?: GaspMoverAirSettings, heavyLandingSpeedCm?: number}
 }
 
 const yawQuarterTurn = Math.PI / 2
@@ -31,22 +37,25 @@ const identity = [0,0,0,0,0,0,1] as const
 const dynamicCurves = ['MoveData_Speed','Enable_Warping','MinDynamicPlayRate','MaxDynamicPlayRate'] as const
 const gaitNames = ['WALK','RUN','SPRINT'] as const
 const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(max,value))
+const footAirBlendSeconds=.2
+const footGroundBlendSeconds=.3
 
 export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes: Uint8Array, rootTracks:Uint8Array,
   banks: readonly PoseBank[], random:()=>number, walkControl:GaspMoverWalkControl='requested-gait') {
   const blendSpaces=new Set(meta.clips.blendSpaces.map(space=>space.path))
   const updatedBlendSlots=new Set<number>()
   const previousCurves:Record<string,number|undefined>={}
-  const drive = createGaspMoverGroundDrive(walkControl)
-  const poseSearch = createGaspMoverPoseRuntime(meta.chooser,banks,random)
+  const drive = createGaspMoverGroundDrive(walkControl,{air:meta.air && (meta.air.motor ?? true)})
+  const poseSearch = createGaspMoverPoseRuntime(meta.chooser,banks,random,meta.air)
   const animation = createGaspMoverPlayback(meta.clips,clipBytes,{maxActiveBlends:4,depthTimeMultiplier:1,
     overrideBefore:0,storeOverflow:true,profiles:meta.profiles})
   const timing = createGaspClipTiming(meta.clips,meta.timing)
   const rootMotion=createGaspPlanarRootMotionStack(createGaspRootMotionTracks(meta.clips,meta.timing,rootTracks))
-  const feet=meta.footPlacement&&createGaspFlatFootPlacement(meta.clips.bones,meta.clips.parents,meta.footPlacement)
+  const feet=meta.footPlacement&&createGaspFlatFootPlacement(meta.clips.bones,meta.clips.parents,meta.footPlacement,Boolean(meta.air))
   const stride=meta.strideWarp&&createGaspStrideWarp(meta.clips.bones,meta.clips.parents)
   const orientationWarp=meta.orientationWarp&&createGaspOrientationWarp(meta.clips.bones,meta.clips.parents)
   const leans=meta.additiveLeans&&createGaspAdditiveLeans(meta.clips.parents,meta.additiveLeans)
+  const aimOffset=meta.aimOffset&&createGaspAimOffset(meta.clips.parents,meta.aimOffset)
   const joints = meta.clips.bones.map((name,index)=>({name,parent:meta.clips.parents[index]}))
   const boneIndex = new Map(joints.map(({name},index)=>[name,index]))
   const world = new Float32Array(joints.length*7)
@@ -54,7 +63,10 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   const state = new Float32Array(7 + joints.length*3)
   const orientations = new Float32Array(joints.length*4)
   const path = new Float32Array(12)
-  let rootYaw = 0, active: GaspGroundPlayback|undefined
+  let rootYaw = 0, aimYaw = 0, active: GaspGroundPlayback|undefined
+  let pendingTraversal:GaspSceneTraversal|undefined
+  let traversal:(GaspSceneTraversal&{released:boolean})|undefined
+  let airPoseLift = 0, footTransitionAge=footGroundBlendSeconds
   let animationState = '', animationName = '', phase = 0, searches = 0
   let animationFrame=0,nonzeroX=0,nonzeroY=0
 
@@ -65,14 +77,19 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
     for (const name of dynamicCurves) previousCurves[name]=undefined
     animation.reset()
     rootYaw=yaw-yawQuarterTurn
+    aimYaw=cameraYaw
+    aimOffset?.reset(cameraYaw)
     rootMotion.reset(0,0,rootYaw)
     feet?.reset()
     if(stride)stride.reset()
     if(orientationWarp)orientationWarp.reset()
     if(leans)leans.reset()
     active=undefined
+    pendingTraversal=traversal=undefined
     animationState=animationName=''
     phase=searches=0
+    airPoseLift=0
+    footTransitionAge=footGroundBlendSeconds
     animationFrame=nonzeroX=nonzeroY=0
     state.fill(0)
     state[2]=yaw
@@ -94,8 +111,51 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   }
 
   function step(input: Readonly<GaspMoverControl>, dt:number) {
-    const moved=drive.step(input,dt)
-    if(feet)mesh[2]=feet.updateGround(Boolean(moved.vx||moved.vz),dt)
+    const starting=pendingTraversal
+    let traversalMoved=false
+    const moveTraversal=traversal&&((ms:number):GaspTraversalDriveStep|undefined=>{
+      if(!traversal||traversal.released)return
+      const {player,landing}=traversal
+      const releasing=!player.movementActive
+      if(releasing)traversal.released=true
+      else player.advanceMover(ms,dt,landing)
+      traversalMoved=true
+      const {capsule,velocity}=player
+      const carry=releasing?ms*.001:0
+      const support=releasing?(landing.surfaceZCm-.275)*.01:undefined
+      const falling=releasing&&traversal.fallsAtExit
+      return {x:(capsule.y+velocity.y*carry)*.01,z:(capsule.x+velocity.x*carry)*.01,yaw:capsule.yaw,
+        vx:velocity.y*.01,vz:velocity.x*.01,angularVelocity:velocity.yaw,
+        height:support===undefined||falling?(capsule.z+velocity.z*carry)*.01:support+.88275,
+        vy:releasing&&!falling?0:velocity.z*.01,supportHeight:support,falling}
+    })
+    const moved=drive.step(starting||traversal?.player.movementActive?{...input,jump:false}:input,dt,moveTraversal)
+    const air=drive.airState
+    if(starting&&air){
+      starting.player.start({capsule:{x:moved.z*100,y:moved.x*100,z:air.height*100,yaw:moved.yaw},
+        targets:starting.targets,phase:starting.phase,visualOffsetCm:-88})
+      traversal={...starting,released:false}
+      pendingTraversal=undefined
+    }
+    if(traversal){
+      traversal.player.advanceVisual(dt,{movementInput:Boolean(input.forward||input.right),falling:!!air?.airborne})
+      if(traversal.released&&!traversal.player.visualActive)traversal=undefined
+    }
+    const footTransitionDuration=air?.airborne?footAirBlendSeconds:footGroundBlendSeconds
+    const airMeshCm=air ? air.height*100-88 : undefined
+    // The ground Control Rig resets its world-space pin targets on relevance.
+    if(air?.landed) feet?.reset(airMeshCm)
+    const groundHeight=feet?.updateGround(!air?.airborne && Boolean(moved.vx||moved.vz||moved.angularVelocity||air?.landed),dt,
+      air?.airborne ? airMeshCm : undefined,(air?.supportHeight??0)*100)
+    if(air) {
+      // The stock mesh is attached 88 cm below the capsule centre.
+      mesh[2]=airMeshCm!
+      airPoseLift=air.airborne||traversalMoved ? (mesh[2]-(groundHeight??gaspSpawnMeshHeightCm))*.01 : air.supportHeight
+      footTransitionAge=Math.min(footTransitionDuration,
+        Math.fround((air.jumped||air.landed ? 0 : footTransitionAge)+dt))
+    } else if(groundHeight!==undefined) {
+      mesh[2]=groundHeight
+    }
     if(Math.hypot(moved.vx,moved.vz)>.05){
       nonzeroX=moved.vz*100
       nonzeroY=moved.vx*100
@@ -109,7 +169,11 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
       active.reselect=eligible.some(event=>event.destination==='RE_TRANSITION')
       active.preferLoop=eligible.some(event=>event.destination==='TRANSITION_TO_LOOP')
     }
-    const decision=poseSearch.step(drive,{dt,offsetRootYaw:rootYaw,playing:active})
+    const smoothedAim=aimOffset?.stepYaw(aimYaw,dt)??aimYaw
+    const decision=poseSearch.step(drive,{dt,offsetRootYaw:rootYaw,aimYaw:smoothedAim,playing:active,air,
+      meshHeightCm:air ? mesh[2] : undefined})
+    const aimEnabled=aimOffset?.update(aimYaw,rootYaw,drive.command.rotationMode,decision.features.moving,dt)
+    aimYaw=input.cameraYaw
     const warpVelocity=orientationWarp?(()=>{
       const a=sampleMoverTrajectory(poseSearch.trajectory,.1),b=sampleMoverTrajectory(poseSearch.trajectory,.2)
       return gaspOrientationWarpVelocity(nonzeroX,nonzeroY,(b[0]-a[0])*10,(b[1]-a[1])*10,decision.features.currentAngularSpeed)
@@ -174,21 +238,37 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
         previousCurves[name]=animation.layers.some(layer=>timing.hasCurve(layer.asset,name))?curve(name):undefined
       }
       if(leans)leans.apply(animation.localPose,{velocityX:moved.vz*100,velocityY:moved.vx*100,
-        moving:decision.features.moving,disableCurve:curve('Disable_AdditiveLeans'),dt})
+        moving:decision.features.moving,movementDirection:decision.features.movementDirection,aimEnabled,
+        disableCurve:curve('Disable_AdditiveLeans'),dt})
+      aimOffset?.apply(animation.localPose)
       animation.localPose[0]=root.offsetX
       animation.localPose[1]=root.offsetY
       animation.localPose[5]=Math.sin(root.offsetYaw/2)
       animation.localPose[6]=Math.cos(root.offsetYaw/2)
       composeGaspWorldPose(animation.localPose,meta.clips.parents,mesh,world)
       if(feet) {
-        feet.apply(animation.localPose,world,curve,dt,meshYaw)
+        const transition=footTransitionAge/footTransitionDuration
+        const weight=transition*transition*(3-2*transition)
+        feet.apply(animation.localPose,world,curve,dt,meshYaw,air?.airborne?1-weight:weight,!air?.airborne)
         composeGaspWorldPose(animation.localPose,meta.clips.parents,mesh,world)
+      }
+      if(traversal?.player.visualActive&&air){
+        const player=traversal.player
+        const posed=player.pose(animation.localPose,{x:mesh[0],y:mesh[1],z:air.height*100,yaw:moved.yaw})
+        animation.localPose.set(posed.localPose)
+        world.set(posed.worldPose)
       }
       animation.composeComponent()
       poseSearch.recordPose({bone:getBone,curve},dt)
       rootYaw=root.yaw
       animationName=current.asset.slice(current.asset.lastIndexOf('.')+1)
       phase=current.phase
+      if(traversal?.player.visualActive){
+        const asset=traversal.player.asset
+        animationName=asset.slice(asset.lastIndexOf('.')+1)
+        phase=traversal.player.renderPhase
+        animationState='Traversing'
+      }
     }
     state[0]=moved.x
     state[1]=moved.z
@@ -218,6 +298,12 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   }
 
   return {reset,step,state,orientations,path,joints,componentPose:animation.componentPose,
+    leaveSupport:drive.leaveSupport,observeFloor:drive.observeFloor,walkingHeight:drive.walkingHeight,
+    traversalQueryFrame:poseSearch.queryFrame,
+    queueTraversal:(action:GaspSceneTraversal)=>{if(!traversal&&!pendingTraversal)pendingTraversal=action},
+    get traversalMoving(){return !!traversal&&!traversal.released},
+    get traversalPose(){return !!traversal?.player.visualActive},
+    get airState(){return drive.airState},get airPoseLift(){return airPoseLift},
     predictStepDisplacement:drive.predictStepDisplacement,
     sampleCurve:(name:string)=>timing.blendedCurve(animation.layers,name),
     get layers(){return animation.layers},get footSignals(){return feet?.signals()},

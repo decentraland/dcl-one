@@ -9,7 +9,7 @@ import { readFile } from '~system/Runtime'
 import createSimple, { type SimpleCore } from './simple-core.mjs'
 import createHolden, { type HoldenCore } from './holden-core.mjs'
 import simpleParents from './simple-skeleton.ts'
-import assets,{gaspBoth,gaspCmc,gaspEnabled,gaspGroundDrive,gaspInputFrames,gaspLiveEnabled,gaspWorldLane,groundedMovement,itsAshnEnabled,kinemaEnabled,nativeRigTrace} from './reference-assets.ts'
+import assets,{gaspBoth,gaspCmc,gaspEnabled,gaspFreestyle,gaspGroundDrive,gaspInputFrames,gaspLiveEnabled,gaspWorldLane,groundedMovement,itsAshnEnabled,kinemaEnabled,nativeRigTrace} from './reference-assets.ts'
 import { referenceDebug, orpanKeys, carouselKeys, o3deKeys, itsAshnKeys, gaspKeys } from './debug-panel.ts'
 import { movementGizmos } from './gizmos.ts'
 import { retargetAvatar } from './retarget.ts'
@@ -34,6 +34,9 @@ import {createGaspMoverWorldLane} from './gasp-mover/world-lane.ts'
 import {encodeGaspRigTrace} from './gasp-mover/rig-trace.ts'
 import {createGaspMoverGroundDrive,type GaspMoverControl} from './gasp-mover/ground.ts'
 import {createGaspMoverLive,type GaspLiveManifest} from './gasp-mover/live.ts'
+import {createGaspTraversalDiagnostics} from './gasp-mover/traversal-diagnostics.ts'
+import {createGaspFloorProbe} from './gasp-mover/traversal-probes.ts'
+import {createGaspTraversalScenePlayback} from './gasp-mover/traversal-scene-playback.ts'
 import {installGaspAvatarPose,type GaspAvatarPose} from './gasp-mover/avatar-pose-wire.ts'
 import {createGaspAvatarRetarget} from './gasp-mover/avatar-retarget.ts'
 import {createGaspMovementFrameStream,installGaspMovementFrames,type GaspMovementInputRequest,
@@ -120,11 +123,22 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
   let gasp:ReturnType<typeof gaspPlayer> | undefined
   let gaspMotor:ReturnType<typeof createGaspMoverGroundDrive> | undefined
   let gaspLive:ReturnType<typeof createGaspMoverLive> | undefined
+  let gaspTraversal:ReturnType<typeof createGaspTraversalDiagnostics> | undefined
+  let gaspFloorProbe:ReturnType<typeof createGaspFloorProbe>|undefined
+  let gaspTrackingFall=false
+  let gaspTraversalPlayback:ReturnType<typeof createGaspTraversalScenePlayback> | undefined
   let gaspAvatarPose:ReturnType<typeof createGaspAvatarRetarget> | undefined
   const gaspFrameStream=createGaspMovementFrameStream()
   const gaspRecentSteps:number[]=[]
   const gaspRecentBatches:boolean[]=[]
-  const gaspNextDisplacement={x:0,z:0}
+  const gaspNextDisplacement={x:0,y:0,z:0}
+  const gaspTraversalStep={x:0,z:0,speed:0}
+  const gaspTraversalFeet={x:0,y:0,z:0}
+  const traversalDirection={x:0,y:0,z:0}
+  let gaspJumpHeld=false,gaspJumpPending=false
+  let gaspStrafeAvailable=false,gaspStrafe=false
+  let gaspAimAvailable=false,gaspAim=false
+  let gaspAirOriginY:number|undefined
   let gaspInputTime=0
   let gaspRigTraceRun=-1
   let gaspWarmup:{run:number,initialYaw:number,initialCameraYaw:number,frozenCount:number,clockBootFrames:number,
@@ -336,6 +350,23 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
             })),
           ])
           gaspLive=createGaspMoverLive(meta,clips,roots,banks,Math.random)
+          gaspStrafeAvailable=Boolean(meta.aimOffset)
+          gaspAimAvailable=Boolean(meta.aimOffset&&meta.additiveLeans?.side)
+          if(assets.some(asset=>asset.name==='gasp-traversal/chooser.json')){
+            const [chooser,index,bank]=await Promise.all(['chooser.json','PSD_Traversal.json','PSD_Traversal.f32']
+              .map(file=>dataFile('gasp-traversal/'+file)))
+            const decoder=new TextDecoder()
+            gaspTraversal=createGaspTraversalDiagnostics(JSON.parse(decoder.decode(index)),
+              new Float32Array(bank.buffer),JSON.parse(decoder.decode(chooser)))
+            gaspFloorProbe=createGaspFloorProbe()
+            if(assets.some(asset=>asset.name==='gasp-traversal/montages.json')){
+              const [montages,manifest,raw,root,timing]=await Promise.all(
+                ['montages.json','clips.json','clips.bin','root-tracks.bin','clip-timing.json']
+                .map(file=>dataFile('gasp-traversal/'+file)))
+              gaspTraversalPlayback=createGaspTraversalScenePlayback(JSON.parse(decoder.decode(manifest)),raw,
+                JSON.parse(decoder.decode(timing)),root,JSON.parse(decoder.decode(montages)).montages)
+            }
+          }
           gaspAvatarPose=createGaspAvatarRetarget(avatarJoints,gaspRetargetSource,gaspRetargetRest,{
             rotation:{x:Math.SQRT1_2,y:0,z:0,w:Math.SQRT1_2},
             translation:{x:0,y:0,z:0},scale:.01,hips:{x:0,y:0,z:-100},
@@ -394,7 +425,15 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       if (next!==9) {o3de=undefined; o3deClips=[]}
       if (next!==itsAshnMode) itsAshn=undefined
       if (!isGaspMode(next)) {gasp=undefined;gaspMotor=undefined;gaspParents=[]}
-      if(next!==gaspMode || !gaspLiveEnabled) {gaspLive=undefined;gaspAvatarPose=undefined}
+      if(next!==gaspMode || !gaspLiveEnabled) {
+        gaspLive=undefined;gaspAvatarPose=undefined;gaspStrafeAvailable=false;gaspAimAvailable=false
+        gaspTraversal?.dispose()
+        gaspTraversal=undefined
+        gaspFloorProbe?.dispose()
+        gaspFloorProbe=undefined
+        gaspTrackingFall=false
+        gaspTraversalPlayback=undefined
+      }
       if (next!==kinemaMode) kinema=undefined
       if (preloading) engine.removeEntity(preloading.entity)
       preloading = undefined
@@ -411,6 +450,10 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       gaspFrameStream.reset()
       gaspRecentSteps.length=0
       gaspRecentBatches.length=0
+      gaspJumpHeld=gaspJumpPending=false
+      gaspStrafe=false
+      gaspAim=false
+      gaspAirOriginY=undefined
       gaspWarmup=undefined
       if (core) {
         const pointer = core._state() / 4
@@ -482,7 +525,8 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       }
       const controls = mode === 0 ? ' · Shift run · Ctrl strafe' : mode < 3 || mode===8 ? ' · Ctrl walk' : mode === 6 ? ' · Shift run · 1/2 turn' : mode === 4 ? ' · Shift run' : mode===itsAshnMode ? ' · Shift sprint · Ctrl walk' : ' · WASD'
       text((mode===itsAshnMode ? 'ItsAshn' : modes[mode]) +
-        (isGaspMode(mode) ? (gaspLive ? ' · Shift sprint · Ctrl walk' : ' · Shift sprint · Ctrl walk · Space jump') : controls) + ' · E next · F reset')
+        (isGaspMode(mode) ? ' · Shift sprint · Ctrl walk'+(!gaspLive||gaspLive.airState ? ' · Space jump' : '')+
+          (gaspStrafeAvailable ? ' · 3 strafe' : '')+(gaspAimAvailable?' · Hold 4 aim':'') : controls) + ' · E next · F reset')
       inspector.setMode(mode, modes[mode], mode === 4)
       console.log('[mm-references] ready: ' + modes[mode])
     } catch (error) {
@@ -502,7 +546,12 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     switchingHeld = switchKey
     resetHeld = resetKey
     if (switching || !state || !orientations || !debugPath) return
+    gaspAim=gaspAimAvailable&&inputSystem.isPressed(InputAction.IA_ACTION_6)
     if (mode===7 && inputSystem.isTriggered(InputAction.IA_ACTION_4,PointerEventType.PET_DOWN)) inspector.toggleCarouselPrecise()
+    if(gaspStrafeAvailable&&inputSystem.isTriggered(InputAction.IA_ACTION_5,PointerEventType.PET_DOWN)){
+      gaspStrafe=!gaspStrafe
+      console.log('[mm-references] GASP strafe '+(gaspStrafe?'on':'off'))
+    }
     const player = Transform.getOrNull(engine.PlayerEntity)
     const camera = Transform.getOrNull(engine.CameraEntity)
     const info = AvatarMovementInfo.getOrNull(engine.PlayerEntity)
@@ -511,6 +560,12 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     const firstAtSpawn = !previous
     const changedParcelPosition = previous && Vector3.distanceSquared(previous, position) > 9
     if (changedParcelPosition) gaspLaneNeedsSeed = true
+    if (changedParcelPosition) {
+      gaspAirOriginY=undefined
+      gaspFloorProbe?.reset()
+      gaspTrackingFall=false
+    }
+    if (changedParcelPosition) gaspTraversal?.reset()
     if (reset || (parityWarmup === undefined && (!previous || changedParcelPosition))) {
       groundOrigin = undefined
       previousGroundInput = undefined
@@ -538,7 +593,8 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     const length = Math.hypot(x, z) || 1
     const sprint = Number(inputSystem.isPressed(InputAction.IA_MODIFIER))
     const strafe = Number(inputSystem.isPressed(InputAction.IA_WALK))
-    const jump = isGaspMode(mode) && !gaspLive && inputSystem.isPressed(InputAction.IA_JUMP)
+    const jumpPressed = isGaspMode(mode) && inputSystem.isPressed(InputAction.IA_JUMP)
+    const jump = jumpPressed && !gaspLive
     const sceneYaw = Quaternion.toEulerAngles(camera.rotation).y * radians
     const usesGaspFrames=gaspInputFrames&&Boolean(gaspLive||gaspMotor)
     const inputTail=usesGaspFrames?(info as typeof info & {movementInput?:GaspMovementInputTail}).movementInput:undefined
@@ -564,6 +620,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     const isCppReference = mode === 0 || isHolden && (mode === 1 || nativeRigTrace || !!groundedMovement)
     const canArm = isCppReference || isPonton || isVoxell || isSousa || isOrpan || isCarousel || isEmm || isO3de || isItsAshn || isGasp || isKinema
     const captureInput = canArm
+    const traceLimit=gaspFreestyle&&gaspLive?7200:480
     if ((reset || (inspector.debug.replay && !isVoxell)) && canArm) {
       if (isCppReference) core!._reset(0)
       else if (isPonton) {
@@ -585,6 +642,16 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       if(usesGaspFrames)gaspFrameStream.reset(inputTail)
       gaspRecentSteps.length=0
       gaspRecentBatches.length=0
+      gaspJumpHeld=jumpPressed
+      gaspJumpPending=false
+      gaspTraversal?.reset()
+      gaspFloorProbe?.reset()
+      gaspTrackingFall=false
+      if(gaspStrafe){
+        gaspStrafe=false
+        console.log('[mm-references] GASP strafe off')
+      }
+      gaspAirOriginY=undefined
       gaspInputTime=0
       animation.reset()
       remainder = 0
@@ -601,6 +668,48 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       }
       inspector.debug.replay = false
     }
+    const gaspAirAtStart=gaspLive?.airState
+    if(gaspTraversal){
+      const moving=Boolean(inputX||inputZ)
+      traversalDirection.x=moving?inputX:Math.sin(state[2])
+      traversalDirection.z=moving?inputZ:Math.cos(state[2])
+      gaspTraversal.update(position,traversalDirection,elapsed,moving)
+    }
+    if(gaspAirAtStart&&gaspLive){
+      if(parityWarmup===undefined || parityWarmup===0){
+        if(!gaspJumpHeld && (jumpPressed || inputSystem.isTriggered(InputAction.IA_JUMP,PointerEventType.PET_DOWN)))
+          gaspJumpPending=true
+      }
+      gaspJumpHeld=jumpPressed
+      const verticalSpeed=info.actualVelocity?.y
+      if(gaspAirOriginY===undefined)gaspAirOriginY=position.y-gaspAirAtStart.height
+      if(!gaspLive.traversalMoving&&verticalSpeed!==undefined){
+        const resting=!gaspAirAtStart.airborne&&!gaspAirAtStart.landed&&Math.abs(verticalSpeed)<.08
+        const observedHeight=position.y-gaspAirOriginY
+        const walkingHeight=gaspLive.walkingHeight!
+        const belowSupport=observedHeight<gaspAirAtStart.supportHeight+walkingHeight-.08
+        if(gaspFloorProbe&&parityWarmup===undefined){
+          if(!gaspTrackingFall&&belowSupport&&verticalSpeed<-.15){
+            gaspLive.leaveSupport?.(observedHeight,verticalSpeed)
+            gaspTrackingFall=true
+          }
+          if(gaspTrackingFall){
+            const floor=gaspFloorProbe.poll(position)
+            if(floor!==undefined)gaspLive.observeFloor?.(floor-gaspAirOriginY)
+            if(gaspAirAtStart.airborne&&Math.abs(verticalSpeed)<.08&&observedHeight<=gaspAirAtStart.height+.08){
+              gaspLive.observeFloor?.(observedHeight)
+            }
+            if(gaspAirAtStart.airborne)gaspFloorProbe.request(position)
+            else{
+              gaspFloorProbe.reset()
+              gaspTrackingFall=false
+            }
+          }else if(resting&&Math.abs(gaspAirAtStart.height-observedHeight)>=.08){
+            gaspLive.observeFloor?.(observedHeight)
+          }else if(resting)gaspAirOriginY=position.y-gaspAirAtStart.height
+        }else if(resting)gaspAirOriginY=position.y-gaspAirAtStart.height
+      }
+    }
     function recordGaspWarmup() {
       if(!gaspWarmup)return
       const {warmup,...metadata}=gaspWarmup
@@ -609,7 +718,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       }
       gaspWarmup=undefined
     }
-    if (!inputTail && parityWarmup === 0 && (x || z || turn || jump)) {
+    if (!inputTail && parityWarmup === 0 && (x || z || turn || jump || gaspJumpPending)) {
       parityWarmup = undefined
       if (captureInput) traceTicks=0
       recordGaspWarmup()
@@ -634,9 +743,36 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     remainder = Math.min(.25, remainder + elapsed)
     const tick=isCarousel ? carousel!.dt : TICK
     const consumedGroundInput:number[][]|undefined=groundedMovement && (traceTicks>=0||inputTail) ? [] : undefined
-    let gaspStepDt=0,gaspStepX=0,gaspStepZ=0
+    let gaspStepDt=0,gaspStepX=0,gaspStepZ=0,gaspStepY=0,gaspJumpSampled=false
     function advanceGasp(control:Readonly<GaspMoverControl>,delta:number) {
-      if(gaspLive)gaspLive.step(control,delta)
+      if(gaspLive){
+        if(control.jump&&gaspTraversal&&groundOrigin&&gaspAirOriginY!==undefined){
+          const airborne=!!gaspLive.airState?.airborne
+          let feet=position,speed=Math.hypot(state![3],state![4])
+          if(!airborne){
+            // Stock Enhanced Input checks the sweep after the current walking
+            // step. Keep the pre-trigger pose history while predicting that step.
+            gaspLive.predictStepDisplacement(delta,gaspTraversalStep)
+            gaspTraversalFeet.x=position.x+gaspTraversalStep.x
+            gaspTraversalFeet.y=position.y
+            gaspTraversalFeet.z=position.z+gaspTraversalStep.z
+            feet=gaspTraversalFeet
+            speed=gaspTraversalStep.speed
+          }
+          const chosen=gaspTraversal.inspect(feet,traversalDirection,{...groundOrigin,y:gaspAirOriginY},
+            gaspLive.traversalQueryFrame(),speed,airborne)
+          if(chosen){
+            console.log('[mm-gasp-traversal] '+JSON.stringify(chosen))
+            const action=gaspTraversalPlayback?.prepare(chosen)
+            if(action)gaspLive.queueTraversal(action)
+          }
+        }
+        const heightBefore=gaspLive.airState?.height
+        const rotationMode=gaspAim?'aim':gaspStrafe?'strafe':undefined
+        gaspLive.step(rotationMode?{...control,rotationMode}:control,delta)
+        const height=gaspLive.airState?.height
+        if(heightBefore!==undefined&&height!==undefined)gaspStepY=(height-heightBefore)/delta
+      }
       else if(gaspMotor){
         const {x,z,yaw,vx,vz}=gaspMotor.step(control,delta)
         state![0]=x;state![1]=z;state![2]=yaw
@@ -647,20 +783,32 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     if(inputTail){
       remainder=0
       const inputSamples:number[][]=[]
+      const lastFrame=inputTail.frames[inputTail.frames.length-1]?.frame
       gaspFrameStream.drain(inputTail,(control,delta,source)=>{
-        if(parityWarmup===0&&(control.right||control.forward)){
+        // Jump comes from the scene's SDK input stream. Use it once on the
+        // newest stamped step instead of rewriting already sampled inputs.
+        const jumpThisStep=gaspJumpPending&&delta>0&&source.frame===lastFrame
+        if(parityWarmup===0&&(control.right||control.forward||jumpThisStep)){
           parityWarmup=undefined
           traceTicks=0
           recordGaspWarmup()
         }
         if(parityWarmup===undefined){
           if(traceTicks>=0){
-            inputSamples.push([source.frame,source.dt,source.buttons,source.cameraYaw])
+            const row=[source.frame,source.dt,source.buttons,source.cameraYaw]
+            if(jumpThisStep||gaspStrafe||gaspAim)row.push(Number(jumpThisStep))
+            if(gaspStrafe||gaspAim)row.push(Number(gaspStrafe))
+            if(gaspAim)row.push(1)
+            inputSamples.push(row)
             gaspInputTime+=delta
           }
           if(delta===0)return
           const beforeX=state![0],beforeZ=state![1]
-          advanceGasp(control,delta)
+          if(jumpThisStep){
+            advanceGasp({...control,jump:true},delta)
+            gaspJumpPending=false
+            gaspJumpSampled=true
+          }else advanceGasp(control,delta)
           gaspStepDt=delta
           gaspStepX=state![0]-beforeX
           gaspStepZ=state![1]-beforeZ
@@ -742,8 +890,11 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       // retain both axis amplitudes and request a longer goal vector.
       else if (isO3de) o3de?.step(input.x,input.z,stepYaw)
       else if (isItsAshn) itsAshn?.step(stepX,stepZ,Boolean(input.strafe),Boolean(input.sprint))
-      else if (gaspLive||gaspMotor) advanceGasp({right:input.x,forward:input.z,cameraYaw:stepYaw,
-        walk:Boolean(input.strafe),sprint:Boolean(input.sprint)},tick)
+      else if (gaspLive||gaspMotor) {
+        advanceGasp({right:input.x,forward:input.z,cameraYaw:stepYaw,
+          walk:Boolean(input.strafe),sprint:Boolean(input.sprint),jump:gaspJumpPending},tick)
+        gaspJumpPending=false
+      }
       else if (isGasp) gasp?.step(stepX,stepZ,Boolean(input.strafe),Boolean(input.sprint),jump,
         Math.abs(info.actualVelocity?.y ?? 0)<.09,stepYaw)
       else if (isKinema) kinema!.step({right:input.x,forward:input.z,cameraYaw:stepYaw/radians,
@@ -763,6 +914,19 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     velocity.x = xSign * positionScale * (steps ? vx/steps : state[3])
     velocity.y = gasp && parityWarmup===undefined ? steps ? vy/steps : gasp.verticalSpeed : -1.5
     velocity.z = zSign * positionScale * (steps ? vz/steps : state[4])
+    const gaspAir=gaspLive?.airState
+    if(gaspAir&&gaspAirOriginY!==undefined&&parityWarmup===undefined&&
+        (gaspAir.airborne||gaspAir.landed||gaspLive?.traversalMoving)){
+      const applyTime=inputTail?info.stepTime||elapsed:elapsed
+      const targetY=gaspAirOriginY+gaspAir.height
+      const stepVelocity=steps?gaspStepY:gaspAir.vy
+      velocity.y=stepVelocity+(targetY-position.y-stepVelocity*applyTime)/Math.max(applyTime,.05)
+    }else if(gaspJumpSampled&&gaspLive&&gaspStepDt>0&&gaspFrameStream.dropped===0){
+      // The sampled edge queues its impulse for Mover's next step. Explorer
+      // can consume the scene reply on that same step, even on a two-frame drain.
+      gaspLive.predictStepDisplacement(gaspStepDt,gaspNextDisplacement)
+      if(gaspNextDisplacement.y>0)velocity.y=gaspNextDisplacement.y/gaspStepDt
+    }
     // F arms a bounded diagnostic capture. Keep the actual worker input and
     // the number of fixed ticks delivered per render frame for native replay.
     if (!groundedMovement && captureInput && traceTicks>=0 && steps) {
@@ -790,7 +954,10 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
         const row:(number|string)[]=[Date.now(),traceTicks,steps,inputX,inputZ,strafe,sprint,state[5],gaspLive.phase,
           state[2],state[0],state[1],velocity.x,velocity.z,gaspLive.clip,gaspLive.currentState]
         const frame=gaspFrameStream.request.acknowledgedFrame
-        if(inputTail&&frame!==undefined)row.push(frame,gaspInputTime)
+        if(inputTail&&frame!==undefined){
+          row.push(frame,gaspInputTime)
+          if(gaspAir)row.push(gaspAir.height,Number(gaspAir.airborne))
+        }
         traceBatch.push(row)
       } else if (isGasp) {
         traceBatch.push([Date.now(),traceTicks,steps,inputX,inputZ,strafe,sprint,state[5],gasp!.time,
@@ -803,7 +970,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       }
       // DesktopDriver truncates each console entry at 2,000 characters.
       // Four full-precision rows fit even when both input axes are fractional.
-      if (traceBatch.length===4 || traceTicks>=480) {
+      if (traceBatch.length===4 || traceTicks>=traceLimit) {
         const traceName = isKinema ? 'kinema' : isGasp ? 'gasp' : ['simple','classic','learned','ponton','voxell','sousa','orpan','carousel','emm','o3de','itsashn'][mode]
         console.log('[mm-'+traceName+'-trace] '+JSON.stringify([traceRun,traceBatch]))
         traceBatch=[]
@@ -831,7 +998,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
           gaspRecentBatches.push(steps>1)
           if(gaspRecentBatches.length>6)gaspRecentBatches.shift()
         }
-        if(gaspLive&&applyTime>0&&steps>1&&gaspFrameStream.dropped===0&&info.requestedVelocity){
+        if(gaspLive&&!gaspLive.traversalMoving&&!gaspAir?.airborne&&!gaspAir?.landed&&applyTime>0&&steps>1&&gaspFrameStream.dropped===0&&info.requestedVelocity){
           // A batch indicates a missed reply deadline. The current frame can
           // still use the held command. Mover has already cached the input
           // for its next step, so only that step's duration needs estimating.
@@ -956,11 +1123,21 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       velocity,groundDirection:down,orientation,animation:selectedAnimation,
     }
     if(usesGaspFrames)movement.inputFrames=gaspFrameStream.request
-    if (gaspLive?.clip && gaspAvatarPose) movement.localPose=gaspAvatarPose(gaspLive.componentPose)
+    if (gaspLive?.clip && gaspAvatarPose) {
+      const pose=gaspAvatarPose(gaspLive.componentPose)
+      movement.localPose=pose
+      if(gaspFreestyle&&traceTicks>0&&steps){
+        const {rawHipsOffset,hipsOffset,rotations}=pose
+        const frame=gaspFrameStream.request.acknowledgedFrame
+        const bones=rotations.map(({bone,rotation:{x,y,z,w}})=>[bone,...[x,y,z,w].map(value=>Math.round(value*32767))])
+        console.log('[mm-gasp-player-frame] '+JSON.stringify({run:traceRun,frame,tick:traceTicks,
+          montage:gaspLive.traversalPose,rawHipsOffset,hipsOffset,bones}))
+      }
+    }
     AvatarMovement.createOrReplace(engine.PlayerEntity,movement)
     const target = Transform.getMutable(retarget.model).position
     target.x = position.x - Math.cos(sceneYaw) * 1.04
-    target.y = position.y
+    target.y = position.y-(gaspLive?.airPoseLift??0)
     target.z = position.z + Math.sin(sceneYaw) * 1.04
     if (inspector.debug.profile) {
       const base = AvatarBase.getOrNull(engine.PlayerEntity)
@@ -979,7 +1156,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
           console.log('[mm-references] SDK profile shape · ' + base.bodyShapeUrn + ' · ' + outfit.wearableUrns.length + ' wearables')
         }
         const shapeTransform = Transform.getMutable(profileAvatar)
-        shapeTransform.position = { ...target }
+        shapeTransform.position = { ...target, y:position.y }
         shapeTransform.rotation = { ...player.rotation }
       }
     } else if (profileAvatar !== undefined) {
@@ -994,7 +1171,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       const clip = isVoxell ? voxell?.clips[state[5]]?.split(/[\\/]/).pop() : isSousa ? sousa?.clips[state[5]]?.name : isOrpan ? orpan?.clipName : isO3de ? o3deClips[o3de!.take] : undefined
       inspector.update(state[5], Math.hypot(velocity.x, velocity.z),
         isHolden ? (state[6] ? 'Learned' : 'Classic') :
-          gaspLive ? gaspLive.currentState+' · '+state[5]+' layers' : gasp ? gasp.segment.kind+' · '+gasp.phase.toFixed(2)+' s' : state[6] + ' matches',
+          gaspLive ? gaspLive.currentState+(gaspAim?' · Aim':gaspStrafe?' · Strafe':'')+' · '+state[5]+' layers' : gasp ? gasp.segment.kind+' · '+gasp.phase.toFixed(2)+' s' : state[6] + ' matches',
         isKinema ? kinema!.clip : gaspLive?.clip ?? gasp?.clip ?? (isItsAshn ? itsAshn?.clips[state[5]]?.name : clip))
     }
     // The original skeleton stays visible beside the Explorer avatar.
@@ -1064,7 +1241,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       skinReady=true
       if (recordingRig) recordRig(simpleSkin?.readPose() ?? pontonSkin?.readPose() ??
         sousaSkin?.readPose() ?? rin?.readPose() ?? kinemaSkin?.readPose() ?? ch24?.readPose())
-      if (traceTicks>=480) traceTicks=-1
+      if (traceTicks>=traceLimit) traceTicks=-1
       return
     }
     if (model !== undefined && orientations) {
@@ -1110,7 +1287,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
           const {position,rotation}=Transform.get(entity)
           return [modelJoints[i],position.x,position.y,position.z,rotation.x,rotation.y,rotation.z,rotation.w]
         }))
-        if (traceTicks>=480) traceTicks=-1
+        if (traceTicks>=traceLimit) traceTicks=-1
         if (replayTick !== undefined && replayTick > 0 && steps) {
           const toes = toeIndices.map(i=>Transform.get(joints[i]).position)
           console.log('[mm-voxell-pose] '+JSON.stringify([replayTick-1,state[5],state[0],state[1],
@@ -1123,7 +1300,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
         return
       }
     }
-    if (traceTicks>=480) traceTicks=-1
+    if (traceTicks>=traceLimit) traceTicks=-1
     for (const bone of bones) {
       const a = bone.parent, b = bone.child
       const dx = xSign * (state[b] - state[a]), dy = state[b + 1] - state[a + 1], dz = zSign * (state[b + 2] - state[a + 2])

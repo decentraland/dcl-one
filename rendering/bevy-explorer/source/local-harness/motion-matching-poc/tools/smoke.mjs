@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clips } from '../src/matcher.ts'
@@ -24,6 +24,8 @@ const coverage = process.argv.includes('--coverage')
 const cmuWalk = process.argv.includes('--cmu-walk')
 const fixed = process.argv.includes('--fixed')
 const external = process.argv.includes('--external')
+const freestyle = process.argv.includes('--freestyle')
+const freestyleSelfTest = freestyle && process.env.MM_FREESTYLE_SELF_TEST==='1'
 const checkProfile = process.argv.includes('--profile-check')
 const nativeRig = process.argv.includes('--native-rig')
 const poseAudit = process.argv.includes('--pose-audit')
@@ -41,7 +43,7 @@ const caseFiles = process.argv.filter(arg => arg.startsWith('--case-file=')).map
 assert(runTag === undefined || /^[a-z0-9-]+$/.test(runTag), 'Use a simple capture tag')
 const [checkout, browserOrigin = 'http://localhost:5173'] = process.argv.slice(2)
   .filter(arg => !['--headed', '--baseline', '--arcade', '--review', '--video', '--no-screenshots', '--staged', '--contact', '--simple-study', '--reference-replay', '--references', '--fixed', '--external', '--gizmos','--profile-check','--native-rig','--pose-audit','--ground-motion','--coverage','--cmu-walk','--require-live-player','--require-frame-input'].includes(arg)
-    && !arg.startsWith('--tag=') && !arg.startsWith('--case=') && !arg.startsWith('--case-file=') && !arg.startsWith('--suite=') && !arg.startsWith('--reference-mode='))
+    && arg!=='--freestyle' && !arg.startsWith('--tag=') && !arg.startsWith('--case=') && !arg.startsWith('--case-file=') && !arg.startsWith('--suite=') && !arg.startsWith('--reference-mode='))
 assert(!caseFiles.length || references && review && !paritySuite, 'Local cases are for reference review')
 assert(!(baseline && arcade), 'Choose one portable')
 assert(!review || arcade, 'The transition review requires the arcade portable')
@@ -54,6 +56,8 @@ assert(!references || arcade && review && !contact && !staged && !simple)
 assert(!coverage || !baseline && !arcade && !simple, 'Coverage runs in the original motion-matching SDK scene')
 assert(!cmuWalk || !baseline && !arcade && !simple, 'CMU walk study uses the ground-matcher suite')
 assert(!external || references && visual && !fixed)
+assert(!freestyle || external && poseAudit && referenceMode==='gasp' && caseFiles.length===1 && !onlyCase,
+  'Freestyle needs one GASP pose-audit case and external input in the game window')
 assert(!checkProfile || references && referenceMode==='all')
 assert(!requireLivePlayer || poseAudit && referenceMode==='gasp')
 assert(!requireFrameInput || (groundMotion || poseAudit) && referenceMode==='gasp')
@@ -74,25 +78,32 @@ function parseGaspInput(text) {
   return JSON.parse(match[1])
 }
 
-function auditGaspInput(captureName,frames,packets) {
+function auditGaspInput(captureName,frames,packets,frozenCount=0) {
   const engineFrames=new Map(frames.filter(row=>Number.isInteger(row.extra?.engine_frame))
     .map(row=>[row.extra.engine_frame,row]))
   const matched=new Set()
-  let repeated=0,bad=0
-  for(const packet of packets)for(const [frame,delta,buttons,yaw] of packet.samples){
+  let repeated=0,bad=0,sceneJumpEdges=0
+  for(const packet of packets)for(const [frame,delta,buttons,yaw,jump] of packet.samples){
     const expected=engineFrames.get(frame)
     if(!expected)continue
     if(matched.has(frame))repeated++
     matched.add(frame)
+    if(jump===1)sceneJumpEdges++
     const angle=((yaw-expected.extra.input_camera_yaw)%360+540)%360-180
     if(!Number.isFinite(angle)||!Number.isFinite(expected.dt)||Math.abs(angle)>.00005||Math.abs(delta-expected.dt)>.000001||
         buttons!==expected.extra.input_buttons)bad++
   }
-  const missing=engineFrames.size-matched.size,dropped=packets.at(-1)?.dropped??0
-  const passed=engineFrames.size===frames.length&&matched.size>=engineFrames.size*.97&&matched.size>10&&
-    !bad&&!repeated&&!dropped
+  let frozenPrefix=0
+  for(const [id,row] of engineFrames){
+    if(matched.has(id)||frozenPrefix===frozenCount||row.extra.input_buttons||row.in?.jump)break
+    frozenPrefix++
+  }
+  const missing=engineFrames.size-matched.size-frozenPrefix,dropped=packets.at(-1)?.dropped??0
+  const engineJumpFrames=frames.filter(row=>row.in?.jump).length
+  const passed=engineFrames.size===frames.length&&matched.size>=(engineFrames.size-frozenPrefix)*.97&&matched.size>10&&
+    !bad&&!repeated&&!dropped&&(!engineJumpFrames||sceneJumpEdges>0)
   const audit={case:captureName,engineFrames:engineFrames.size,inputPackets:packets.length,
-    matched:matched.size,missing,repeated,bad,dropped,passed}
+    matched:matched.size,frozenPrefix,missing,repeated,bad,dropped,engineJumpFrames,sceneJumpEdges,passed}
   console.log(JSON.stringify(audit))
   return audit
 }
@@ -180,14 +191,32 @@ async function tap(key, windowsVirtualKeyCode) {
   await driver.pageSend('Input.dispatchKeyEvent', { ...params, type: 'keyUp' })
 }
 
-async function capture(name, onRunning, minimumMs = 0) {
+async function capture(name, onRunning, minimumMs = 0, manualScenario) {
   const deadline = Date.now() + Math.max(minimumMs, references && fixed ? 100000 : 35000)
+  const traceFile=new URL(name+'.jsonl',output)
   let recording = true
   let pictures
+  let nextDrain=0, statusTimeouts=0, announced=false
+  if(freestyle)await writeFile(traceFile,'')
   try {
     for (;;) {
-      const status = JSON.parse(await con('/movement_trace status', paritySuite ? 60000 : 8000))
-      if (status.phase === 'failed') throw Error(status.error)
+      let status
+      try {
+        status=JSON.parse(await con('/movement_trace status',paritySuite ? 60000 : freestyle ? 20000 : 8000))
+        statusTimeouts=0
+      }catch(error){
+        if(!freestyle||!error.message.includes('did not finish within')||++statusTimeouts>2||Date.now()>deadline)throw error
+        continue
+      }
+      if (status.phase === 'failed') {
+        if(!manualScenario||!String(status.error).includes('no movement input')||Date.now()>deadline)throw Error(status.error)
+        await play(manualScenario)
+        continue
+      }
+      if(manualScenario&&!announced&&(status.phase==='armed'||status.phase==='running')){
+        console.log('FREESTYLE READY · start by moving in the game window · '+manualScenario.duration+' seconds')
+        announced=true
+      }
       if (status.phase === 'running' && visual && screenshots && !video && !pictures) {
         pictures = recordFrames(name, () => recording)
       }
@@ -195,6 +224,11 @@ async function capture(name, onRunning, minimumMs = 0) {
         const action = onRunning
         onRunning = undefined
         await action()
+      }
+      if(freestyle&&status.phase==='running'&&Date.now()>=nextDrain){
+        const chunk=(await con('/movement_trace drain',20000)).trim()
+        if(chunk)await appendFile(traceFile,chunk+'\n')
+        nextDrain=Date.now()+2500
       }
       if (status.phase === 'done') break
       if (Date.now() > deadline) throw Error(`${name} trace timed out in ${status.phase}`)
@@ -204,7 +238,11 @@ async function capture(name, onRunning, minimumMs = 0) {
     recording = false
     await pictures
   }
-  const trace = await con('/movement_trace fetch', paritySuite ? 120000 : 25000)
+  let trace = await con('/movement_trace fetch', paritySuite ? 120000 : 25000)
+  if(freestyle){
+    await appendFile(traceFile,trace)
+    trace=await readFile(traceFile,'utf8')
+  }
   const rows = trace.trim().split('\n').map(line => JSON.parse(line))
   const version=captureVersions.get(name)
   if(version) rows[0].extra.reference_capture={...version,engine:{
@@ -213,15 +251,15 @@ async function capture(name, onRunning, minimumMs = 0) {
   if(groundMotion)rows[0].extra.ground_capture={headed:visual,engine:build.wasmSha256,
     portable:referenceScene,bundle:sceneGame}
   const recorded=version||groundMotion?JSON.stringify(rows[0])+trace.slice(trace.indexOf('\n')):trace
-  await writeFile(new URL(`${name}.jsonl`, output), recorded)
+  if(!freestyle||recorded!==trace)await writeFile(traceFile,recorded)
   return { header: rows[0], frames: rows.filter(row => row.type === 'frame'), footer: rows.at(-1) }
 }
 
-async function startVideo() {
+async function startVideo(fps=60) {
   const canvas = await driver.appEval(`(() => {
     const canvas = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
     if (!canvas || !canvas.width || !canvas.height) throw Error('Explorer canvas unavailable');
-    const stream = canvas.captureStream(60);
+    const stream = canvas.captureStream(${fps});
     const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8', videoBitsPerSecond: 3500000 });
     const chunks = [];
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
@@ -271,7 +309,10 @@ async function recordFrames(name, active) {
 async function play(scenario) {
   const fps=groundMotion ? scenario.fps : 60
   const yaw=groundMotion ? scenario.camera_yaw : 0
-  const start = JSON.parse(await con(`/movement_trace play --fps ${fps} --dt ${fixed ? 'fixed' : 'real'} ${references ? '--start placed ' : ''}--spawn 64,0,64,${yaw} --repeat 1 --input ${external ? 'external' : 'keys'} ${JSON.stringify(scenario)}`))
+  const spawn=scenario.bevySpawn??[64,0,64,yaw]
+  assert(Array.isArray(spawn)&&spawn.length===4&&spawn.every(Number.isFinite),'Invalid Bevy case spawn')
+  const camera=freestyle?' --camera free':''
+  const start = JSON.parse(await con(`/movement_trace play --fps ${fps} --dt ${fixed ? 'fixed' : 'real'} ${references ? '--start placed ' : ''}--spawn ${spawn.join(',')} --repeat 1 --input ${external ? 'external' : 'keys'}${camera} ${JSON.stringify(scenario)}`))
   assert.deepEqual(start.base, [20, 40])
 }
 
@@ -293,6 +334,7 @@ async function externalKeys(events, duration) {
         e.right > 0 && 'KeyD', e.right < 0 && 'KeyA',
         e.jump && 'Space',
         e.turn > 0 && 'Digit1', e.turn < 0 && 'Digit2',
+        e.strafeKey && 'Digit3', e.aimKey && 'Digit4',
       ].filter(Boolean))
       for (const key of held) if (!next.has(key)) {
         await send(key,false)
@@ -565,6 +607,8 @@ async function captureArcadeReview(mode = referenceMode) {
     let workerStart=Infinity
     const packetMarker='[mm-'+(referenceMode==='gasp-cmc' ? 'gasp' : referenceMode)+'-trace] '
     const warmupMarker='[mm-gasp-warmup] '
+    const traversalMarker='[mm-gasp-traversal] '
+    const playerFrameMarker='[mm-gasp-player-frame] '
     const packedRigMarker='[mm-gasp-rig-frame] ',rigBonesMarker='[mm-gasp-rig-bones] '
     const messages=new Map()
     function collect() {
@@ -572,7 +616,7 @@ async function captureArcadeReview(mode = referenceMode) {
         if(line.at<workerStart) continue
         if(line.text.includes(packetMarker)||line.text.includes(gaspInputMarker)||line.text.includes(warmupMarker)||
             line.text.includes('[mm-right-rig] ')||line.text.includes(packedRigMarker)||line.text.includes(rigBonesMarker)||
-            line.text.includes('[mm-capture-outfit] '))
+            line.text.includes('[mm-capture-outfit] ')||line.text.includes(traversalMarker)||line.text.includes(playerFrameMarker))
           messages.set(line.at+' '+line.text,line)
       }
     }
@@ -595,16 +639,47 @@ async function captureArcadeReview(mode = referenceMode) {
       await lib.waitFor(() => count() > previous, { timeout: 5000, what: `${next} turn mode from F` })
       reversalMode = next
     }
-    if (video) await startVideo()
+    let videoStarted=false
+    if(video&&!freestyle){await startVideo();videoStarted=true}
     let result
     try {
-      await play({ ...scenario, ...entry })
-      if (external) await externalKeys(entry.events, entry.duration)
-      result = await capture(captureName)
+      const input={...scenario,...entry}
+      if(freestyle)delete input.camera
+      await play(input)
+      if(freestyle&&!freestyleSelfTest){
+        result=await capture(captureName,async()=>{
+          console.log('FREESTYLE RECORDING')
+          if(video){
+            try{await startVideo(24);videoStarted=true}
+            catch(error){console.warn('Canvas video unavailable:',error.message)}
+          }
+        },20*60*1000,input)
+      }else if (external) {
+        const [keys, trace] = await Promise.allSettled([
+          externalKeys(entry.events, entry.duration),capture(captureName),
+        ])
+        if(keys.status==='rejected')throw keys.reason
+        if(trace.status==='rejected')throw trace.reason
+        result=trace.value
+      }else result = await capture(captureName)
     } finally {
       clearInterval(sampler)
       collect()
-      if (video) await finishVideo(captureName)
+      if(freestyle){
+        const packets=[...messages.values()]
+        await writeFile(new URL(captureName+'.telemetry.json',output),JSON.stringify(packets))
+        const poses=packets.flatMap(({text})=>{
+          const at=text.indexOf(playerFrameMarker)
+          if(at<0)return []
+          const match=/^(\{.*\})/.exec(text.slice(at+playerFrameMarker.length))
+          return match?[JSON.parse(match[1])]:[]
+        })
+        if(poses.length)await writeFile(new URL(captureName+'.player-frames.json',output),JSON.stringify(poses))
+      }
+      if(videoStarted){
+        if(freestyle)await finishVideo(captureName).catch(error=>console.warn('Canvas video unavailable:',error.message))
+        else await finishVideo(captureName)
+      }
     }
     const { frames, footer } = result
     if (references && visual) {
@@ -645,6 +720,25 @@ async function captureArcadeReview(mode = referenceMode) {
         const packet=parseGaspInput(text)
         return packet?.run===run?[packet]:[]
       })
+      const traversal=[...messages.values()].flatMap(({text})=>{
+        const start=text.indexOf(traversalMarker)
+        if(start<0)return []
+        const match=/^(\{.*\})/.exec(text.slice(start+traversalMarker.length))
+        assert(match,'Incomplete traversal decision')
+        return [JSON.parse(match[1])]
+      })
+      if(traversal.length)await writeFile(new URL(captureName+'.traversal.json',output),JSON.stringify(traversal))
+      if(entry.gaspTraversalExpected===false){
+        assert.equal(traversal.length,0,'Unexpected traversal outside stock reach')
+      }else if(entry.gaspTraversalExpected){
+        const chosen=traversal[0]
+        assert.equal(chosen?.action,entry.gaspTraversalExpected.action,'Unexpected live traversal action')
+        const {path,phase}=entry.gaspTraversalExpected
+        if(path!==undefined)assert.equal(chosen.path,path,'Unexpected live traversal montage')
+        const phaseError=phase===undefined?undefined:chosen.time-phase
+        if(phaseError!==undefined)assert(Math.abs(phaseError)<1e-6,'Unexpected traversal start phase')
+        console.log(JSON.stringify({case:captureName,traversal:chosen,phaseError}))
+      }
       if(inputs.length)await writeFile(new URL(captureName+'.input-frames.json',output),JSON.stringify(inputs))
       const warmupChunks=[...messages.values()].flatMap(({text})=>{
         const start=text.indexOf(warmupMarker)
@@ -664,7 +758,7 @@ async function captureArcadeReview(mode = referenceMode) {
         assert.equal(warmup.length,total,'Incomplete GASP warmup')
         await writeFile(new URL(captureName+'.warmup.json',output),JSON.stringify({run,initialYaw,initialCameraYaw,frozenCount,clockBootFrames,warmup}))
       }
-      if(requireFrameInput && !auditGaspInput(captureName,frames,inputs).passed)process.exitCode=1
+      if(requireFrameInput && !auditGaspInput(captureName,frames,inputs,warmupChunks[0]?.frozenCount).passed)process.exitCode=1
       if (nativeRig || poseAudit) {
         const marker='[mm-right-rig] '
         const packed=(text,tag)=>{

@@ -10,6 +10,7 @@ export interface GaspSequence {
   rootMotion: boolean
   forceRootLock: boolean
   rootMotionRootLock: string
+  positionQuantizer?: number
 }
 
 interface GaspBlendSpace {
@@ -27,7 +28,12 @@ export interface GaspClipManifest {
   rate: number
   clips: readonly GaspSequence[]
   blendSpaces: readonly GaspBlendSpace[]
-  encoding?: {format: 'i16', positionStepCm: number}
+  encoding?: {format: 'i16', positionStepCm: number, positionQuantizers?: readonly PositionQuantizer[]}
+}
+
+type PositionQuantizer = number | {
+  centerCm: readonly number[]
+  stepCm: readonly number[]
 }
 
 type GaspClipOptions = {
@@ -49,6 +55,14 @@ export function createGaspClipLibrary(metadata: Readonly<GaspClipManifest>, byte
   if (packed && (packed.format !== 'i16' || !(packed.positionStepCm > 0) || packed.positionStepCm > .1)) {
     throw new Error('Invalid GASP clip encoding')
   }
+  const quantizers = packed ? packed.positionQuantizers ?? [packed.positionStepCm] : []
+  const axisCount = 3 * metadata.bones.length
+  if (packed && (!quantizers.length || quantizers.some(value => typeof value === 'number'
+    ? !(value > 0) || value > .1
+    : value.centerCm.length !== axisCount || value.stepCm.length !== axisCount ||
+      !value.centerCm.every(Number.isFinite) || !value.stepCm.every(step => step >= 0 && step <= .1)))) {
+    throw new Error('Invalid GASP position quantizer')
+  }
   const bytesPerValue = packed ? 2 : 4
   const aligned = bytes.byteOffset % bytesPerValue === 0 ? bytes : bytes.slice()
   const data = packed ?
@@ -58,7 +72,9 @@ export function createGaspClipLibrary(metadata: Readonly<GaspClipManifest>, byte
   const frames = data.length / stride
   if (!Number.isInteger(frames) || metadata.clips.some(clip => !clip.path ||
       !Number.isInteger(clip.first) || clip.first < 0 || !Number.isInteger(clip.count) ||
-      clip.count <= 0 || clip.first + clip.count > frames || clip.duration < 0)) {
+      clip.count <= 0 || clip.first + clip.count > frames || clip.duration < 0 ||
+      clip.positionQuantizer !== undefined && (!Number.isInteger(clip.positionQuantizer) ||
+        quantizers[clip.positionQuantizer] === undefined))) {
     throw new Error('Invalid GASP clip range')
   }
   const clips = new Map(metadata.clips.map(clip => [clip.path, clip]))
@@ -71,14 +87,20 @@ export function createGaspClipLibrary(metadata: Readonly<GaspClipManifest>, byte
     }
   }
 
-  function readFrame(start: number, into: Float32Array) {
+  function readFrame(start: number, into: Float32Array, quantizer: PositionQuantizer | undefined) {
     const source = data.subarray(start, start + stride)
-    if (!packed) {
+    if (quantizer === undefined) {
       into.set(source)
       return
     }
-    for (let joint = 0; joint < stride; joint += 7) {
-      for (let i = joint; i < joint + 3; i++) into[i] = source[i] * packed.positionStepCm
+    for (let joint = 0, position = 0; joint < stride; joint += 7, position += 3) {
+      if (typeof quantizer === 'number') {
+        for (let i = joint; i < joint + 3; i++) into[i] = source[i] * quantizer
+      } else {
+        for (let axis = 0; axis < 3; axis++) {
+          into[joint + axis] = source[joint + axis] * quantizer.stepCm[position + axis] + quantizer.centerCm[position + axis]
+        }
+      }
       let lengthSquared = 0
       for (let i = joint + 3; i < joint + 7; i++) lengthSquared += source[i] ** 2
       const inverse = 1 / Math.sqrt(lengthSquared)
@@ -97,7 +119,8 @@ export function createGaspClipLibrary(metadata: Readonly<GaspClipManifest>, byte
     const currentFrame = Math.min(clip.count - 1, Math.floor(clampedPhase * metadata.rate))
     const nextFrame = Math.min(clip.count - 1, currentFrame + 1)
     const start = (clip.first + currentFrame) * stride
-    readFrame(start, into)
+    const quantizer = quantizers[clip.positionQuantizer ?? 0]
+    readFrame(start, into, quantizer)
     if (currentFrame === nextFrame) return
     const next = (clip.first + nextFrame) * stride
     const leftTime = currentFrame / metadata.rate
@@ -105,7 +128,7 @@ export function createGaspClipLibrary(metadata: Readonly<GaspClipManifest>, byte
     if (rightTime <= leftTime) return
     const alpha = (clampedPhase - leftTime) / (rightTime - leftTime)
     if (alpha <= 0) return
-    readFrame(next, nextPose)
+    readFrame(next, nextPose, quantizer)
     for (let joint = 0; joint < stride; joint += 7) mixGaspLocalJoint(into, nextPose, joint, alpha)
   }
 

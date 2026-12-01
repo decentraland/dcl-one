@@ -15,9 +15,11 @@ assert(Object.keys(profiles).length>0 && Object.values(profiles).every(profile=>
   profile.length===clips.bones.length && profile.every(Number.isFinite)), 'Provide authored skeleton blend profiles')
 const footSource=options.find(option=>option.startsWith('--foot-rig='))?.slice(11)
 const leanSource=options.find(option=>option.startsWith('--additive-leans='))?.slice(17)
+const aimCurveSource=options.find(option=>option.startsWith('--aim-curve='))?.slice(12)
 const strideWarp=options.includes('--stride-warp')
 const orientationWarp=options.includes('--orientation-warp')
-let footPlacement, additiveLeans
+let footPlacement, additiveLeans, aimOffset
+assert(!aimCurveSource||leanSource,'Aim Offset requires the captured native additive BlendSpace assets')
 if(footSource){
   const frames=(await readFile(footSource,'utf8')).trim().split(/\r?\n/).map(JSON.parse)
   const properties=frames.find(row=>row.footRig?.variables)?.footRig.variables
@@ -44,24 +46,44 @@ if(leanSource){
     break
   }
   assert(assets,'Missing native AdditiveLeans BlendSpace assets')
+  function readAdditivePose(asset,x,y,name){
+    const sample=asset.samples.find(({SampleValue})=>SampleValue[0]===x&&SampleValue[1]===y)
+    assert(sample?.additivePose.length===clips.bones.length,'Missing native additive pose in '+name)
+    const pose=sample.additivePose.flat()
+    assert(pose.length===7*clips.bones.length&&pose.every(Number.isFinite),'Invalid native additive transform in '+name)
+    return pose.map(Math.fround)
+  }
   const names={walk:'BS_Relaxed_Walk_Leans',run:'BS_Relaxed_Run_Leans',head:'BS_Relaxed_Lean_Head'}
-  additiveLeans=Object.fromEntries(Object.entries(names).map(([field,name])=>{
+  const leanAssets=Object.fromEntries(Object.entries(names).map(([field,name])=>{
     const asset=Object.entries(assets).find(([path])=>path.endsWith('.'+name))?.[1]
     assert(asset&&asset.bTargetWeightInterpolationEaseInOut&&
       asset.TargetWeightInterpolationSpeedPerSec===Math.fround(field==='head'?1.75:1.2)&&
       asset.axes.every(axis=>axis.Min===-1&&axis.Max===1&&axis.filter.InterpolationTime===0),
       'Unexpected native AdditiveLeans interpolation settings for '+name)
-    const samples=[-1,0,1].map(x=>{
-      const sample=asset.samples.find(({SampleValue})=>SampleValue[0]===x&&SampleValue[1]===0)
-      assert(sample?.additivePose.length===clips.bones.length,'Missing native additive pose in '+name)
-      const pose=sample.additivePose.flat()
-      assert(pose.length===7*clips.bones.length&&pose.every(Number.isFinite),'Invalid native additive transform in '+name)
-      return pose.map(Math.fround)
-    })
-    return [field,samples]
+    return [field,asset]
   }))
+  additiveLeans=Object.fromEntries(Object.entries(leanAssets).map(([field,asset])=>
+    [field,[-1,0,1].map(x=>readAdditivePose(asset,x,0,names[field]))]))
   assert(Object.values(sourceTiming).some(record=>record.curves?.disable_additiveleans?.length),
     'AdditiveLeans requires the native Disable_AdditiveLeans curve')
+  if(aimCurveSource){
+    const name='BS_Neutral_AO_Stand_NoSmoothing'
+    const asset=Object.entries(assets).find(([path])=>path.endsWith('.'+name))?.[1]
+    assert(asset?.bContainsRotationOffsetMeshSpaceSamples&&asset.bInterpolateUsingGrid&&
+      asset.TargetWeightInterpolationSpeedPerSec===0&&asset.axes.every(axis=>axis.Min===-90&&axis.Max===90&&
+        axis.GridNum===4&&axis.filter.InterpolationTime===0),'Unexpected native Aim Offset BlendSpace axes')
+    const curve=await json(aimCurveSource)
+    assert(curve.asset.endsWith('.AO_Blend_Curve')&&Number.isInteger(curve.sampleHz)&&curve.sampleHz>=60&&
+      curve.values.length===curve.sampleHz+1&&curve.values.every(Number.isFinite),'Invalid exported AO_Blend_Curve samples')
+    const nativeProfiles=await json(join(dirname(profilesFile),'mover-blend-profiles.json'))
+    const profile=nativeProfiles.profiles.FastHead_Weight
+    assert(profile?.mode==='WeightFactor'&&nativeProfiles.bones.length===clips.bones.length&&
+      nativeProfiles.bones.every((name,i)=>name===clips.bones[i])&&profile.scales.every(weight=>Number.isFinite(weight)&&weight>0),
+      'Expected the authored FastHead_Weight profile in Aim Offset skeleton order')
+    aimOffset={yawSamples:[-90,-45,0,45,90].map(x=>readAdditivePose(asset,x,0,name)),blendCurve:curve.values,boneBlendWeights:profile.scales}
+    additiveLeans.side=Object.fromEntries(Object.entries(leanAssets).map(([field,asset])=>
+      [field,[-1,1].map(y=>readAdditivePose(asset,0,y,names[field]))]))
+  }
 }
 const banks = allBanks.filter(({index})=>!index.database.includes('Traversal'))
 const chooser = await compileGaspMoverChooser(indexDir,allBanks)
@@ -91,7 +113,7 @@ await Promise.all([
   copyFile(join(clipDir,'clips.bin'),join(output,'clips.bin')),
   writeFile(join(output,'root-tracks.bin'),Buffer.concat(roots)),
   writeFile(join(output,'manifest.json'),JSON.stringify({clips,timing,chooser,profiles,footPlacement,
-    strideWarp,orientationWarp,additiveLeans,banks:banks.map(bank=>bank.index)})),
+    strideWarp,orientationWarp,additiveLeans,aimOffset,banks:banks.map(bank=>bank.index)})),
   ...banks.map(({data},index)=>writeFile(join(output,'bank-'+index+'.f32'),data)),
   ...banks.flatMap(({pca},index)=>pca?[writeFile(join(output,'bank-'+index+'.pca.f32'),pca)]:[]),
 ])

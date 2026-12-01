@@ -348,14 +348,15 @@ FRow DescribeChooserStruct(const FInstancedStruct& Struct, const UObject* Owner)
     return Item;
 }
 
-void ExportMoverChooser(const FString& Directory, TSet<FString>& ExportedIndexes)
+void ExportMoverChooserTables(const FString& Directory, TSet<FString>& ExportedIndexes,
+    const TCHAR* RootChooser, const TCHAR* Filename)
 {
     if (Directory.IsEmpty()) return;
     FValues Tables;
     for (TObjectIterator<UChooserTable> It; It; ++It)
     {
         const UChooserTable& Table = **It;
-        if (Table.GetRootChooser()->GetName() != TEXT("CHT_MoverCharacterAnimations_PoseMatch")) continue;
+        if (Table.GetRootChooser()->GetName() != RootChooser) continue;
         FRow Item = Row();
         Item->SetStringField(TEXT("path"), Table.GetPathName());
 #if OBJECT_TRACE_ENABLED
@@ -403,8 +404,17 @@ void ExportMoverChooser(const FString& Directory, TSet<FString>& ExportedIndexes
     FString Json;
     const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json);
     FJsonSerializer::Serialize(Export.ToSharedRef(), Writer);
-    const FString Path = FPaths::Combine(Directory, TEXT("mover-chooser.json"));
+    const FString Path = FPaths::Combine(Directory, Filename);
     FFileHelper::SaveStringToFile(Json, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+void ExportMoverChooser(const FString& Directory, TSet<FString>& ExportedIndexes)
+{
+    ExportMoverChooserTables(Directory, ExportedIndexes, TEXT("CHT_MoverCharacterAnimations_PoseMatch"),
+        TEXT("mover-chooser.json"));
+    if (FParse::Param(FCommandLine::Get(), TEXT("GaspTraversalIndexes")))
+        ExportMoverChooserTables(Directory, ExportedIndexes, TEXT("CHT_TraversalMontages_Mover"),
+            TEXT("traversal-chooser.json"));
 }
 
 void AddMoverQueryContext(FRow Entry, const UE::PoseSearch::FTraceMotionMatchingStateMessage& Message)
