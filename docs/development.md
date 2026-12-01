@@ -1,8 +1,7 @@
 # Local development
 
 Needs [Nix with flakes](https://nix.dev/install-nix) on Apple Silicon macOS,
-Linux or WSL2 (clone outside `/mnt/c`).
-Windows without WSL2 is also suported.
+Linux or WSL2 (clone outside `/mnt/c`, on the Linux filesystem).
 
 ```sh
 git clone https://github.com/decentraland/dcl-one.git foundation  # GIT_LFS_SKIP_SMUDGE=1: skip docs media
