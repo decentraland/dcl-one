@@ -333,7 +333,8 @@ is the engine default); changing one shows the preset as Custom.
   one ring further. No setting writes the load and unload distances: `--distance` and
   `--unload` set them for one run and are never saved. A saved config with a raised load
   distance moves once to the widest live ring whose reach along the axes fits inside the
-  distance (48 m to ring 3, 47 m to ring 2, at most 4), and both distances go back to their
+  distance (48 m to ring 3, 47 m to ring 2, at most 3: an older build also saved `--distance`,
+  so ring 4 is left to an explicit choice), and both distances go back to their
   defaults. The live ring ends at 4 for the web, where each live scene takes a wasm memory and
   a browser page has about 124: ring 4 starts up to 81 scenes in an area of one-parcel scenes,
   and its keep ring of 5 holds up to 121 while the player walks around, which with the
@@ -348,6 +349,11 @@ is the engine default); changing one shows the preset as Custom.
   it, so Off leaves the live ring and near LODs their scenes in a realm that lists none. An
   app without stand-ins sets the live keep ring alone, and one that loads nothing by player
   position sets 0.
+- **Far LODs past the imposters on the diagonals.** The far ring is a square of parcels and
+  the imposter ring ends the tiles at a distance, so on Ultra with the imposter ring at 20 to
+  25, where the cut list has no tile of 4 parcels to end far LODs, a far ring near the imposter
+  ring draws far LODs in the corners past where the imposters end (to about 452 m against 365 m
+  at 20 and 20). Normal is unaffected: its tiles end far LODs at 18 parcels.
 - **Off.** "Distant Scene Rendering" Off removes the imposters and turns far LODs off: the far
   LOD count is 0 while there are no imposter distances, and at 0 no far LOD is spawned or kept.
   "Far LOD Ring" and "Imposter Ring" keep their values, which the panel shows disabled until it

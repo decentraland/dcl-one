@@ -1182,8 +1182,8 @@ impl AppConfig {
     /// gen 6: new defaults for the player speeds and jump heights, which now measure a jump
     /// released at once. A value still on its old default moves to the new default.
     /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
-    /// the widest live ring whose reach along the axes fits inside it, and both distances go
-    /// back to their defaults.
+    /// the widest live ring whose reach along the axes fits inside it, at most 3, and both
+    /// distances go back to their defaults.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -1221,12 +1221,13 @@ impl AppConfig {
             // whose reach along the axes fits inside the distance
             let covering = (self.scene_load_distance / 16.0).floor() as u16;
             let mut ring = self.live_scene_ring;
-            // only a value the removed slider could hold (10 to 150 m): anything else came
-            // from a launch flag an older build saved, not from the player
+            // only a value the removed slider could hold (10 to 150 m), and no further than
+            // ring 3: an older build also saved `--distance`, so the value may be a launch flag's,
+            // and the widest ring is left to an explicit choice
             if self.scene_load_distance > default.scene_load_distance
                 && self.scene_load_distance <= 150.0
             {
-                ring = ring.max(covering);
+                ring = ring.max(covering.min(3));
             }
             // set even when unchanged: a saved config with its rings out of order is put in
             // order here, the rings past the live ring pushed out
@@ -3815,13 +3816,13 @@ mod tests {
         // the default distance, and one below it, keep the ring
         assert_eq!(migrated(10.0, 1), (10.0, 1));
         assert_eq!(migrated(0.0, 0), (10.0, 0));
-        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m and 47 m round down; 300 m is
+        // 48 m is 3 parcels; 150 m stops at ring 3; 17 m and 47 m round down; 300 m is
         // more than the slider allowed, so it was no setting
         assert_eq!(migrated(300.0, 1), (10.0, 1));
         assert_eq!(migrated(48.0, 1), (10.0, 3));
         assert_eq!(migrated(17.0, 1), (10.0, 1));
         assert_eq!(migrated(47.0, 1), (10.0, 2));
-        assert_eq!(migrated(150.0, 1), (10.0, 4));
+        assert_eq!(migrated(150.0, 1), (10.0, 3));
         // a ring already wider stays
         assert_eq!(migrated(20.0, 3), (10.0, 3));
 
@@ -3873,7 +3874,7 @@ mod tests {
                 config.live_scene_ring,
                 config.max_avatars
             ),
-            (10.0, 4, 50)
+            (10.0, 3, 50)
         );
         assert_eq!(config.settings_generation, SETTINGS_GENERATION);
     }

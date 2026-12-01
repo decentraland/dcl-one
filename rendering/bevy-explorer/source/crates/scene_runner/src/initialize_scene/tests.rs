@@ -4,6 +4,20 @@ use comms::SetCurrentScene;
 
 use super::*;
 
+/// The load distances of an app without stand-ins, with the ring radius the app's own wiring
+/// gives them (`SceneLoadDistance::set_ring`): the live keep ring, or none for a negative load.
+fn load_distance(load: f32, unload: f32) -> SceneLoadDistance {
+    let mut distance = SceneLoadDistance {
+        load,
+        unload,
+        load_imposter: 0.0,
+        ring: 0.0,
+        stand_ins: false,
+    };
+    distance.set_ring(&AppConfig::default());
+    distance
+}
+
 fn lifecycle_world() -> World {
     let mut world = World::new();
     setup_lifecycle(&mut world);
@@ -23,13 +37,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<wallet::Wallet>();
     world.init_resource::<Time>();
     world.init_resource::<AppConfig>();
-    world.insert_resource(SceneLoadDistance {
-        load: 20.0,
-        unload: 10.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(20.0, 10.0));
 
     let mut pointers = ScenePointers::default();
     for (parcel, hash) in [(IVec2::ZERO, "current"), (IVec2::X, "neighbour")] {
@@ -117,13 +125,7 @@ fn move_player(world: &mut World, x: f32) {
 fn live_scene_is_kept_through_the_unload_margin() {
     let mut world = lifecycle_world();
     // distances wider than the keep ring, so the margin alone decides
-    world.insert_resource(SceneLoadDistance {
-        load: 40.0,
-        unload: 20.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(40.0, 20.0));
     let neighbour = spawn_live_neighbour(&mut world);
 
     // parcel (-2,0), ring 3: 46 m from its nearest edge, past the 40 m load distance, inside
@@ -152,13 +154,7 @@ fn live_scene_is_kept_through_the_unload_margin() {
 #[test]
 fn ring_one_goes_live_at_a_zero_load_distance() {
     let mut world = lifecycle_world();
-    world.insert_resource(SceneLoadDistance {
-        load: 0.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(0.0, 0.0));
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
     world.run_system_once(process_scene_lifecycle).unwrap();
@@ -171,13 +167,7 @@ fn ring_one_goes_live_at_a_zero_load_distance() {
 #[test]
 fn the_ring_is_off_when_loading_by_position_is() {
     let mut world = lifecycle_world();
-    world.insert_resource(SceneLoadDistance {
-        load: -1.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 0.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(-1.0, 0.0));
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
     world.run_system_once(process_scene_lifecycle).unwrap();
@@ -201,13 +191,7 @@ fn ring_parcels_is_the_square_around_the_center() {
 #[test]
 fn live_scene_is_kept_to_ring_two_at_a_zero_load_distance() {
     let mut world = lifecycle_world();
-    world.insert_resource(SceneLoadDistance {
-        load: 0.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(0.0, 0.0));
     let neighbour = spawn_live_neighbour(&mut world);
 
     // parcel (-1,0): the neighbour is in ring 2
@@ -226,13 +210,7 @@ fn live_scene_is_kept_to_ring_two_at_a_zero_load_distance() {
 }
 
 fn zero_load_distance(world: &mut World, live_scene_ring: u16) {
-    world.insert_resource(SceneLoadDistance {
-        load: 0.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(0.0, 0.0));
     world.resource_mut::<AppConfig>().live_scene_ring = live_scene_ring;
 }
 
@@ -295,13 +273,7 @@ fn an_out_of_range_live_ring_is_clamped() {
 /// inside the load distance; the first wave is spawned.
 fn first_wave_world() -> World {
     let mut world = lifecycle_world();
-    world.insert_resource(SceneLoadDistance {
-        load: 200.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 48.0,
-        stand_ins: false,
-    });
+    world.insert_resource(load_distance(200.0, 0.0));
     let mut pointers = ScenePointers::default();
     for k in 1..=9 {
         pointers.insert(
@@ -1674,13 +1646,7 @@ fn a_run_loading_nothing_by_distance_does_not_ask_for_the_scene_list() {
         ListGate::open(),
     );
     let (mut app, _) = realm_app(RealmInitialLocation::None);
-    app.insert_resource(SceneLoadDistance {
-        load: -1.0,
-        unload: 0.0,
-        load_imposter: 0.0,
-        ring: 0.0,
-        stand_ins: false,
-    });
+    app.insert_resource(load_distance(-1.0, 0.0));
     enter_city(&mut app, content, "https://realm.example");
 
     run_until(&mut app, |app| pointer(app, IVec2::ZERO).is_some());

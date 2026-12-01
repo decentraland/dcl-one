@@ -46,7 +46,7 @@ impl AppSetting for ImposterSetting {
         format!(
             "Distant Scene Rendering\n\nWhat is drawn past the scenes around you.\n\n{}",
             match self {
-                ImposterSetting::Off => "Off: Nothing: no simplified meshes and no flat pictures.",
+                ImposterSetting::Off => "Off: no simplified meshes and no flat pictures.",
                 ImposterSetting::Low => "Normal: Simplified meshes, then flat pictures.",
                 ImposterSetting::High =>
                     "Ultra: The same, with sharper flat pictures. Uses more video memory.",
