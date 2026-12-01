@@ -2100,6 +2100,27 @@ checkout and a claim takes the checkout first, so the edges add no lock
 cycle. Changing the
 key format, the frozen statuses or either statement updates this section.
 
+## Relayer nonce lock
+
+Every Shop direct signer (`shop/src/evm/signer.rs`: the relay and broker signer,
+the NAMEs signer and the credits revoker) allocates a nonce under
+`pg_advisory_xact_lock(hashtextextended('relayer-nonce:<chain id>:<lowercase
+address>', 0))`. The lock is held in a transaction of its own, on one connection
+of the shared pool, from the `pending` nonce read through signing, the caller's
+`record` step and `eth_sendRawTransaction`. The transaction touches no rows and
+sets `idle_in_transaction_session_timeout` to 5 minutes, above the critical
+section's worst case. See the
+[ADR](docs/adr/2026-12-01-relayer-nonce-lock.md).
+
+Workload: one lock transaction per relayed or signed send. Each signer has at
+most one transaction open or waiting per process, because the signer's process
+mutex is taken first. Invariant: processes that share a key never sign two
+transactions with one nonce on one chain. The `record` callbacks
+(`checkout/broker.rs` `record_buy`, `record_forward`) update
+`shop.broker_purchases` on a different pool connection and wait on no other
+send, so they cannot deadlock against the lock. Changing the key text, what the
+lock covers or its timeout updates this section and the ADR.
+
 ## Daily MANA/USD closes
 
 Shop stores one row per UTC day from July 8, 2021 in `shop.mana_usd_daily`.
