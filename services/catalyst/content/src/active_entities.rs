@@ -173,25 +173,28 @@ async fn active_scenes_response(state: &SharedState, headers: &HeaderMap) -> App
     }
     let memo = state
         .deployments_cache
-        .get_or_fetch("active-scenes".to_string(), || async {
-            let mut scenes = tokio::time::timeout(
-                state.settings.deployments_query_timeout,
-                queries::active_scenes(&state.pool),
-            )
-            .await
-            .map_err(|_| {
-                AppError::ServiceUnavailable(
-                    "active scene query exceeded server-side time budget".into(),
+        .get_or_fetch(
+            crate::operator_control::cache_key(&state.pool, "active-scenes").await?,
+            || async {
+                let mut scenes = tokio::time::timeout(
+                    state.settings.deployments_query_timeout,
+                    queries::active_scenes(&state.pool),
                 )
-            })??;
-            scenes.retain(|scene| queries::non_denylisted(&scene.id, &state.denylist));
-            let body =
-                serde_json::to_vec(&scenes).map_err(|e| AppError::Internal(e.to_string()))?;
-            // the tag rides in front of the body, so the memo keeps one value per entry
-            let mut memo = to_etag(&hex::encode(Sha256::digest(&body))).into_bytes();
-            memo.extend_from_slice(&body);
-            Ok::<_, AppError>(Bytes::from(memo))
-        })
+                .await
+                .map_err(|_| {
+                    AppError::ServiceUnavailable(
+                        "active scene query exceeded server-side time budget".into(),
+                    )
+                })??;
+                scenes.retain(|scene| queries::non_denylisted(&scene.id, &state.denylist));
+                let body =
+                    serde_json::to_vec(&scenes).map_err(|e| AppError::Internal(e.to_string()))?;
+                // the tag rides in front of the body, so the memo keeps one value per entry
+                let mut memo = to_etag(&hex::encode(Sha256::digest(&body))).into_bytes();
+                memo.extend_from_slice(&body);
+                Ok::<_, AppError>(Bytes::from(memo))
+            },
+        )
         .await?;
     let (etag, body) = split_active_scenes_memo(&memo)
         .ok_or_else(|| AppError::Internal("malformed active scene memo entry".into()))?;

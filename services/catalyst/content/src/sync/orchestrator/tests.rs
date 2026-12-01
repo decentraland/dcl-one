@@ -1098,3 +1098,30 @@ async fn stop_cancels_a_stalled_deployment_after_the_drain_budget() {
         cursor
     );
 }
+
+#[tokio::test]
+async fn every_peer_observes_force_even_when_it_arrives_before_the_backoff_wait() {
+    use crate::operator_control::{SyncAction, edit_sync};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let replica = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let first = SyncControl::durable(pool.clone());
+    let second = SyncControl::durable(replica.clone());
+    let first_revision = first.read().await.unwrap().revision;
+    let second_revision = second.read().await.unwrap().revision;
+    let mut conn = replica.acquire().await.unwrap();
+    edit_sync(&mut conn, SyncAction::Force).await.unwrap();
+    // A force committed while the peer was working cannot be lost between a
+    // notification and registering its backoff waiter. Neither peer consumes it.
+    first.read().await.unwrap();
+    for (peer, revision) in [(&first, first_revision), (&second, second_revision)] {
+        tokio::time::timeout(Duration::from_secs(2), peer.changed_since(revision))
+            .await
+            .unwrap();
+    }
+}

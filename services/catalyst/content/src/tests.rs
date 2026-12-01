@@ -49,7 +49,8 @@ pub(crate) mod support {
 
     impl TestNode {
         /// A node over a lazy pool that never connects: every route that
-        /// does not touch Postgres works, the others answer 500.
+        /// does not touch Postgres works; database-backed routes report their
+        /// unavailable dependency.
         pub async fn without_db(tag: &str) -> Self {
             Self::build(tag, None, Settings::for_tests()).await
         }
@@ -713,10 +714,14 @@ async fn content_paths_match_case_insensitively() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["synchronizationStatus"].is_object(), "{body}");
 
-    // The history read reaches its handler (the absent database's 500), not
-    // the 404 fallback.
-    let (status, _) = get_json(node.router(), "/content/Deployments?limit=1").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    // The history read reaches the handler's durable cache-epoch gate. The
+    // missing database refuses current cache authority instead of routing to404.
+    let (status, body) = get_json(node.router(), "/content/Deployments?limit=1").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        json!({ "error": "deployment cache authority unavailable" })
+    );
 
     // A GET keeps `/entities/{type}` and echoes the type as sent, as
     // upstream's `/entities/:type` does.

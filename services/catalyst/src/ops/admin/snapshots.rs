@@ -1,19 +1,6 @@
-//! `POST /admin/api/content/snapshots/regenerate`: the console's request to
-//! rebuild the snapshots now (`content::snapshot_gen`). The job runs it at
-//! its next wake (within its 15 s tick) once the generator's gate is open,
-//! writing every window from the current rows and reusing none (a window
-//! whose lines did not change keeps its CID); the answer is the generator's
-//! report as it stands.
-//!
-//! Authorization is the console's (`AdminSession`, 403 without it). Open
-//! while `OPS_WRITES_ENABLED` is false, like the sync controls: the request
-//! moves the next pass of a job that runs regardless of that switch, and
-//! what the pass writes is derived from `content.deployments` (snapshot
-//! files and `content.snapshots` rows), never local authority. Audited after
-//! the effect (`content` / `snapshots.regenerate`). A node with generation
-//! off (`SNAPSHOT_GENERATION_INTERVAL_HOURS=0`) answers the old backend's
-//! 501, which the old live node answered always (its generator had no
-//! trigger).
+//! Durable snapshot rebuild requests. The response acknowledges queued intent;
+//! the leased generator completes only the generation captured for its pass.
+//! Controls remain available while operator data writes are disabled.
 
 use std::sync::Arc;
 
@@ -30,8 +17,6 @@ use super::{SharedState, audit};
 use crate::content::snapshot_gen::SnapshotGenerator;
 
 pub const REGENERATE_PATH: &str = "/admin/api/content/snapshots/regenerate";
-
-const UNSUPPORTED: &str = "snapshot regeneration not supported by this backend";
 
 #[derive(Clone)]
 pub struct SnapshotsState {
@@ -55,26 +40,34 @@ pub fn router(admin: SharedState, generator: Option<Arc<SnapshotGenerator>>) -> 
 }
 
 pub async fn regenerate(session: AdminSession, State(state): State<SnapshotsState>) -> Response {
-    let entry = audit::Entry::new(session.address(), "content", "snapshots.regenerate");
-    let Some(generator) = &state.generator else {
-        audit::record_after(
-            &state.admin.pool,
-            &entry
-                .detail(json!({ "error": UNSUPPORTED }))
-                .result("error"),
+    use crate::content::operator_control;
+    let outcome = tokio::time::timeout(operator_control::TIMEOUT, async {
+        let mut tx = state.admin.pool.begin().await?;
+        let intent = operator_control::request_snapshot(&mut tx).await?;
+        audit::record(
+            &mut *tx,
+            &audit::Entry::new(session.address(), "content", "snapshots.regenerate")
+                .detail(json!({ "requestedGeneration": intent.requested_generation })),
         )
-        .await;
-        return AdminEnvelope::error(StatusCode::NOT_IMPLEMENTED, json!({ "error": UNSUPPORTED }));
-    };
-    let report = generator.request_regeneration();
-    audit::record_after(
-        &state.admin.pool,
-        &entry.detail(json!({ "ready": report.ready, "running": report.running, "syncState": report.sync_state })),
-    )
-    .await;
-    AdminEnvelope::success(
-        json!({ "regeneration": "queued", "mode": "rebuild", "generator": report }),
-    )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(intent)
+    })
+    .await
+    .unwrap_or(Err(sqlx::Error::PoolTimedOut));
+    match outcome {
+        Ok(intent) => AdminEnvelope::success(json!({
+            "regeneration": "queued", "mode": "rebuild",
+            "requestedGeneration": intent.requested_generation,
+            "completedGeneration": intent.completed_generation,
+            "generator": state.generator.as_ref().map(|g| g.report()),
+            "generatorScope": "local", "workerConfiguredLocally": state.generator.is_some()
+        })),
+        Err(error) => AdminEnvelope::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "snapshot-control-unavailable", "message": error.to_string() }),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -91,10 +84,11 @@ mod tests {
     const ADMIN: &str = "0x00000000000000000000000000000000000000aa";
 
     async fn harness(
+        pool: sqlx::PgPool,
         writes_enabled: bool,
         generation: bool,
     ) -> (Router, SharedState, Option<Arc<SnapshotGenerator>>) {
-        let admin = SharedState::from(admin_state(lazy_pool(), writes_enabled, ADMIN, None).await);
+        let admin = SharedState::from(admin_state(pool, writes_enabled, ADMIN, None).await);
         let generator = generation.then(|| {
             SnapshotGenerator::new(
                 admin.content.clone(),
@@ -128,7 +122,7 @@ mod tests {
 
     #[tokio::test]
     async fn regenerate_is_403_without_an_allowlisted_session() {
-        let (app, admin, generator) = harness(true, true).await;
+        let (app, admin, generator) = harness(lazy_pool(), true, true).await;
         assert_eq!(post(&app, None).await.0, StatusCode::FORBIDDEN);
         let stranger = cookie(&admin, "0x00000000000000000000000000000000000000bb");
         assert_eq!(post(&app, Some(&stranger)).await.0, StatusCode::FORBIDDEN);
@@ -143,8 +137,10 @@ mod tests {
     /// it reaches `Syncing`.
     #[tokio::test]
     async fn regenerate_queues_a_pass_and_reports_the_gate() {
-        let (app, admin, generator) = harness(false, true).await;
-        let generator = generator.unwrap();
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (app, admin, _) = harness(pool.clone(), false, true).await;
         let (status, body) = post(&app, Some(&cookie(&admin, ADMIN))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["ok"], true);
@@ -153,7 +149,11 @@ mod tests {
         assert_eq!(body["body"]["generator"]["ready"], false);
         assert_eq!(body["body"]["generator"]["syncState"], "Bootstrapping");
         assert_eq!(body["body"]["generator"]["intervalHours"], 6);
-        assert!(generator.report().requested);
+        let intent = crate::content::operator_control::read_snapshot(&pool)
+            .await
+            .unwrap();
+        assert_eq!(intent.requested_generation, 1);
+        assert_eq!(intent.completed_generation, 0);
 
         admin.content.sync.set_state(SyncState::Syncing);
         let (_, body) = post(&app, Some(&cookie(&admin, ADMIN))).await;
@@ -161,13 +161,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generation_off_answers_the_old_501() {
-        let (app, admin, _) = harness(true, false).await;
+    async fn a_replica_without_generation_queues_durable_intent() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (app, admin, _) = harness(pool.clone(), true, false).await;
         let (status, body) = post(&app, Some(&cookie(&admin, ADMIN))).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(
-            body,
-            json!({ "ok": false, "status": 501, "body": { "error": UNSUPPORTED } })
-        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["body"]["regeneration"], "queued");
+        assert_eq!(body["body"]["workerConfiguredLocally"], false);
+        assert_eq!(body["body"]["requestedGeneration"], 1);
+        assert!(body["body"]["generator"].is_null());
     }
 }

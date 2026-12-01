@@ -37,6 +37,7 @@ pub mod entity;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;
+pub mod operator_control;
 pub mod queries;
 pub mod series;
 pub mod sync_types;

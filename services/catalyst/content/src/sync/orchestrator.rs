@@ -144,34 +144,46 @@ struct SyncTasks {
 const POINTER_CHANGES_SHIFT_MS: Timestamp = 20 * 60_000;
 const DEPLOYMENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The operator's sync control (the old `SyncControlHandle`, re-added for
-/// `/admin/api/content/sync/{pause,resume,force}`): process state beside the
-/// [`CancellationToken`], never persisted, so a restart resumes syncing.
-/// `pause` holds every *new* pass (a snapshot pass, a pointer-changes pass, a
-/// steady-state round) at [`SyncControl::wait_while_paused`] and stops a
-/// *running* steady-state stream at its next poll: the stream's `should_stop`
-/// reads the flag too, returns its confirmed timestamp (the cursor lands
-/// through `advance_cursor`) and the per-server loop parks at the waiter, so
-/// a paused node makes no peer fetch past the one already in flight. A
-/// snapshot download in flight finishes (its cursors land as usual). `resume`
-/// releases the waiters and the loop restarts the stream from the persisted
-/// cursor. `force` is `resume` plus a wake of the steady-state sleeps, so a
-/// peer in error backoff is polled at once instead of at the end of its wait.
-/// Stop wins over pause: a paused waiter returns when the token fires.
+/// Sync admission uses shared SQL in production. The local form is useful for
+/// standalone orchestrators; the worker always constructs [`Self::durable`].
+/// A successful read admits the next peer fetch. Work already admitted may finish.
 #[derive(Clone, Default)]
 pub struct SyncControl {
+    pool: Option<sqlx::PgPool>,
     paused: Arc<AtomicBool>,
+    revision: Arc<AtomicI64>,
     notify: Arc<Notify>,
 }
 
 impl SyncControl {
+    pub fn durable(pool: sqlx::PgPool) -> Self {
+        Self {
+            pool: Some(pool),
+            paused: Arc::new(AtomicBool::new(true)),
+            revision: Arc::new(AtomicI64::new(-1)),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Changes a standalone control. Durable edits go through operator_control
+    /// in the same transaction as their audit record.
     pub fn pause(&self) {
+        assert!(
+            self.pool.is_none(),
+            "durable sync controls require a SQL transaction"
+        );
         self.paused.store(true, SeqCst);
+        self.revision.fetch_add(1, SeqCst);
         self.notify.notify_waiters();
     }
 
     pub fn resume(&self) {
+        assert!(
+            self.pool.is_none(),
+            "durable sync controls require a SQL transaction"
+        );
         self.paused.store(false, SeqCst);
+        self.revision.fetch_add(1, SeqCst);
         self.notify.notify_waiters();
     }
 
@@ -179,33 +191,84 @@ impl SyncControl {
         self.resume();
     }
 
+    /// Last local observation, not a current fleet authority read.
     pub fn is_paused(&self) -> bool {
         self.paused.load(SeqCst)
     }
 
-    /// Blocks while paused; `true` when `cancel` fired first (the caller stops).
-    pub async fn wait_while_paused(&self, cancel: &CancellationToken) -> bool {
-        loop {
-            if cancel.is_cancelled() {
-                return true;
+    pub fn observed_revision(&self) -> Option<i64> {
+        let revision = self.revision.load(SeqCst);
+        (revision >= 0).then_some(revision)
+    }
+
+    pub(crate) async fn read(&self) -> sqlx::Result<crate::operator_control::SyncIntent> {
+        let Some(pool) = &self.pool else {
+            return Ok(crate::operator_control::SyncIntent {
+                paused: self.is_paused(),
+                revision: self.revision.load(SeqCst),
+                force_generation: self.revision.load(SeqCst),
+            });
+        };
+        match crate::operator_control::read_sync(pool).await {
+            Ok(intent) => {
+                self.paused.store(intent.paused, SeqCst);
+                self.revision.store(intent.revision, SeqCst);
+                Ok(intent)
             }
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.is_paused() {
-                return false;
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => return true,
-                _ = &mut notified => {}
+            Err(error) => {
+                self.paused.store(true, SeqCst);
+                Err(error)
             }
         }
     }
 
-    /// Resolves on the next `pause`/`resume`/`force`: the steady-state loop
-    /// selects on it beside its sleep, so `force` cuts a backoff short.
+    /// Blocks until fresh authority permits work; errors keep admission closed.
+    /// Returns true when cancellation wins, including during a SQL wait.
+    pub async fn wait_while_paused(&self, cancel: &CancellationToken) -> bool {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let intent = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return true,
+                intent = self.read() => intent,
+            };
+            if matches!(intent, Ok(ref intent) if !intent.paused) {
+                return false;
+            }
+            if let Err(error) = intent {
+                tracing::warn!(%error, "sync authority unavailable; admission held");
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return true,
+                _ = &mut notified => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.pool.is_some() => {},
+            }
+        }
+    }
+
+    /// Standalone controls notify directly. Production peers each keep their
+    /// own revision, so one peer cannot consume another peer's force wake.
     pub async fn changed(&self) {
         self.notify.notified().await;
+    }
+
+    async fn changed_since(&self, revision: i64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Ok(intent) = self.read().await
+                && intent.revision != revision
+            {
+                return;
+            }
+            tokio::select! {
+                _ = &mut notified => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)), if self.pool.is_some() => {},
+            }
+        }
     }
 }
 
@@ -1312,6 +1375,7 @@ impl SyncOrchestratorRefs {
                     persist_cursor.then(|| self.deployment_repo.clone()),
                     &progress,
                     &settled_polls,
+                    &self.control,
                     || peer.cancel.is_cancelled(),
                 );
                 let outcome = tokio::select! {
@@ -1373,6 +1437,7 @@ impl SyncOrchestratorRefs {
                     if refs.control.wait_while_paused(&cancel).await {
                         return;
                     }
+                    let wake_revision = refs.control.observed_revision().unwrap_or(-1);
                     let options = PointerChangesOptions {
                         from_timestamp,
                         wait_time_ms: cfg.pointer_changes_wait_time_ms,
@@ -1396,6 +1461,7 @@ impl SyncOrchestratorRefs {
                         Some(refs.deployment_repo.clone()),
                         &progress,
                         &settled_polls,
+                        &refs.control,
                         || cancel.is_cancelled() || refs.control.is_paused(),
                     );
                     let outcome = tokio::select! {
@@ -1435,7 +1501,7 @@ impl SyncOrchestratorRefs {
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(Duration::from_millis(f64_to_u64(backoff_ms))) => {}
-                        _ = refs.control.changed() => {}
+                        _ = refs.control.changed_since(wake_revision) => {}
                     }
                 }
             });

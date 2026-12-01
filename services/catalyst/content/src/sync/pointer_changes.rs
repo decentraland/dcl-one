@@ -316,6 +316,7 @@ pub async fn deploy_entities_from_pointer_changes<S>(
     heartbeat_repo: Option<std::sync::Arc<LiveDeploymentRepository>>,
     progress: &std::sync::atomic::AtomicI64,
     settled_polls: &std::sync::atomic::AtomicU64,
+    control: &super::orchestrator::SyncControl,
     should_stop: S,
 ) -> Result<Timestamp, SyncError>
 where
@@ -329,9 +330,21 @@ where
         heartbeat_repo,
         progress,
         settled_polls,
+        control,
         should_stop,
     )
     .await
+}
+
+async fn admit_fetch(control: &super::orchestrator::SyncControl) -> Result<(), SyncError> {
+    let intent = control
+        .read()
+        .await
+        .map_err(|e| SyncError::Other(format!("sync authority unavailable: {e}")))?;
+    if intent.paused {
+        return Err(SyncError::Other("sync paused before peer fetch".into()));
+    }
+    Ok(())
 }
 
 #[allow(
@@ -346,6 +359,7 @@ async fn deploy_pointer_pages<S, const PAGE_LIMIT: usize>(
     heartbeat_repo: Option<std::sync::Arc<LiveDeploymentRepository>>,
     progress: &std::sync::atomic::AtomicI64,
     settled_polls: &std::sync::atomic::AtomicU64,
+    control: &super::orchestrator::SyncControl,
     should_stop: S,
 ) -> Result<Timestamp, SyncError>
 where
@@ -380,6 +394,10 @@ where
     let mut poll_started = std::time::Instant::now();
     // Dropping the stream also cancels its page fetch.
     let mut in_flight = tokio::task::JoinSet::new();
+    if should_stop() {
+        return Ok(confirmed_timestamp);
+    }
+    admit_fetch(control).await?;
     spawn_fetch(&mut in_flight, first_page(options.from_timestamp));
     let mut previous_page: HashSet<String> = HashSet::new();
     let mut pages_fetched = 0;
@@ -434,6 +452,10 @@ where
         if let Some(next) = &next
             && !reached_page_limit
         {
+            if should_stop() {
+                return Ok(confirmed_timestamp);
+            }
+            admit_fetch(control).await?;
             spawn_fetch(&mut in_flight, next.clone());
         }
 
@@ -507,6 +529,10 @@ where
             if options.wait_time_ms > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(options.wait_time_ms)).await;
             }
+            if should_stop() {
+                return Ok(confirmed_timestamp);
+            }
+            admit_fetch(control).await?;
             pages_fetched = 0;
             if let Some(next) = next {
                 // Keep the chain's full span for cursor safety. The keyset still moves
@@ -967,6 +993,7 @@ mod tests {
             None,
             &progress,
             &std::sync::atomic::AtomicU64::new(0),
+            &super::super::orchestrator::SyncControl::default(),
             should_stop,
         )
         .await
@@ -1200,6 +1227,7 @@ mod tests {
             None,
             &progress,
             &settled_polls,
+            &super::super::orchestrator::SyncControl::default(),
             || false,
         )
         .await
@@ -1215,5 +1243,127 @@ mod tests {
         assert!(result > *checkpoint);
         assert_eq!(progress.load(Ordering::Relaxed), result);
         assert_eq!(settled_polls.load(Ordering::Relaxed), 2);
+    }
+    #[tokio::test]
+    async fn durable_pause_guards_initial_continuation_and_next_poll_fetches() {
+        use crate::batch_deployer::BatchDeployerConfig;
+        use crate::bloom_filter::BloomFilter;
+        use crate::failed_deployments_store::LiveFailedDeploymentsStore;
+        use crate::operator_control::{SyncAction, edit_sync};
+        use crate::sync_deployer::LiveSyncDeployer;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
+        };
+
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let replica = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let control = super::super::orchestrator::SyncControl::durable(replica);
+        let count = Arc::new(AtomicUsize::new(0));
+        let more = Arc::new(AtomicBool::new(true));
+        let row = scenes("durable-admission", 0, &[1_000_000])
+            .await
+            .remove(0)
+            .0;
+        let app = axum::Router::new().route("/pointer-changes", axum::routing::get({
+            let (count, more, pool) = (count.clone(), more.clone(), pool.clone());
+            move || {
+                let (count, more, pool, row) = (count.clone(), more.clone(), pool.clone(), row.clone());
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let mut conn = pool.acquire().await.unwrap();
+                    edit_sync(&mut conn, SyncAction::Pause).await.unwrap();
+                    axum::Json(serde_json::json!({"deltas": [row], "pagination": {"moreData": more.load(Ordering::SeqCst)}}))
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (storage, tmp) = crate::sync_test_support::temp_storage("durable-admission").await;
+        let client = reqwest::Client::new();
+        let batch = BatchDeployer::new(
+            BatchDeployerConfig::default(),
+            crate::sync::test_sync_client(client.clone()),
+            storage.clone(),
+            pool.clone(),
+            Arc::new(LiveSyncDeployer::new(
+                pool.clone(),
+                storage,
+                2,
+                crate::sync_deployer::SyncValidation::AuthChainOnly,
+            )),
+            Arc::new(LiveFailedDeploymentsStore::new(pool.clone())),
+            BloomFilter::with_capacity(10),
+        );
+        let filter = HashSet::new();
+        let options = PointerChangesOptions {
+            from_timestamp: 0,
+            wait_time_ms: 1,
+            entity_type_filter: Some(&filter),
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        edit_sync(&mut conn, SyncAction::Pause).await.unwrap();
+        for (paused_at_start, has_more, capped) in [
+            (true, true, false),
+            (false, true, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            count.store(0, Ordering::SeqCst);
+            more.store(has_more, Ordering::SeqCst);
+            if !paused_at_start {
+                edit_sync(&mut conn, SyncAction::Resume).await.unwrap();
+            }
+            let report = Arc::new(DeploymentReport::default());
+            let progress = AtomicI64::new(0);
+            let settled = AtomicU64::new(0);
+            let target = ScheduleTarget {
+                deployer: &batch,
+                report: &report,
+            };
+            let result = if capped {
+                deploy_pointer_pages::<_, 1>(
+                    &client,
+                    &base,
+                    &options,
+                    target,
+                    None,
+                    &progress,
+                    &settled,
+                    &control,
+                    || false,
+                )
+                .await
+            } else {
+                deploy_pointer_pages::<_, 10>(
+                    &client,
+                    &base,
+                    &options,
+                    target,
+                    None,
+                    &progress,
+                    &settled,
+                    &control,
+                    || false,
+                )
+                .await
+            };
+            assert!(
+                result.is_err(),
+                "pause ends the pass without claiming it complete"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), usize::from(!paused_at_start));
+        }
+        server.abort();
+        let _ = tokio::fs::remove_dir_all(tmp).await;
     }
 }

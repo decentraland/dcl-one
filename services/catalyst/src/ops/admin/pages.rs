@@ -30,7 +30,6 @@ use axum::routing::get;
 
 use super::{SharedState, auth, session};
 use crate::content::SyncState;
-use crate::jobs::JobState;
 
 const TEMPLATE: &str = include_str!("console.html");
 
@@ -327,7 +326,7 @@ const REASON: Field = Field("reason", "Reason", Input::Text("reason (audited)"))
 fn content_cards(n: &mut usize) -> String {
     card(
         "Content",
-        "Sync pause/resume/force act on the running orchestrator (open while OPS_WRITES_ENABLED is off); the cache flush and the failed-deployments backlog are writes.",
+        "Sync pause/resume/force persist fleet intent (open while OPS_WRITES_ENABLED is off); worker progress is reported separately. Cache flush and failed-deployment edits require writes enabled.",
         &[
             Form {
                 extras: &[
@@ -1200,24 +1199,28 @@ async fn status(state: &SharedState) -> String {
         SyncState::Syncing => "Syncing".to_string(),
         SyncState::Failed => "Failed".to_string(),
     };
-    let control = match &state.sync_control {
-        None => "no sync worker",
-        Some(c) if c.is_paused() => "paused",
-        Some(_) => "running",
+    let control = match crate::content::operator_control::read_sync(&state.pool).await {
+        Ok(intent) if intent.paused => "paused (desired)",
+        Ok(_) => "running (desired)",
+        Err(_) => "unavailable",
     };
     let failed: Option<i64> =
         sqlx::query_scalar("SELECT count(*)::bigint FROM content.failed_deployments")
             .fetch_one(&state.pool)
             .await
             .ok();
-    let jobs = state.jobs.report();
+    let fleet = super::fleet_jobs::read(&state.pool).await;
+    let jobs = fleet
+        .as_ref()
+        .map(|r| r.jobs.as_slice())
+        .unwrap_or_default();
     let running = jobs
         .iter()
-        .filter(|j| matches!(j.state, JobState::Running))
+        .filter(|j| !j.stale && j.job.state == "running")
         .count() as u64;
     let failed_jobs = jobs
         .iter()
-        .filter(|j| matches!(j.state, JobState::Failed))
+        .filter(|j| !j.stale && j.job.state == "failed")
         .count() as u64;
     let d = &state.domains;
     let online = d
@@ -1234,7 +1237,7 @@ async fn status(state: &SharedState) -> String {
     let opt = |v: Option<u64>| v.map(human).unwrap_or_else(|| "\u{2014}".into());
 
     let mut b = String::new();
-    b.push_str("<section><div class=\"shead\"><h3>Live activity</h3><span class=\"c\">this node, in memory</span></div><div class=\"statusbar\">");
+    b.push_str("<section><div class=\"shead\"><h3>Live activity</h3><span class=\"c\">local activity and fleet job observations</span></div><div class=\"statusbar\">");
     b.push_str(&stat("content sync", &esc(&sync_state), true, true));
     b.push_str(&stat("sync control", control, true, false));
     b.push_str(&stat(
@@ -1245,8 +1248,26 @@ async fn status(state: &SharedState) -> String {
         false,
         false,
     ));
-    b.push_str(&stat("jobs running", &human(running), false, false));
-    b.push_str(&stat("jobs failed", &human(failed_jobs), false, false));
+    b.push_str(&stat(
+        "fleet jobs reported running",
+        &if fleet.is_ok() {
+            human(running)
+        } else {
+            "unavailable".into()
+        },
+        false,
+        false,
+    ));
+    b.push_str(&stat(
+        "fleet jobs reported failed",
+        &if fleet.is_ok() {
+            human(failed_jobs)
+        } else {
+            "unavailable".into()
+        },
+        false,
+        false,
+    ));
     b.push_str(&stat("wallets online", &opt(online), false, false));
     b.push_str(&stat("scene sockets", &opt(scene_conns), false, false));
     b.push_str(&stat("loaded scenes", &opt(scenes), false, false));
@@ -1287,24 +1308,26 @@ async fn status(state: &SharedState) -> String {
     ));
     b.push_str("</div></section>");
 
-    b.push_str("<section><div class=\"shead\"><h3>Jobs</h3><span class=\"c\">the job registry</span></div>");
-    b.push_str("<table><thead><tr><th>Job</th><th>State</th><th>Progress</th><th>Last error</th></tr></thead><tbody>");
-    for j in &jobs {
-        let st = match j.state {
-            JobState::Running => "running",
-            JobState::Standby => "standby",
-            JobState::StoodDown => "stood down",
-            JobState::Finished => "finished",
-            JobState::Failed => "failed",
-        };
-        b.push_str(&format!(
-            "<tr><td class=\"mono\">{}</td><td>{st}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
-            esc(&j.name),
-            esc(j.progress.as_deref().unwrap_or("")),
-            esc(j.last_error.as_deref().unwrap_or(""))
-        ));
+    b.push_str("<section><div class=\"shead\"><h3>Jobs</h3><span class=\"c\">fleet observations; leases are checked separately</span></div>");
+    match &fleet {
+        Err(_) => b.push_str("<p>Fleet job observations unavailable.</p>"),
+        Ok(report) => {
+            if report.truncated {
+                b.push_str("<p>Job observations truncated.</p>");
+            }
+            b.push_str("<table><thead><tr><th>Process</th><th>Job</th><th>Reported state</th><th>Sample / freshness</th><th>Lease observed</th><th>Progress</th><th>Last error</th></tr></thead><tbody>");
+            for j in jobs {
+                b.push_str(&format!(
+                    "<tr><td class=\"mono\">{}<br>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{} / {}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
+                    esc(&j.process_label), j.process_id, esc(&j.job.name), esc(&j.job.state),
+                    j.sampled_at, if j.stale { "stale" } else { "recent" }, esc(&j.lease_observation),
+                    esc(j.job.progress.as_deref().unwrap_or("")), esc(j.job.last_error.as_deref().unwrap_or(""))
+                ));
+            }
+            b.push_str("</tbody></table>");
+        }
     }
-    b.push_str("</tbody></table></section>");
+    b.push_str("</section>");
     b
 }
 
@@ -1380,6 +1403,31 @@ pub async fn family(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unavailable_fleet_observations_are_not_zero_counters() {
+        let state = crate::ops::admin::tests::admin_state(
+            crate::ops::admin::tests::lazy_pool(),
+            false,
+            "admin",
+            None,
+        )
+        .await;
+        let html = status(&SharedState::from(state)).await;
+        assert!(html.contains("Fleet job observations unavailable."));
+        assert!(html.contains(&stat(
+            "fleet jobs reported running",
+            "unavailable",
+            false,
+            false
+        )));
+        assert!(html.contains(&stat(
+            "fleet jobs reported failed",
+            "unavailable",
+            false,
+            false
+        )));
+    }
 
     #[test]
     fn the_template_placeholders_are_all_filled() {
