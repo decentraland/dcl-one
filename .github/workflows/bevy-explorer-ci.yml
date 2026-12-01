@@ -1486,7 +1486,7 @@ jobs:
             exit 1
           fi
           if [ "$newest" -gt "$own" ]; then
-            echo "::notice::next is $next, newer than $VERSION: rolling nothing out"
+            echo "::warning::next is $next, newer than $VERSION: rolling nothing out"
             echo 'rollout=false' >> "$GITHUB_OUTPUT"
           else
             echo 'rollout=true' >> "$GITHUB_OUTPUT"
