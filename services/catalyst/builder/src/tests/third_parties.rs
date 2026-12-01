@@ -246,7 +246,7 @@ async fn an_unapproved_records_unlisted_manager_removes_no_virtual_third_party()
         false,
     );
     let (status, body) = send(&app, REGISTRY_KEY, "DELETE", &path(""), "").await;
-    assert_eq!(status, 401, "{body}");
+    assert_eq!(status, 403, "{body}");
     assert_eq!(row(&app).await, Some(false), "the row survives");
     let (status, body) = send(&app, OWNER_KEY, "DELETE", &path(""), "").await;
     assert_eq!(status, 200, "{body}");

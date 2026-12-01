@@ -2078,12 +2078,6 @@ async fn only_a_video_the_videos_route_took_is_the_items_video() {
         "a published item's video opens unsigned only when the videos route wrote it"
     );
     super::support::off_chain(&node.pool, &contract).await;
-    sqlx::query("DELETE FROM builder.items WHERE id = $1")
-        .bind(draft)
-        .execute(&node.pool)
-        .await
-        .unwrap();
-    cleanup(&node.pool, &[collection], &[hash(&page), hash(&model)]).await;
 }
 
 /// A smart wearable's video counts as uploaded for publication only when the
