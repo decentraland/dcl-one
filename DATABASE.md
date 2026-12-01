@@ -3683,13 +3683,20 @@ One draft holds one pledge. Under the same wallet lock, before that insert,
 the reservation reads the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
 its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
-holds this request's `amount_wei` and `usd_cents` and expires after the call
-it would co-sign is answered again, and its `request_digest` is set to this
-call's hash: the second writer of that column, and the only one that writes
-it outside the insert. One that no longer fits is `retired` there and a fresh
-pledge reserved. Two first requests for one draft therefore reserve once, and
-a request whose own row was bound to a later call is answered from that
-pledge rather than refused.
+holds this request's `usd_cents` and expires after the call it would co-sign
+is answered again at its own `amount_wei`, so a MANA rate that moved between
+the two requests neither re-prices the fee nor asks the wallet for more than
+it already holds. Its `request_digest` is then set to this call's hash: the
+second writer of that column, and the only one that writes it outside the
+insert. That binding moves only forward — a pledge whose `submitted_tx_hash`
+is set, and a request signed before the pledge's `created_at`, are answered
+without moving it — so a late duplicate cannot send the relay back to an
+older call. One that no longer fits is `released` there, which frees its hold
+at once rather than keeping it until the sweep, and a fresh pledge is
+reserved; only one `createCollection` for the collection can land, so the
+freed hold cannot pay twice. Two first requests for one draft therefore
+reserve once, and a request whose own row was bound to a later call is
+answered from that pledge rather than refused.
 
 The relay reads the row by primary key before it relays a `useCredits` whose
 call is `createCollection` (`publication::guard_relayed`): one `EXISTS` over

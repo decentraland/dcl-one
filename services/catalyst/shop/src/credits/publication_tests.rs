@@ -370,7 +370,14 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
         )
     );
 
-    let (status, _, again) = send(&lane.app, "POST", LEGACY, headers, Some(request.clone())).await;
+    let (status, _, again) = send(
+        &lane.app,
+        "POST",
+        LEGACY,
+        headers.clone(),
+        Some(request.clone()),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, v, "the same signed request replays its credit");
     assert_eq!(authorizations(&lane.pool).await, 1);
@@ -425,14 +432,8 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
         "the pledge now answers for the call the relay will carry"
     );
 
-    let (status, _, replayed) = send(
-        &lane.app,
-        "POST",
-        LEGACY,
-        signed_headers(&lane.creator, "post", LEGACY).await,
-        Some(request_again),
-    )
-    .await;
+    let (status, _, replayed) =
+        send(&lane.app, "POST", LEGACY, headers, Some(request_again)).await;
     assert_eq!(status, StatusCode::OK, "{replayed}");
     assert_eq!(
         (
@@ -449,6 +450,27 @@ async fn a_creator_gets_one_credit_and_a_co_signature_for_the_fee_of_their_draft
         ),
         Some(lane.co_signer),
         "co-signed for its own call again"
+    );
+    let bound: String =
+        sqlx::query_scalar("SELECT request_digest FROM credits.authorizations WHERE id = $1")
+            .bind(v["credit"]["id"].as_str().unwrap())
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        bound,
+        format!("{:#x}", again_sent.hash()),
+        "and the pledge stays on the newer call, which the relay still carries"
+    );
+    assert!(
+        relay(
+            &lane.pool,
+            137,
+            DCL_ONE_POLYGON_MANAGER,
+            &relayed(&lane.creator.address, &canonical, &again_sent)
+        )
+        .await,
+        "the relay takes the newer call after the earlier request was replayed"
     );
 }
 
@@ -493,8 +515,8 @@ async fn two_first_requests_for_one_draft_hold_the_fee_once() {
 }
 
 /// A live pledge whose credit no longer answers for the request, or that
-/// ends before the call it would co-sign, is retired and a fresh one
-/// reserved.
+/// ends before the call it would co-sign, is released and a fresh one
+/// reserved, so the hold it no longer needs cannot refuse the retry.
 #[tokio::test]
 async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
     let Some(lane) = lane(Without::default()).await else {
@@ -532,18 +554,79 @@ async fn a_pledge_that_no_longer_fits_the_call_is_replaced() {
         fresh["credit"]["id"], first["credit"]["id"],
         "a pledge ending before the call is not taken"
     );
-    let retired: String =
+    let given_up: String =
         sqlx::query_scalar("SELECT status FROM credits.authorizations WHERE id = $1")
             .bind(&held)
             .fetch_one(&lane.pool)
             .await
             .unwrap();
-    assert_eq!(retired, "retired", "and it is given up");
+    assert_eq!(given_up, "released", "and its hold is given up at once");
     assert_eq!(authorizations(&lane.pool).await, 2);
 }
 
-/// The window a co-signed call may live in: the credit's life and the clock
-/// skew the node allows, and not a second more.
+/// The MANA a pledge holds moves with the oracle, but the fee in credits does
+/// not: the pledge a wallet already holds is taken at its own value, so a
+/// wallet with a little over one fee is not refused its own retry.
+#[tokio::test]
+async fn a_pledge_whose_rate_moved_is_still_taken_and_locks_nobody_out() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let held = first["credit"]["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE credits.authorizations SET amount_wei = amount_wei * 2 WHERE id = $1")
+        .bind(&held)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE credits.wallets SET available = 250 WHERE address = $1")
+        .bind(&lane.creator.address)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+
+    let (status, again) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(with(
+            body(&lane.creator.address),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "0b".repeat(32))),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(
+        (
+            again["credit"]["id"].clone(),
+            authorizations(&lane.pool).await
+        ),
+        (first["credit"]["id"].clone(), 1),
+        "the pledge it already holds"
+    );
+    let doubled =
+        (U256::from_str_radix(first["credit"]["amount"].as_str().unwrap(), 10).unwrap() * U256::from(2)).to_string();
+    assert_eq!(
+        again["credit"]["amount"].as_str(),
+        Some(doubled.as_str()),
+        "answered at the value the pledge holds"
+    );
+}
+
+/// The window a co-signed call may live in: the credit's own life, and not a
+/// second more, so no co-signature outlives the credit it is issued with.
 #[tokio::test]
 async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
     let Some(lane) = lane(Without::default()).await else {

@@ -325,6 +325,11 @@ pub async fn authorize(
             "The external call outlives the credit it is co-signed with",
         ));
     }
+    let signed_at = auth_ts
+        .parse::<i64>()
+        .ok()
+        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms))
+        .map(|at| at.naive_utc());
     let call_expiry = i64::try_from(request.expires_at)
         .ok()
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
@@ -477,6 +482,7 @@ pub async fn authorize(
                 asset_contract: &collection,
                 live_until: call_expiry,
                 request_digest: &call_hash,
+                signed_at,
             }),
         )
         .await?
