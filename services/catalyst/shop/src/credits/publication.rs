@@ -59,22 +59,15 @@ pub const ASSET_KIND: &str = "collection";
 pub const SOURCE: &str = "credits-publication";
 pub const SIGNER_CONFIGURE: &str = "CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE";
 
-/// How far a client's clock may run ahead of the node's and still have its
-/// call taken: the app asks for a window well inside the bound, and this
-/// keeps the two from meeting at its edge.
-const CALL_CLOCK_SKEW: u64 = 60;
-
-/// How far ahead a co-signed `createCollection` may expire: the life of the
-/// credit it is issued with, and never less than the default credit life, so
-/// a node that shortens its credits still takes the call the app sends, plus
-/// [`CALL_CLOCK_SKEW`]. A co-signature cannot be revoked, and past the
-/// credit's expiry it would only serve to pair the call with another credit
-/// this node issued.
+/// How far ahead a co-signed `createCollection` may expire: exactly the life
+/// of the credit it is issued with, so the call never outlives it. A
+/// co-signature cannot be revoked, and past the credit's expiry it would only
+/// serve to pair the call with another credit this node issued. The app dates
+/// the call by this node's own clock and asks for less than this, so the two
+/// never meet at the edge; a node whose credits live shorter than the app's
+/// window takes no publication paid in credits.
 fn call_window(settings: &super::Settings) -> u64 {
-    settings
-        .credit_ttl_seconds
-        .max(super::batch::DEFAULT_TTL_SECONDS)
-        + CALL_CLOCK_SKEW
+    settings.credit_ttl_seconds
 }
 
 /// What a `createCollection` call publishes and costs.

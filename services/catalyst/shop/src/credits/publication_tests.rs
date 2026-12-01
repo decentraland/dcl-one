@@ -53,9 +53,8 @@ fn collection_of(data: &[u8]) -> EvmAddress {
     EvmAddress::parse(&format!("0x{}", hex::encode(&digest[12..]))).unwrap()
 }
 
-/// The node's default credit life and the clock skew it allows a call.
+/// The node's default credit life, which is the window it takes a call in.
 const CREDIT_TTL_SECS: i64 = 300;
-const CLOCK_SKEW_SECS: i64 = 60;
 
 /// The shared upstream manager the mainnet mirror posture defaults to.
 const SHARED_MANAGER: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
@@ -557,7 +556,7 @@ async fn a_call_at_the_edge_of_the_window_is_taken_and_one_past_it_is_not() {
             json!(chrono::Utc::now().timestamp() + seconds),
         )
     };
-    let edge = CREDIT_TTL_SECS + CLOCK_SKEW_SECS;
+    let edge = CREDIT_TTL_SECS;
     let (status, past) = call(
         &lane.app,
         &lane.creator,
