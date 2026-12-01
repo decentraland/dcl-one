@@ -350,6 +350,22 @@ describe('when a call is sent through the relayer', () => {
     })
   })
 
+  describe('and the relay refuses without saying nothing was sent', () => {
+    it.each([400, 409, 422])(
+      'should fail with the refusal on a %s, never sending the call a second time',
+      async status => {
+        nodeAndRelayer({ ok: false, message: 'Max limit reached', code: 'user_limit_reached' }, status)
+        const { session, sent } = walletOn(80002)
+        await expect(sendContractTransaction(session, transfer)).rejects.toMatchObject({
+          message: 'Max limit reached',
+          code: 'user_limit_reached',
+          indeterminate: true
+        })
+        expect(sent()).toHaveLength(0)
+      }
+    )
+  })
+
   describe('and the relay answers a status that does not prove it sent nothing', () => {
     it.each([408, 499, 500, 502, 503, 504])(
       'should fail with the relay error on a %s, never sending the call a second time',
