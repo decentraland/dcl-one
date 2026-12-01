@@ -68,10 +68,20 @@ export const fetchSdkCommandsVersion = createAsyncThunk(
   }),
 );
 
-const getForcedSdkPackages = async (path: string) => {
-  const installed = await pkg.getPackageVersion(path, PACKAGES.SDK_PACKAGE);
-  if (!installed || !FORCE_UPDATE_SDK_VERSIONS.includes(installed)) return null;
-  return [PACKAGES.SDK_PACKAGE, PACKAGES.JS_RUNTIME].map(name => `${name}@${FORCE_UPDATE_TAG}`);
+const installForcedSdkUpdate = async (path: string) => {
+  try {
+    const installed = await pkg.getPackageVersion(path, PACKAGES.SDK_PACKAGE);
+    if (!installed || !FORCE_UPDATE_SDK_VERSIONS.includes(installed)) return;
+    await npm.install(
+      path,
+      [PACKAGES.SDK_PACKAGE, PACKAGES.JS_RUNTIME].map(name => `${name}@${FORCE_UPDATE_TAG}`),
+    );
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'workspace', event: 'forced-sdk-update' },
+      extra: { path },
+    });
+  }
 };
 
 export const installProject = createAsyncThunk(
@@ -79,8 +89,6 @@ export const installProject = createAsyncThunk(
   async ({ path, packages }: { path: string; packages?: string[] }, { dispatch }) => {
     try {
       await npm.install(path, packages);
-      const forced = packages ? null : await getForcedSdkPackages(path);
-      if (forced) await npm.install(path, forced);
     } catch (error) {
       captureException(error, {
         tags: { source: 'workspace', event: 'npm-install' },
@@ -88,6 +96,7 @@ export const installProject = createAsyncThunk(
       });
       throw error;
     }
+    if (!packages) await installForcedSdkUpdate(path);
     await npm.getContextFiles(path);
     await dispatch(fetchSdkCommandsVersion(path));
   },
@@ -187,18 +196,9 @@ export const runProject = createAsyncThunk(
     let dependencyAvailableUpdates: DependencyState = {};
 
     try {
-      dependencyAvailableUpdates = hasNodeModules
-        ? await (async () => {
-            const forced = await getForcedSdkPackages(project.path);
-            if (forced) {
-              await dispatch(installProject({ path: project.path, packages: forced })).unwrap();
-            }
-            return workspace.getOutdatedPackages(project.path);
-          })()
-        : await (async () => {
-            await dispatch(installProject({ path: project.path })).unwrap();
-            return workspace.getOutdatedPackages(project.path);
-          })();
+      if (hasNodeModules) await installForcedSdkUpdate(project.path);
+      else await dispatch(installProject({ path: project.path })).unwrap();
+      dependencyAvailableUpdates = await workspace.getOutdatedPackages(project.path);
     } catch (error) {
       console.warn(
         'Failed to check for outdated packages, continuing without update check:',

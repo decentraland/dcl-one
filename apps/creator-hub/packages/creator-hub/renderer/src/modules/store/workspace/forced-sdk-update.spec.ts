@@ -65,6 +65,59 @@ describe.each([DEPENDENCY_UPDATE_STRATEGY.NOTIFY, DEPENDENCY_UPDATE_STRATEGY.DO_
   },
 );
 
+describe('when the forced update of an existing scene with SDK 7.35.0 fails', () => {
+  let store: ReturnType<typeof createTestStore>;
+  let opened: Promise<unknown>;
+
+  beforeEach(async () => {
+    vi.mocked(pkg.getPackageVersion).mockResolvedValue('7.35.0');
+    vi.mocked(npm.install).mockRejectedValueOnce(new Error('offline'));
+    vi.mocked(fs.exists).mockResolvedValue(true);
+    vi.mocked(workspace.hasNodeModules).mockResolvedValue(true);
+    vi.mocked(workspace.getOutdatedPackages).mockResolvedValue({});
+    store = storeWithStrategy(DEPENDENCY_UPDATE_STRATEGY.NOTIFY);
+    opened = store.dispatch(workspaceActions.runProject(PROJECT)).unwrap();
+    await opened.catch(() => undefined);
+  });
+
+  it('should still open the scene', async () => {
+    await expect(opened).resolves.toBeDefined();
+  });
+
+  it('should not show an install error', () => {
+    expect(store.getState().snackbar.notifications).not.toContainEqual(
+      expect.objectContaining({ severity: 'error' }),
+    );
+  });
+
+  it('should still check for outdated packages', () => {
+    expect(workspace.getOutdatedPackages).toHaveBeenCalledWith(PROJECT.path);
+  });
+});
+
+describe('when the forced update of a new scene with SDK 7.35.0 fails', () => {
+  let installed: Promise<unknown>;
+
+  beforeEach(async () => {
+    vi.mocked(pkg.getPackageVersion).mockResolvedValue('7.35.0');
+    vi.mocked(npm.install)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('offline'));
+    installed = createTestStore()
+      .dispatch(workspaceActions.installProject({ path: PROJECT.path }))
+      .unwrap();
+    await installed.catch(() => undefined);
+  });
+
+  it('should still finish the scene install', async () => {
+    await expect(installed).resolves.toBeUndefined();
+  });
+
+  it('should still prepare the context files', () => {
+    expect(npm.getContextFiles).toHaveBeenCalledWith(PROJECT.path);
+  });
+});
+
 describe('when an existing scene with an older SDK is opened', () => {
   beforeEach(async () => {
     vi.mocked(pkg.getPackageVersion).mockResolvedValue('7.34.0');

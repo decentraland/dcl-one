@@ -1033,6 +1033,31 @@ describe('bevy-realm dependency changes', () => {
     });
   });
 
+  describe('when an install sends one event read half written and none after it', () => {
+    beforeEach(async () => {
+      rewrite('package.json', '');
+      await flush();
+      mocks.files.set(`${path}/package.json`, '{"devDependencies":{"@dcl/sdk":"7.35.1"}}');
+      await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+    });
+
+    it('should restart the realm on the settled files', () => {
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when a dependency file is deleted', () => {
+    beforeEach(async () => {
+      mocks.files.delete(`${path}/package.json`);
+      watcher().emit('unlink', `${path}/package.json`);
+      await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+    });
+
+    it('should restart the realm', () => {
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('when another file of the scene changes', () => {
     beforeEach(async () => {
       watcher().emit('change', `${path}/scene.json`);

@@ -144,10 +144,13 @@ const supervisors: Map<string, Supervisor> = new Map();
 
 const realms: Map<string, Realm> = new Map();
 
+// The dependency watcher of each scene whose realm the editor wants: opened by its first start,
+// closed only by kill() and killAllRealms(), so it also sees installs that land while the realm
+// restarts or after its restarts gave up. See watchDependencies.
 type DependencyWatch = {
   watcher: FSWatcher;
-  /** The last parseable content seen of each dependency file, serialized again. */
-  contents: Map<string, Promise<string | null>>;
+  /** The dependency files as the last spawned realm found them. */
+  snapshot: Promise<string>;
   timer?: ReturnType<typeof setTimeout>;
   /** When the last dependency file changed. */
   changedAt: number;
@@ -344,31 +347,22 @@ function relayBuildEvents(path: string, child: Child): void {
  * One watcher per scene, whatever realm currently serves it; opening it again does nothing.
  */
 function watchDependencies(path: string): void {
-  if (dependencyWatches.has(path)) return;
+  const snapshot = readDependencies(path);
+  const existing = dependencyWatches.get(path);
+  if (existing) {
+    existing.snapshot = snapshot;
+    return;
+  }
   const watcher = watch(path, {
     depth: 0,
     ignoreInitial: true,
+    // Only the project folder itself and its dependency files; nothing below it is walked.
     ignored: ignoresAllButDependencies(path),
   });
-  const contents = new Map(
-    DEPENDENCY_FILES.map(name => {
-      const file = nodePath.join(path, name);
-      return [file, readDependencyFile(file)];
-    }),
-  );
-  const dependencies: DependencyWatch = { watcher, contents, changedAt: 0 };
+  const dependencies: DependencyWatch = { watcher, snapshot, changedAt: 0 };
   dependencyWatches.set(path, dependencies);
-  const onChange = async (file: string) => {
+  const onChange = (file: string) => {
     if (!DEPENDENCY_FILES.includes(nodePath.basename(file))) return;
-    const key = nodePath.join(path, nodePath.basename(file));
-    const previous = contents.get(key);
-    const current = readDependencyFile(key);
-    contents.set(
-      key,
-      current.then(async content => content ?? (await previous) ?? null),
-    );
-    const [before, after] = [await previous, await current];
-    if (after === null || before === after) return;
     dependencies.changedAt = Date.now();
     if (dependencies.timer) clearTimeout(dependencies.timer);
     dependencies.timer = setTimeout(() => {
@@ -386,6 +380,11 @@ function watchDependencies(path: string): void {
     .on('change', onChange)
     .on('unlink', onChange)
     .on('error', err => log.warn(`[BevyRealm] Watching the dependencies of ${path}:`, err));
+}
+
+async function readDependencies(path: string): Promise<string> {
+  const files = DEPENDENCY_FILES.map(name => readDependencyFile(nodePath.join(path, name)));
+  return JSON.stringify(await Promise.all(files));
 }
 
 async function readDependencyFile(file: string): Promise<string | null> {
@@ -407,6 +406,8 @@ function unwatchDependencies(path: string): void {
 async function restartForDependencies(path: string, dependencies: DependencyWatch): Promise<void> {
   // A start in flight may have read the files before they changed: wait for it, then look.
   await starting.get(path)?.catch(() => {});
+  const [spawnedOn, settled] = await Promise.all([dependencies.snapshot, readDependencies(path)]);
+  if (spawnedOn === settled) return;
   if (shuttingDown || dependencyWatches.get(path) !== dependencies) return;
   // A realm spawned after the last change, or a restart still waiting for its backoff, reads
   // the files as they are now.
