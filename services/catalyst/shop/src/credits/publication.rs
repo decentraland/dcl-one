@@ -328,7 +328,7 @@ pub async fn authorize(
     let signed_at = auth_ts
         .parse::<i64>()
         .ok()
-        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms))
+        .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|at| at.naive_utc());
     let call_expiry = i64::try_from(request.expires_at)
         .ok()
