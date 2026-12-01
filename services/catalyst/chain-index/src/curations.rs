@@ -105,7 +105,9 @@ pub struct Curation {
 /// curations are unknown: those with an event that can be one (a
 /// candidate) without a resolved transaction, as rows with `unknown` set.
 /// The other collections' curations follow, each collection's newest first
-/// in the subgraph's order. One statement, so both see one snapshot.
+/// in the subgraph's order. Every row, and the one row there is when no
+/// collection has any, carries `walked`: the chain the collections index
+/// walks on `matic`. One statement, so all of it sees one snapshot.
 const CURATIONS_SQL: &str = "\
     WITH candidates AS ( \
         SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.flag AS is_approved \
@@ -135,8 +137,8 @@ const CURATIONS_SQL: &str = "\
         LEFT JOIN shop.collection_event_tx x \
           ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index \
     ), \
-    unknown AS (SELECT DISTINCT contract_address FROM joined WHERE resolved IS NOT TRUE) \
-    SELECT * FROM ( \
+    unknown AS (SELECT DISTINCT contract_address FROM joined WHERE resolved IS NOT TRUE), \
+    answers AS ( \
         SELECT u.contract_address, true AS unknown, NULL::text AS id, NULL::varchar AS curator, \
                NULL::boolean AS is_approved, NULL::bigint AS block_time \
         FROM unknown u \
@@ -146,13 +148,12 @@ const CURATIONS_SQL: &str = "\
         FROM joined v \
         WHERE v.resolved AND v.curator IS NOT NULL \
           AND v.contract_address NOT IN (SELECT contract_address FROM unknown) \
-    ) r \
+    ) \
+    SELECT (SELECT c.chain_id FROM shop.chain_cursor c \
+            WHERE c.indexer = 'collections' AND c.network = 'matic') AS walked, r.* \
+    FROM (SELECT 1) one \
+    LEFT JOIN answers r ON true \
     ORDER BY r.contract_address, r.block_time DESC, r.id COLLATE \"C\" DESC";
-
-/// The chain the collections index walks on `matic`: its cursor's, `None`
-/// when it has never walked there.
-const WALKED_CHAIN_SQL: &str =
-    "SELECT chain_id FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'";
 
 /// Why a curations read gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -184,8 +185,8 @@ pub enum CurationsError {
 ///   collection's curations: by time, then by id, descending and byte by
 ///   byte. A curation's `collection` is lowercase.
 ///
-/// One statement, so every answer sees one snapshot; `through` is the
-/// caller's, read in the snapshot it publishes. Its cost grows with the
+/// One statement, the chain check included, so every answer sees one
+/// snapshot; `through` is the caller's, read in the snapshot it publishes. Its cost grows with the
 /// requested collections' item histories: on a production-shaped history,
 /// the Builder queue's few hundred collections read in a few milliseconds,
 /// and every Polygon collection in under 100.
@@ -195,16 +196,6 @@ pub async fn curations(
     collections: &[String],
     through: i64,
 ) -> Result<HashMap<String, Option<Vec<Curation>>>, CurationsError> {
-    let walked: Option<i64> = sqlx::query_scalar(WALKED_CHAIN_SQL)
-        .fetch_optional(&mut *conn)
-        .await?
-        .flatten();
-    if walked != Some(chain_id) {
-        return Err(CurationsError::Chain {
-            asked: chain_id,
-            walked,
-        });
-    }
     let lowered: Vec<String> = collections.iter().map(|c| c.to_ascii_lowercase()).collect();
     let rows = sqlx::query(CURATIONS_SQL)
         .bind(rescue_start(chain_id))
@@ -212,12 +203,24 @@ pub async fn curations(
         .bind(through)
         .fetch_all(&mut *conn)
         .await?;
+    let walked: Option<i64> = match rows.first() {
+        Some(row) => row.try_get("walked")?,
+        None => None,
+    };
+    if walked != Some(chain_id) {
+        return Err(CurationsError::Chain {
+            asked: chain_id,
+            walked,
+        });
+    }
     let mut by: HashMap<String, Option<Vec<Curation>>> = lowered
         .iter()
         .map(|c| (c.clone(), Some(Vec::new())))
         .collect();
     for row in &rows {
-        let collection: String = row.try_get("contract_address")?;
+        let Some(collection) = row.try_get::<Option<String>, _>("contract_address")? else {
+            continue;
+        };
         if row.try_get::<bool, _>("unknown")? {
             by.insert(collection, None);
             continue;

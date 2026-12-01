@@ -3970,7 +3970,8 @@ catalogue is settled before the Builder's curation queue reads them (#2806).
 attempt, the least tried first, then the oldest:
 - A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
-  kind, and with its hash.
+  kind, and with its hash. Once found, the index is kept on the row, so a
+  later attempt reads only the transaction.
 - The transaction is read by its position, with
   `eth_getTransactionByBlockNumberAndIndex`. An endpoint answers that from
   the block's own data; a pruned node keeps the hash lookup only for recent
@@ -3981,15 +3982,20 @@ attempt, the least tried first, then the oldest:
   unchanged: a rewind or a replacement between the read and the save leaves
   the event unresolved, to be read again. The read transaction's other
   unresolved rows in its block, outside the batch, resolve with it.
-- A row without a usable answer has its `attempts` raised, so the others go
-  first, and its next read put off (`retry_after`: 30 seconds, doubling per
-  attempt, at most 6 hours), so a row that keeps failing does not take the
-  gate's time on every attempt. The gate warns at its 1st, 2nd, 4th, 8th...
-  attempt. A request that fails (a transport error) fails only the rows
-  that needed it, and a batch whose save fails is put off whole.
-- Rows are read and saved 10 at a time, and the reads stop at 15 seconds:
-  a batch still reading then (an endpoint that stalls, each request waiting
-  out the RPC timeout) is put off, unsaved, so the walk waits no longer.
+- Each row has its own outcome. Only a row whose own request failed,
+  timed out, or was answered without it has its `attempts` raised, so the
+  others go first, and its next read put off (`retry_after`: 30 seconds,
+  doubling per attempt, at most 6 hours), so a row that keeps failing does
+  not take the gate's time on every attempt. The gate warns at its 1st, 2nd,
+  4th, 8th... attempt. A batch whose save fails is put off whole.
+- Rows are read and saved 10 at a time, and no request starts after 15
+  seconds. Each batch of reads is sent as one JSON-RPC batch, then, if the
+  endpoint refuses or stalls on it, as plain requests one by one, each
+  waiting 5 seconds at most: a stalled request fails on its own, and the
+  rows read with it are saved. A row not reached before the deadline, or
+  whose request the deadline cut short, is left as it was, and what was
+  read before it is saved, so the walk waits no longer and every attempt
+  keeps its progress.
 
 `catalyst_chain_index::curations::curations` derives the curations at read
 time, at or below the published fold, as the subgraph does, and
@@ -3997,7 +4003,8 @@ time, at or below the published fold, as the subgraph does, and
 - a `SetApproved` before the rescue start block (20,841,775 on Polygon,
   5,706,678 on Amoy), approved or rejected as the event sets it. The caller
   names the chain, and a chain the collections walk is not bound to on
-  `matic` (its cursor's `chain_id`), or none, is refused;
+  `matic` (its cursor's `chain_id`, read in the same statement as the
+  rows), or none, is refused;
 - from that block on, a `RescueItem` of an item an earlier `AddItem`
   created (a rescue alone creates none) that changes the content hash the
   item last had (from its previous `AddItem` or `RescueItem`);
