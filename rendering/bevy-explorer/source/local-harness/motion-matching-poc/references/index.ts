@@ -210,6 +210,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
   let remainder = 0
   let parityWarmup: number | undefined
   let traceTicks=-1
+  let tracedGaspState:string|undefined
   let traceBatch:(number|string)[][]=[]
   let traceRun=0
   let voxellStartYaw=0
@@ -668,6 +669,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       parityWarmup = isCarousel ? 50 : 60
       if (captureInput) {
         traceTicks=-1;traceBatch=[];traceRun++
+        tracedGaspState=undefined
         gaspWarmup=gaspLive?{run:traceRun,initialYaw:0,initialCameraYaw:sceneYaw,frozenCount:0,
           clockBootFrames:GASP_CLOCK_BOOT_FRAMES,warmup:[]}:undefined
         const base=AvatarBase.getOrNull(engine.PlayerEntity)
@@ -761,7 +763,9 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
             traversalDirection,state!,delta,gaspAirOriginY,!!inputTail,groundOrigin)
           if(decision){
             const marker=decision.queued?'[mm-gasp-traversal] ':'[mm-gasp-traversal-rejected] '
-            console.log(marker+JSON.stringify(decision.chosen))
+            const {landingRejections,...surface}=decision.chosen.surface
+            console.log(marker+JSON.stringify({...decision.chosen,surface,run:traceRun,tick:traceTicks+steps+1,
+              landingProbe:decision.landingProbe,rejection:decision.rejection}))
           }
         }
         const heightBefore=gaspLive.airState?.height
@@ -950,6 +954,11 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       } else if (gaspLive) {
         const row:(number|string)[]=[Date.now(),traceTicks,steps,inputX,inputZ,strafe,sprint,state[5],gaspLive.phase,
           state[2],state[0],state[1],velocity.x,velocity.z,gaspLive.clip,gaspLive.currentState]
+        if(gaspLive.currentState!==tracedGaspState){
+          tracedGaspState=gaspLive.currentState
+          // The movement recorder carries this marker on its physics frames.
+          console.log('LOCO '+JSON.stringify({kind:'gasp-reference',run:traceRun,tick:traceTicks,state:tracedGaspState}))
+        }
         const frame=gaspFrameStream.request.acknowledgedFrame
         if(inputTail&&frame!==undefined){
           row.push(frame,gaspInputTime)

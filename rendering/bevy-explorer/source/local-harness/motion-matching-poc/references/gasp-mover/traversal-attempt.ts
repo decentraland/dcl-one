@@ -27,6 +27,8 @@ export function tryGaspTraversal(
   }
   const chosen=diagnostics.inspect(feet,forward,{...origin,y:originY},mover.traversalQueryFrame(),speed,airborne)
   if(!chosen)return
-  const action=playback?.prepare(chosen)
-  return {chosen,queued:action ? mover.queueTraversal(action) : false}
+  const {action,landingProbe}=playback?.prepare(chosen)??{}
+  if(!action)return {chosen,queued:false,landingProbe,rejection:landingProbe?'missing-landing':'unavailable'}
+  const queued=mover.queueTraversal(action)
+  return {chosen,queued,landingProbe,rejection:queued?undefined:'busy'}
 }

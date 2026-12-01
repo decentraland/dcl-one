@@ -58,7 +58,7 @@ export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Floa
     const sweepDistance=airborne?SWEEP_DISTANCE_AT_REST:Math.min(MAX_SWEEP_DISTANCE,SWEEP_DISTANCE_AT_REST+speed*.6)
     const reach=SWEEP_RADIUS+sweepDistance
     if(!geometry||distanceAhead(feet,forward)>reach)return
-    const {front,rear,floor,lowerFloor,depth,landingFloors}=geometry
+    const {front,rear,floor,lowerFloor,depth,landingFloors,landingRejections}=geometry
     const angle=Math.atan2(geometry.forward.x,geometry.forward.z)
     const height=(y:number)=>(y-origin.y)*100-88
     const point={x:(front.position.z-origin.z)*100,y:(front.position.x-origin.x)*100,
@@ -71,7 +71,8 @@ export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Floa
       Speed:speed*100,MovementMode:Number(airborne)},vector)
     return chosen&&{...chosen,surface:{front:point,depth:depth===undefined?undefined:depth*100,
       floor:floor&&height(floor.position.y),lowerFloor:lowerFloor&&height(lowerFloor.position.y),
-      landingFloors:Object.fromEntries([...landingFloors].map(([offset,support])=>[offset,height(support.position.y)]))}}
+      landingFloors:Object.fromEntries([...landingFloors].map(([offset,support])=>[offset,height(support.position.y)])),
+      landingRejections:Object.fromEntries(landingRejections)}}
   }
 
   return {update,inspect,reset,dispose:probes.dispose}

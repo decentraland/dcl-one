@@ -78,11 +78,13 @@ function runAttempt(stamped, surface, accept = true, previousOrigin) {
   return { result, queue, inspected }
 }
 
-const ground = { front: { x: 300, y: 200, z: 12, yaw: 0 }, depth: 20, floor: 0, landingFloors: { 1: 0 } }
+const ground = { front: { x: 300, y: 200, z: 12, yaw: 0 }, depth: 20, floor: 0,
+  landingFloors: { 1: 0 }, landingRejections: {} }
 test('a stamped jump uses its recorded world origin and queues the authored Hurdle', () => {
   const { result, queue, inspected } = runAttempt(true, ground, true, { x: 5, z: 9 })
   assert.deepEqual(inspected, [point(18.125, 0, 25.25), forward, point(5, 2, 9), 'pre-trigger-pose', 3, false])
   assert.equal(result.queued, true)
+  assert.deepEqual(result.landingProbe, { offset: 1, outcome: 'support' })
   assert.deepEqual(queue[0].targets.BackFloor, { x: 420, y: 200, z: 0, yaw: 0 })
 })
 
@@ -102,14 +104,27 @@ test('when the stream disappears at takeoff, the last stamped origin does not ca
 })
 
 test('the 35 cm chooser floor cannot stand in for the authored landing target', () => {
-  const { result, queue } = runAttempt(false, { ...ground, landingFloors: {} })
+  const { result, queue } = runAttempt(false, { ...ground, landingFloors: {}, landingRejections: { 1: 'miss' } })
   assert.equal(result.chosen.action, 1)
   assert.equal(result.queued, false)
+  assert.equal(result.rejection, 'missing-landing')
+  assert.deepEqual(result.landingProbe, { offset: 1, outcome: 'miss' })
   assert.deepEqual(queue, [])
 })
 
+test('a different offset cannot explain rejection for the selected montage', () => {
+  const { result } = runAttempt(false, { ...ground, landingFloors: {}, landingRejections: { .8: 'miss' } })
+  assert.equal(result.queued, false)
+  assert.equal(result.rejection, 'unavailable')
+  assert.equal(result.landingProbe, undefined)
+})
+
 test('a selected montage is not recorded as queued while another traversal owns playback', () => {
-  assert.equal(runAttempt(false, ground, false).result.queued, false)
+  const { result, queue } = runAttempt(false, ground, false)
+  assert.equal(result.queued, false)
+  assert.equal(result.rejection, 'busy')
+  assert.deepEqual(result.landingProbe, { offset: 1, outcome: 'support' })
+  assert.deepEqual(queue, [])
 })
 
 beforeEach(() => {
@@ -157,6 +172,37 @@ test('the latest timestamp alone cannot make a reply from another origin valid',
   assert.equal(rays.size, 2, 'only the matching reply starts edge queries')
 })
 
+for (const outcome of ['miss', 'below-support']) test('the chooser ray hits with an exact BackFloor ' + outcome, () => {
+  const probes = createGaspTraversalProbes()
+  probes.request({ feet, forward, landingOffsets: [1] })
+  const [[faceId, faceRay]] = rays
+  replies.set(faceId, reply(faceId, faceRay, [faceHit]))
+  assert.equal(probes.poll(), undefined)
+  for (const [id, ray] of rays) {
+    const hit = ray.direction.globalDirection.y === -1
+      ? { position: point(18, 1, 26.025), normalHit: point(0, 1, 0), length: 1.775 }
+      : { position: point(18, .34, 26.2), normalHit: point(0, 0, 1), length: 6.325 }
+    replies.set(id, reply(id, ray, [hit]))
+  }
+  assert.equal(probes.poll(), undefined)
+  assert.equal(rays.size, 2)
+  for (const [id, ray] of rays) {
+    const z = transforms.get(id).position.z
+    const height = z < 27 ? 0 : outcome === 'below-support' ? -.5 : undefined
+    const hits = height === undefined ? [] :
+      [{ position: point(18, height, z), normalHit: point(0, 1, 0), length: 1.025 - height }]
+    replies.set(id, reply(id, ray, hits))
+  }
+  const result = probes.poll()
+  assert.equal(result.kind, 'geometry')
+  assert.equal(result.floor.position.y, 0)
+  assert.equal(result.landingFloors.has(1), false)
+  assert.equal(result.landingRejections.get(1), outcome)
+  const sample = result.samples.find(({ landingOffset }) => landingOffset === 1)
+  assert.equal(sample.origin.z, 27.2)
+  assert.equal(sample.hit?.position.y, outcome === 'below-support' ? -.5 : undefined)
+})
+
 test('fixture preflight fails when the served track has the spawn but lacks the barrier', () => {
   const contract = { spawn: 'gasp-vault', barrier: 'gasp-vault-barrier' }
   const entity = { metadata: { spawnPoints: [{ name: contract.spawn, position: feet }] } }
@@ -165,17 +211,68 @@ test('fixture preflight fails when the served track has the spawn but lacks the 
   assert.doesNotThrow(() => assertGaspObstacleFixture(entity, '"gasp-vault-barrier"', [18, 0, 25, 0], contract))
 })
 
+const run = 11
+const contract = { minimumGroundedZ: 27, input: 'unstamped' }
+const workerRow = (tick, state) => Object.assign([0, tick, 1], { 15: state })
+const worker = [workerRow(3, 'Idle Loop'), workerRow(4, 'Traversing'), workerRow(9, 'Locomotion Transition')]
+const jump = { grounded: true, in: { jump: true }, pos: [18, 0, 25] }
+const walking = { grounded: true, pos: [18, 0, 28], vel: [0, 0, 1], in: { fwd: 1 } }
+const frames = [{ ...jump, in: {} }, jump, {
+  ...walking, extra: { locomotion: { kind: 'gasp-reference', run, tick: 9, state: 'Locomotion Transition' } },
+}]
+const queued = [{ run, tick: 4, action: 1, landingProbe: { offset: 1, outcome: 'support' } }]
+const capture = { run, worker, frames, inputs: [], queued, rejected: [] }
+
 test('the trace contract catches a plain jump that also ends beyond the barrier', () => {
-  const jump = { grounded: true, in: { jump: true }, pos: [18, 0, 25] }
-  const frames = [{ ...jump, in: {} }, jump, { ...jump, pos: [18, 0, 28], vel: [0, 0, 1], in: { fwd: 1 } }]
-  const worker = ['Idle Loop', 'In Air Transition', 'Locomotion Transition']
-    .map(state => Object.assign([], { 15: state }))
-  const contract = { minimumGroundedZ: 27, input: 'unstamped' }
-  assert.throws(() => assertGaspTraversalOutcome(contract, { worker, frames, inputs: [], queued: [], rejected: [] }),
-    /exactly one queued Hurdle/)
-  const queued = [{ action: 1 }]
-  assert.throws(() => assertGaspTraversalOutcome(contract, { worker, frames, inputs: [], queued, rejected: [] }),
-    /never entered Traversing/)
-  worker[1][15] = 'Traversing'
-  assert.doesNotThrow(() => assertGaspTraversalOutcome(contract, { worker, frames, inputs: [], queued, rejected: [] }))
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, queued: [] }), /exactly one queued Hurdle/)
+  const plainJump = [worker[0], workerRow(4, 'In Air Transition'), worker[2]]
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, worker: plainJump }), /never entered Traversing/)
+  assert.doesNotThrow(() => assertGaspTraversalOutcome(contract, capture))
+})
+
+test('walking before traversal exit or on an earlier run cannot satisfy the landing check', () => {
+  const prior = frames[2].extra.locomotion
+  const onlyEarly = [frames[0], jump, { ...walking, extra: { locomotion: { ...prior, tick: 8 } } }]
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, frames: onlyEarly }),
+    /move on real support after Traversing ends/)
+  for (const locomotion of [{ ...prior, tick: 3 }, { ...prior, run: run - 1 }]) {
+    const earlyThenResume = [frames[0], jump, { ...walking, extra: { locomotion } }, frames[2]]
+    assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, frames: earlyThenResume }),
+      /land past the obstacle after Traversing starts/)
+  }
+})
+
+test('a later queue or a second Traversing span cannot satisfy the same attempt', () => {
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, queued: [{ ...queued[0], tick: 5 }] }),
+    /Traversing started before/)
+  const repeated = [...worker, workerRow(13, 'Traversing'), workerRow(18, 'Locomotion Transition')]
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, worker: repeated }), /entered Traversing twice/)
+})
+
+test('only one jump edge may feed the contract, before traversal starts', () => {
+  const repeated = [...frames, jump]
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, frames: repeated }), /single jump attempt/)
+  const locomotion = { kind: 'gasp-reference', run, tick: 4, state: 'Traversing' }
+  const early = [{ ...frames[0], extra: { locomotion } }, ...frames.slice(1)]
+  assert.throws(() => assertGaspTraversalOutcome(contract, { ...capture, frames: early }), /already underway/)
+})
+
+test('the gap needs a BackFloor without landing support and an ordinary jump after the rejection', () => {
+  const airborne = { grounded: false, pos: [18, .2, 25], vel: [0, 3, 0],
+    extra: { locomotion: { kind: 'gasp-reference', run, tick: 4, state: 'In Air Transition' } } }
+  const gap = { ...capture, worker: [worker[0], workerRow(4, 'In Air Transition')],
+    frames: [frames[0], jump, airborne], queued: [] }
+  const miss = { run, tick: 4, action: 1, surface: { floor: 0 }, rejection: 'missing-landing',
+    landingProbe: { offset: 1, outcome: 'miss' } }
+  const expected = { input: 'unstamped', missingLanding: true }
+  assert.doesNotThrow(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [miss] }))
+  const tooLow = { ...miss, landingProbe: { offset: 1, outcome: 'below-support' } }
+  assert.doesNotThrow(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [tooLow] }))
+  const busy = { ...miss, rejection: 'busy', landingProbe: { offset: 1, outcome: 'support' } }
+  assert.throws(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [busy] }), /BackFloor probe/)
+  assert.throws(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [{ ...miss, landingProbe: undefined }] }),
+    /BackFloor probe/)
+  assert.throws(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [{ ...miss, tick: 5 }] }),
+    /ordinary jump fallback after Hurdle rejection/)
+  assert.throws(() => assertGaspTraversalOutcome(expected, { ...gap, rejected: [miss], frames }), /never left physical support/)
 })

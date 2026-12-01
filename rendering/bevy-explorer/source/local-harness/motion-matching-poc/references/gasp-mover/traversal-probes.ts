@@ -3,6 +3,7 @@ import { ColliderLayer, engine, Raycast, RaycastQueryType, RaycastResult, Transf
 type Point = { x: number; y: number; z: number }
 type Role = 'face' | 'top' | 'rear' | 'floor'
 type Surface = { position: Point; normal: Point }
+export type GaspLandingRejection = 'miss' | 'below-support' | 'steep'
 
 export type GaspTraversalProbeInput = {
   /** Player feet and intent in the casting scene's SDK coordinates, in metres. */
@@ -35,6 +36,7 @@ type Outcome =
       floor?: Surface
       lowerFloor?:Surface
       landingFloors: ReadonlyMap<number, Surface>
+      landingRejections: ReadonlyMap<number, GaspLandingRejection>
       rise: number
       depth?: number
     }
@@ -246,14 +248,17 @@ export function createGaspTraversalProbes() {
     const lowerFloor=landingSurface&&landingSurface.position.y<state.feet.y-INSET?landingSurface:undefined
     const floor=lowerFloor?undefined:landingSurface
     const landingFloors = new Map<number, Surface>()
+    const landingRejections = new Map<number, GaspLandingRejection>()
     for (const { landingOffset, hit } of state.samples) {
-      if (landingOffset !== undefined && hit && hit.normal.y >= .8 && hit.position.y >= state.feet.y - INSET) {
-        landingFloors.set(landingOffset, hit)
-      }
+      if (landingOffset === undefined) continue
+      if (!hit) landingRejections.set(landingOffset, 'miss')
+      else if (!(hit.normal.y >= .8)) landingRejections.set(landingOffset, 'steep')
+      else if (!(hit.position.y >= state.feet.y - INSET)) landingRejections.set(landingOffset, 'below-support')
+      else landingFloors.set(landingOffset, hit)
     }
     return finish(state, {
       kind: 'geometry', forward: state.forward!, front: state.front!, top: state.top!,
-      rear: state.rear, floor, lowerFloor, landingFloors, rise: state.rise!, depth: state.depth
+      rear: state.rear, floor, lowerFloor, landingFloors, landingRejections, rise: state.rise!, depth: state.depth
     })
   }
 

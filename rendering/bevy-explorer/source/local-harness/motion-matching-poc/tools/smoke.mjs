@@ -738,7 +738,8 @@ async function captureArcadeReview(mode = referenceMode) {
         if(start<0)return []
         const match=/^(\{.*\})/.exec(text.slice(start+marker.length))
         assert(match,'Incomplete traversal decision')
-        return [JSON.parse(match[1])]
+        const decision=JSON.parse(match[1])
+        return decision.run===run || !traversalContract && decision.run===undefined ? [decision] : []
       })
       const traversal=readTraversal(traversalMarker)
       const rejectedTraversal=readTraversal(rejectedTraversalMarker)
@@ -746,7 +747,7 @@ async function captureArcadeReview(mode = referenceMode) {
       if(rejectedTraversal.length)await writeFile(new URL(captureName+'.traversal-rejected.json',output),JSON.stringify(rejectedTraversal))
       if(traversalContract){
         const outcome=assertGaspTraversalOutcome(traversalContract,
-          {worker:sdk,frames,inputs,queued:traversal,rejected:rejectedTraversal})
+          {run,worker:sdk,frames,inputs,queued:traversal,rejected:rejectedTraversal})
         const contractResult={case:captureName,fixture,inputPackets:inputs.length,...outcome}
         await writeFile(new URL(captureName+'.traversal-contract.json',output),JSON.stringify(contractResult))
         console.log(JSON.stringify(contractResult))

@@ -97,6 +97,12 @@ jobs:
         run: python3 tooling/bevy-dead-code-check.py
       - name: Check the avatar preview boot contract
         run: node --experimental-vm-modules --test rendering/avatar-preview/tools/preview-*.test.mjs
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Check GASP traversal contracts
+        working-directory: rendering/bevy-explorer/source/local-harness/motion-matching-poc
+        run: node --test tools/reference/test-gasp-traversal-contract.mjs tools/reference/test-gasp-traversal-warp.mjs
       - name: Check the CI status comment scripts
         run: |
           for test in .github/actions/bevy-explorer-ci-status/test-*.sh; do bash "$test"; done

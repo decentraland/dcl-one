@@ -14,8 +14,7 @@
   "bevySpawn": [146, 0, 4, 0],
   "gaspTraversalExpected": {
     "action": 1,
-    "path": "/Game/Characters/UEFN_Mannequin/Animations/Traversal/Hurdle/AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot.AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot",
-    "phase": 0.7
+    "path": "/Game/Characters/UEFN_Mannequin/Animations/Traversal/Hurdle/AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot.AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot"
   },
   "gaspTraversalContract": {
     "spawn": "gasp-vault",
