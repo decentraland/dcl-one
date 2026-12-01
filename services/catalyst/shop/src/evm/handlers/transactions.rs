@@ -94,7 +94,11 @@ async fn relay(
             .map_err(NotSent)?;
     }
 
-    if let Some(upstream) = state.transaction.upstream_route() {
+    let upstream = match state.transaction.upstream_route().await {
+        Ok(upstream) => upstream,
+        Err(err) => return Err(failed_send(state, &session_id, &sender, err).await),
+    };
+    if let Some(upstream) = upstream {
         return forward_upstream(state, upstream, headers, &body, &sender, &session_id).await;
     }
 

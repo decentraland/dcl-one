@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::auth::admin_bearer::{bearer_token, timing_safe_eq};
 use crate::evm::SharedState;
-use crate::evm::admin::SignerPreference;
+use crate::evm::admin::{SignerPreference, Snapshot};
 use crate::evm::errors::ApiError;
 
 const ADMIN_TOKEN_ENV: &str = "CATALYRST_ECONOMY_ADMIN_TOKEN";
@@ -67,12 +67,12 @@ impl FromRequestParts<SharedState> for RequireAdmin {
     }
 }
 
-fn status_json(state: &SharedState) -> Value {
-    let pref = state.runtime.signer_preference();
+fn status_json(state: &SharedState, control: Snapshot) -> Value {
     json!({
         "ok": true,
-        "relayerEnabled": state.runtime.relayer_enabled(),
-        "signerPreference": pref,
+        "relayerEnabled": control.enabled,
+        "signerPreference": control.signer,
+        "revision": control.revision,
         "provisioned": {
             "oz": state.transaction.has_oz_relayer(),
             "direct": state.transaction.has_direct_signer(),
@@ -85,7 +85,7 @@ pub async fn relayer_status(
     State(state): State<SharedState>,
     _admin: RequireAdmin,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(status_json(&state)))
+    Ok(Json(status_json(&state, state.runtime.read().await?)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,17 +101,16 @@ pub async fn relayer_toggle(
 ) -> Result<Json<Value>, ApiError> {
     let actor = audit_actor(&headers);
     let Json(body) = body.map_err(|e| ApiError::MalformedBody(e.body_text()))?;
-    let previous = state.runtime.relayer_enabled();
-    state.runtime.set_relayer_enabled(body.enabled);
+    let control = state.runtime.set_enabled(body.enabled, &actor).await?;
     tracing::info!(
         audit = true,
         actor = %actor,
         action = "relayer.toggle",
-        previous = previous,
+        revision = control.revision,
         enabled = body.enabled,
         "admin: relayer broadcast toggle changed"
     );
-    Ok(Json(status_json(&state)))
+    Ok(Json(status_json(&state, control)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,17 +126,16 @@ pub async fn relayer_signer(
 ) -> Result<Json<Value>, ApiError> {
     let actor = audit_actor(&headers);
     let Json(body) = body.map_err(|e| ApiError::MalformedBody(e.body_text()))?;
-    let previous = state.runtime.signer_preference();
-    state.runtime.set_signer_preference(body.preference);
+    let control = state.runtime.set_signer(body.preference, &actor).await?;
     tracing::info!(
         audit = true,
         actor = %actor,
         action = "relayer.signer",
-        previous = ?previous,
+        revision = control.revision,
         preference = ?body.preference,
         "admin: relayer signer preference changed"
     );
-    Ok(Json(status_json(&state)))
+    Ok(Json(status_json(&state, control)))
 }
 
 #[cfg(test)]

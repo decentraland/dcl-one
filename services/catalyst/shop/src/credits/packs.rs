@@ -250,13 +250,22 @@ impl Credits {
         Ok(rows.into_iter().map(map_pack).collect())
     }
 
-    /// An active pack by sku, served from the same memoized row set as the listing.
+    /// The current active offer at purchase admission. Display lists may be
+    /// cached; a new purchase always reads its terms from PostgreSQL.
+    /// Changes committed after this read do not alter the admitted terms.
     pub async fn get_pack(&self, sku: &str) -> Result<Option<PackRow>, ApiError> {
-        Ok(self
-            .list_active_packs()
-            .await?
-            .into_iter()
-            .find(|p| p.sku == sku))
+        let row = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            sqlx::query(
+                "SELECT sku, title, credits::text AS credits, price_cents, currency, sort_order \
+                 FROM credits.packs WHERE sku = $1 AND active = TRUE",
+            )
+            .bind(sku)
+            .fetch_optional(&self.pool),
+        )
+        .await
+        .map_err(|_| ApiError::service_unavailable("pack authority timed out"))??;
+        Ok(row.map(map_pack))
     }
 
     pub(crate) fn invalidate_packs(&self) {

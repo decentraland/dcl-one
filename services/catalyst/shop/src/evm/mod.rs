@@ -84,7 +84,7 @@ use sqlx::PgPool;
 use crate::http::Outbound;
 use crate::shared::writes::DataWrites;
 
-use admin::RuntimeConfig;
+use admin::RelayerControl;
 use chain::{ChainComponent, DEFAULT_RPC_TIMEOUT};
 use contracts::ContractsComponent;
 use relayer::Relayer;
@@ -422,7 +422,7 @@ pub struct State {
     pub contracts: ContractsComponent,
     /// The NAMEs chain signer (Ethereum), when the key and `ETH_RPC_URL` are set.
     pub eth_signer: Option<Arc<DirectSigner>>,
-    pub runtime: Arc<RuntimeConfig>,
+    pub runtime: Arc<RelayerControl>,
 }
 
 pub type SharedState = Arc<State>;
@@ -588,7 +588,7 @@ impl State {
             settings.collections_fetch_interval,
         )
         .with_chain(chain.clone());
-        let runtime = RuntimeConfig::new();
+        let runtime = RelayerControl::new(pool.clone());
         let transaction = TransactionComponent::new(
             pool.clone(),
             relayer,
@@ -685,7 +685,7 @@ fn writes_disabled(message: &'static str) -> axum::response::Response {
         .into_response()
 }
 
-/// The relayer controls: process-local atomics behind the admin bearer, open
+/// The durable relayer controls behind the admin bearer, open
 /// while the trial's gate is off, as `DataWrites` keeps them open.
 const RELAYER_CONTROLS: &[&str] = &["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"];
 

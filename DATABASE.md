@@ -2071,6 +2071,43 @@ recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
 
+## Shop broadcast control and pack admission
+
+The operator's broadcast admission control is one `shop.relayer_control` row,
+keyed by the checked `singleton = true` primary key. `enabled`,
+`signer_preference` (`auto`, `oz`, `direct`) and `revision` are read together
+by the relayer, broker, escrow and NAME paths on every replica. The separate
+credits settlement revoker retains its own behavior. Reads occur at new broadcast authorization and operator
+status requests; edits are low-rate operator actions. The expected relation
+size is one row, with no secondary index. Production request rates and latency
+are unmeasured. A read or edit has a three-second deadline; missing authority
+or a database failure refuses authorization instead of assuming enabled.
+
+An edit locks the row, changes only its requested field, increments its
+revision and writes an `ops.admin_audit` record with domain `economy` in the
+same transaction. Concurrent toggle and preference edits cannot replace one
+another. An audit failure rolls the control back. The bootstrap seeds enabled
+and auto only when the table is created; the additive object pass does the
+same for an existing database and never resets an existing choice. No importer
+reads or writes this table. Older binaries must be drained before operators
+rely on its authority.
+
+The successful read admits an operation; an off switch does not retract
+already-authorized external calls or chain transactions. The meta-transaction
+route uses enabled and preference. Broker, escrow and NAME routes check enabled
+and retain their required direct signer. A local meta-transaction provider
+requires RPC signature verification regardless of the current control value.
+
+`credits.packs` remains the authority for pack admission. Each new Checkout
+Session, PaymentIntent or mock purchase selects its active `sku` by primary
+key, with a three-second deadline. That read admits the returned price,
+currency and credits; later edits do not change those terms. Display listings
+retain their independent memo. Settlement reads `credits.purchases` and checks
+the stored accepted amount, preserving earlier offers after repricing or
+deactivation. The Stripe request and purchase insertion order and idempotency
+keys stay unchanged. This adds one indexed lookup per admission, with no
+additional table or index.
+
 ## Credits checkout and broker claim edges
 
 A credits checkout line buys through the shop broker under the claim key

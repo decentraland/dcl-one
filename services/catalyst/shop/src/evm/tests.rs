@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::abi::executeMetaTransactionCall;
-use super::admin::RuntimeConfig;
+use super::admin::RelayerControl;
 use super::errors::ApiError;
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
 use super::transaction::{MetaTxSender, TransactionComponent};
@@ -523,7 +523,14 @@ fn sender(addr: &str) -> MetaTxSender {
 }
 
 fn component(pool: PgPool) -> TransactionComponent {
-    TransactionComponent::new(pool, None, None, None, None, RuntimeConfig::new())
+    TransactionComponent::new(
+        pool.clone(),
+        None,
+        None,
+        None,
+        None,
+        RelayerControl::new(pool),
+    )
 }
 
 fn unique_address() -> String {
@@ -2654,8 +2661,8 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
             "{path}: {text}"
         );
     }
-    // The relayer controls change process-local atomics only: they pass the
-    // gate and stop at the admin bearer, so an operator can pause
+    // The relayer controls pass the data-write gate and stop at the
+    // admin bearer, so an operator can pause
     // broadcasting or pick the signer before writes are turned on.
     for path in ["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"] {
         let (status, text) = send(&app, "POST", path, Some("{}".into()), &[]).await;
@@ -2686,7 +2693,20 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
 
 #[tokio::test]
 async fn money_routes_need_the_admin_bearer() {
-    let (app, _, _) = chain_only_app(true).await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let (chain_url, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool,
+        Settings {
+            polygon_rpc_url: Some(chain_url),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            admin_token: Some(ADMIN.into()),
+            ..Settings::for_tests()
+        },
+    ));
     let body = json!({ "collection": COLLECTION, "tokenId": "7" }).to_string();
     let (status, text) = send(&app, "POST", "/v1/escrow/reclaim", Some(body.clone()), &[]).await;
     assert_eq!(status, 403, "{text}");
@@ -2883,7 +2903,7 @@ async fn a_direct_relay_is_signed_locally_and_recorded_with_its_target() {
         None,
         None,
         None,
-        RuntimeConfig::new(),
+        RelayerControl::new(pool.clone()),
     )
     .get_by_user_address(&user)
     .await
@@ -4341,6 +4361,9 @@ async fn without_a_relayer_key_dcl_ones_manager_is_refused_here_and_never_forwar
 #[tokio::test]
 async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl_ones_manager() {
     use super::transaction::BroadcastRoute;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let testnet = |names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled: true,
         relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
@@ -4354,8 +4377,8 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         names_signer_enabled,
         ..Settings::for_tests()
     };
-    let keyed = State::new(lazy_pool(), Outbound::for_tests(), testnet(false))
-        .expect("the testnet relay starts");
+    let keyed =
+        State::new(pool, Outbound::for_tests(), testnet(false)).expect("the testnet relay starts");
     let signer = keyed
         .transaction
         .direct_signer()
@@ -4368,7 +4391,10 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         keyed.settings.names_signer_absence(),
         "off (NAMES_SIGNER_ENABLED=false)"
     );
-    assert_eq!(keyed.transaction.broadcast_route(), BroadcastRoute::Direct);
+    assert_eq!(
+        keyed.transaction.broadcast_route().await.unwrap(),
+        BroadcastRoute::Direct
+    );
     let manager = format!("{:#x}", crate::policy_entry::DCL_ONE_AMOY_MANAGER);
     assert!(keyed.contracts.is_whitelisted(&manager).await.unwrap());
     // The flag is what keeps it off: on, the same key would sign on NAMES_CHAIN_ID over ETH_RPC_URL.
@@ -4392,6 +4418,9 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
 /// key and `ETH_RPC_URL` are there but broadcasting is off. Nothing reaches a chain either way.
 #[tokio::test]
 async fn a_name_route_without_the_ethereum_signer_says_why() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let names = |meta_tx_broadcast_enabled: bool, names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled,
@@ -4410,7 +4439,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
             "not provisioned (set META_TX_BROADCAST_ENABLED=true with RELAYER_PRIVATE_KEY_FILE + ETH_RPC_URL)",
         ),
     ] {
-        let app = router(state(lazy_pool(), settings));
+        let app = router(state(pool.clone(), settings));
         let (status, text) = send(
             &app,
             "POST",
@@ -6034,4 +6063,310 @@ async fn a_released_forward_that_mined_after_all_confirms_the_claim() {
     );
     delete_key(&pool, "broker_purchases", &key).await;
     clear_items_pass(&pool).await;
+}
+
+#[tokio::test]
+async fn relayer_controls_are_shared_durable_and_audited() {
+    use super::admin::SignerPreference;
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_control",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let settings = || Settings {
+        admin_token: Some(ADMIN.into()),
+        landiler_escrow_address: Some(ESCROW.into()),
+        ..Settings::for_tests()
+    };
+    let first = state(db.pool.clone(), settings());
+    let second = state(replica_pool.clone(), settings());
+    let app = router(first.clone());
+    let bearer = format!("Bearer {ADMIN}");
+    let initial = second.runtime.read().await.unwrap();
+    assert!(initial.enabled);
+    assert_eq!(initial.signer, SignerPreference::Auto);
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(second.runtime.read().await.unwrap(), initial);
+    let (status, text) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[("authorization", &bearer)],
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(!second.runtime.read().await.unwrap().enabled);
+    let restarted_off = state(replica_pool.clone(), settings());
+    assert!(!restarted_off.runtime.read().await.unwrap().enabled);
+    let replica_app = router(second.clone());
+    for (path, body) in [
+        (
+            "/v1/broker/buy",
+            json!({"mode":"primary", "collection":COLLECTION, "itemId":"7", "priceWei":"1", "escrowAddress":ESCROW, "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/escrow/reclaim",
+            json!({"collection":COLLECTION, "tokenId":"7"}),
+        ),
+        (
+            "/v1/escrow/release",
+            json!({"collection":COLLECTION, "tokenId":"7", "buyer":BUYER}),
+        ),
+        (
+            "/v1/broker/names/buy",
+            json!({"mode":"mint", "name":"example", "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/broker/names/transfer",
+            json!({"tokenId":"7", "toAddress":BUYER}),
+        ),
+        (
+            "/v1/admin/collections/approve-mana",
+            json!({"spender":"collection-store"}),
+        ),
+    ] {
+        let (status, response) = send(
+            &replica_app,
+            "POST",
+            path,
+            Some(body.to_string()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 503, "{path}: {response}");
+        assert!(
+            response.contains("relayer toggle is OFF"),
+            "{path}: {response}"
+        );
+    }
+    assert!(
+        crate::checkout::broker::resume(&second, "unclaimed")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("relayer toggle is OFF")
+    );
+
+    assert_eq!(
+        second.transaction.broadcast_route().await.unwrap(),
+        super::transaction::BroadcastRoute::Disabled
+    );
+    assert!(
+        super::handlers::require_broadcast_enabled(&second, "test")
+            .await
+            .is_err()
+    );
+    // Independent fields must not overwrite one another when operators race.
+    let (enabled, signer) = tokio::join!(
+        first.runtime.set_enabled(true, "operator-a"),
+        second
+            .runtime
+            .set_signer(SignerPreference::Direct, "operator-b"),
+    );
+    enabled.unwrap();
+    signer.unwrap();
+    let restarted = state(replica_pool.clone(), settings());
+    let saved = restarted.runtime.read().await.unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.signer, SignerPreference::Direct);
+    assert_eq!(saved.revision, initial.revision + 3);
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM ops.admin_audit WHERE domain = 'economy' AND target = 'relayer' ORDER BY id")
+        .fetch_all(&db.pool).await.unwrap();
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0], "relayer.toggle");
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_control_audit_failure_rolls_back_and_missing_authority_refuses() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_audit",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let control = RelayerControl::new(db.pool.clone());
+    let before = control.read().await.unwrap();
+    let mut blocked = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        control.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "authority wait has a finite deadline"
+    );
+    blocked.rollback().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION ops.refuse_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END; $$; CREATE TRIGGER refuse_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.refuse_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    assert!(matches!(
+        control.set_enabled(false, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(control.read().await.unwrap(), before);
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let restarted = RelayerControl::new(db.pool.clone());
+    assert!(matches!(
+        restarted.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(matches!(
+        restarted.set_enabled(true, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.relayer_control")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await;
+    assert!(matches!(
+        RelayerControl::new(lazy_pool()).read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn relayer_control_upgrade_seeds_once_and_preserves_operator_choice() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_upgrade",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    sqlx::query("DROP TABLE shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(db.pool.clone());
+    assert!(control.read().await.unwrap().enabled);
+    control.set_enabled(false, "operator").await.unwrap();
+    control
+        .set_signer(super::admin::SignerPreference::Oz, "operator")
+        .await
+        .unwrap();
+    let chosen = control.read().await.unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(control.read().await.unwrap(), chosen);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn missing_relayer_authority_never_forwards_and_refunds_reserved_quota() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_authority",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let app = upstream_app(&db.pool, &upstream, Duration::from_secs(2));
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let user = unique_address();
+    let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let (status, text) = post_with_auth(&app, &body).await;
+    assert_eq!(status, 503, "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["not_sent"], true);
+    assert_eq!(row_count(&db.pool, &user).await, 0);
+    assert!(seen.lock().unwrap().is_none());
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_rpc",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let state = state(
+        db.pool.clone(),
+        Settings {
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    state.transaction.refresh_relayer_accounts().await.unwrap();
+    let app = router(state.clone());
+    let user = unique_address();
+    let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    for enabled in [false, true] {
+        state
+            .runtime
+            .set_enabled(enabled, "operator")
+            .await
+            .unwrap();
+        let (status, response) = post_with_auth(&app, &body).await;
+        assert_eq!(status, 503, "{response}");
+        assert!(
+            response.contains("cannot be verified without an RPC endpoint"),
+            "{response}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+    }
+    db.drop().await;
 }

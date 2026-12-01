@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
 use super::abi;
-use super::admin::{RuntimeConfig, SignerPreference};
+use super::admin::{RelayerControl, SignerPreference};
 use super::chain::{ChainComponent, ChainError};
 use super::contracts::ContractsComponent;
 use super::errors::ApiError;
@@ -344,7 +344,7 @@ pub struct TransactionComponent {
     signer: Option<Arc<DirectSigner>>,
     upstream: Option<UpstreamForwarder>,
     chain: Option<Arc<ChainComponent>>,
-    runtime: Arc<RuntimeConfig>,
+    runtime: Arc<RelayerControl>,
 }
 
 impl TransactionComponent {
@@ -354,7 +354,7 @@ impl TransactionComponent {
         signer: Option<Arc<DirectSigner>>,
         upstream: Option<UpstreamForwarder>,
         chain: Option<Arc<ChainComponent>>,
-        runtime: Arc<RuntimeConfig>,
+        runtime: Arc<RelayerControl>,
     ) -> Self {
         Self {
             pool,
@@ -382,23 +382,24 @@ impl TransactionComponent {
         self.chain.is_some()
     }
 
-    pub fn broadcast_route(&self) -> BroadcastRoute {
-        select_broadcast_route(
-            self.runtime.relayer_enabled(),
-            self.runtime.signer_preference(),
+    pub async fn broadcast_route(&self) -> Result<BroadcastRoute, ApiError> {
+        let control = self.runtime.read().await?;
+        Ok(select_broadcast_route(
+            control.enabled,
+            control.signer,
             self.relayer.is_some(),
             self.signer.is_some(),
             self.upstream.is_some(),
-        )
+        ))
     }
 
     /// Some only when the current selection resolves to the upstream forward;
     /// the handler branches on this before calling `send_meta_transaction`.
-    pub fn upstream_route(&self) -> Option<&UpstreamForwarder> {
-        match self.broadcast_route() {
+    pub async fn upstream_route(&self) -> Result<Option<&UpstreamForwarder>, ApiError> {
+        Ok(match self.broadcast_route().await? {
             BroadcastRoute::Upstream => self.upstream.as_ref(),
             _ => None,
-        }
+        })
     }
 
     pub fn direct_signer(&self) -> Option<&Arc<DirectSigner>> {
@@ -669,13 +670,16 @@ impl TransactionComponent {
     /// upstream, which verifies before it broadcasts.
     async fn check_meta_tx_signature(&self, tx: &TransactionData) -> Result<(), ApiError> {
         let Some(chain) = self.chain.as_ref() else {
-            return match self.broadcast_route() {
-                BroadcastRoute::Oz | BroadcastRoute::Direct => Err(ApiError::RelayerUnavailable(
+            // Provisioning is immutable. Do not let a disabled toggle or an
+            // unavailable preference skip verification before a concurrent edit.
+            return if self.relayer.is_some() || self.signer.is_some() {
+                Err(ApiError::RelayerUnavailable(
                     "Meta-transaction signatures cannot be verified without an RPC endpoint. Set RPC_ENDPOINT_POLYGON so \
                      the relayer can rebuild the EIP-712 digest before broadcasting."
                         .into(),
-                )),
-                _ => Ok(()),
+                ))
+            } else {
+                Ok(())
             };
         };
         let contract = tx.params[0].trim().parse::<Address>().map_err(|_| {
@@ -837,7 +841,7 @@ impl TransactionComponent {
     }
 
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
-        match self.broadcast_route() {
+        match self.broadcast_route().await? {
             BroadcastRoute::Disabled => Err(ApiError::RelayerUnavailable(
                 "Broadcasting is currently disabled by the operator (relayer toggle is OFF). Validation passed; the \
                  meta-transaction was not broadcast."

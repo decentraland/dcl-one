@@ -7337,7 +7337,7 @@ async fn a_cart_line_is_never_priced_from_a_resale_listing() {
 }
 
 #[tokio::test]
-async fn packs_are_served_from_a_memo_until_an_admin_write() {
+async fn pack_display_is_cached_but_purchase_admission_reads_current_terms() {
     let Some(pool) = pool().await else { return };
     let credits = Credits::new(pool.clone());
     let sku = unique("qc");
@@ -7372,8 +7372,21 @@ async fn packs_are_served_from_a_memo_until_an_admin_write() {
         .unwrap();
     assert_eq!(
         credits.get_pack(&sku).await.unwrap().unwrap().credits,
+        "11",
+        "purchase admission reads a direct SQL edit without waiting for display expiry"
+    );
+
+    assert_eq!(
+        credits
+            .list_active_packs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.sku == sku)
+            .unwrap()
+            .credits,
         "10",
-        "a direct SQL edit is invisible for the memo's lifetime"
+        "the display memo remains independent of admission"
     );
 
     spec.active = false;
@@ -14189,5 +14202,199 @@ async fn a_purchase_the_ledger_already_holds_is_not_reported_again() {
         None,
         "already reported with the purchase"
     );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
+    let Some(db) =
+        crate::db::scratch::OwnedDatabase::new("fresh_pack", crate::db::scratch::Schema::Full, 5)
+            .await
+    else {
+        return;
+    };
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let intent_seen = seen.clone();
+    let checkout_seen = seen.clone();
+    let stripe = Router::new()
+        .route(
+            "/v1/payment_intents",
+            axum::routing::post(move |body: String| {
+                let seen = intent_seen.clone();
+                async move {
+                    let fields = url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                    seen.lock().unwrap().push(fields);
+                    axum::Json(json!({"id":"pi_fresh_offer", "client_secret":"secret_stub"}))
+                }
+            }),
+        )
+        .route(
+            "/v1/checkout/sessions",
+            axum::routing::post(move |body: String| {
+                let seen = checkout_seen.clone();
+                async move {
+                    let fields = url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                    seen.lock().unwrap().push(fields);
+                    axum::Json(json!({"id":"cs_fresh_offer", "url":"https://example.com/checkout"}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stripe_url = format!("http://{}", listener.local_addr().unwrap());
+    let stripe_task = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        mock_card: true,
+        usage_chain_id: super::usage::CHAIN_AMOY,
+        stripe_webhook_secret: Some(WEBHOOK_SECRET.into()),
+        checkout_success_url: "https://example.com/success".into(),
+        checkout_cancel_url: "https://example.com/cancel".into(),
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.stripe_secret_key = Some("sk_test_stub".into());
+    settings.stripe_api_base = stripe_url;
+    let replica: SharedState = Arc::new(State::with_sources(
+        replica_pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(FakeMarket::default()),
+        Arc::new(MockBroker::configured()),
+        None,
+    ));
+    let operator = Credits::new(db.pool.clone());
+    let spec = |credits, price_cents, active| PackSpec {
+        sku: "fresh-offer",
+        title: "Fresh",
+        credits,
+        price_cents,
+        currency: "usd",
+        active,
+        sort_order: 0,
+    };
+    operator
+        .admin_create_pack(spec("10", 100, true), "operator", &json!({}))
+        .await
+        .unwrap();
+    replica.credits.list_active_packs().await.unwrap();
+    operator
+        .admin_update_pack(spec("25", 250, true), "operator", &json!({}))
+        .await
+        .unwrap();
+    let app = app(replica.clone());
+    let wallet = scratch_wallet();
+    let (status, intent) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/packs/fresh-offer/intent",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{intent}");
+    let (status, checkout) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/credits/checkout",
+        &[],
+        Some(json!({"packId":"fresh-offer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checkout}");
+    let (status, mock) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/packs/fresh-offer/mock-purchase",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mock}");
+    assert_eq!(mock["creditsGranted"], "25");
+    {
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["amount"], "250");
+        assert_eq!(sent[0]["metadata[credits]"], "25");
+        assert_eq!(sent[1]["line_items[0][price_data][unit_amount]"], "250");
+    }
+    let terms: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT credits::text, amount_cents FROM credits.purchases WHERE address = $1",
+    )
+    .bind(&wallet.address)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(terms, vec![("25".into(), 250), ("25".into(), 250)]);
+    operator
+        .admin_update_pack(spec("40", 400, false), "operator", &json!({}))
+        .await
+        .unwrap();
+    let fresh_wallet = scratch_wallet();
+    for (path, body, expected) in [
+        (
+            "/credits/packs/fresh-offer/intent",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/credits/credits/checkout",
+            Some(json!({"packId":"fresh-offer"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/credits/packs/fresh-offer/mock-purchase",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, response) = call(&app, &fresh_wallet, "post", path, &[], body).await;
+        assert_eq!(status, expected, "{path}: {response}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "deactivation reaches no provider"
+    );
+    assert_eq!(
+        replica
+            .credits
+            .list_active_packs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.sku == "fresh-offer")
+            .unwrap()
+            .price_cents,
+        100,
+        "display cache still holds old offer; admission did not use it"
+    );
+    let paid = payment_intent_succeeded("evt_fresh_offer", "pi_fresh_offer", 250);
+    let (status, result) = deliver(&app, &paid).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let paid = session_event(
+        "evt_fresh_checkout",
+        "checkout.session.completed",
+        "cs_fresh_offer",
+        Some("paid"),
+        250,
+        "usd",
+    );
+    let (status, result) = deliver(&app, &paid).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(
+        balance_is(&db.pool, &wallet.address, "75").await,
+        "25 mock + two admitted 25-credit offers"
+    );
+    stripe_task.abort();
+    replica_pool.close().await;
     db.drop().await;
 }
