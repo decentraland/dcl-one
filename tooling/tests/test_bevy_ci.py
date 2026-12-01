@@ -474,6 +474,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('if [ "$newest" -gt "$own" ]; then', rollout)
         self.assertEqual(rollout.count("        if: steps.newest.outputs.rollout == 'true'\n"), 2)
         self.assertLess(rollout.index('id: newest'), rollout.index('decentraland/actions/cdn-deploy@'))
+        queued = 'group: bevy-explorer-cdn-rollout\n{}queue: max\n'
+        self.assertIn(queued.format(' ' * 6), rollout)
+        manual = (ci.ROOT / '.github/workflows/bevy-explorer-rollout-manual.yml').read_text(encoding='utf-8')
+        self.assertIn(queued.format(' ' * 2), manual)
         stop = jobs['stop-builds']
         self.assertEqual(needs('stop-builds'), {'source', 'fmt', 'toml'})
         self.assertIn("    if: failure() && github.event_name == 'pull_request' && "

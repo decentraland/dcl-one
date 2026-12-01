@@ -1466,6 +1466,7 @@ jobs:
     # Shared with bevy-explorer-rollout-manual.yml, which writes the same record outside the broker's lease.
     concurrency:
       group: bevy-explorer-cdn-rollout
+      queue: max
       cancel-in-progress: false
     steps:
       - name: Roll out nothing older than the next dist-tag
