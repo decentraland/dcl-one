@@ -754,7 +754,7 @@
       ]
     },
     "not-published-conflict": {
-      "text": "POST /v1/collections/:id/publish of a standard collection the chain does not hold yet (no contract address, a publication the node is still sending, no contract at the address), and GET /v1/collections/:id/approvalData of a third-party collection with no submitted items: upstream answers 401 The collection is not published.; the node answers 409 with the same error and data. While the Polygon RPC can't tell whether the address holds the collection, or none is set, the publish answers 503. The /create client retries the publish on both.",
+      "text": "POST /v1/collections/:id/publish of a standard collection the chain does not hold yet (no contract address, a publication the node is still sending, no contract at the address), and GET /v1/collections/:id/approvalData of a third-party collection with no submitted items: upstream answers 401 The collection is not published.; the node answers 409 with the same error and data. While the Polygon RPC can't tell whether the address holds the collection, or none is set, the publish answers 503. The /create client retries the publish on both.The legacy Builder web app (`decentraland/builder`) retries its post-mint publish sync (`handleRetrySetItemsTokenId`, `src/modules/item/sagas.ts`) only on a 401, so against the node's 409 and 503 it reports a publish failure instead of waiting. It is not a client the node keeps working, since `/create` replaces it: moving `builder-api.decentraland.org` traffic to the node waits until that app is retired or retries on 409 and 503.",
       "captures": [
         "source/279-collection-publish-draft-owner.json",
         "source/468-collection-approval-data-unsubmitted.json"

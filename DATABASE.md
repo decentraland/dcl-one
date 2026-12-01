@@ -5479,8 +5479,9 @@ marks `isCommitteeMember`), not from a table.
 requests, like the curation console's bearer, open only the operator's item
 status routes and `GET /v1/collections/curation`). A curation write reads the
 committee again inside its transaction, after its row locks: a curator the
-committee admitted and the assignee it names must still be members (403
-otherwise).
+committee admitted must still be a member (403 otherwise), and so must the
+assignee it names, which is the body being refused rather than the signer
+(400).
 
 Shop's mainnet `committee` index (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`) walks
 the two Committee contracts' `MemberSet` logs from the first one's deployment

@@ -155,14 +155,21 @@ source is down.
   written by a wallet with a role on the collection or by a current
   committee member. The collection must exist (404) and be published: a
   standard one on chain, a third-party one with an item curation (409);
-  only then are the roles asked, so a stranger gets 403. The committee is
+  only then are the roles asked, so a stranger gets 403. `/create` retries
+  the publish on that 409 and on the 503 the Polygon RPC's silence gives;
+  the legacy Builder web app (`decentraland/builder`) retries its post-mint
+  publish sync only on a 401, so it reports a failure on both. It is not a
+  client this node keeps working, since `/create` replaces it: moving
+  `builder-api.decentraland.org` traffic here waits until that app is
+  retired or retries on 409 and 503. The committee is
   asked only when no role answers: while the committee can't tell, the
   committee's curation listing and every decision only the committee
   can make answer 503, never a narrower view. Which status change each caller may make is
   one table (`builder/src/curation/transitions.rs`); a write asks it again
   inside its transaction, with the collection row locked. There it also
-  reads the committee again: a curator the committee admitted, and the
-  assignee a write names, must still be members (403 otherwise). A review comment, appeal or retry asks the committee
+  reads the committee again: a curator the committee admitted must still be
+  a member (403 otherwise), and so must the assignee a write names, which
+  refuses the body rather than the signer (400). A review comment, appeal or retry asks the committee
   again only when no role on the collection still admits its signer.
 - **Admins.** The operator's routes, the item status routes and the
   console's under-review listing (`GET /v1/collections/curation`), admit
