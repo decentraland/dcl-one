@@ -42,8 +42,9 @@ export function preloadRarityPanels(): void {
   if (preloaded != null || typeof Image !== 'function') return
   preloaded = [infoEmpty, ...Object.values(PANEL)].map((src) => {
     const img = new Image()
-    img.decoding = 'async'
     img.src = src
+    // a failed fetch or decode only leaves that panel to load when it is first shown
+    img.decode?.().catch(() => {})
     return img
   })
 }
