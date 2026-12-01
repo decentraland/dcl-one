@@ -1885,7 +1885,7 @@ async fn confirm<'c>(
                 }
             }
             Some(Reply::Untried) => Err(Verdict::Untried),
-            Some(Reply::Answer(_) | Reply::Failed) | None => Err(Verdict::Unsettled),
+            Some(Reply::Answer(_) | Reply::Malformed | Reply::Failed) | None => Err(Verdict::Unsettled),
         });
     }
     let positions: BTreeSet<(i64, i32)> = wanted

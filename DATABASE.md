@@ -3960,8 +3960,9 @@ is settled only when that is proven:
 Either way the row is marked `strict`. Anything else settles nothing: the row
 stays unresolved and its collection reads unknown. That covers a committee
 call the rule names no curator for (the input too short for the signer),
-and an answer that is not well-formed (no hash, or a sender or input that
-is not hex of the right shape). The row is deferred on its own backoff,
+and an answer that is not well-formed (an envelope without a result, no
+hash or a hash that is no transaction hash, or a sender or input that is
+not hex of the right shape). The row is deferred on its own backoff,
 like a failed read. Its `reason` (`undecodable`, `malformed`, `other_tx`,
 `no_tx` or `rpc`) says why, and `/v1/indexes` counts each. The other events
 of the transaction are resolved with it only when it settles.
@@ -3978,14 +3979,27 @@ NULL, not `strict`) reads as unknown until the gate checks it again:
   the resolver reads it under the strict rule: a committee call, with a
   curator or without one, an answer not well-formed, or another transaction
   or none at the position (the index is then forgotten and found again in
-  the logs). A failed request leaves the row unchecked and backs it off.
+  the logs). A failed request leaves the row unchecked and backs it off, so
+  the next attempt reads the rows behind it.
+- **Siblings.** The transaction's other unchecked rows at its position are
+  read with it: the selection takes them, each with its version, and each
+  takes the verdict through its own write. Every write, theirs included,
+  requires the row's position, hash and version as read; a row written since
+  (a rewind, a replacement) is left alone and read again.
 - **Fenced and idempotent.** Every write requires the row as it was read. A
   checked row is `strict` or unresolved, so it is never read again, and a
   restart goes on with the rows left.
 - **Its share of the gate.** The check takes a third of the curation budget
-  and half the resolver's events at most, and the resolver reads the events
-  never tried first (a returned row counts one attempt). So no number of old
-  rows holds new events back.
+  and half the resolver's events at most, and the share bounds it whole:
+  - its requests stop a quarter of the share before its end, each waiting a
+    quarter of the share at most, so a stalled batch and a stalled request
+    still leave time for the requests after them and for the save;
+  - every transaction's lock and statement waits end with the share, and the
+    step is cut there.
+
+  The resolver then reads with the rest, and reads the events never tried
+  first (a returned row counts one attempt). So no number of old rows, no
+  stalled position and no lock on one holds new events back.
 - **Rolling deploys.** A binary without the rule never marks a row, so the
   rows it resolves get checked too.
 - **Counts.** `shop.curation_recheck` keeps the step's counts across
