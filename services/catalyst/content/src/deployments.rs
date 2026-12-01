@@ -38,7 +38,7 @@ pub async fn get_deployments(
 ) -> AppResult<Response> {
     let query_string = request.uri().query().unwrap_or("").to_string();
     let cache_key = format!("deployments:{}", normalize_query_string(&query_string));
-    let cache_key = crate::operator_control::cache_key(&state.pool, &cache_key).await?;
+    let cache_key = state.cache_epoch.key(&cache_key);
     let state_in_fetch = state.clone();
 
     let response_bytes = state

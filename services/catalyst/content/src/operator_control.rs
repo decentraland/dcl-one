@@ -1,6 +1,10 @@
 //! Durable operator intent. Mutations borrow the caller's transaction so the
 //! console can commit its audit entry with the requested change.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -23,16 +27,28 @@ pub enum SyncAction {
     Force,
 }
 
+/// SQL bounds also release the server if the client deadline drops its future.
+async fn read_bounded<T: Send>(
+    pool: &PgPool,
+    read: impl for<'a> FnOnce(&'a mut PgConnection) -> futures::future::BoxFuture<'a, sqlx::Result<T>>,
+) -> sqlx::Result<T> {
+    tokio::time::timeout(TIMEOUT, async {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
+            .execute(&mut *tx).await?;
+        let value = read(&mut tx).await?;
+        tx.commit().await?;
+        Ok(value)
+    }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+}
+
 pub async fn read_sync(pool: &PgPool) -> sqlx::Result<SyncIntent> {
-    tokio::time::timeout(
-        TIMEOUT,
-        sqlx::query_as(
-            "SELECT paused, revision, force_generation FROM content.sync_control WHERE singleton",
-        )
-        .fetch_one(pool),
-    )
+    read_bounded(pool, |conn| {
+        Box::pin(sqlx::query_as(
+        "SELECT paused, revision, force_generation FROM content.sync_control WHERE singleton",
+    ).fetch_one(conn))
+    })
     .await
-    .map_err(|_| sqlx::Error::PoolTimedOut)?
 }
 
 pub async fn edit_sync(conn: &mut PgConnection, action: SyncAction) -> sqlx::Result<SyncIntent> {
@@ -55,9 +71,9 @@ pub struct SnapshotIntent {
 }
 
 pub async fn read_snapshot(pool: &PgPool) -> sqlx::Result<SnapshotIntent> {
-    tokio::time::timeout(TIMEOUT, sqlx::query_as(
+    read_bounded(pool, |conn| Box::pin(sqlx::query_as(
         "SELECT requested_generation, completed_generation FROM content.snapshot_control WHERE singleton",
-    ).fetch_one(pool)).await.map_err(|_| sqlx::Error::PoolTimedOut)?
+    ).fetch_one(conn))).await
 }
 
 pub async fn request_snapshot(conn: &mut PgConnection) -> sqlx::Result<SnapshotIntent> {
@@ -83,13 +99,15 @@ pub(crate) async fn complete_snapshot(
 }
 
 pub async fn read_cache_epoch(pool: &PgPool) -> sqlx::Result<i64> {
-    tokio::time::timeout(
-        TIMEOUT,
-        sqlx::query_scalar("SELECT epoch FROM content.deployment_cache_control WHERE singleton")
-            .fetch_one(pool),
-    )
+    read_bounded(pool, |conn| {
+        Box::pin(
+            sqlx::query_scalar(
+                "SELECT epoch FROM content.deployment_cache_control WHERE singleton",
+            )
+            .fetch_one(conn),
+        )
+    })
     .await
-    .map_err(|_| sqlx::Error::PoolTimedOut)?
 }
 
 pub async fn flush_cache(conn: &mut PgConnection) -> sqlx::Result<i64> {
@@ -98,12 +116,42 @@ pub async fn flush_cache(conn: &mut PgConnection) -> sqlx::Result<i64> {
     ).fetch_one(conn).await
 }
 
-pub(crate) async fn cache_key(pool: &PgPool, key: &str) -> crate::errors::AppResult<String> {
-    let epoch = read_cache_epoch(pool).await.map_err(|e| {
-        tracing::warn!(error = %e, "deployment cache authority unavailable");
-        crate::errors::AppError::ServiceUnavailable("deployment cache authority unavailable".into())
-    })?;
-    Ok(format!("{epoch}:{key}"))
+/// Monotonic process observation; public cache hits never acquire a connection.
+#[derive(Default)]
+pub struct CacheEpoch(AtomicI64);
+
+impl CacheEpoch {
+    pub fn observe(&self, epoch: i64) {
+        self.0.fetch_max(epoch, Ordering::SeqCst);
+    }
+
+    pub(crate) fn key(&self, key: &str) -> String {
+        format!("{}:{key}", self.0.load(Ordering::SeqCst))
+    }
+
+    pub async fn refresh(&self, pool: &PgPool) -> sqlx::Result<()> {
+        self.observe(read_cache_epoch(pool).await?);
+        Ok(())
+    }
+}
+
+/// Every serve refreshes, including replicas with fleet work disabled. Errors
+/// retain the observation; the response memo's independent five-second TTL holds.
+pub fn spawn_cache_refresh(jobs: &crate::jobs::Jobs, content: Arc<crate::ContentState>) {
+    jobs.spawn_periodic(
+        "content-cache-epoch",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(1)),
+        move |_| {
+            let content = content.clone();
+            async move {
+                content
+                    .cache_epoch
+                    .refresh(&content.pool)
+                    .await
+                    .map_err(Into::into)
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -119,6 +167,101 @@ mod tests {
             .connect_with((*pool.connect_options()).clone())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn warm_public_memos_survive_exhausted_pool_and_refresh_failure() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "warm-cache-pool",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        node.state.sync.set_state(crate::SyncState::Syncing);
+        sqlx::query("INSERT INTO content.snapshots (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time) VALUES ('cache-test-snapshot', '2020-01-01', '2020-01-02', '{}', 1, '2020-01-03')")
+            .execute(&pool).await.unwrap();
+        let routes = [
+            "/content/deployments",
+            "/content/pointer-changes",
+            "/content/snapshots",
+            "/content/entities/active/scenes",
+        ];
+        // Exercise the memoized history/list handlers through their router.
+        let mut expected = Vec::new();
+        for path in &routes[..] {
+            let response = node
+                .router()
+                .oneshot(Request::get(*path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            expected.push(to_bytes(response.into_body(), 1 << 20).await.unwrap());
+        }
+        let held = pool.acquire().await.unwrap();
+        let refresh = tokio::spawn({
+            let state = node.state.clone();
+            async move { state.cache_epoch.refresh(&state.pool).await }
+        });
+        for (path, expected) in routes[..].iter().zip(&expected) {
+            let response = tokio::time::timeout(
+                Duration::from_millis(200),
+                node.router()
+                    .oneshot(Request::get(*path).body(Body::empty()).unwrap()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                &to_bytes(response.into_body(), 1 << 20).await.unwrap(),
+                expected
+            );
+        }
+        assert!(refresh.await.unwrap().is_err());
+        // Still inside the independent five-second payload TTL after failed refresh.
+        let response = node
+            .router()
+            .oneshot(Request::get(routes[0]).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn api_only_cache_refresh_observes_remote_flush_and_never_regresses() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "api-only-cache-refresh",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        spawn_cache_refresh(&jobs, node.state.clone());
+        let epoch = flush_cache(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while node.state.cache_epoch.key("key") != format!("{epoch}:key") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        node.state.cache_epoch.observe(epoch - 1);
+        assert_eq!(node.state.cache_epoch.key("key"), format!("{epoch}:key"));
+        jobs.shutdown(Duration::from_secs(2)).await;
     }
 
     #[tokio::test]
@@ -254,7 +397,9 @@ mod tests {
             Duration::from_secs(60),
             8,
         ));
-        let old_key = cache_key(&pool, "snapshots").await.unwrap();
+        let epoch = CacheEpoch::default();
+        epoch.refresh(&pool).await.unwrap();
+        let old_key = epoch.key("snapshots");
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let old = tokio::spawn({
@@ -272,7 +417,8 @@ mod tests {
         started_rx.await.unwrap();
         let mut conn = replica.acquire().await.unwrap();
         flush_cache(&mut conn).await.unwrap();
-        let current_key = cache_key(&pool, "snapshots").await.unwrap();
+        epoch.refresh(&pool).await.unwrap();
+        let current_key = epoch.key("snapshots");
         memo.get_or_fetch(current_key.clone(), || async { Ok::<_, ()>("new".into()) })
             .await
             .unwrap();
@@ -283,7 +429,11 @@ mod tests {
             "already admitted callers may finish"
         );
         assert_eq!(memo.get_fresh(&current_key).as_deref(), Some("new"));
-        assert_eq!(cache_key(&replica, "snapshots").await.unwrap(), current_key);
+        epoch.observe(0);
+        assert_eq!(epoch.key("snapshots"), current_key);
+        let restarted = CacheEpoch::default();
+        restarted.refresh(&replica).await.unwrap();
+        assert_eq!(restarted.key("snapshots"), current_key);
     }
 
     #[tokio::test]

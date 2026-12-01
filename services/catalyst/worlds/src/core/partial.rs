@@ -384,26 +384,42 @@ fn throttled(reason: &'static str, message: String, retry_after: i64) -> Respons
 /// interval; a finished attempt uses the runner's interval, including failures.
 /// The hint does not promise that the next attempt will reclaim the upload.
 async fn retry_after(
-    conn: &mut PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     limits: &PartialUploadLimits,
     oldest: Option<NaiveDateTime>,
 ) -> Result<i64, Response> {
-    let (now, finished, interval): (NaiveDateTime, Option<NaiveDateTime>, i64) =
-        tokio::time::timeout(
-            CLEANUP_CLOCK_TIMEOUT,
-            sqlx::query_as(
-                "SELECT timezone('UTC', clock_timestamp()), c.finished_at, \
-                        COALESCE(c.interval_ms, $1) \
-                 FROM (VALUES (true)) AS key(singleton) \
-                 LEFT JOIN worlds.partial_upload_cleanup c USING (singleton)",
-            )
-            .bind(saturating_i64(limits.cleanup_interval_ms))
-            .fetch_one(conn),
+    let observation = tokio::time::timeout(
+        CLEANUP_CLOCK_TIMEOUT,
+        async {
+        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
+            .execute(&mut **tx).await?;
+        sqlx::query_as::<_, (NaiveDateTime, Option<NaiveDateTime>, i64)>(
+            "SELECT timezone('UTC', clock_timestamp()), c.finished_at, COALESCE(c.interval_ms, $1) \
+             FROM (VALUES (true)) AS key(singleton) \
+             LEFT JOIN worlds.partial_upload_cleanup c USING (singleton)",
         )
-        .await
-        .map_err(db_error)?
-        .map_err(db_error)?;
-    Ok(retry_after_at(limits, oldest, now, finished, interval))
+        .bind(saturating_i64(limits.cleanup_interval_ms))
+        .fetch_one(&mut **tx).await
+        },
+    )
+    .await;
+    Ok(match observation {
+        Ok(Ok((now, finished, interval))) => {
+            retry_after_at(limits, oldest, now, finished, interval)
+        }
+        _ => {
+            // Without database time, wait the full configured expiry plus cleanup
+            // interval. This bounded estimate needs neither another connection nor
+            // a successful diagnostic query to preserve the 429 decision.
+            limits
+                .ttl_ms()
+                .max(0)
+                .saturating_add(saturating_i64(limits.cleanup_interval_ms))
+                .saturating_add(999)
+                .saturating_div(1000)
+                .max(1)
+        }
+    })
 }
 
 fn retry_after_at(
@@ -1876,6 +1892,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocked_cleanup_clock_returns_429_and_releases_the_upload_session() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let request_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut locked = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE worlds.partial_upload_cleanup IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut session = SessionEntityGuard::acquire(&request_pool, &slots, "retry-clock-test")
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let response = {
+            let mut tx = session.conn.as_mut().unwrap().begin().await.unwrap();
+            let hint = retry_after(&mut tx, &PartialUploadLimits::default(), None)
+                .await
+                .unwrap();
+            throttled("uploads_per_account", "capacity full".into(), hint)
+        };
+        // This drains the rollback queued by the quota path before unlocking.
+        session.release().await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(slots.available_permits(), 1);
+        let released: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                .bind("worlds-partial-entity:retry-clock-test")
+                .fetch_one(&mut *locked)
+                .await
+                .unwrap();
+        assert!(released);
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+            .bind("worlds-partial-entity:retry-clock-test")
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        // The lock on the diagnostic table is still held throughout response and release.
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&request_pool)
+            .await
+            .unwrap();
+        locked.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_cleanup_clock_preserves_429_on_the_held_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        sqlx::query("DROP TABLE worlds.partial_upload_cleanup")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let limits = PartialUploadLimits::default();
+        let mut conn = pool.acquire().await.unwrap();
+        let hint = retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            hint,
+            limits
+                .ttl_ms()
+                .max(0)
+                .saturating_add(saturating_i64(limits.cleanup_interval_ms))
+                .saturating_add(999)
+                / 1000
+        );
+        let response = throttled("uploads_per_account", "capacity full".into(), hint);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response.headers()[axum::http::header::RETRY_AFTER],
+            hint.to_string()
+        );
+    }
+
+    #[tokio::test]
     async fn retry_hints_share_the_cleanup_clock_across_pools_and_restart() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
@@ -1891,9 +1990,19 @@ mod tests {
             ..Default::default()
         };
         let mut conn = replica.acquire().await.unwrap();
-        assert_eq!(retry_after(&mut conn, &limits, None).await.unwrap(), 3600);
+        assert_eq!(
+            retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+                .await
+                .unwrap(),
+            3600
+        );
         let attempt = start_cleanup_attempt(&pool, 300_000).await.unwrap();
-        assert_eq!(retry_after(&mut conn, &limits, None).await.unwrap(), 300);
+        assert_eq!(
+            retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+                .await
+                .unwrap(),
+            300
+        );
         finish_cleanup_attempt(&pool, attempt, "error")
             .await
             .unwrap();
@@ -1919,7 +2028,7 @@ mod tests {
             .connect_with(options)
             .await
             .unwrap();
-        let hint_after = retry_after(&mut restarted.acquire().await.unwrap(), &limits, None)
+        let hint_after = retry_after(&mut restarted.begin().await.unwrap(), &limits, None)
             .await
             .unwrap();
         assert!((hint - 1..=hint).contains(&hint_after), "{hint_after}");

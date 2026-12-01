@@ -318,7 +318,7 @@ pub async fn deploy_entities_from_pointer_changes<S>(
     settled_polls: &std::sync::atomic::AtomicU64,
     control: &super::orchestrator::SyncControl,
     should_stop: S,
-) -> Result<Timestamp, SyncError>
+) -> Result<PointerChangesOutcome, SyncError>
 where
     S: Fn() -> bool,
 {
@@ -336,15 +336,19 @@ where
     .await
 }
 
-async fn admit_fetch(control: &super::orchestrator::SyncControl) -> Result<(), SyncError> {
+/// A clean stop retains confirmed progress without claiming bootstrap completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerChangesOutcome {
+    pub confirmed: Timestamp,
+    pub stopped: bool,
+}
+
+async fn admit_fetch(control: &super::orchestrator::SyncControl) -> Result<bool, SyncError> {
     let intent = control
         .read()
         .await
         .map_err(|e| SyncError::Other(format!("sync authority unavailable: {e}")))?;
-    if intent.paused {
-        return Err(SyncError::Other("sync paused before peer fetch".into()));
-    }
-    Ok(())
+    Ok(!intent.paused)
 }
 
 #[allow(
@@ -361,7 +365,7 @@ async fn deploy_pointer_pages<S, const PAGE_LIMIT: usize>(
     settled_polls: &std::sync::atomic::AtomicU64,
     control: &super::orchestrator::SyncControl,
     should_stop: S,
-) -> Result<Timestamp, SyncError>
+) -> Result<PointerChangesOutcome, SyncError>
 where
     S: Fn() -> bool,
 {
@@ -395,16 +399,27 @@ where
     // Dropping the stream also cancels its page fetch.
     let mut in_flight = tokio::task::JoinSet::new();
     if should_stop() {
-        return Ok(confirmed_timestamp);
+        return Ok(PointerChangesOutcome {
+            confirmed: confirmed_timestamp,
+            stopped: true,
+        });
     }
-    admit_fetch(control).await?;
+    if !admit_fetch(control).await? {
+        return Ok(PointerChangesOutcome {
+            confirmed: confirmed_timestamp,
+            stopped: true,
+        });
+    }
     spawn_fetch(&mut in_flight, first_page(options.from_timestamp));
     let mut previous_page: HashSet<String> = HashSet::new();
     let mut pages_fetched = 0;
 
     loop {
         if should_stop() {
-            return Ok(confirmed_timestamp);
+            return Ok(PointerChangesOutcome {
+                confirmed: confirmed_timestamp,
+                stopped: true,
+            });
         }
 
         let (items, more) = in_flight
@@ -453,15 +468,26 @@ where
             && !reached_page_limit
         {
             if should_stop() {
-                return Ok(confirmed_timestamp);
+                return Ok(PointerChangesOutcome {
+                    confirmed: confirmed_timestamp,
+                    stopped: true,
+                });
             }
-            admit_fetch(control).await?;
+            if !admit_fetch(control).await? {
+                return Ok(PointerChangesOutcome {
+                    confirmed: confirmed_timestamp,
+                    stopped: true,
+                });
+            }
             spawn_fetch(&mut in_flight, next.clone());
         }
 
         for item in items {
             if should_stop() {
-                return Ok(confirmed_timestamp);
+                return Ok(PointerChangesOutcome {
+                    confirmed: confirmed_timestamp,
+                    stopped: true,
+                });
             }
 
             let Some(deployment) = accept_delta_and_advance_mark(
@@ -530,9 +556,17 @@ where
                 tokio::time::sleep(std::time::Duration::from_millis(options.wait_time_ms)).await;
             }
             if should_stop() {
-                return Ok(confirmed_timestamp);
+                return Ok(PointerChangesOutcome {
+                    confirmed: confirmed_timestamp,
+                    stopped: true,
+                });
             }
-            admit_fetch(control).await?;
+            if !admit_fetch(control).await? {
+                return Ok(PointerChangesOutcome {
+                    confirmed: confirmed_timestamp,
+                    stopped: true,
+                });
+            }
             pages_fetched = 0;
             if let Some(next) = next {
                 // Keep the chain's full span for cursor safety. The keyset still moves
@@ -548,7 +582,10 @@ where
     }
 
     info!(server, confirmed_timestamp, "Pointer-changes stream ended");
-    Ok(confirmed_timestamp)
+    Ok(PointerChangesOutcome {
+        confirmed: confirmed_timestamp,
+        stopped: false,
+    })
 }
 
 #[allow(
@@ -999,7 +1036,7 @@ mod tests {
         .await
         .unwrap();
         let _ = tokio::fs::remove_dir_all(&tmp).await;
-        (confirmed, report)
+        (confirmed.confirmed, report)
     }
 
     async fn missing(pool: &sqlx::PgPool, ids: &[String]) -> Vec<String> {
@@ -1240,8 +1277,8 @@ mod tests {
         assert_eq!(from, "1000000");
         assert_eq!(last_id.as_deref(), Some(cap_last_id.as_str()));
         assert!((600_000..=700_000).contains(checkpoint), "{checkpoint}");
-        assert!(result > *checkpoint);
-        assert_eq!(progress.load(Ordering::Relaxed), result);
+        assert!(result.confirmed > *checkpoint);
+        assert_eq!(progress.load(Ordering::Relaxed), result.confirmed);
         assert_eq!(settled_polls.load(Ordering::Relaxed), 2);
     }
     #[tokio::test]
@@ -1358,8 +1395,8 @@ mod tests {
                 .await
             };
             assert!(
-                result.is_err(),
-                "pause ends the pass without claiming it complete"
+                result.unwrap().stopped,
+                "pause ends cleanly without claiming bootstrap completion"
             );
             assert_eq!(count.load(Ordering::SeqCst), usize::from(!paused_at_start));
         }

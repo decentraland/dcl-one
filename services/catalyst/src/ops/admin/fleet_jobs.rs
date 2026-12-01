@@ -58,6 +58,11 @@ pub struct FleetReport {
     pub jobs: Vec<FleetJob>,
     pub truncated: bool,
     pub observed_at: NaiveDateTime,
+    pub sync_intent: crate::content::operator_control::SyncIntent,
+    pub snapshot_intent: crate::content::operator_control::SnapshotIntent,
+    pub cache_epoch: i64,
+    /// Latest attempt and success are diagnostics, not permission to clean up.
+    pub worlds_cleanup: Option<serde_json::Value>,
 }
 
 fn bounded_text(value: &str, limit: usize) -> String {
@@ -221,12 +226,23 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
             Some(row) => row.observed_at,
             None => sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())").fetch_one(pool).await?,
         };
-        let truncated = rows.len() > MAX_ROWS || rows.iter().any(|r| r.truncated);
+        // Processes with no jobs still carry retention and truncation metadata.
+        let process_truncated: bool = sqlx::query_scalar(
+            "SELECT count(*) > 128 OR COALESCE(bool_or(truncated), false) \
+             FROM (SELECT truncated FROM ops.process_jobs \
+                   ORDER BY sampled_at DESC, process_id LIMIT 129) p",
+        ).fetch_one(pool).await?;
+        let truncated = process_truncated || rows.len() > MAX_ROWS || rows.iter().any(|r| r.truncated);
         let jobs = rows.into_iter().take(MAX_ROWS).map(|row| FleetJob {
             job: row.job.0, process_id: row.process_id, process_label: row.process_label,
             sampled_at: row.sampled_at, stale: row.stale, lease_observation: row.lease_observation,
         }).collect();
-        Ok(FleetReport { jobs, truncated, observed_at })
+        let sync_intent = crate::content::operator_control::read_sync(pool).await?;
+        let snapshot_intent = crate::content::operator_control::read_snapshot(pool).await?;
+        let cache_epoch = crate::content::operator_control::read_cache_epoch(pool).await?;
+        let worlds_cleanup = sqlx::query_scalar("SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton")
+            .fetch_optional(pool).await?;
+        Ok(FleetReport { jobs, truncated, observed_at, sync_intent, snapshot_intent, cache_epoch, worlds_cleanup })
     }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
@@ -234,6 +250,60 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
 mod tests {
     use super::*;
     use crate::jobs::LeaseSettings;
+
+    #[tokio::test]
+    async fn process_and_job_bounds_report_truncation_and_pending_generations() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        for _ in 0..129 {
+            sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated) VALUES ($1, 'test', timezone('UTC', clock_timestamp()), '[]', false)")
+                .bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+        }
+        let empty = read(&pool).await.unwrap();
+        assert!(empty.jobs.is_empty());
+        assert!(empty.truncated);
+        sqlx::query("DELETE FROM ops.process_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated) VALUES ($1, 'test', timezone('UTC', clock_timestamp()), '[]', true)")
+            .bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+        let empty_sample = read(&pool).await.unwrap();
+        assert!(empty_sample.jobs.is_empty());
+        assert!(empty_sample.truncated);
+        sqlx::query("DELETE FROM ops.process_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let sample = serde_json::json!({"name": "job", "state": "running", "uptimeSecs": 0,
+            "progress": null, "lastError": null, "passes": 0, "fleetWide": false,
+            "leaseEnabled": false, "lease": null});
+        for _ in 0..129 {
+            sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated) VALUES ($1, 'test', timezone('UTC', clock_timestamp()), $2, false)")
+                .bind(Uuid::new_v4()).bind(serde_json::json!([sample])).execute(&pool).await.unwrap();
+        }
+        let report = read(&pool).await.unwrap();
+        assert_eq!(report.jobs.len(), 128);
+        assert!(report.truncated);
+        sqlx::query("DELETE FROM ops.process_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..9 {
+            sqlx::query("INSERT INTO ops.process_jobs(process_id, process_label, sampled_at, jobs, truncated) VALUES ($1, 'test', timezone('UTC', clock_timestamp()), $2, false)")
+                .bind(Uuid::new_v4()).bind(serde_json::Value::Array(vec![sample.clone(); 512])).execute(&pool).await.unwrap();
+        }
+        crate::content::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        assert_eq!(report.jobs.len(), MAX_ROWS);
+        assert!(report.truncated);
+        assert_eq!(report.snapshot_intent.requested_generation, 1);
+        assert_eq!(report.snapshot_intent.completed_generation, 0);
+        assert!(report.worlds_cleanup.is_none());
+    }
 
     #[tokio::test]
     async fn replicas_report_processes_staleness_and_actual_lease_loss() {

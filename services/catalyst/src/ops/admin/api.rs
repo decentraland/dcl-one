@@ -78,6 +78,50 @@ fn internal(e: impl std::fmt::Display) -> Response {
     )
 }
 
+/// The edit and audit share a bounded transaction. A transport error or timeout
+/// during COMMIT cannot establish whether PostgreSQL committed the transaction.
+pub(super) struct ControlError {
+    pub error: sqlx::Error,
+    pub outcome_unknown: bool,
+}
+
+pub(super) async fn edit_control<T>(
+    state: &SharedState,
+    session: &AdminSession,
+    action: &'static str,
+    edit: impl for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures::future::BoxFuture<'a, sqlx::Result<(T, Value)>>,
+) -> Result<T, ControlError> {
+    let mut committing = false;
+    let result = tokio::time::timeout(operator_control::TIMEOUT, async {
+        let mut tx = state.pool.begin().await?;
+        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
+            .execute(&mut *tx).await?;
+        let (value, detail) = edit(&mut tx).await?;
+        audit::record(&mut *tx, &audit::Entry::new(session.address(), DOMAIN, action).detail(detail)).await?;
+        committing = true;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(value)
+    }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut));
+    result.map_err(|error| ControlError {
+        error,
+        outcome_unknown: committing,
+    })
+}
+
+pub(super) fn control_error(name: &str, error: ControlError, status_path: &str) -> Response {
+    AdminEnvelope::error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({
+            "error": name, "message": error.error.to_string(),
+            "outcome": if error.outcome_unknown { "unknown" } else { "not-committed" },
+            "statusPath": status_path,
+            "reconciliation": "Read durable status before retrying; a queued response is not worker completion"
+        }),
+    )
+}
+
 /// Persist desired sync state and audit together. Local worker configuration does
 /// not establish whether another process can execute the request.
 async fn control(state: &SharedState, session: &AdminSession, action: SyncAction) -> Response {
@@ -86,21 +130,15 @@ async fn control(state: &SharedState, session: &AdminSession, action: SyncAction
         SyncAction::Resume => "sync.resume",
         SyncAction::Force => "sync.force",
     };
-    let outcome = tokio::time::timeout(operator_control::TIMEOUT, async {
-        let mut tx = state.pool.begin().await?;
-        let intent = operator_control::edit_sync(&mut tx, action).await?;
-        audit::record(
-            &mut *tx,
-            &audit::Entry::new(session.address(), DOMAIN, name).detail(
-                json!({ "revision": intent.revision, "forceGeneration": intent.force_generation }),
-            ),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, sqlx::Error>(intent)
+    let outcome = edit_control(state, session, name, move |conn| {
+        Box::pin(async move {
+            let intent = operator_control::edit_sync(conn, action).await?;
+            let detail =
+                json!({ "revision": intent.revision, "forceGeneration": intent.force_generation });
+            Ok((intent, detail))
+        })
     })
-    .await
-    .unwrap_or(Err(sqlx::Error::PoolTimedOut));
+    .await;
     match outcome {
         Ok(intent) => AdminEnvelope::success(json!({
             "control": if intent.paused { "paused" } else { "run" },
@@ -110,10 +148,7 @@ async fn control(state: &SharedState, session: &AdminSession, action: SyncAction
             "localObservedRevision": state.sync_control.as_ref().and_then(|c| c.observed_revision()),
             "observation": "desired-state-persisted"
         })),
-        Err(error) => AdminEnvelope::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "sync-control-unavailable", "message": error.to_string() }),
-        ),
+        Err(error) => control_error("sync-control-unavailable", error, "/admin/api/sync"),
     }
 }
 
@@ -134,30 +169,24 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
         return refused;
     }
     let entries = state.content.deployments_cache.len();
-    let outcome = tokio::time::timeout(operator_control::TIMEOUT, async {
-        let mut tx = state.pool.begin().await?;
-        let epoch = operator_control::flush_cache(&mut tx).await?;
-        audit::record(
-            &mut *tx,
-            &audit::Entry::new(session.address(), DOMAIN, "flush-cache")
-                .detail(json!({ "entries": entries, "epoch": epoch, "entriesScope": "local" })),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, sqlx::Error>(epoch)
+    let outcome = edit_control(&state, &session, "flush-cache", move |conn| {
+        Box::pin(async move {
+            let epoch = operator_control::flush_cache(conn).await?;
+            Ok((
+                epoch,
+                json!({ "entries": entries, "epoch": epoch, "entriesScope": "local" }),
+            ))
+        })
     })
-    .await
-    .unwrap_or(Err(sqlx::Error::PoolTimedOut));
+    .await;
     match outcome {
         Ok(epoch) => {
+            state.content.cache_epoch.observe(epoch);
             state.content.deployments_cache.clear();
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
-                "entriesScope": "local", "epoch": epoch, "scope": "fleet-next-read" }))
+                "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 5 }))
         }
-        Err(error) => AdminEnvelope::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "cache-control-unavailable", "message": error.to_string() }),
-        ),
+        Err(error) => control_error("cache-control-unavailable", error, "/admin/api/jobs"),
     }
 }
 

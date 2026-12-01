@@ -603,6 +603,7 @@ pub struct ContentState {
     /// and the snapshot list; cleared when a deployment lands or a local
     /// scene is unpublished.
     pub deployments_cache: TtlMap<String, Bytes>,
+    pub cache_epoch: operator_control::CacheEpoch,
     /// The console's read-only toggle (process state, off at start): while
     /// it or `READ_ONLY` ([`Settings::read_only`]) is set, `POST /entities`
     /// and `DELETE /scenes/{coord}` answer the router's not-found.
@@ -719,6 +720,7 @@ impl ContentState {
             storage,
             sync,
             denylist,
+            cache_epoch: operator_control::CacheEpoch::default(),
             deployments_cache: TtlMap::bounded(
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,

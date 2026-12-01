@@ -876,3 +876,63 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
     assert!(err.to_string().contains("unknown domain"), "{err}");
     cleanup(&pool, &actor).await;
 }
+
+mod lost_commit {
+    include!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/tests/support/lost_commit.rs"
+    ));
+}
+
+#[tokio::test]
+async fn control_lock_timeout_rolls_back_but_lost_commit_ack_reports_unknown() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let actor = "0x00000000000000000000000000000000000000aa";
+    let (app, state) = harness(pool.clone(), false, None, actor).await;
+    let cookie = minted_cookie(&state, actor);
+    let h = [("cookie", cookie.as_str())];
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("UPDATE content.sync_control SET paused = false WHERE singleton")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (status, _, body) = send(&app, "POST", "/admin/api/content/sync/pause", &h, None).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["body"]["outcome"], "not-committed");
+    locked.rollback().await.unwrap();
+    assert_eq!(
+        crate::content::operator_control::read_sync(&pool)
+            .await
+            .unwrap()
+            .revision,
+        0
+    );
+    assert!(audit_rows(&pool, actor).await.is_empty());
+
+    let proxy = lost_commit::LostCommitProxy::start(&pool).await;
+    let (app, state) = harness(proxy.pool.clone(), false, None, actor).await;
+    let cookie = minted_cookie(&state, actor);
+    proxy.lose_next_commit();
+    let (status, _, body) = send(
+        &app,
+        "POST",
+        "/admin/api/content/sync/pause",
+        &[("cookie", cookie.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["body"]["outcome"], "unknown");
+    assert_eq!(body["body"]["statusPath"], "/admin/api/sync");
+    assert_eq!(proxy.dropped_commits(), 1);
+    let intent = crate::content::operator_control::read_sync(&pool)
+        .await
+        .unwrap();
+    assert!(intent.paused);
+    assert_eq!(intent.revision, 1);
+    assert_eq!(audit_rows(&pool, actor).await.len(), 1);
+}

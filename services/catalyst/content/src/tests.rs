@@ -714,14 +714,10 @@ async fn content_paths_match_case_insensitively() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["synchronizationStatus"].is_object(), "{body}");
 
-    // The history read reaches the handler's durable cache-epoch gate. The
-    // missing database refuses current cache authority instead of routing to404.
+    // The history handler reaches SQL instead of falling through to a 404.
     let (status, body) = get_json(node.router(), "/content/Deployments?limit=1").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        body,
-        json!({ "error": "deployment cache authority unavailable" })
-    );
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({ "error": "Internal Server Error" }));
 
     // A GET keeps `/entities/{type}` and echoes the type as sent, as
     // upstream's `/entities/:type` does.

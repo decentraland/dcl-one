@@ -144,10 +144,11 @@ struct SyncTasks {
 const POINTER_CHANGES_SHIFT_MS: Timestamp = 20 * 60_000;
 const DEPLOYMENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Sync admission uses shared SQL in production. The local form is useful for
-/// standalone orchestrators; the worker always constructs [`Self::durable`].
+/// Sync admission uses shared SQL. Local construction and mutation are available
+/// only to tests; production workers construct [`Self::durable`].
 /// A successful read admits the next peer fetch. Work already admitted may finish.
-#[derive(Clone, Default)]
+#[derive(Clone)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Default))]
 pub struct SyncControl {
     pool: Option<sqlx::PgPool>,
     paused: Arc<AtomicBool>,
@@ -167,6 +168,7 @@ impl SyncControl {
 
     /// Changes a standalone control. Durable edits go through operator_control
     /// in the same transaction as their audit record.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pause(&self) {
         assert!(
             self.pool.is_none(),
@@ -177,6 +179,7 @@ impl SyncControl {
         self.notify.notify_waiters();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resume(&self) {
         assert!(
             self.pool.is_none(),
@@ -187,6 +190,7 @@ impl SyncControl {
         self.notify.notify_waiters();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn force(&self) {
         self.resume();
     }
@@ -206,7 +210,7 @@ impl SyncControl {
             return Ok(crate::operator_control::SyncIntent {
                 paused: self.is_paused(),
                 revision: self.revision.load(SeqCst),
-                force_generation: self.revision.load(SeqCst),
+                force_generation: 0,
             });
         };
         match crate::operator_control::read_sync(pool).await {
@@ -250,6 +254,7 @@ impl SyncControl {
 
     /// Standalone controls notify directly. Production peers each keep their
     /// own revision, so one peer cannot consume another peer's force wake.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn changed(&self) {
         self.notify.notified().await;
     }
@@ -1354,41 +1359,49 @@ impl SyncOrchestratorRefs {
         futures::stream::iter(bootstrapping)
             .for_each_concurrent(None, |(peer, from_timestamp)| async move {
                 let server = &peer.url;
-                let options = PointerChangesOptions {
-                    from_timestamp,
-                    wait_time_ms: 0,
-                    entity_type_filter,
-                };
-                let progress = AtomicI64::new(from_timestamp);
-                let settled_polls = AtomicU64::new(0);
-                let report = Arc::new(DeploymentReport::new(metrics::SyncSource::pointer_changes(
-                    server,
-                )));
-                let pass = pointer_changes::deploy_entities_from_pointer_changes(
-                    &self.http_client,
-                    server,
-                    &options,
-                    ScheduleTarget {
-                        deployer: self.deployer.as_ref(),
-                        report: &report,
-                    },
-                    persist_cursor.then(|| self.deployment_repo.clone()),
-                    &progress,
-                    &settled_polls,
-                    &self.control,
-                    || peer.cancel.is_cancelled(),
-                );
-                let outcome = tokio::select! {
-                    biased;
-                    _ = peer.cancel.cancelled() => return,
-                    outcome = pass => outcome,
-                };
-                let reached = progress.load(Relaxed);
-                let (ts, failed) = match outcome {
-                    Ok(greatest_ts) => (greatest_ts, false),
-                    Err(e) => {
-                        warn!(server = %server, error = %e, "Pointer-changes bootstrap failed");
-                        (reached, true)
+                let mut from_timestamp = from_timestamp;
+                let (ts, failed) = loop {
+                    if self.control.wait_while_paused(&peer.cancel).await {
+                        return;
+                    }
+                    let options = PointerChangesOptions {
+                        from_timestamp,
+                        wait_time_ms: 0,
+                        entity_type_filter,
+                    };
+                    let progress = AtomicI64::new(from_timestamp);
+                    let settled_polls = AtomicU64::new(0);
+                    let report = Arc::new(DeploymentReport::new(
+                        metrics::SyncSource::pointer_changes(server),
+                    ));
+                    let pass = pointer_changes::deploy_entities_from_pointer_changes(
+                        &self.http_client,
+                        server,
+                        &options,
+                        ScheduleTarget {
+                            deployer: self.deployer.as_ref(),
+                            report: &report,
+                        },
+                        persist_cursor.then(|| self.deployment_repo.clone()),
+                        &progress,
+                        &settled_polls,
+                        &self.control,
+                        || peer.cancel.is_cancelled(),
+                    );
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = peer.cancel.cancelled() => return,
+                        outcome = pass => outcome,
+                    };
+                    match outcome {
+                        Ok(outcome) if outcome.stopped => {
+                            from_timestamp = outcome.confirmed;
+                        }
+                        Ok(outcome) => break (outcome.confirmed, false),
+                        Err(e) => {
+                            warn!(server = %server, error = %e, "Pointer-changes bootstrap failed");
+                            break (progress.load(Relaxed), true);
+                        }
                     }
                 };
                 let mut servers = self.servers.lock().await;
@@ -1470,12 +1483,12 @@ impl SyncOrchestratorRefs {
                         outcome = async {
                             let outcome = stream.await;
                             let confirmed = progress.load(Relaxed);
-                            let greatest = outcome.as_ref().copied().unwrap_or(confirmed);
+                            let greatest = outcome.as_ref().map(|outcome| outcome.confirmed).unwrap_or(confirmed);
                             refs.advance_cursor(&server, &mut from_timestamp, greatest.max(confirmed)).await;
                             outcome
                         } => outcome,
                     };
-                    let failed = match outcome {
+                    let failed = match &outcome {
                         Ok(_) => false,
                         Err(e) => {
                             error!(server = %server, error = %e, "Sync stream failed");
@@ -1483,12 +1496,15 @@ impl SyncOrchestratorRefs {
                             true
                         }
                     };
-                    backoff_ms = cfg.next_syncing_backoff(
-                        backoff_ms,
-                        failed,
-                        settled_polls.load(Relaxed) > 0,
-                        run_started.elapsed(),
-                    );
+                    let stopped = outcome.as_ref().is_ok_and(|outcome| outcome.stopped);
+                    if !stopped {
+                        backoff_ms = cfg.next_syncing_backoff(
+                            backoff_ms,
+                            failed,
+                            settled_polls.load(Relaxed) > 0,
+                            run_started.elapsed(),
+                        );
+                    }
                     {
                         let mut servers = refs.servers.lock().await;
                         if !cancel.is_cancelled()

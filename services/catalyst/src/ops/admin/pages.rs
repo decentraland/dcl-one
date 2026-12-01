@@ -2,10 +2,10 @@
 //! old node's server-rendered page with the progressive-enhancement script
 //! that signs in over `/admin/auth/*` and posts each control's form to
 //! `/admin/api/*` (`console.html`). The old page probed each bundle over
-//! HTTP for its health; v2 is one process, so the page reads the module
-//! states in memory instead: the sync state and failed-deployment backlog,
-//! the job registry, the social RPC's connected wallets, the scene host's
-//! sockets and loaded scenes, and every write switch.
+//! HTTP for its health. The page reads durable control intent and retained
+//! process/job observations from PostgreSQL, with unavailable distinct from
+//! empty. Local module observations include sync state, connected social RPC
+//! wallets, scene-host sockets and loaded scenes, and write switches.
 //!
 //! Every control posts to a route of this module (`api`, `console`), with the
 //! field names those routes take. The families are the old console's groups
@@ -1312,6 +1312,23 @@ async fn status(state: &SharedState) -> String {
     match &fleet {
         Err(_) => b.push_str("<p>Fleet job observations unavailable.</p>"),
         Ok(report) => {
+            b.push_str(&format!(
+                "<p>Sync intent: {}; revision {}; force generation {}. Snapshot generations: requested {}, completed {} ({}). Cache epoch: {}.</p>",
+                if report.sync_intent.paused { "paused" } else { "running" },
+                report.sync_intent.revision, report.sync_intent.force_generation,
+                report.snapshot_intent.requested_generation, report.snapshot_intent.completed_generation,
+                if report.snapshot_intent.requested_generation > report.snapshot_intent.completed_generation { "pending; requires an enabled, ready worker" } else { "complete" },
+                report.cache_epoch,
+            ));
+            b.push_str("<p>Each row is one process and job. Samples become stale after 30 seconds and eligible for pruning after 24 hours; at most 128 processes and 4,096 rows are shown.</p>");
+            if let Some(cleanup) = &report.worlds_cleanup {
+                b.push_str(&format!(
+                    "<p>Worlds cleanup observation: <code>{}</code></p>",
+                    esc(&cleanup.to_string())
+                ));
+            } else {
+                b.push_str("<p>Worlds cleanup observation unavailable.</p>");
+            }
             if report.truncated {
                 b.push_str("<p>Job observations truncated.</p>");
             }

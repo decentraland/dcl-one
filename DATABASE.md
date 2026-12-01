@@ -113,22 +113,35 @@ rejections with the reason `declaration_limit` or `invalid_cid`.
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer
 fetch or snapshot pass and while waiting (one-second poll); one keyed cache-epoch
-read per cached content response; the existing 15-second snapshot tick reads its
+read per process on a non-leased one-second tick, including API-only replicas; the existing 15-second snapshot tick reads its
 pending generation. Production rates and latency are unmeasured. Content owns
 `content.sync_control`, `content.snapshot_control` and
 `content.deployment_cache_control`, each a typed singleton with a primary key.
 The operator console updates them through passed transactions, committing the
 `ops.admin_audit` record atomically. Bootstrap seeds only newly created tables;
 neither restart nor repeated migration resets intent. Missing authority fails
-closed. The TS importer does not read or write these control tables.
+closed for controlled work; cache refresh errors preserve the last observation.
+Authority reads and operator edits use local two-second statement, one-second lock
+and three-second idle-transaction timeouts under a three-second client deadline.
+A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
+The TS importer does not read or write these control tables.
 
 Sync revision changes serialize on the singleton; force increments its generation
 and resumes. Fresh reads admit new work; already-admitted external work may
 finish, including the remaining queued downloads of an admitted snapshot pass.
 A snapshot pass acknowledges only its captured generation after success,
 using the active lease session when leased. Failed/cancelled work does not consume
-requests. Cache keys carry the epoch read before lookup, so a late fill under an
-old epoch cannot populate a new epoch. Data caches keep their existing bounds.
+requests. Pending requests, including later requests, respect a failed pass or acknowledgment's
+15-minute cooldown (or its shorter configured interval); that local cooldown
+resets on generator restart. A pause stops a sync stream cleanly and retains an
+incomplete bootstrap phase without failure reporting or retry-delay growth.
+Cache keys carry the monotonically observed process epoch, so a late fill under
+an old epoch cannot populate a new epoch. A local flush observes its commit at
+once; remote observation has a healthy target of at most five seconds. Cache
+hits require no SQL. Data caches keep their existing five-second TTL and bounds.
+Authenticated sync and snapshot controls remain emergency exceptions to
+OPS_WRITES_ENABLED, including durable fleet edits from a writes-off API replica;
+cache flush and operator data edits remain gated.
 
 The root operator plane owns `ops.process_jobs`: one UUID incarnation key, process
 label, database sample time, truncation marker and one JSONB job snapshot replaced
@@ -145,7 +158,12 @@ two-integer advisory key hashes under the existing bounded lease operation.
 Admin reads compare these identities to `pg_locks` and `pg_stat_activity` in the
 current database. A missing/hidden identity is unknown, not permission; a stale
 job snapshot never becomes authoritative because its reported state says running.
-Both HTML and API use this reader. Database failure reports unavailable. No new
+Both HTML and API use this reader and include durable sync intent, requested and
+completed snapshot generations, cache epoch and the Worlds cleanup singleton's
+attempt, start/finish, interval, outcome and last success. A pending generation
+requires an enabled, ready worker; accepting it does not prove one exists.
+The jobs API's rows are per process and job; database failure returns 503 and
+HTML reports unavailable, never zero or an empty fleet. No new
 connection pool or scheduler is introduced.
 
 Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
@@ -155,7 +173,13 @@ upload paths through the transaction's existing connection. Database time drives
 the retry estimate; a finished attempt plus its interval informs the next retry
 even after failure, while success advances only on actual success. An older
 completion cannot overwrite a newer attempt's status. Missing/running observation
-uses a conservative full interval. The estimate is not a guarantee of reclaim
+uses a conservative full interval. A failed diagnostic SQL read preserves the
+429 with a conservative full configured expiry plus cleanup interval, without
+borrowing another connection. The optional read uses local SQL statement, lock
+and idle-transaction bounds so queued rollback and entity-session unlock can
+finish while a diagnostic table remains locked. The attempt generation is the stale-completion
+guard; the other timestamps and outcome are also shown by operator diagnostics.
+The estimate is not a guarantee of reclaim
 or an exact scheduler wake after manual runs/failover. Existing staging error and
 429 response contracts remain in place. The importer does not target this table.
 

@@ -115,7 +115,7 @@ pub const DEFAULT_INTERVAL_HOURS: u64 = 6;
 pub const JOB_NAME: &str = "content-snapshots";
 
 /// The job wakes this often to see whether a pass is due or was requested;
-/// a wake that finds neither is two atomic loads.
+/// each wake reads durable requested and completed generations.
 const TICK: Duration = Duration::from_secs(15);
 
 /// A failed pass is tried again after this long (or the interval, when shorter).
@@ -277,47 +277,59 @@ impl SnapshotGenerator {
         }
         // A window the deleter repair marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
-        if !forced && !self.due() {
+        if !self.due() {
             let succeeded = self.last.lock().succeeded;
-            if !succeeded || !any_marked_window(&self.content.pool).await? {
+            if !succeeded || (!forced && !any_marked_window(&self.content.pool).await?) {
                 return Ok(());
             }
         }
         let end_ms = chrono::Utc::now().timestamp_millis();
         match self.run_pass(end_ms, forced, Some(&ctx.cancel)).await {
             Ok(summary) => {
-                if forced && !ctx.is_cancelled() {
-                    let generation = intent.requested_generation;
-                    if let Some(lease) = ctx.lease() {
-                        let cancel = ctx.cancel.clone();
-                        lease
-                            .with_connection(move |conn| {
-                                Box::pin(async move {
-                                    if cancel.is_cancelled() {
-                                        return Ok(());
-                                    }
-                                    crate::operator_control::complete_snapshot(conn, generation)
-                                        .await
+                let completion = async {
+                    if forced && !ctx.is_cancelled() {
+                        let generation = intent.requested_generation;
+                        if let Some(lease) = ctx.lease() {
+                            let cancel = ctx.cancel.clone();
+                            lease
+                                .with_connection(move |conn| {
+                                    Box::pin(async move {
+                                        if cancel.is_cancelled() {
+                                            return Ok(());
+                                        }
+                                        crate::operator_control::complete_snapshot(conn, generation)
+                                            .await
+                                    })
                                 })
+                                .await?;
+                        } else {
+                            tokio::time::timeout(crate::operator_control::TIMEOUT, async {
+                                let mut conn = self.content.pool.acquire().await?;
+                                if ctx.is_cancelled() {
+                                    return Ok(());
+                                }
+                                crate::operator_control::complete_snapshot(&mut conn, generation)
+                                    .await
                             })
-                            .await?;
-                    } else {
-                        tokio::time::timeout(crate::operator_control::TIMEOUT, async {
-                            let mut conn = self.content.pool.acquire().await?;
-                            if ctx.is_cancelled() {
-                                return Ok(());
-                            }
-                            crate::operator_control::complete_snapshot(&mut conn, generation).await
-                        })
-                        .await
-                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                            .await
+                            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                        }
+                        let current =
+                            crate::operator_control::read_snapshot(&self.content.pool).await?;
+                        self.requested.store(
+                            current.requested_generation > current.completed_generation,
+                            Ordering::SeqCst,
+                        );
                     }
-                    let current =
-                        crate::operator_control::read_snapshot(&self.content.pool).await?;
-                    self.requested.store(
-                        current.requested_generation > current.completed_generation,
-                        Ordering::SeqCst,
-                    );
+                    Ok::<_, sqlx::Error>(())
+                }
+                .await;
+                if let Err(error) = completion {
+                    let mut last = self.last.lock();
+                    last.attempt = Some(Instant::now());
+                    last.succeeded = false;
+                    last.error = Some(format!("snapshot acknowledgment: {error}"));
+                    return Err(error.into());
                 }
                 ctx.progress(format!(
                     "{} windows: {} reused, {} generated, {} pruned",
@@ -1048,6 +1060,115 @@ fn naive(ms: Timestamp) -> Result<NaiveDateTime, GenerationError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    async fn one_tick(generator: Arc<SnapshotGenerator>) -> anyhow::Result<()> {
+        let jobs = Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("test-tick", move |ctx| async move {
+            let result = generator.tick(ctx).await;
+            tx.send(result).unwrap();
+            Ok(())
+        });
+        let result = rx.await.unwrap();
+        jobs.shutdown(Duration::from_secs(2)).await;
+        result
+    }
+
+    #[tokio::test]
+    async fn a_failed_forced_pass_keeps_its_generation_and_failure_backoff() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-failure-backoff",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE content.deployments RENAME TO deployments_held")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(one_tick(generator.clone()).await.is_err());
+        let failed_at = generator.last.lock().attempt.unwrap();
+        sqlx::query("ALTER TABLE content.deployments_held RENAME TO deployments")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            assert!(one_tick(generator.clone()).await.is_ok());
+            assert_eq!(generator.last.lock().attempt, Some(failed_at));
+            assert_eq!(
+                crate::operator_control::read_snapshot(&pool)
+                    .await
+                    .unwrap()
+                    .completed_generation,
+                0
+            );
+        }
+        // New requests coalesce without bypassing a failed pass's cooldown.
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert!(one_tick(generator.clone()).await.is_ok());
+        assert_eq!(generator.last.lock().attempt, Some(failed_at));
+        generator.last.lock().attempt = Some(Instant::now() - RETRY_AFTER_FAILURE);
+        assert!(one_tick(generator).await.is_ok());
+        let intent = crate::operator_control::read_snapshot(&pool).await.unwrap();
+        assert_eq!(intent.requested_generation, intent.completed_generation);
+    }
+
+    #[tokio::test]
+    async fn failed_generation_acknowledgment_keeps_the_failure_cooldown() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-ack-backoff",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE FUNCTION content.reject_snapshot_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.completed_generation > OLD.completed_generation THEN RAISE EXCEPTION 'ack unavailable'; END IF; RETURN NEW; END; $$; \
+            CREATE TRIGGER reject_snapshot_ack BEFORE UPDATE ON content.snapshot_control FOR EACH ROW EXECUTE FUNCTION content.reject_snapshot_ack();")
+            .execute(&pool).await.unwrap();
+        assert!(one_tick(generator.clone()).await.is_err());
+        let failed_at = generator.last.lock().attempt.unwrap();
+        for _ in 0..3 {
+            assert!(one_tick(generator.clone()).await.is_ok());
+            assert_eq!(generator.last.lock().attempt, Some(failed_at));
+            assert_eq!(
+                crate::operator_control::read_snapshot(&pool)
+                    .await
+                    .unwrap()
+                    .completed_generation,
+                0
+            );
+        }
+        sqlx::query("DROP TRIGGER reject_snapshot_ack ON content.snapshot_control")
+            .execute(&pool)
+            .await
+            .unwrap();
+        generator.last.lock().attempt = Some(Instant::now() - RETRY_AFTER_FAILURE);
+        assert!(one_tick(generator).await.is_ok());
+        assert_eq!(
+            crate::operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            1
+        );
+    }
 
     #[tokio::test]
     async fn a_request_during_a_pass_remains_pending_and_a_successor_finishes_it() {

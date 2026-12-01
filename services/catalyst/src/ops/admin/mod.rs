@@ -31,12 +31,13 @@
 //! cookie.
 //!
 //! Writes: `OPS_WRITES_ENABLED` (default false, `ops::OPS_WRITES_ENABLED`)
-//! gates the mutating routes that touch durable state or the node's
-//! caches (`flush-cache`, `failed-deployments/{retry,clear}`) with the 503
+//! gates operator data mutations and cache flushes (`flush-cache`, `failed-deployments/{retry,clear}`) with the 503
 //! envelope, checked after the session so an unauthenticated caller still
 //! sees the old 403. The sync controls stay open while writes are disabled:
-//! pausing catch-up remains available on a read-only node. Snapshot rebuild
-//! requests are likewise available. Sync, snapshot and cache requests persist
+//! an authenticated operator on a writes-off API replica can pause catch-up
+//! fleet-wide, and the pause survives restarts. Snapshot rebuild requests have
+//! the same deliberate emergency-control exemption; they persist even when
+//! no generator is enabled. Authorization and atomic audit remain mandatory. Sync, snapshot and cache requests persist
 //! fleet intent together with their audit row; a reply acknowledges that intent,
 //! while worker progress and completion are observed separately.
 //!

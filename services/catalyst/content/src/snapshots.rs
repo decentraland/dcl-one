@@ -62,15 +62,12 @@ pub fn newest_snapshot(snapshots: &[SnapshotMetadata]) -> Option<LegacySnapshotM
 async fn current_snapshots(state: &SharedState) -> AppResult<Option<Vec<SnapshotMetadata>>> {
     let bytes = state
         .deployments_cache
-        .get_or_fetch(
-            crate::operator_control::cache_key(&state.pool, "snapshots").await?,
-            || async {
-                let snapshots = queries::all_snapshots(&state.pool).await?;
-                serde_json::to_vec(&snapshots)
-                    .map(Bytes::from)
-                    .map_err(|e| AppError::Internal(e.to_string()))
-            },
-        )
+        .get_or_fetch(state.cache_epoch.key("snapshots"), || async {
+            let snapshots = queries::all_snapshots(&state.pool).await?;
+            serde_json::to_vec(&snapshots)
+                .map(Bytes::from)
+                .map_err(|e| AppError::Internal(e.to_string()))
+        })
         .await?;
     let snapshots: Vec<SnapshotMetadata> =
         serde_json::from_slice(&bytes).map_err(|e| AppError::Internal(e.to_string()))?;

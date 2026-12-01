@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{FromRef, State};
-use axum::http::StatusCode;
+
 use axum::response::Response;
 use axum::routing::post;
 use serde_json::json;
 
+use super::SharedState;
 use super::api::AdminEnvelope;
 use super::auth::AdminSession;
-use super::{SharedState, audit};
 use crate::content::snapshot_gen::SnapshotGenerator;
 
 pub const REGENERATE_PATH: &str = "/admin/api/content/snapshots/regenerate";
@@ -41,20 +41,15 @@ pub fn router(admin: SharedState, generator: Option<Arc<SnapshotGenerator>>) -> 
 
 pub async fn regenerate(session: AdminSession, State(state): State<SnapshotsState>) -> Response {
     use crate::content::operator_control;
-    let outcome = tokio::time::timeout(operator_control::TIMEOUT, async {
-        let mut tx = state.admin.pool.begin().await?;
-        let intent = operator_control::request_snapshot(&mut tx).await?;
-        audit::record(
-            &mut *tx,
-            &audit::Entry::new(session.address(), "content", "snapshots.regenerate")
-                .detail(json!({ "requestedGeneration": intent.requested_generation })),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, sqlx::Error>(intent)
-    })
-    .await
-    .unwrap_or(Err(sqlx::Error::PoolTimedOut));
+    let outcome =
+        super::api::edit_control(&state.admin, &session, "snapshots.regenerate", |conn| {
+            Box::pin(async move {
+                let intent = operator_control::request_snapshot(conn).await?;
+                let detail = json!({ "requestedGeneration": intent.requested_generation });
+                Ok((intent, detail))
+            })
+        })
+        .await;
     match outcome {
         Ok(intent) => AdminEnvelope::success(json!({
             "regeneration": "queued", "mode": "rebuild",
@@ -63,10 +58,9 @@ pub async fn regenerate(session: AdminSession, State(state): State<SnapshotsStat
             "generator": state.generator.as_ref().map(|g| g.report()),
             "generatorScope": "local", "workerConfiguredLocally": state.generator.is_some()
         })),
-        Err(error) => AdminEnvelope::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "snapshot-control-unavailable", "message": error.to_string() }),
-        ),
+        Err(error) => {
+            super::api::control_error("snapshot-control-unavailable", error, "/admin/api/jobs")
+        }
     }
 }
 
@@ -77,7 +71,7 @@ mod tests {
     use crate::content::snapshot_gen::Settings as GenSettings;
     use crate::ops::admin::tests::{HOST, admin_state, lazy_pool, minted_cookie as cookie};
     use axum::body::{Body, to_bytes};
-    use axum::http::{Request, header};
+    use axum::http::{Request, StatusCode, header};
     use serde_json::Value;
     use tower::ServiceExt;
 

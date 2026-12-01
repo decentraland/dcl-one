@@ -243,6 +243,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool));
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
+    content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
     // own SyncStatus; the leader (the process holding the `sync` lease) writes it.
     content::sync::status_mirror::spawn_mirror(&jobs, pool.clone(), sync_status.clone());
