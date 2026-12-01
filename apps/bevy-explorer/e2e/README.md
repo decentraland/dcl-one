@@ -381,8 +381,8 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Map | Layers | `map-panels` | Gap |
 | Map | Filters | `navmap`, `map-panels` | Partial |
 | Map | Search | `teleport` (the card, JUMP IN), `map-panels` (no match; the card's other controls a Gap) | Partial |
-| Teleport | Coordinates on chat, Coordinates via command, Coordinates in world | `teleport` | Port |
-| Teleport | Worlds, Via Map | `teleport` | Partial |
+| Teleport | Coordinates on chat, Coordinates via command | `teleport` | Port |
+| Teleport | Worlds, Coordinates in world (a landing is on the scene's spawn points, so the parcel is reported), Via Map | `teleport` | Partial |
 
 The world the Teleport cases visit is `DCL_E2E_WORLD`, `33.dcl.eth` by default: the checklist's
 `olavra` is not a world on decentraland.zone. The Gaps that need a second user in the world (DMs,
@@ -403,8 +403,8 @@ cases as above.
 | Auth | Login (auto login), Guest login persists (the web driver neither reloads a page nor keeps a browser profile) | `auth` | Gap |
 | General: Settings | Sound, Translate Option | `settings` | Port |
 | General: Settings | Graphics, Controls, Chat | `settings` | Partial |
-| Bevy Only | Untrusted link parameters, Permissions popover, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass, Crash modal (an unreachable world) | `bevy-only` | Partial |
-| Bevy Only | FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079) | `bevy-only` | Gap |
+| Bevy Only | Untrusted link parameters, Permissions popover, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
+| Bevy Only | FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
 | High End: Communities | Join a community | `communities-membership` | Port |
 | High End: Communities | Create a Community (the form, never submitted), Private community, Join a Private Community, Community interaction | `communities-membership` | Partial |
 | High End: Friends | Open Friends Panel | `friends` | Port |

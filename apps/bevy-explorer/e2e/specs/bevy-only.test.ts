@@ -2,7 +2,7 @@
 // rail's Scene permissions and Create, the Bevy-only graphics settings, the FPS meter and a realm
 // that cannot be reached. Names are the HUD's (library/ui/apps/hud: features/gate,
 // features/permissions/PermissionsPopover.tsx, features/editorHost/CreatePage.tsx,
-// features/settings, features/debug/FpsMeter.tsx, features/session/TravelError.tsx).
+// features/settings, features/debug/FpsMeter.tsx).
 //
 // | Checklist case                | Here                                                               | Class   |
 // | Untrusted link parameters     | a link with a parameter the app does not know opens the app with   | Partial |
@@ -16,8 +16,8 @@
 // | Imposters                     | Distant Scene Rendering goes to Off and the engine takes it        | Partial |
 // | Parcel grass                  | Empty Parcel Props goes to another density and the engine takes it | Partial |
 // | FPS meter                     | none: the meter is `aria-hidden`                                    | Gap     |
-// | Crash modal                   | `/world` to a world that does not exist answers "Can't travel      | Partial |
-// |                               | there", OK closes it and the player stays in the realm and parcel  |         |
+// | Crash modal                   | none: a chat `/world` to a missing world answers in a chat line     | Gap     |
+// |                               | with no role (#1827), which the HUD matcher cannot read            |         |
 //
 // Partial:
 // - Untrusted link parameters: Bevy does not ask before a `position` or `realm` on the link (both
@@ -34,15 +34,17 @@
 //   not that the editor loaded.
 // - The graphics settings: the engine taking the value is checked, not how avatars or distant
 //   scenes look (that would be the Visual suite's, against reference frames).
-// - Crash modal: an unreachable realm is not a crash in Bevy; the HUD refuses the travel in a
-//   dialog and keeps the player where they are. The crash modal itself shows only on an engine panic
-//   (`?simerror=` simulates one, but only before the engine runs), which a run cannot cause safely.
+// - Crash modal: an unreachable realm is not a crash in Bevy. The crash modal itself shows only on an
+//   engine panic (`?simerror=` simulates one, but only before the engine runs), which a run cannot
+//   cause safely. A refused travel used to show "Can't travel there" (TravelError.tsx); since #1827 a
+//   chat `/goto` or `/world` answers in the chat instead ("🔴 Error: The world <name> doesn't exist or
+//   not reachable!", useEngineSession.ts gotoReplies), as a system line with no role or name, so the
+//   case is a todo until chat lines are addressable.
 //
 // Every change is put back, from the engine values read before it, whatever the outcome.
 import assert from 'node:assert/strict'
 import { Explorer, openSession, readTarget, spec, until, WebConsole, type Selector } from '../driver/index.ts'
 import { chromeArgs } from '../driver/chrome.ts'
-import { CLOSE_CHAT, closeChat, openChat, submitLine } from './chat.ts'
 import { PAGES, pressRailRow } from './pages.ts'
 
 const scenario = spec(import.meta.url)
@@ -52,9 +54,6 @@ const CONTROL_TIMEOUT_MS = 10_000
 const APPLY_TIMEOUT_MS = 10_000
 /** A second client's page up to its start page and the dialog over it. */
 const SECOND_CLIENT_TIMEOUT_MS = 90_000
-/** The destination check of a world: the worlds server's answer for its name. */
-const TRAVEL_CHECK_TIMEOUT_MS = 30_000
-const PARCEL_METERS = 16
 
 const RAIL_NAVIGATION: Selector = { name: 'Main navigation', role: 'navigation' }
 const SETTINGS_HEADING: Selector = { name: 'Settings', role: 'heading' }
@@ -209,28 +208,6 @@ scenario('Ctrl+Shift+F shows the FPS meter and hides it again', async () => {}, 
   todo: 'the FPS meter (features/debug/FpsMeter.tsx) is aria-hidden: the HUD matcher cannot see it, and the engine frame the suite captures has no HUD'
 })
 
-scenario("/world to a world that does not exist is refused, and the player stays where they were", async ({ explorer, restore }) => {
-  const dialog: Selector = { name: "Can't travel there", role: 'dialog' }
-  const before = await explorer.worldState()
-  assert.ok(before.position, 'the player should have a position')
-  // a `.dcl.eth` name is letters and digits only (lobby/goto.ts WORLD): the grammar answers
-  // anything else with its usage, before any destination check
-  const missing = `e2enosuchworld${Date.now().toString(36)}.dcl.eth`
-  restore(async () => {
-    if (await explorer.hud.isVisible(dialog)) await explorer.hud.click({ name: 'OK', role: 'button' })
-    if (await explorer.hud.isVisible(CLOSE_CHAT)) await closeChat(explorer)
-    await explorer.returnToRealm(before)
-  })
-  await openChat(explorer)
-  await submitLine(explorer, `/world ${missing}`)
-  const refused = await explorer.hud.wait(dialog, { timeoutMs: TRAVEL_CHECK_TIMEOUT_MS })
-  assert.ok(refused.found, "the HUD should answer \"Can't travel there\"")
-  await explorer.hud.click({ name: 'OK', role: 'button' })
-  await explorer.hud.waitHidden(dialog, CONTROL_TIMEOUT_MS)
-  const after = await explorer.worldState()
-  assert.equal(after.realmName, before.realmName, 'the player should stay in the realm')
-  assert.equal(after.arrivals, before.arrivals, 'no travel should have happened')
-  assert.equal(after.inWorld, true, 'the player should still be in the world')
-  const parcel = (p: [number, number, number]): string => `${Math.floor(p[0] / PARCEL_METERS)},${Math.floor(p[2] / PARCEL_METERS)}`
-  assert.equal(parcel(after.position!), parcel(before.position), 'the player should stay in the parcel')
+scenario('/world to a world that does not exist is refused, and the player stays where they were', async () => {}, {
+  todo: "since #1827 a chat /world answers a missing world in the chat (a system line with no role or name), not in the \"Can't travel there\" dialog: the HUD matcher cannot read it"
 })

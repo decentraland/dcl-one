@@ -141,7 +141,7 @@ scenario('the Graphics and Performance tabs list the graphics settings, and a ch
     slider('Shadow Caster Count'),
     select('Shadow settings'),
     select('Anti-aliasing'),
-    select('Bloom'),
+    toggle('Bloom'),
     toggle('Fog'),
     select('Depth of Field'),
     toggle('Jiggle Bones'),

@@ -10,7 +10,7 @@
 // | Coordinates on chat   | a message carrying "x,y" renders the coordinate as a button; clicking it teleports there | Port    |
 // | Coordinates via command | `/goto x,y` typed in the chat teleports there                              | Port    |
 // | Worlds                | `/world <name>` changes the realm to the world                               | Partial |
-// | Coordinates in world  | in the world, `/goto x,y` teleports to a parcel of the world                 | Port    |
+// | Coordinates in world  | in the world, `/goto x,y` teleports and the player stays in the world        | Partial |
 // | Via Map               | the Map's search finds a place read from a category list; its card's JUMP IN teleports | Partial |
 //
 // Partial, Worlds: the suite's `olavra` is not a world on decentraland.zone, so the world is
@@ -20,11 +20,15 @@
 // HUD answers "Can't travel there". The arrival is read from `realmName`: a world's `realm` and
 // content origin stay the catalyst's (`https://peer.decentraland.zone`), as its about names that one. `/goto <world>` is the same parse as `/world` (chatCommands.ts)
 // and is not run twice.
+// Partial, Coordinates in world: a landing is on the spawn points of the scene the parcel belongs to,
+// or anywhere in its base parcel when it has none (restricted_actions teleport.rs), as it is in
+// Genesis City. `33.dcl.eth` is one scene over all its parcels, so `/goto 2,3` lands by its base,
+// 0,0: the arrival in the world is asserted and the parcel is reported, not compared.
 // Partial, Via Map: the suite clicks a scene on the map canvas, which has no addressable parcels.
 // The place comes from a category list instead (nothing asserts zone's live listings as literals),
-// is found again through the search, whose result names its base parcel, and its JUMP IN is
-// pressed. A scene's spawn point may put the player in another of its parcels, so the arrival is
-// asserted and the parcel is reported, not compared.
+// is found again through the search (Enter runs it; its results are cards like the category's),
+// and its JUMP IN is pressed. A scene's spawn point may put the player in another of its parcels,
+// so the arrival is asserted and the parcel is reported, not compared.
 //
 // Every scenario puts the player back on the realm and the parcel it started on.
 import assert from 'node:assert/strict'
@@ -139,7 +143,7 @@ scenario(
 
 scenario(
   `/world ${WORLD} changes the realm to the world, and /goto there teleports inside it`,
-  async ({ explorer, restore }) => {
+  async ({ explorer, restore, t }) => {
     const { state } = await startingPoint(explorer, restore)
     await openChat(explorer)
     await submitLine(explorer, `/world ${WORLD}`)
@@ -152,7 +156,12 @@ scenario(
 
     await openChat(explorer)
     await submitLine(explorer, `/goto ${showParcel(WORLD_PARCEL)}`)
-    const there = await waitArrivalAt(explorer, inWorld.arrivals, WORLD_PARCEL)
+    const there = await until(() => explorer.worldState(), (now) => now.arrivals > inWorld.arrivals && now.inWorld, {
+      timeoutMs: ARRIVAL_TIMEOUT_MS,
+      what: `the arrival at ${showParcel(WORLD_PARCEL)} in ${WORLD}`
+    })
+    await hudBack(explorer)
+    t.diagnostic(`/goto ${showParcel(WORLD_PARCEL)} in ${WORLD} landed in parcel ${showParcel(parcelOf(there))}`)
     assert.equal((there.realmName ?? '').toLowerCase(), WORLD, 'a /goto inside a world should keep the player in the world')
     await closeChat(explorer)
   },
@@ -164,18 +173,19 @@ const JUMP_PROMPT = { name: 'Jump to this location?', role: 'dialog' } as const
 
 // The Map's category chips (MapPage.tsx CATEGORIES), tried in order until one lists a place.
 const CATEGORY_CHIPS = ['Art', 'Social', 'Game', 'Music', 'Fashion'] as const
-/** A sidebar card is a button named by its whole text, its text nodes joined by spaces: the title,
- *  "created by <owner>" when it has one, then the stats ("👍 85 %", "👤 3") and the chevron. The
- *  title is what precedes the first of those. */
-const CARD = /^(.+?)\s+(?:created by |👍|👤)/u
-/** A search result is a button named by the place's title and its base parcel. */
-const RESULT = /^(.+?)\s+(-?\d+),(-?\d+)$/
+/** A category's or a search's result is a button named by its whole text, its text nodes joined
+ *  by spaces (map/panel/SearchResults.tsx): LIVE when the place is live, the title, then
+ *  "created by <owner>" when it has one and the player count. The title is what precedes
+ *  "created by", so only a card with an owner gives one. */
+const CARD = /^(?:LIVE\s+)?(.+?)\s+created by /u
+
+const cardTitle = (name: string): string | undefined => CARD.exec(name)?.[1]
 
 async function firstListedPlace(explorer: Explorer): Promise<string> {
   for (const chip of CATEGORY_CHIPS) {
     await explorer.hud.click({ name: chip, role: 'button', index: 0 })
     const title = await until(
-      async () => (await explorer.hud.list('button')).map((entry) => CARD.exec(entry.name)?.[1]).find((found) => found !== undefined),
+      async () => (await explorer.hud.list('button')).map((entry) => cardTitle(entry.name)).find((found) => found !== undefined),
       (found) => found !== undefined,
       { timeoutMs: CONTROL_TIMEOUT_MS, what: `a place in the ${chip} list` }
     ).catch(() => undefined)
@@ -193,22 +203,22 @@ scenario(
     // The category's list holds the search field (read-only): the bar's Clear search closes it.
     await explorer.hud.click({ name: 'Clear search', role: 'button' })
     await explorer.hud.wait(PAGES.map.marker, { state: 'actionable', timeoutMs: CONTROL_TIMEOUT_MS })
-    // The search lists places once it holds two characters; the place's longest word finds it.
-    const query = title.split(/\s+/).sort((a, b) => b.length - a.length)[0]!
-    await explorer.hud.fill(PAGES.map.marker, query)
+    // The title is searched (the field takes 40 characters), so the place is on the first page;
+    // Enter runs the search.
+    await explorer.hud.fill(PAGES.map.marker, title.slice(0, 40))
+    await explorer.key('Enter')
     const result = await until(
-      async () => (await explorer.hud.list('button')).find((entry) => RESULT.exec(entry.name)?.[1]?.toLowerCase() === title.toLowerCase()),
+      async () => (await explorer.hud.list('button')).find((entry) => cardTitle(entry.name)?.toLowerCase() === title.toLowerCase()),
       (found) => found !== undefined,
-      { timeoutMs: CONTROL_TIMEOUT_MS, what: `"${title}" among the results for "${query}"` }
+      { timeoutMs: CONTROL_TIMEOUT_MS, what: `"${title}" among the results for its title` }
     )
-    const [, , bx, by] = RESULT.exec(result!.name)!
     await explorer.hud.click({ name: result!.name, role: 'button' })
     await explorer.hud.wait({ name: title, role: 'heading' }, { timeoutMs: CONTROL_TIMEOUT_MS })
 
     await explorer.hud.click({ name: 'JUMP IN', role: 'button' })
     const arrived = await until(() => explorer.worldState(), (now) => now.arrivals > state.arrivals && now.inWorld, { timeoutMs: ARRIVAL_TIMEOUT_MS, what: `the arrival at "${title}"` })
     await hudBack(explorer)
-    t.diagnostic(`"${title}" has its base parcel at ${bx},${by}; the player arrived in ${showParcel(parcelOf(arrived))}`)
+    t.diagnostic(`JUMP IN to "${title}" arrived in parcel ${showParcel(parcelOf(arrived))}`)
     if (await explorer.hud.isVisible(PAGES.map.marker)) await closePage(explorer, 'map')
   },
   { timeoutMs: SCENARIO_TIMEOUT_MS }
