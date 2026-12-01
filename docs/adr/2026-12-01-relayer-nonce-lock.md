@@ -22,8 +22,10 @@ Every send that allocates a nonce holds a PostgreSQL advisory lock for the
 wallet on that chain. It holds the lock from the `pending` read through
 signing, the caller's `record` step and `eth_sendRawTransaction`. This applies
 to `send_meta_transaction`, `send_direct_call` and `send_direct_call_recorded`.
-`rebroadcast` re-sends bytes that are already signed and allocates no nonce, so
-it does not take the lock.
+`rebroadcast` allocates no nonce, but it re-sends a recorded transaction under
+the same lock. Under the lock, it does not send the recorded bytes when the
+`pending` count has passed their nonce and the node does not know them: another
+transaction holds that nonce, and finality decides the recorded one.
 
 - The lock is `pg_advisory_xact_lock(hashtextextended('relayer-nonce:' ||
   chain_id || ':' || lowercase address, 0))`. It is taken in a dedicated
@@ -62,6 +64,11 @@ revoker and the relay.
 Relayer throughput for one wallet is one send at a time across all processes,
 as it already was within one process. Each signer that is sending or waiting
 holds one extra pool connection. A recorded send needs a second connection for
-its `record` step. The `record` callbacks write their own claim rows through
-the pool and do not wait on another send of the same signer, so the lock adds
-no lock cycle.
+its `record` step. Every `send_direct_call_recorded` caller's `record` step runs
+under the lock and writes its claim row through the pool. It must not wait on
+another send of the same signer, so the lock adds no lock cycle.
+
+No nonce is stored. A load-balanced RPC endpoint whose backends lag one another
+can still return a stale `pending` count. A stored last nonce, used as
+`max(pending, last + 1)`, would remove that dependency and is left for a later
+change.

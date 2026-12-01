@@ -2112,14 +2112,24 @@ sets `idle_in_transaction_session_timeout` to 5 minutes, above the critical
 section's worst case. See the
 [ADR](docs/adr/2026-12-01-relayer-nonce-lock.md).
 
-Workload: one lock transaction per relayed or signed send. Each signer has at
-most one transaction open or waiting per process, because the signer's process
-mutex is taken first. Invariant: processes that share a key never sign two
-transactions with one nonce on one chain. The `record` callbacks
-(`checkout/broker.rs` `record_buy`, `record_forward`) update
-`shop.broker_purchases` on a different pool connection and wait on no other
-send, so they cannot deadlock against the lock. Changing the key text, what the
-lock covers or its timeout updates this section and the ADR.
+The re-send of a recorded transaction (`rebroadcast`) takes the same lock
+around its send. Under the lock it does not send the recorded bytes when the
+`pending` count has passed their nonce and the node does not know them.
+
+Workload: one lock transaction per relayed, signed or re-sent transaction. Each
+signer has at most one transaction open or waiting per process, because the
+signer's process mutex is taken first. Invariant: processes that share a key and
+read one consistent RPC endpoint never sign two transactions with one nonce on
+one chain, and never re-send a recorded transaction beside another one at its
+nonce. No nonce is stored, so the invariant holds only while the node's
+`pending` count includes every transaction it has accepted. A load-balanced
+endpoint whose backends lag one another can still return a stale count. A
+stored last nonce, used as `max(pending, last + 1)`, would remove that
+dependency. The `record` step of any `send_direct_call_recorded` caller runs
+under the lock and writes its claim row through the pool, on a second
+connection. It must wait on no other send of the same signer, so it cannot
+deadlock against the lock. Changing the key text, what the lock covers or its
+timeout updates this section and the ADR.
 
 ## Daily MANA/USD closes
 

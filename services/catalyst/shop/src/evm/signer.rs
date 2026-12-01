@@ -467,6 +467,10 @@ impl DirectSigner {
     /// minutes later agrees. When only the
     /// `latest` count has passed, the answer is a retryable `RelayerTimeout`
     /// until finality decides.
+    ///
+    /// The re-send itself holds the nonce lock like a new send
+    /// ([`Self::with_nonce_lock`]); callers must not hold this signer's
+    /// send lock.
     pub async fn rebroadcast(&self, tx_hash: &str, raw_hex: &str) -> Result<Rebroadcast, ApiError> {
         let (outcome, _) = self.fetch_receipt_once(tx_hash).await?;
         if outcome != ReceiptOutcome::Pending {
@@ -509,6 +513,49 @@ impl DirectSigner {
             return Err(ApiError::RelayerTimeout(format!(
                 "recorded transaction {tx_hash}'s nonce {nonce} is held by another transaction \
                  that is not yet final; retry to settle"
+            )));
+        }
+        let _guard = self.send_lock.lock().await;
+        let mut lock = self.lock_nonce().await?;
+        let sent = self
+            .resend_locked(tx_hash, raw_hex, signed_nonce(&raw), &mut lock)
+            .await;
+        self.release_nonce(lock).await;
+        sent
+    }
+
+    /// The re-send itself, under `send_lock` and the nonce lock, so no send
+    /// of this wallet (in any process) signs a new transaction at the
+    /// recorded nonce while the recorded one goes out. Under the lock it
+    /// looks again: a receipt settles it, and a `pending` count past the
+    /// nonce with the recorded transaction unknown means another
+    /// transaction already holds the nonce, so the recorded bytes are not
+    /// sent beside it; finality then decides ([`Rebroadcast::Dead`]).
+    async fn resend_locked(
+        &self,
+        tx_hash: &str,
+        raw_hex: &str,
+        nonce: Option<u64>,
+        lock: &mut Option<Transaction<'static, Postgres>>,
+    ) -> Result<Rebroadcast, ApiError> {
+        let (outcome, _) = self.fetch_receipt_once(tx_hash).await?;
+        if outcome != ReceiptOutcome::Pending {
+            return Ok(Rebroadcast::Settled);
+        }
+        if let Some(nonce) = nonce
+            && self.mined_count("pending").await? > nonce
+            && self.transaction_unknown(tx_hash).await
+        {
+            tracing::warn!(tx_hash = %tx_hash, nonce, "another pending transaction holds the recorded nonce; not re-sending");
+            return Err(ApiError::RelayerTimeout(format!(
+                "recorded transaction {tx_hash}'s nonce {nonce} is held by another pending \
+                 transaction; retry to settle"
+            )));
+        }
+        if !self.still_holds(lock).await {
+            return Err(ApiError::RelayerTimeout(format!(
+                "recorded transaction {tx_hash} was not re-sent ({NONCE_LOCK_LOST}); retry to \
+                 re-send it"
             )));
         }
         match self.send_raw(raw_hex.trim()).await {
@@ -754,7 +801,7 @@ const NONCE_LOCK_LOST: &str = "the relayer nonce lock's session ended before the
 
 /// The advisory lock key text of a wallet's nonces on a chain, hashed by
 /// `hashtextextended(_, 0)`; the prefix keeps it apart from other locks.
-fn nonce_lock_key(chain_id: u64, relayer: Address) -> String {
+pub(super) fn nonce_lock_key(chain_id: u64, relayer: Address) -> String {
     format!("relayer-nonce:{chain_id}:{relayer:#x}")
 }
 
