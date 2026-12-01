@@ -148,10 +148,7 @@ function useToolbarHeight() {
   return { toolbarRef, placesRef };
 }
 
-/**
- * The Creator Fund leaderboard: the top 20 places of a closed cycle whose leaderboard is published,
- * the newest by default; empty once a cycle closed until its first leaderboard is published.
- */
+/** The Creator Fund leaderboard: the top 20 places of a closed cycle whose leaderboard is published. */
 export function LeaderboardTab() {
   const dispatch = useDispatch();
   const locale = useSelector(state => state.translation.locale);
@@ -160,7 +157,6 @@ export function LeaderboardTab() {
   const news = useSelector(state => state.creatorFund.news);
   const banner = useSelector(state => state.creatorFund.banner);
   const leaderboardCycles = useSelector(selectors.getLeaderboardCycles);
-  const anyCycleClosed = useSelector(selectors.getLatestClosedCycle) !== null;
   const sentenceId = useId();
   const { toolbarRef, placesRef } = useToolbarHeight();
   const sceneCounts = useWorldSceneCounts(board.data?.places.map(placeRef) ?? []);
@@ -213,16 +209,8 @@ export function LeaderboardTab() {
       />
     );
   }
-  if (cycles.status !== 'succeeded') return <ListState kind="loading" />;
-  if (selected === null) {
-    return anyCycleClosed ? (
-      <ListState
-        kind="empty"
-        message={t('earn.joined.leaderboard.empty')}
-      />
-    ) : (
-      <GetReady />
-    );
+  if (cycles.status !== 'succeeded' || selected === null) {
+    return cycles.status === 'succeeded' ? <GetReady /> : <ListState kind="loading" />;
   }
 
   const boardFailed = boardLoaded && board.status === 'failed';
