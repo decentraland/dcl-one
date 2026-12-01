@@ -488,6 +488,39 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(workflow.count('actions: write'), 1)
         self.assertEqual(workflow.count('gh run cancel'), 1)
 
+    def test_the_rollout_rolls_out_nothing_older_than_next(self):
+        workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
+        step = workflow.split('      - name: Roll out nothing older than the next dist-tag\n', 1)[1]
+        body = re.split(r'\n {6}(?=\S)', step.split('        run: |\n', 1)[1], maxsplit=1)[0]
+        script = re.sub(r'(?m)^ {10}', '', body)
+        self.assertNotIn('${{', script)
+        own = '0.1.0-102.commit-bbbbbbb'
+
+        def run(next_tag, version=own, reachable=True):
+            with tempfile.TemporaryDirectory() as directory:
+                stub, output = Path(directory, 'curl'), Path(directory, 'output')
+                stub.write_text('#!/bin/sh\n[ "$REACHABLE" = 1 ] || exit 22\nprintf %s "$TAGS"\n')
+                stub.chmod(0o755)
+                output.write_text('')
+                tags = {'latest': '0.1.0-1.commit-0000000', **({'next': next_tag} if next_tag else {})}
+                env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'VERSION': version,
+                       'TAGS': json.dumps(tags), 'REACHABLE': '1' if reachable else '0',
+                       'GITHUB_OUTPUT': str(output)}
+                result = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True, text=True,
+                                        timeout=30)
+                return result.returncode, output.read_text()
+
+        self.assertEqual(run('0.1.0-100.commit-aaaaaaa'), (0, 'rollout=true\n'))
+        self.assertEqual(run(own), (0, 'rollout=true\n'))
+        self.assertEqual(run('0.1.0-103.commit-ccccccc'), (0, 'rollout=false\n'))
+        for case in ({'next_tag': '0.2.0'}, {'next_tag': '1.0.0-rc.1'}, {'next_tag': None},
+                     {'next_tag': '0.1.0-100.commit-aaaaaaa', 'version': '0.2.0'},
+                     {'next_tag': '0.1.0-100.commit-aaaaaaa', 'reachable': False}):
+            with self.subTest(**case):
+                code, output = run(**case)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(output, '')
+
     def test_the_gate_requires_every_check_build_and_test(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))

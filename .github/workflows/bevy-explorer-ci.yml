@@ -1481,7 +1481,8 @@ jobs:
           [[ $next =~ $run_id ]] && newest=${BASH_REMATCH[1]} || newest=
           [[ $VERSION =~ $run_id ]] && own=${BASH_REMATCH[1]} || own=
           if [ -z "$newest" ] || [ -z "$own" ]; then
-            echo "::error::Cannot compare $VERSION with next $next by run ID"
+            echo "::error::Cannot compare $VERSION with next $next by run ID: point next at a" \
+              "0.1.0-<run id>.commit-<sha> version, or roll out with bevy-explorer-rollout-manual.yml"
             exit 1
           fi
           if [ "$newest" -gt "$own" ]; then

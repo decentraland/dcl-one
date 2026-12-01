@@ -1259,6 +1259,9 @@ class PlayImportTests(unittest.TestCase):
         with patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
                 {'total_count': 1, 'artifacts': [record]}]):
             play.verify_production(receipt)
+        with patch.object(play, 'api', return_value=run(run_attempt=2, status='in_progress', conclusion=None)), \
+                self.assertRaisesRegex(RuntimeError, 'still pending'):
+            play.verify_production(receipt)
         with patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
                 {'total_count': 1, 'artifacts': [{**record, 'id': 2}]}]), \
                 self.assertRaisesRegex(ValueError, 'missing, expired or changed'):
