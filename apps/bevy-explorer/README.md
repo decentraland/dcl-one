@@ -243,8 +243,8 @@ broker also accepts older versions, so a re-run of an older run rolls nothing ou
 could not read the dist-tags when it published and moved `next` back). It fails when it cannot
 read the dist-tags. Retry with "re-run failed jobs": the upload skips a version already on the
 CDN, and a failed rollout re-runs alone. The check reads `next`, not what the zone serves: after a
-manual rollout, re-running a failed rollout of the run that `next` names rolls its version out
-again.
+manual rollout, the rollout of the run that `next` names rolls its version out again, whether it is
+re-run after a failure or was still queued behind the manual one.
 
 Same-repo PRs publish under the `pr-<n>` dist-tag. The CI status *Build* section links the exact
 package version for the run after checking its CDN completion marker's commit against the web
