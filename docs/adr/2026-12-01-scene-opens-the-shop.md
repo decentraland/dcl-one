@@ -34,8 +34,9 @@ The engine owns admission and the HUD owns availability, as for a scene's
 - **The HUD opens the Shop on that section, or refuses** with
   `SystemApi::SetShopRequestRefused`: `unavailable` where the host has no in-world Shop or the
   scene editor holds the HUD, `busy` where a panel key would be dropped (not in the world,
-  input locked, a popup, photo mode) or another panel is up, which a request never closes. The
-  session decides on receipt (`useEngineSession.ts`).
+  input locked, a popup, photo mode, a text field holding the focus) or another panel is up,
+  which a request never closes. The session decides on the render that follows the request's
+  receipt (`useEngineSession.ts`), so a panel a key press opened in the same tick counts.
 - **The open page has one source.** The HUD reports the Shop in `menu` like any page, whether
   a scene or the player opened it. `OPENED`, the `opened` and `closed` events and
   `WAS_ALREADY_OPEN` for a page already showing come from that report for all panels;
@@ -57,6 +58,9 @@ The engine owns admission and the HUD owns availability, as for a scene's
   loading) is `WAS_ALREADY_OPEN`, as a dropped key press is. A page that connects later opens
   nothing for that request. A request is `REJECTED_FEATURE_DISABLED` as soon as no HUD is
   listening any more.
+- The player action that opened a page is spent when it opens, for the Shop and for the pages
+  a key toggles alike: the scene needs a new one to open another, so it cannot reopen a page
+  the player just closed on the same click. A refused request leaves the action as it was.
 - The scene is told the Shop opened and closed, never what the player browsed or bought.
 - The section is where the Shop opens; the player moves between sections freely afterwards and
   the Shop stays the one page for the engine. A real NAME claim continues on the web Shop

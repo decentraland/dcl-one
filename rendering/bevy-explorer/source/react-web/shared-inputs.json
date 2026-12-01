@@ -10238,7 +10238,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
-      "sha256": "e61d609bd509bfe3807164bb0001a6c9b51f0cf314e6da1fc8e20ef45f34f159"
+      "sha256": "7f6bc6336cb76f54d002942c9350075161294528b0c70fb4d6b9d3bb7e41ff70"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -10362,7 +10362,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/shopRequest.ts",
-      "sha256": "f748c20df89547369099127041e57fc7ca63efb572240caaa7726532b014ea25"
+      "sha256": "336dd17b6055c22134ae91b2dc107eb3fac3b888c56b9e0ca64233ab8885f337"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/skyTime.ts",
@@ -10682,7 +10682,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeShopRequest.test.ts",
-      "sha256": "d9b2474d2fe179b86c8a017fdcec06d6ea0157096db6fcebd514306dd2919641"
+      "sha256": "29e598ad0c0004f09a4b1b1b8ffe368ceb109f4758666d04c79ed711edfd9aad"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSkyTime.test.ts",
@@ -10997,7 +10997,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "5fb2b541cbf34b9289426b142adbd713421c2d3986d747cc53a7f8d0f51a420a"
+      "sha256": "022e7d2789dabe35cefe6a0e44f09d6191df7ff335715c275921de19e326cfd5"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -11009,7 +11009,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockSwitches.ts",
-      "sha256": "f96c23c6b3c9fa7f0f6c8e3a7693bc7036d1870a899042335e46bec6775cf487"
+      "sha256": "f9024f6d6d5f827d7b512c708019f617d79cdc5ed26f9217ac00ada6b6bc2cf0"
     },
     {
       "path": "library/explorer-core/engine/nameColor.test.ts",
@@ -14445,7 +14445,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "478b884496cd75c40bfcb9071c2fabbdeb2321e6533cf98b53e8b5382358df89"
+      "sha256": "566f4e766506a8d465abbaaece9586f80920d31fec6ad49448bad409d3918aea"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -15257,7 +15257,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
-      "sha256": "1d0e867d0a593ae1111582356242e901a5b7e1dd17f57303ebc232ad5a485a39"
+      "sha256": "136601509d3f24d1fa5e8ac31992f3bb1d8746c317b27e6c6a2f6744e1d33c7d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
@@ -52387,6 +52387,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/shop.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/explorer-core/lib/inputLock.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/explorer-core/lib/inputLock.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
+      "to": "library/explorer-core/lib/inputLock.ts",
       "kind": "test:runtime"
     },
     {

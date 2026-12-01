@@ -1804,9 +1804,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const eventsOpenSource = useRef<EventsOpenSource | null>(null)
   const eventsData = useEventsData(driverRef, (event) => track('event_set_as_interested', eventAnalytics(event)))
   const [shopOpen, setShopOpen] = useState(false)
+  // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
+  const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
   const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
   const lastShopRequest = useRef<number | null>(null)
-  const shopRequestRef = useRef<(request: ShopRequestMessage) => void>(() => {})
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
   const [galleryMetas, setGalleryMetas] = useState<Record<string, GalleryPhotoMeta | null>>({})
@@ -2933,10 +2934,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           answerItemPurchase(msg, (id, state) => driverRef.current?.send({ kind: 'itemPurchaseState', id, state }), hostRef.current.purchaseSceneItem)
           break
         case 'shopRequest':
-          // each request is acted on once, whoever relays it again
+          // each request is decided once, whoever relays it again
           if (lastShopRequest.current === msg.id) break
           lastShopRequest.current = msg.id
-          shopRequestRef.current(msg)
+          setShopAsk(msg)
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
@@ -5442,26 +5443,38 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     { capture: true, enabled: phase !== 'world' && phase !== 'lobby' }
   )
 
+  // A scene's request to open the Shop on a section (openExplorerUi). The engine waits for the
+  // Shop in the uiFocus report above, or for a refusal: `unavailable` where this host's Shop has
+  // no such sections (or the editor holds the HUD), `busy` where a panel key would be dropped too
+  // or a panel is already up, which the request must not close. It is decided here, on the render
+  // that follows its receipt, and not in the message handler: this render holds every panel opened
+  // before the request, one a key press opened in the same tick included.
+  useEffect(() => {
+    if (shopAsk == null) return
+    setShopAsk(null)
+    const refuse = (reason: ShopRefusal): void => {
+      driverRef.current?.send({ kind: 'shopRequestRefused', id: shopAsk.id, reason })
+    }
+    if (!IN_WORLD_SHOP || (EDITOR_BUILD && !hudActsOn(editorMode, 'Shop'))) {
+      refuse('unavailable')
+      return
+    }
+    const typing = isEditableTarget(document.activeElement) || (window as EngineFocusWindow).__engineTextFocus === true
+    if (phase !== 'world' || isInputLocked() || hasOpenPopup() || photoModeActiveRef.current || typing || anyPanelOpen) {
+      refuse('busy')
+      return
+    }
+    setShopRequest(shopAsk)
+    toggleShop()
+    // as a panel shortcut does, the request brings the whole UI back with the Shop
+    setUiHidden('none')
+  }, [shopAsk])
+
   // Engine-authoritative hotkeys (the [M]/[Z]/… hints in the nav + sidebar): SystemAction
   // edges relayed from the engine's input stream via the bridge, so user rebinds apply and
   // keys fire regardless of where keyboard focus sits. The engine already resolves nothing
   // while `text` focus is declared; the DOM-focus guards stay as defence for the declaration
   // race (a keystroke landing before the uiFocus relay does).
-  // A scene's request to open the Shop on a section (openExplorerUi). The engine waits for the
-  // Shop in the uiFocus report above, or for a refusal: `unavailable` where this host's Shop has
-  // no such sections (or the editor holds the HUD), `busy` where a panel key would be dropped too
-  // or a panel is already up, which the request must not close.
-  shopRequestRef.current = (request) => {
-    const refuse = (reason: ShopRefusal): void => {
-      driverRef.current?.send({ kind: 'shopRequestRefused', id: request.id, reason })
-    }
-    if (!IN_WORLD_SHOP || (EDITOR_BUILD && !hudActsOn(editorMode, 'Shop'))) return refuse('unavailable')
-    if (phase !== 'world' || isInputLocked() || hasOpenPopup() || photoModeActiveRef.current || anyPanelOpen) return refuse('busy')
-    setShopRequest(request)
-    toggleShop()
-    // as a panel shortcut does, the request brings the whole UI back with the Shop
-    setUiHidden('none')
-  }
   systemActionRef.current = (action, pressed) => {
     // Scroll edges (both edges — held scrolls continuously) drive the hovered panel via
     // the driver above. Wheel-sourced edges are skipped: the DOM scrolled natively on the

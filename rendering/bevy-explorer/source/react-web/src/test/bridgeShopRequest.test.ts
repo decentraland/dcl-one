@@ -51,6 +51,18 @@ describe('bridge scene: the shop request domain', () => {
   })
 })
 
+describe('bridge scene: the menu page an engine is told', () => {
+  it('is the Shop only for an engine that takes shop requests', async () => {
+    const { menuTheEngineKnows } = await import('../../bridge-scene/src/domains/shopRequest')
+    api.getShopRequestStream = vi.fn()
+    expect(menuTheEngineKnows('Shop')).toBe('Shop')
+    api.getShopRequestStream = undefined
+    expect(menuTheEngineKnows('Shop')).toBeNull()
+    expect(menuTheEngineKnows('Map')).toBe('Map')
+    expect(menuTheEngineKnows(null)).toBeNull()
+  })
+})
+
 describe('bridge scene: the uiFocus relay and the Shop page', () => {
   beforeEach(() => {
     api.getShopRequestStream = vi.fn()

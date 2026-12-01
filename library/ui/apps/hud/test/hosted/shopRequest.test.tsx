@@ -5,7 +5,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, type FakeDriver, type Harness } from '../harness'
 import { openPopup, resetPopups, PopupHost } from '../../design'
-import type { ShopRequestMessage } from '@explorer-core/engine/protocol'
+import { lockInput } from '@explorer-core/lib/inputLock'
+import type { PhotoModeSnapshot, ShopRequestMessage } from '@explorer-core/engine/protocol'
 
 const host = vi.hoisted(() => ({ inWorldShop: true }))
 vi.mock('@hud-host', async (original) => ({
@@ -84,6 +85,70 @@ describe('shop request domain', () => {
     h.driver.emit(NAMES)
     expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
     expect(h.session().places.open).toBe(true)
+    expect(h.session().shop.open).toBe(false)
+  })
+
+  it('refuses as busy when a panel key in the same tick opened that panel first, and leaves it open', async () => {
+    const h = await world()
+    // both messages are handled before the session renders again
+    act(() => {
+      h.driver.emit({ kind: 'systemAction', action: 'Places', pressed: true })
+      h.driver.emit(NAMES)
+    })
+    expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
+    expect(h.session().places.open).toBe(true)
+    expect(h.session().shop.open).toBe(false)
+  })
+
+  it('refuses as busy while a text field holds the focus, and leaves the chat as it is', async () => {
+    const h = await world()
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    act(() => input.focus())
+    h.driver.emit(NAMES)
+    expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
+    expect(h.session().shop.open).toBe(false)
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('refuses as busy while input is locked', async () => {
+    const h = await world()
+    const unlock = lockInput()
+    try {
+      h.driver.emit(NAMES)
+      expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
+      expect(h.session().shop.open).toBe(false)
+    } finally {
+      act(() => unlock())
+    }
+  })
+
+  it('refuses as busy in photo mode', async () => {
+    const h = await world()
+    const state: PhotoModeSnapshot = {
+      active: true,
+      hudHidden: false,
+      cursorLocked: true,
+      phase: 'idle',
+      storageCurrent: 1,
+      storageMax: 500,
+      storageLoaded: true,
+      event: 'none',
+      eventSeq: 0,
+      previewJpegBase64: '',
+      message: ''
+    }
+    h.driver.emit({ kind: 'photoMode', state })
+    h.driver.emit(NAMES)
+    expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
+    expect(h.session().shop.open).toBe(false)
+  })
+
+  it('refuses as unavailable while the scene editor holds the HUD', async () => {
+    const h = await world()
+    act(() => h.session().editor.setMode('edit'))
+    h.driver.emit(NAMES)
+    expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'unavailable' }])
     expect(h.session().shop.open).toBe(false)
   })
 

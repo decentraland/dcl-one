@@ -15,9 +15,7 @@ use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use common::{
     inputs::{HudPanel, SystemAction},
-    rpc::{
-        OpenExplorerUiResult, RpcCall, RpcCallEvent, RpcOrigin, RpcResultSender, RpcStreamSender,
-    },
+    rpc::{OpenExplorerUiResult, RpcCall, RpcCallEvent, RpcOrigin, RpcResultSender},
     sets::SceneSets,
     structs::{PermissionType, PrimaryUser},
 };
@@ -37,7 +35,9 @@ use scene_runner::{
 use serde_json::{json, Value};
 use system_bridge::{SetShopRequestRefused, ShopRefusal, ShopRequest, ShopSection, SystemApi};
 
-pub struct ExplorerUiPlugin;
+use crate::hud_streams::HudStreams;
+
+pub(crate) struct ExplorerUiPlugin;
 
 impl Plugin for ExplorerUiPlugin {
     fn build(&self, app: &mut App) {
@@ -145,7 +145,7 @@ pub struct ExplorerUiState {
     /// the scene-opened page currently showing; its `closed` event goes to that scene
     tracked: Option<SceneOpen>,
     /// the HUDs listening for Shop requests
-    shop_streams: Vec<RpcStreamSender<ShopRequest>>,
+    shop_streams: HudStreams<ShopRequest>,
     last_shop_id: u32,
     /// the last request answered and its verdict, for the debug panel
     last: Option<(i32, OpenExplorerUiResult)>,
@@ -162,9 +162,8 @@ impl ExplorerUiState {
         response.send(verdict);
     }
 
-    fn has_shop_hud(&mut self) -> bool {
-        self.shop_streams.retain(|stream| !stream.is_closed());
-        !self.shop_streams.is_empty()
+    fn has_shop_hud(&self) -> bool {
+        self.shop_streams.listening() > 0
     }
 
     /// Sends a Shop request to every listening HUD and returns its id.
@@ -174,9 +173,7 @@ impl ExplorerUiState {
             id: self.last_shop_id,
             section,
         };
-        for stream in &self.shop_streams {
-            let _ = stream.send(request);
-        }
+        self.shop_streams.send(request);
         request.id
     }
 
@@ -194,14 +191,14 @@ impl ExplorerUiState {
         }
         // the scene-opened page went away (closed, or replaced by another page)
         if let Some(closed) = self.tracked.take_if(|tracked| open != Some(tracked.panel)) {
-            closed.write(scenes, UiEvent::Closed(UiClosed {}));
+            closed.closed(scenes);
         }
         // a pending request is OPENED only if the HUD shows the page it asked for; any other
         // page means the request was superseded (the user opened something first, and that page
         // is what is open now); nothing showing means the HUD has not acted on it, keep waiting
         if let Some(pending) = self.pending.take() {
             if open == Some(pending.open.panel) {
-                pending.open.write(scenes, UiEvent::Opened(UiOpened {}));
+                pending.open.opened(scenes);
                 self.answer(
                     &pending.response,
                     pending.open.ui,
@@ -221,7 +218,7 @@ impl ExplorerUiState {
         self.open = open;
     }
 
-    fn snapshot(&mut self, key_listeners: bool, scene_hash: impl Fn(Entity) -> Value) -> Value {
+    fn snapshot(&self, key_listeners: bool, scene_hash: impl Fn(Entity) -> Value) -> Value {
         let request = |open: &SceneOpen| {
             json!({
                 "ui": ui_name(open.ui),
@@ -261,7 +258,7 @@ impl ExplorerUiState {
         json!({
             "open": open,
             "keyListeners": key_listeners,
-            "shopListeners": if self.has_shop_hud() { self.shop_streams.len() } else { 0 },
+            "shopListeners": self.shop_streams.listening(),
             "pending": pending,
             "tracked": tracked,
             "last": last,
@@ -288,7 +285,6 @@ fn verdict_name(verdict: OpenExplorerUiResult) -> &'static str {
 
 pub type OpenRequest = (SceneOpen, RpcResultSender<OpenExplorerUiResult>);
 
-#[allow(clippy::too_many_arguments)]
 pub fn open_explorer_ui(
     mut events: EventReader<RpcCallEvent>,
     mut perms: Permission<OpenRequest>,
@@ -413,7 +409,7 @@ pub fn track_explorer_ui(
     for ev in events.read() {
         match ev {
             SystemApi::SetUiFocus { menu, .. } => state.report(*menu, &mut scenes),
-            SystemApi::GetShopRequestStream(stream) => state.shop_streams.push(stream.clone()),
+            SystemApi::GetShopRequestStream(stream) => state.shop_streams.add(stream.clone()),
             // a refusal of a request that is no longer waiting is ignored
             SystemApi::SetShopRequestRefused(SetShopRequestRefused { id, reason })
                 if state
@@ -446,10 +442,29 @@ pub fn track_explorer_ui(
 }
 
 impl SceneOpen {
-    fn write(&self, scenes: &mut Query<&mut RendererSceneContext>, event: UiEvent) {
+    /// The page opened: the scene is told, and the player action that opened it is spent, so
+    /// the scene cannot open another page on it once this one closes.
+    fn opened(&self, scenes: &mut Query<&mut RendererSceneContext>) {
+        if let Ok(mut context) = scenes.get_mut(self.scene) {
+            context.last_action_event = None;
+            write_event(
+                &mut context,
+                self.ui,
+                self.request_id,
+                UiEvent::Opened(UiOpened {}),
+            );
+        }
+    }
+
+    fn closed(&self, scenes: &mut Query<&mut RendererSceneContext>) {
         // the scene may have unloaded while its page was showing
         if let Ok(mut context) = scenes.get_mut(self.scene) {
-            write_event(&mut context, self.ui, self.request_id, event);
+            write_event(
+                &mut context,
+                self.ui,
+                self.request_id,
+                UiEvent::Closed(UiClosed {}),
+            );
         }
     }
 }
@@ -482,7 +497,7 @@ struct ExplorerUiStateCommand;
 
 fn explorer_ui_state(
     mut input: ConsoleCommand<ExplorerUiStateCommand>,
-    mut state: ResMut<ExplorerUiState>,
+    state: Res<ExplorerUiState>,
     streams: Res<SystemActionStreams>,
     scenes: Query<&RendererSceneContext>,
 ) {
@@ -500,7 +515,7 @@ mod tests {
     use super::*;
     use bevy::platform::collections::HashSet;
     use common::{
-        rpc::{RpcResultReceiver, RpcStreamReceiver},
+        rpc::{RpcResultReceiver, RpcStreamReceiver, RpcStreamSender},
         structs::{AppConfig, CurrentRealm, PermissionUsed, PermissionValue, PrimaryPlayerRes},
     };
     use dcl_types::SceneId;
@@ -685,6 +700,46 @@ mod tests {
 
         shows(&mut app, None);
         assert_eq!(ui_events(&mut app, scene), 2);
+    }
+
+    #[test]
+    fn opening_spends_the_player_action() {
+        let (mut app, scene) = app();
+        let mut hud = listen(&mut app);
+        let mut response = ask(&mut app, scene, ExplorerUi::EuShop, 1);
+        let last_action = |app: &mut App| {
+            app.world()
+                .get::<RendererSceneContext>(scene)
+                .unwrap()
+                .last_action_event
+        };
+        assert!(last_action(&mut app).is_some());
+
+        shows(&mut app, Some(HudPanel::Shop));
+        assert_eq!(response.try_recv(), Ok(OpenExplorerUiResult::Opened));
+        assert!(last_action(&mut app).is_none());
+
+        // so once the player closes it, the same click cannot open it again
+        shows(&mut app, None);
+        let mut again = ask(&mut app, scene, ExplorerUi::EuShop, 2);
+        assert_eq!(
+            again.try_recv(),
+            Ok(OpenExplorerUiResult::RejectedNoUserGesture)
+        );
+        assert!(hud.try_recv().is_ok());
+        assert!(hud.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_refused_request_keeps_the_player_action() {
+        let (mut app, scene) = app();
+        let mut hud = listen(&mut app);
+        let _first = ask(&mut app, scene, ExplorerUi::EuShop, 1);
+        let id = hud.try_recv().unwrap().id;
+        refuse(&mut app, id, ShopRefusal::Busy);
+
+        let _second = ask(&mut app, scene, ExplorerUi::EuShop, 2);
+        assert!(hud.try_recv().is_ok());
     }
 
     #[test]

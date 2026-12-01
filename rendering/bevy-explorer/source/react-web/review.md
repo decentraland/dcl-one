@@ -573,15 +573,21 @@ applies the gates. Expectations:
 - **The Shop is a reported menu page.** `uiFocus`'s `menu` is `'Shop'` while it is open, opened by
   a scene or by hand: the engine answers `OPENED`, `WAS_ALREADY_OPEN` and the `opened` / `closed`
   events from it, as for the pages a key toggles.
-- **Refused on receipt, or opened.** The session refuses in its message handler: `unavailable`
-  where the host has no in-world Shop (`IN_WORLD_SHOP`; this host) or the scene editor holds the
-  HUD, `busy` where a panel key would be dropped (not in the world, input locked, a popup, photo
-  mode) or a panel is up. A request never closes a panel. A repeated request id is acted on once.
+- **Decided on the next render, with nothing awaited.** The session keeps the request as received
+  and decides it in an effect, so the decision sees every panel opened before it, one a key press
+  opened in the same tick included: `unavailable` where the host has no in-world Shop
+  (`IN_WORLD_SHOP`; this host) or the scene editor holds the HUD, `busy` where a panel key would be
+  dropped (not in the world, input locked, a popup, photo mode, a text field holding the focus) or
+  a panel is up. A request never closes a panel. A repeated request id is decided once. The engine
+  waits two seconds, so the decision takes no read or timer.
 - **The section travels with the Shop's state** (`session.shop.request`) and is cleared when the
-  Shop closes. The Shop opens on it (`overview` is its home, `names` its Names section) and the
-  player moves freely afterwards.
+  Shop closes. The Shop takes it while rendering, so its first frame is that section (`overview`
+  is its home, `names` its Names section), and the player moves freely afterwards.
 - **An engine that predates the stream is told no page is open** while the Shop is
-  (`domains/bindings.ts`): it would fail on the page name.
+  (`menuTheEngineKnows` in `domains/shopRequest.ts`, which the uiFocus relay calls): it would fail
+  on the page name.
+- **Mock:** `?mock=1&mockshop=names` (or `=overview`) raises a request three seconds in. The Shop
+  opens on the section where the host has the in-world Shop; this host refuses it.
 - Tests: `library/ui/apps/hud/test/hosted/shopRequest.test.tsx` (the session contract);
   `src/test/bridgeShopRequest.test.ts` (the relay and the `uiFocus` guard);
   `apps/ui3/src/play/test/inWorldShopNames.test.tsx` (the Shop opening on the section); the

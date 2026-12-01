@@ -3,6 +3,7 @@
 pub mod agent_commands;
 pub mod explorer_ui;
 mod home;
+mod hud_streams;
 mod item_purchase;
 mod map_pins;
 pub mod portables;
