@@ -320,6 +320,8 @@ struct Item<'a> {
     contents: &'a [(&'a str, &'a str, &'a str)],
 }
 
+/// The item, with the videos route's mark on the upload record of the
+/// `video` it keeps.
 async fn item(pool: &PgPool, item: Item<'_>) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
@@ -337,6 +339,13 @@ async fn item(pool: &PgPool, item: Item<'_>) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    if let Some(video) = item.video {
+        sqlx::query("UPDATE builder.uploaded_contents SET video = true WHERE hash = $1")
+            .bind(video)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     for (position, (file, hash, named_by)) in item.contents.iter().enumerate() {
         sqlx::query(
             "INSERT INTO builder.item_contents (item_id, file, hash, position, named_by) VALUES ($1, $2, $3, $4, $5)",

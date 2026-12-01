@@ -1406,11 +1406,13 @@ pub async fn publisher(
 
 /// Whether a published item names the hash `{hash}` in a name whose writer
 /// holds an upload record for it: an entry of its contents
-/// (`item_contents.named_by`) or its video (`items.video_named_by`). It
+/// (`item_contents.named_by`), or its video (`items.video_named_by`), which
+/// the videos route must have written (`uploaded_contents.video`), so bytes
+/// that reached the store another way never open as an item's video. It
 /// starts from the hash's upload records, in upload order, so it never
 /// visits a name written by a wallet without the bytes, and a published
 /// file's first uploader answers first.
-const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by FROM builder.uploaded_contents u \
+const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video FROM builder.uploaded_contents u \
        WHERE u.hash = {hash} ORDER BY u.created_at, u.uploaded_by OFFSET 0) w \
      CROSS JOIN LATERAL (SELECT 1 FROM builder.item_contents ic \
        JOIN builder.items i ON i.id = ic.item_id \
@@ -1421,7 +1423,7 @@ const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by FROM buil
        UNION ALL SELECT 1 FROM builder.items i \
        JOIN builder.collections c ON c.id = i.collection_id \
        {chain_join} \
-       WHERE i.video = {hash} AND i.video_named_by = w.uploaded_by \
+       WHERE i.video = {hash} AND i.video_named_by = w.uploaded_by AND w.video \
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
        LIMIT 1) named)";
 

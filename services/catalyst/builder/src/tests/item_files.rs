@@ -267,6 +267,16 @@ async fn video_item(pool: &PgPool, owner: Caller, collection: Uuid, hash: &str, 
     .unwrap();
 }
 
+/// The videos route's mark on the hash's upload record, which an item's
+/// `video` needs before the file opens as one.
+async fn video_record(pool: &PgPool, hash: &str) {
+    sqlx::query("UPDATE builder.uploaded_contents SET video = true WHERE hash = $1")
+        .bind(hash)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn record(pool: &PgPool, hash: &str, size: usize, uploader: Caller) {
     sqlx::query(
         "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, $2, $3)",
@@ -426,6 +436,9 @@ async fn file(pool: &PgPool, store: &Storage, state: File) -> (String, Vec<u8>) 
     };
     if owner_uploads {
         record(pool, &hash, bytes.len(), Owner).await;
+    }
+    if state == KeptVideo {
+        video_record(pool, &hash).await;
     }
     (hash, bytes)
 }

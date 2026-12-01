@@ -389,16 +389,18 @@ mod tests;
 /// each with its `contents` map (`items_collection_created_idx`) and
 /// `missing_content`: whether it names a file whose name's writer never
 /// uploaded it (no `uploaded_contents` row for that hash by the entry's
-/// `named_by`, the attribution the file routes read; for `video.mp4`, none
-/// the videos route wrote), which every preparation and begin of both
-/// publications refuses.
+/// `named_by`, the attribution the file routes read; for `video.mp4` and for
+/// the item's own `video`, none the videos route wrote), which every
+/// preparation and begin of the standard publication refuses.
 pub(super) const SNAPSHOT_QUERY: &str = "SELECT jsonb_build_object('collection', to_jsonb(c), 'items', \
              COALESCE((SELECT jsonb_agg(to_jsonb(i) || jsonb_build_object('contents', \
                COALESCE((SELECT jsonb_object_agg(ic.file, ic.hash) FROM builder.item_contents ic \
                  WHERE ic.item_id=i.id), '{}'::jsonb), 'missing_content', EXISTS (SELECT 1 \
                  FROM builder.item_contents ic WHERE ic.item_id=i.id AND NOT EXISTS (SELECT 1 \
                  FROM builder.uploaded_contents u WHERE u.hash=ic.hash AND u.uploaded_by=ic.named_by \
-                 AND (u.video OR ic.file <> 'video.mp4')))) \
+                 AND (u.video OR ic.file <> 'video.mp4'))) \
+               OR (i.video IS NOT NULL AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+                 WHERE u.hash=i.video AND u.uploaded_by=i.video_named_by AND u.video))) \
                  ORDER BY i.created_at, i.id) \
                FROM builder.items i WHERE i.collection_id=c.id), '[]'::jsonb)) \
              FROM builder.collections c WHERE c.id=$1 AND c.eth_address=$2";

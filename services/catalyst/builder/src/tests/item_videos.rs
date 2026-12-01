@@ -2108,6 +2108,67 @@ async fn video_missing_for_publication(node: &Node, collection: Uuid) -> bool {
     }
 }
 
+/// An item's `video` is the videos route's own record: bytes `/files` took
+/// for a draft elsewhere, set as a published item's `video`, leave its
+/// publication missing content and never open the file unsigned.
+#[tokio::test]
+async fn only_a_video_the_videos_route_took_is_the_items_video() {
+    let Some(node) = node().await else { return };
+    let model = unique("model");
+    let (collection, item) = smart_wearable(&node, &model).await;
+    let page = b"<!DOCTYPE html><p>not a video</p>".to_vec();
+    let draft = Uuid::new_v4();
+    saved_item(
+        &node.state.items,
+        &address(OWNER_KEY),
+        &json!({
+            "id": draft, "name": "Draft hat", "rarity": "common",
+            "contents": { "extra.bin": hash(&page) },
+        }),
+    )
+    .await;
+    let page_hash = hash(&page);
+    let parts: Vec<(&str, Option<&str>, &[u8])> = vec![(&page_hash, Some("blob"), page.as_slice())];
+    assert_eq!(
+        send(
+            &node.app,
+            Some(OWNER_KEY),
+            &format!("/v1/items/{draft}/files"),
+            Body::from(form(&parts)),
+        )
+        .await
+        .0,
+        200
+    );
+    saved_item(
+        &node.state.items,
+        &address(OWNER_KEY),
+        &json!({
+            "id": item, "name": "Smart hat", "collection_id": collection, "rarity": "common",
+            "video": hash(&page),
+            "contents": { "model.glb": hash(&model) },
+        }),
+    )
+    .await;
+    assert!(
+        video_missing_for_publication(&node, collection).await,
+        "the item's video is no video the videos route took"
+    );
+    let contract = on_chain(&node.pool, collection, true).await;
+    assert_eq!(
+        read(&node, None, &hash(&page), None).await.0,
+        404,
+        "a published item's video opens unsigned only when the videos route wrote it"
+    );
+    super::support::off_chain(&node.pool, &contract).await;
+    sqlx::query("DELETE FROM builder.items WHERE id = $1")
+        .bind(draft)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    cleanup(&node.pool, &[collection], &[hash(&page), hash(&model)]).await;
+}
+
 /// A smart wearable's video counts as uploaded for publication only when the
 /// videos route stored it: the same bytes through `/files` under a second
 /// name of the item, or through a sibling item's files, leave it missing;
