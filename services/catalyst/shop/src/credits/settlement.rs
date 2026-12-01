@@ -70,7 +70,7 @@ const REVOCATION_MAX_ATTEMPTS: i32 = 10;
 const REVOCATION_GAS_CAP: u64 = 300_000;
 /// How far apart two dead looks at a recorded revocation must be before the
 /// row goes back to `pending`: one lookup can be wrong (a lagging
-/// load-balanced backend), two minutes apart agreeing are taken as final.
+/// load-balanced backend), two looks ten minutes apart agreeing are taken as final.
 const REVOCATION_DEAD_CONFIRM_SECS: u32 = 600;
 /// The oldest recorded send a dead look may release. Nodes may prune the
 /// lookup index of old transactions, so for an older send a missing receipt
@@ -958,14 +958,18 @@ impl Revoker {
             }
         };
         let stage = AtomicU8::new(RECORD_NOT_REACHED);
+        let recorded = std::sync::OnceLock::<String>::new();
         let pool = &self.credits.pool;
         let credit_hash = row.credit_hash.as_str();
         let sent = self
             .signer
             .send_direct_call_recorded(to, data, |signed| {
-                let stage = &stage;
+                let (stage, recorded) = (&stage, &recorded);
                 async move {
                     let stored = record_revocation_send(pool, credit_hash, &signed).await?;
+                    if stored {
+                        let _ = recorded.set(signed.hash.clone());
+                    }
                     stage.store(
                         if stored { RECORD_STORED } else { RECORD_LOST },
                         Ordering::SeqCst,
@@ -984,9 +988,14 @@ impl Revoker {
             (Ok(_), _) => Ok(RevocationStep::Sent),
             // Another pass recorded first: its transaction is the row's.
             (Err(_), RECORD_LOST) => Ok(RevocationStep::Nothing),
-            // Recorded, the send failed: the next pass re-sends the bytes.
+            // Recorded, the send failed: the next pass re-sends the bytes,
+            // so the failure is noted without spending an attempt.
             (Err(e), RECORD_STORED) => {
                 tracing::warn!(credit_hash = %row.credit_hash, error = %e, "recorded revokeCredits was not sent; the next pass re-sends it");
+                if let Some(hash) = recorded.get() {
+                    self.note_sent_error(&row.credit_hash, hash, &e.to_string(), false)
+                        .await?;
+                }
                 Ok(RevocationStep::Error)
             }
             (Err(e), _) => {
@@ -1001,8 +1010,10 @@ impl Revoker {
     /// that can never mine (a finalized transaction holds its nonce),
     /// confirmed by two looks [`REVOCATION_DEAD_CONFIRM_SECS`] apart, goes
     /// back to `pending` so the next pass signs it again. Waiting for
-    /// finality spends no attempt: the row stays in the sweep until it
-    /// settles.
+    /// finality or a refused send spends no attempt: the row stays in the
+    /// sweep until it settles. Recorded bytes that cannot be re-sent (not
+    /// hex, or hashing to another hash than the row's) spend one, so such a
+    /// row leaves the sweep at the attempt limit.
     async fn resend(
         &self,
         credit_hash: &str,
@@ -1023,7 +1034,8 @@ impl Revoker {
                 Ok(RevocationStep::Nothing)
             }
             Err(e) => {
-                self.note_sent_error(credit_hash, tx_hash, &e.to_string(), false)
+                let permanent = matches!(e, SendError::Internal(_));
+                self.note_sent_error(credit_hash, tx_hash, &e.to_string(), permanent)
                     .await?;
                 Ok(RevocationStep::Error)
             }

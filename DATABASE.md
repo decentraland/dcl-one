@@ -6046,9 +6046,25 @@ Invariants:
   `sent` with a `last_error` for manual reconciliation.
 - A failed send of recorded bytes, re-sends, finality waits and dead looks at
   a recent send spend no attempt, so a recorded row stays in the sweep until
-  its receipt settles it. A receipt read error spends one.
+  its receipt settles it; a failed send after the record still notes
+  `last_error` (fenced on `sent` and `tx_hash`). A receipt read error spends
+  one, as do recorded bytes that cannot be re-sent (not hex, or hashing to
+  another hash than `tx_hash`), so such a row leaves the sweep at the limit.
 - A row sent before migration `0096` has no `signed_tx`; it is polled for its
-  receipt only.
+  receipt only. If its transaction was dropped it stays `sent`: once a block
+  explorer shows no transaction at that hash and the relayer's finalized
+  nonce has passed it, reset the row by hand so the next pass signs again
+  (`revokeCredits` of an already revoked hash is a no-op on chain):
+
+  ```sql
+  UPDATE credits.revocations
+     SET status = 'pending', tx_hash = NULL, signed_tx = NULL, sent_at = NULL,
+         dead_seen_at = NULL, attempts = 0,
+         last_error = 'manual reset: recorded send never mined',
+         updated_at = timezone('UTC', now())
+   WHERE credit_hash = '<credit hash>' AND status = 'sent'
+     AND tx_hash = '<dropped tx hash>' AND signed_tx IS NULL;
+  ```
 
 The writes are single-row primary-key updates on the rows the page read; the
 three nullable columns add no index and no rewrite.

@@ -28,7 +28,11 @@ struct Chain {
     sent: Vec<String>,
     receipts: HashMap<String, &'static str>,
     count: u64,
+    /// The `finalized` count when it lags `count`.
+    finalized: Option<u64>,
     unknown: bool,
+    /// `eth_sendRawTransaction` answers an error and keeps nothing.
+    refuse_sends: bool,
 }
 
 impl Default for Chain {
@@ -37,7 +41,9 @@ impl Default for Chain {
             sent: Vec::new(),
             receipts: HashMap::new(),
             count: 5,
+            finalized: None,
             unknown: false,
+            refuse_sends: false,
         }
     }
 }
@@ -60,7 +66,11 @@ async fn fake_chain() -> (String, Shared) {
             "eth_gasPrice" => ok(json!("0x3b9aca00")),
             "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
             "eth_getTransactionCount" => {
-                let count = chain.lock().unwrap().count;
+                let chain = chain.lock().unwrap();
+                let count = match (req["params"][1].as_str(), chain.finalized) {
+                    (Some("finalized"), Some(finalized)) => finalized,
+                    _ => chain.count,
+                };
                 ok(json!(format!("{count:#x}")))
             }
             "eth_blockNumber" => ok(json!("0x50")),
@@ -68,6 +78,11 @@ async fn fake_chain() -> (String, Shared) {
                 json!({ "number": "0x50", "baseFeePerGas": "0x3b9aca00", "timestamp": "0x6553f100" }),
             ),
             "eth_sendRawTransaction" => {
+                if chain.lock().unwrap().refuse_sends {
+                    return Json(
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "insufficient funds for gas * price + value" } }),
+                    );
+                }
                 let raw = req["params"][0].as_str().unwrap_or("").to_string();
                 let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
                 chain.lock().unwrap().sent.push(raw);
@@ -430,5 +445,134 @@ async fn passes_send_a_queued_revocation_then_confirm_it() {
     assert_eq!((second.sent, second.confirmed, second.errors), (0, 1, 0));
     assert_eq!(state(&db.pool, &hash).await.0, "confirmed");
     assert_eq!(chain.lock().unwrap().sent.len(), 1);
+    db.drop().await;
+}
+
+/// `(last_error, dead_seen_at)` of a row.
+async fn notes(pool: &sqlx::PgPool, hash: &str) -> (Option<String>, Option<chrono::NaiveDateTime>) {
+    sqlx::query_as(
+        "SELECT last_error, dead_seen_at FROM credits.revocations WHERE credit_hash = $1",
+    )
+    .bind(hash)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A send refused after its record (an unfunded relayer) leaves the row
+/// `sent` with its bytes and the cause in `last_error`, spending no attempt;
+/// the next step re-sends exactly those bytes.
+#[tokio::test]
+async fn a_recorded_send_that_fails_is_noted_and_resent_next_pass() {
+    let Some(db) = OwnDatabase::create("revoke_send_fail").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xf6);
+    enqueue(&db.pool, &hash).await;
+    chain.lock().unwrap().refuse_sends = true;
+    let pending = row(&hash, "pending", None, None);
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Error);
+    assert!(chain.lock().unwrap().sent.is_empty());
+    let (status, tx_hash, signed_tx, attempts) = state(&db.pool, &hash).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
+    let (tx_hash, signed_tx) = (tx_hash.unwrap(), signed_tx.unwrap());
+    let (last_error, _) = notes(&db.pool, &hash).await;
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("insufficient funds")),
+        "the cause is on the row: {last_error:?}"
+    );
+
+    chain.lock().unwrap().refuse_sends = false;
+    let sent = row(&hash, "sent", Some(&tx_hash), Some(&signed_tx));
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Nothing);
+    assert_eq!(
+        chain.lock().unwrap().sent,
+        [signed_tx],
+        "the recorded bytes go out"
+    );
+    assert_eq!(state(&db.pool, &hash).await.3, 0);
+    db.drop().await;
+}
+
+/// Another transaction holds the recorded nonce at `latest` but not yet at
+/// `finalized`: the step waits, noting why, with no dead look and no attempt.
+#[tokio::test]
+async fn a_send_waiting_for_finality_spends_no_attempt() {
+    let Some(db) = OwnDatabase::create("revoke_finality").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xf7);
+    enqueue(&db.pool, &hash).await;
+    let pending = row(&hash, "pending", None, None);
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Sent);
+    let (_, tx_hash, signed_tx, _) = state(&db.pool, &hash).await;
+    let sent = row(&hash, "sent", tx_hash.as_deref(), signed_tx.as_deref());
+    {
+        let mut chain = chain.lock().unwrap();
+        chain.count = 6;
+        chain.finalized = Some(5);
+        chain.unknown = true;
+    }
+    for _ in 0..3 {
+        assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Error);
+    }
+    let (status, _, _, attempts) = state(&db.pool, &hash).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 0));
+    let (last_error, dead_seen_at) = notes(&db.pool, &hash).await;
+    assert!(last_error.is_some_and(|e| e.contains("not yet final")));
+    assert!(dead_seen_at.is_none(), "not final, not dead");
+    assert_eq!(
+        chain.lock().unwrap().sent.len(),
+        1,
+        "nothing re-sent while waiting"
+    );
+    db.drop().await;
+}
+
+/// Recorded bytes that hash to another hash than the row's are never sent;
+/// each look spends an attempt, so the row leaves the sweep at the limit.
+#[tokio::test]
+async fn recorded_bytes_of_another_hash_spend_attempts() {
+    let Some(db) = OwnDatabase::create("revoke_mismatch").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xf8);
+    enqueue(&db.pool, &hash).await;
+    let pending = row(&hash, "pending", None, None);
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Sent);
+    let (_, _, signed_tx, _) = state(&db.pool, &hash).await;
+    let other = format!("0x{}", "12".repeat(32));
+    sqlx::query("UPDATE credits.revocations SET tx_hash = $2 WHERE credit_hash = $1")
+        .bind(&hash)
+        .bind(&other)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mismatched = row(&hash, "sent", Some(&other), signed_tx.as_deref());
+    assert_eq!(
+        revoker.step(&mismatched).await.unwrap(),
+        RevocationStep::Error
+    );
+    assert_eq!(
+        revoker.step(&mismatched).await.unwrap(),
+        RevocationStep::Error
+    );
+    let (status, _, _, attempts) = state(&db.pool, &hash).await;
+    assert_eq!((status.as_str(), attempts), ("sent", 2));
+    let (last_error, _) = notes(&db.pool, &hash).await;
+    assert!(last_error.is_some_and(|e| e.contains("not re-sending")));
+    assert_eq!(
+        chain.lock().unwrap().sent.len(),
+        1,
+        "the mismatched bytes are not re-sent"
+    );
     db.drop().await;
 }
