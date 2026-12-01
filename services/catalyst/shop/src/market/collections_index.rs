@@ -8645,6 +8645,57 @@ mod tests {
         assert_eq!(scan, 2, "pinned again while its pages were read");
     }
 
+    /// The status counts an event once: disputed by one scan and deferred by
+    /// the next, which reads it again and fails to read its transaction, it
+    /// is disputed, not deferred, until that scan settles it.
+    #[tokio::test]
+    async fn an_event_disputed_and_deferred_counts_once() {
+        use super::super::curation_attestation::read_status;
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut txs = fixture["transactions"].clone();
+        let later = fixture_hash(&fixture, "0x3c860d157e");
+        txs[&later]["input"] = json!(format!("0x81c9308e{}", "00".repeat(32)));
+        txs[&later]["from"] = json!(OLDER);
+        let (rpc_url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.disagreed, 1);
+        // The next scan reads it again, and its transaction read fails.
+        sqlx::query(
+            "UPDATE shop.curation_attestation \
+             SET negatives_at = timezone('UTC', now()) - interval '2 days', debt_checked_at = NULL",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        chain.tx_errors.lock().unwrap().insert(97_780_435);
+        repair(&pool, &rpc_url, &graph_url, 1000).await;
+        let (scan, retries): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT scan_id FROM shop.curation_attestation), \
+                    (SELECT count(*) FROM shop.curation_attestation_retry WHERE block_number = 97780435)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((scan, retries), (2, 1), "deferred by the next scan");
+        assert_eq!(disagreements(&pool).await, [(97_780_435, 8)]);
+        let status = read_status(&pool).await;
+        assert_eq!(
+            (status["disagreed"].clone(), status["deferred"].clone()),
+            (json!(1), json!(0)),
+            "{status}"
+        );
+    }
+
     /// `/v1/indexes` reads the repair's status at most once every thirty
     /// seconds (the calls in between get that read), and a read that can't
     /// finish within two seconds (here, the events table locked) answers
@@ -9010,6 +9061,155 @@ mod tests {
             (vec![(97_780_435, 8)], None),
             "disputed on the tenth, its run ended"
         );
+    }
+
+    /// An answer still in flight once the event is disputed leaves it
+    /// settled: after nine empty answers, two attempts read the tenth and
+    /// the eleventh together; the first save disputes it, and the second,
+    /// waiting on the scan's lock, writes neither a new run nor a deferral
+    /// for it, so no count reads it as deferred.
+    #[tokio::test]
+    async fn an_answer_in_flight_after_the_tenth_leaves_the_dispute_settled() {
+        use std::time::Duration;
+        let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        let (rpc_url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        chain.empty_logs.lock().unwrap().insert(97_780_435);
+        let due = "UPDATE shop.curation_attestation_retry \
+                   SET retry_after = timezone('UTC', now()) - interval '1 second'";
+        for _ in 0..9 {
+            sqlx::query(due).execute(&pool).await.unwrap();
+            repair(&pool, &rpc_url, &graph_url, 1000).await;
+        }
+        let run = "SELECT reads FROM shop.curation_attestation_absent \
+                   WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8";
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            9
+        );
+        sqlx::query(due).execute(&pool).await.unwrap();
+        *chain.empty_meet.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let mut holder = pool.begin().await.unwrap();
+        let held: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.curation_attestation_absent IN SHARE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let attempt = || {
+            let (pool, rpc_url, graph_url) = (pool.clone(), rpc_url.clone(), graph_url.clone());
+            tokio::spawn(async move {
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &graph_url,
+                    1000,
+                    usize::MAX,
+                    Duration::from_secs(12),
+                )
+                .await
+            })
+        };
+        let (first, second) = (attempt(), attempt());
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                let queued: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity t \
+                                    JOIN pg_stat_activity s ON t.pid = ANY (pg_blocking_pids(s.pid)) \
+                                    WHERE s.datname = current_database() AND $1 = ANY (pg_blocking_pids(t.pid)))",
+                )
+                .bind(held)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if queued {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both attempts at their saves, one waiting on the other's");
+        holder.rollback().await.unwrap();
+        first.await.unwrap();
+        second.await.unwrap();
+        let left: Option<i32> = sqlx::query_scalar(run).fetch_optional(&pool).await.unwrap();
+        let deferred: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.curation_attestation_retry \
+             WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (disagreements(&pool).await, left, deferred),
+            (vec![(97_780_435, 8)], None, 0),
+            "one dispute, no run, no deferral"
+        );
+    }
+
+    /// A read whose event another attempt settles meanwhile (disputes it
+    /// under this scan, or gives it its row) writes no run of empty answers
+    /// and no deferral for it: an empty answer and a failed transaction
+    /// read alike, each landing after the other attempt's write (here, as
+    /// the attempt's log read is answered).
+    #[tokio::test]
+    async fn a_read_for_an_event_settled_meanwhile_leaves_it_settled() {
+        let fixture = curation_fixture();
+        let later = fixture_hash(&fixture, "0x3c860d157e").to_ascii_lowercase();
+        let disputed = "INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
+                        SELECT 'matic', 97780435, 8, 'contradicts: another attempt', scan_id \
+                        FROM shop.curation_attestation"
+            .to_string();
+        let resolved = format!(
+            "INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved) \
+             VALUES ('matic', 97780435, 8, '{later}', 0, true)"
+        );
+        for (case, settle) in [
+            ("an empty answer, disputed meanwhile", &disputed),
+            ("a failed transaction read, disputed meanwhile", &disputed),
+            ("an empty answer, given its row meanwhile", &resolved),
+            (
+                "a failed transaction read, given its row meanwhile",
+                &resolved,
+            ),
+        ] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            let (rpc_url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+            if case.starts_with("an empty answer") {
+                chain.empty_logs.lock().unwrap().insert(97_780_435);
+            } else {
+                chain.tx_errors.lock().unwrap().insert(97_780_435);
+            }
+            *chain.meanwhile.lock().unwrap() = Some((pool.clone(), vec![settle.clone()]));
+            repair(&pool, &rpc_url, &graph_url, 1000).await;
+            assert!(chain.meanwhile.lock().unwrap().is_none(), "{case}: settled");
+            let left: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM shop.curation_attestation_absent \
+                         WHERE block_number = 97780435 AND log_index = 8), \
+                        (SELECT count(*) FROM shop.curation_attestation_retry \
+                         WHERE block_number = 97780435 AND log_index = 8)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(left, (0, 0), "{case}: (run, deferral) written for it");
+        }
     }
 
     /// A read that finds the event's log ends its run of empty answers,

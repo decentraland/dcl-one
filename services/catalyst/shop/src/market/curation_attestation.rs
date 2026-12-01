@@ -2526,10 +2526,11 @@ struct Saved {
 /// identity), with that event's disagreement and deferral cleared in the
 /// same statement; each disagreement recorded, and each event whose
 /// evidence was missing deferred (30 seconds, doubling, at most an hour),
-/// for a covered candidate only; the run of empty log answers extended for
-/// an absent one (a disagreement instead, once the count written reaches
-/// [`ABSENT_AFTER`]), and ended for any other read, fresh log evidence
-/// included;
+/// for a covered candidate only, and not for one another attempt settled
+/// meanwhile (disputed by this scan, or given its row); the run of empty
+/// log answers extended for an absent one, with the same exceptions (a
+/// disagreement instead, once the count written reaches [`ABSENT_AFTER`]),
+/// and ended for any other read, fresh log evidence included;
 /// the next round's size, `chunk`; and the log `evidence`: kept, or
 /// forgotten along with that of every event settled. `None`, with nothing
 /// written, when the scan or the walk moved.
@@ -2563,7 +2564,10 @@ async fn save(
         .filter(|(_, v)| matches!(v, Verdict::Absent))
         .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
         .collect();
+    // An event another attempt settled meanwhile (disputed by this scan, or
+    // given its row) is left out: its run and its deferral are over.
     let mut reached: BTreeSet<(i64, i32)> = BTreeSet::new();
+    let mut pending: BTreeSet<(i64, i32)> = BTreeSet::new();
     if !absent.is_empty() {
         let runs: Vec<(i64, i32, i32)> = sqlx::query_as(
             "INSERT INTO shop.curation_attestation_absent AS a (network, block_number, log_index, reads) \
@@ -2571,6 +2575,11 @@ async fn save(
              WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
                            WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
                              AND v.log_index = u.l AND v.event_digest = u.d) \
+               AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
+                               WHERE s.network = $1 AND s.scan_id = $5 AND s.block_number = u.b \
+                                 AND s.log_index = u.l) \
+               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET reads = a.reads + 1 \
              RETURNING block_number, log_index, reads",
         )
@@ -2581,11 +2590,13 @@ async fn save(
         .bind(scan.id)
         .fetch_all(&mut *tx)
         .await?;
-        reached = runs
-            .into_iter()
-            .filter(|(.., reads)| *reads >= ABSENT_AFTER)
-            .map(|(b, l, _)| (b, l))
-            .collect();
+        for (b, l, reads) in runs {
+            if reads >= ABSENT_AFTER {
+                reached.insert((b, l));
+            } else {
+                pending.insert((b, l));
+            }
+        }
     }
     let verdicts: Vec<(&Candidate, Verdict)> = verdicts
         .iter()
@@ -2600,10 +2611,9 @@ async fn save(
             other => (*c, other.clone()),
         })
         .collect();
-    let still_absent = verdicts
-        .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Absent))
-        .count();
+    // Only the absent events whose run was written, short of the threshold,
+    // stay deferred.
+    let still_absent = pending.len();
     let confirmed: Vec<(&Candidate, &str, i32, Option<&str>, bool)> = verdicts
         .iter()
         .filter_map(|(c, v)| match v {
@@ -2672,7 +2682,11 @@ async fn save(
     let disputed = record_disagreements(&mut tx, scan, &verdicts).await?;
     let deferred: BTreeMap<(i64, i32), String> = verdicts
         .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Absent))
+        .filter(|(c, v)| match v {
+            Verdict::Unsettled => true,
+            Verdict::Absent => pending.contains(&(c.block_number, c.log_index)),
+            _ => false,
+        })
         .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
         .collect();
     if !deferred.is_empty() {
@@ -2683,6 +2697,11 @@ async fn save(
              WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
                            WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
                              AND v.log_index = u.l AND v.event_digest = u.d) \
+               AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
+                               WHERE s.network = $1 AND s.scan_id = $5 AND s.block_number = u.b \
+                                 AND s.log_index = u.l) \
+               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET attempts = r.attempts + 1, \
                  retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(r.attempts, 10)), interval '1 hour')",
         )
@@ -2904,7 +2923,9 @@ async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
     };
     let (disagreed, deferred): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM shop.curation_disagreement WHERE network = 'matic'), \
-                (SELECT count(*) FROM shop.curation_attestation_retry WHERE network = 'matic')",
+                (SELECT count(*) FROM shop.curation_attestation_retry r WHERE r.network = 'matic' \
+                    AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d WHERE d.network = r.network \
+                                    AND d.block_number = r.block_number AND d.log_index = r.log_index))",
     )
     .fetch_one(&mut *tx)
     .await?;

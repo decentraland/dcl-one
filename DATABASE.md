@@ -4075,7 +4075,11 @@ correctly indexed view of the same Polygon deployment.
   deferred for good. Only empty answers count, in a run kept apart from the
   deferral's attempts (`shop.curation_attestation_absent`): other missing
   evidence before them counts for nothing, and a read with any other
-  outcome ends the run. The next scan reads the event again.
+  outcome ends the run. The next scan reads the event again. Within a scan
+  a dispute is final: an answer still in flight for a disputed event (or
+  one given its row meanwhile) writes neither a run nor a deferral. In the
+  counts an event with a dispute standing is disputed, not deferred, even
+  while a later scan's re-read of it is deferred.
 - **Fences.** A scan belongs to the walk it was pinned on: its owner
   generation and epoch are stored with the pin, and once either moves a new
   scan is pinned, in one transaction that drops the old scan's staging,
