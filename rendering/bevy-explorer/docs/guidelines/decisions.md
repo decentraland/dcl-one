@@ -1407,31 +1407,35 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The local player's animation states (#2576).** The movement scene's animator table
   (`movement-scene/src/character-animator.ts`) carries the base layer of Unity's avatar animator
   with its values. Kept differences:
-  - Locomotion plays one clip instead of blending the Movement tree: the tree's dominant child
-    at the movement blend, the same pick that gives the jump states their tier, at the rate the
-    tree plays. A gait change or a stop switches between the clips (a stop from jog passes
-    through walk to idle) where Unity fades their weights. A switch between Walk, Jog and Run
-    starts the new clip at the normalized time the engine reports for the clip it replaces, as
-    the tree's children share one normalized time: the three clips put each foot down at nearly
-    the same normalized time (the right at 0.03 to 0.10, the left at 0.53 to 0.60), so no clip
-    has an offset. A switch from or to Idle starts the clip at its first frame. Every switch
-    between Idle, Walk, Jog and Run cross-fades over 0.1 s. The clip switches at the blend's
-    midpoint between two gaits, where Unity has already moved half the weight, so a 0.2 s fade
-    showed each gait about 0.1 s late: full Jog 0.52 s into a start, full Run 0.28 s after
-    Shift, full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38 to 0.40, 0.18
-    to 0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s. A start switches
-    from Idle to Walk on its first tick, so Walk is full at 0.12 s, where Unity reaches it at
-    0.18 to 0.20 s as the blend rises to 1. An avatar moving under its keys plays at least the
-    walk: below a blend of 0.5, where Idle has the largest weight, a slow walk (a scene's walk
-    speed of 0.6 m/s settles at 0.4) and the first 0.1 s of every start play Walk at the tree's
-    rate, where Unity mixes up to half walk into Idle. Above a gait's default speed, where the
-    blend stays at the gait's index, the clip plays faster by the ground speed over that
-    default: a scene's walk of 7.5 m/s plays Walk 5 times as fast. Unity keeps the tree's rate
-    there, so its feet slide. A rate that keeps the feet planted at every speed, the ground
-    speed over the clip's foot speed, was tried and looked worse: the default jog would cycle
-    2.14 times as fast, so the rate only grows above the gait's default speed. The glide loop
-    likewise plays one of its poses, picked by horizontal speed. The trees still time the
-    transitions. Weighted blending needs the engine (#2698).
+  - Locomotion plays one clip instead of blending the Movement tree. The glide loop likewise
+    plays one of its poses, picked by horizontal speed. The trees still time the transitions.
+    Weighted blending needs the engine (#2698).
+    - The clip is the tree's dominant child at the movement blend, the same pick that gives the
+      jump states their tier, at the rate the tree plays. A gait change or a stop switches
+      between the clips (a stop from jog passes through walk to idle) where Unity fades their
+      weights.
+    - An avatar moving under its keys plays at least the walk: below a blend of 0.5, where Idle
+      has the largest weight, a slow walk (a scene's walk speed of 0.6 m/s settles at 0.4) and
+      the first 0.1 s of every start play Walk at the tree's rate, where Unity mixes up to half
+      walk into Idle.
+    - A switch between Walk, Jog and Run starts the new clip at the normalized time the engine
+      reports for the clip it replaces, as the tree's children share one normalized time: the
+      three clips put each foot down at nearly the same normalized time (the right at 0.03 to
+      0.10, the left at 0.53 to 0.60), so no clip has an offset. A switch from or to Idle starts
+      the clip at its first frame.
+    - Every switch between Idle, Walk, Jog and Run cross-fades over 0.1 s. The clip switches at
+      the blend's midpoint between two gaits, where Unity has already moved half the weight, so
+      a 0.2 s fade showed each gait about 0.1 s late: full Jog 0.52 s into a start, full Run
+      0.28 s after Shift, full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38
+      to 0.40, 0.18 to 0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
+      A start switches from Idle to Walk on its first tick, so Walk is full at 0.12 s, where
+      Unity reaches it at 0.18 to 0.20 s as the blend rises to 1.
+    - Above a gait's default speed, where the blend stays at the gait's index, the clip plays
+      faster by the ground speed over that default: a scene's walk of 7.5 m/s plays Walk 5 times
+      as fast. Unity keeps the tree's rate there, so its feet slide.
+    - A rate that keeps the feet planted at every speed, the ground speed over the clip's foot
+      speed, was tried and looked worse: the default jog would cycle 2.14 times as fast, so the
+      rate only grows above the gait's default speed.
   - No jump or double jump starts while the glider is open, opening included: the glider is
     part of the glide clips, and a jump clip would hide it.
   - When the glide's end and its loop are both due on one update, the end plays; in Unity the
