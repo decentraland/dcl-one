@@ -28,7 +28,6 @@
     "telemetry:check": "node scripts/telemetry-catalog.mts --check",
     "gen:schemas": "node scripts/gen-zod-schemas.mts",
     "gen:schemas:check": "node scripts/gen-zod-schemas.mts --check",
-    "check:flowmap": "tsx scripts/check-flowmap-routes.mts",
     "smoke": "node scripts/drive/smoke.mts",
     "drive:cast": "node scripts/drive/cast.mts",
     "drive:scene-world": "node scripts/drive/scene-world.mts",

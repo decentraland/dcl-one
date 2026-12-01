@@ -6120,10 +6120,6 @@
           "kind": "directory"
         },
         {
-          "name": "flow-map",
-          "kind": "directory"
-        },
-        {
           "name": "help",
           "kind": "directory"
         },
@@ -7347,27 +7343,6 @@
         },
         {
           "name": "types.ts",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/apps/sites/flow-map",
-      "entries": [
-        {
-          "name": "ExFlowMapPage.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "FlowMapPage.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "FlowMapPage.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "flowmappage.css",
           "kind": "regular"
         }
       ]
@@ -10039,10 +10014,6 @@
           "kind": "regular"
         },
         {
-          "name": "flow-map",
-          "kind": "directory"
-        },
-        {
           "name": "format.ts",
           "kind": "regular"
         },
@@ -10105,23 +10076,6 @@
         {
           "name": "validate",
           "kind": "directory"
-        }
-      ]
-    },
-    {
-      "path": "library/web-core/flow-map",
-      "entries": [
-        {
-          "name": "explorer.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "index.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "model.ts",
-          "kind": "regular"
         }
       ]
     },
@@ -16647,18 +16601,6 @@
       "sha256": "38109a7f7250b19ed327d767263c22a526232ed496eec49963ef2d0506c05690"
     },
     {
-      "path": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "sha256": "c18d3f16ebfa0417472b15bec5afd15117871f3f028aa6defd068eda4ae4fe92"
-    },
-    {
-      "path": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "sha256": "4920607efe68202586a6c5f257c667b555e0baf1c9572eb22f39bb766a074369"
-    },
-    {
-      "path": "library/ui/apps/sites/flow-map/flowmappage.css",
-      "sha256": "6bcfd932c5eb7dafc099d2f601d49cc5d2c97f4cab472196bd964e2865196302"
-    },
-    {
       "path": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "sha256": "1b9fe95933e4e83b47397f4322849e3547cd9d6f398893965b1ab312e66b40c2"
     },
@@ -16748,7 +16690,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6392cab9fd27be7ef2a7b8c278a0587096bd3bf994d3d9f6537bcd8325af5d79"
+      "sha256": "2ad2cdacb761c1ec8e2c3090ab269bafa0971fb7e9e33b1c4a2299c68e58b8ca"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -17901,18 +17843,6 @@
     {
       "path": "library/ui/text-styles.ts",
       "sha256": "4773405ca36626654766668f714cf43b38884e8dedbcd705a7dd30289c0dacff"
-    },
-    {
-      "path": "library/web-core/flow-map/explorer.ts",
-      "sha256": "0937d5220900756734ad37ba4a5f71d1e907c592cc49d00b4758831a0d5f0198"
-    },
-    {
-      "path": "library/web-core/flow-map/index.ts",
-      "sha256": "42fc993f4abf52f692413b817f33aa27325dd5fc17cd71dc081d23d4705dfde3"
-    },
-    {
-      "path": "library/web-core/flow-map/model.ts",
-      "sha256": "4d9c5e113130e23bded3bc50d8236f74d396d2c0f8a1f7d9dca4dec3c47285ef"
     },
     {
       "path": "library/web-core/multiplayer-test/rules.ts",
@@ -58954,66 +58884,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/web-core/flow-map/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/web-core/flow-map/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "to": "library/web-core/flow-map/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/flowmappage.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/flowmappage.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/apps/sites/flow-map/flowmappage.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "to": "library/ui/components/Button/Button.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/help/HelpAccordion.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -60976,21 +60846,6 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/events/locale.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68446,51 +68301,6 @@
     {
       "from": "library/ui/text-styles.ts",
       "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/explorer.ts",
-      "to": "library/web-core/flow-map/model.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/explorer.ts",
-      "to": "library/web-core/flow-map/model.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/explorer.ts",
-      "to": "library/web-core/flow-map/model.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/explorer.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/explorer.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/explorer.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/model.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/model.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/web-core/flow-map/index.ts",
-      "to": "library/web-core/flow-map/model.ts",
       "kind": "test:runtime"
     },
     {
@@ -72805,16 +72615,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/help/HelpAccordion.tsx",
       "kind": "type"
     },
@@ -73686,21 +73486,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/text-styles.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/web-core/flow-map/explorer.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/web-core/flow-map/index.ts",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/web-core/flow-map/model.ts",
       "kind": "type"
     },
     {

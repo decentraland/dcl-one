@@ -21,7 +21,6 @@ The browser logic the web apps share, with no UI ([ADR](../../docs/adr/2026-11-1
 | `connection-speed.ts` | The link speed from one uncached probe download, which the creators item editor and the Shop's previews choose their renderer by |
 | `place-view.ts` | Whether a place has a thumbnail of its own, and the viewer's relation to a place |
 | `freshness/` | How old a cached copy is: its stamp, the older of two copies, a coarse duration, the per-section freshness model and the page's store of the newest stamp per domain |
-| `flow-map/` | The node, edge and section model of the flow map and its statistics, and the Explorer's (`/play`) map built on it |
 | `status-copy.ts` | The copy and art of the HTTP error screens, shared by the Sites status page and the static error pages |
 | `creator-hub-host.ts` | The Creator Hub host contract: its paths, scope and the installed host |
 | `multiplayer-test/` | The Creator Hub multiplayer test: its lanes, launch rules and limits (`rules.ts`), the sidecar's run, report and event types with their normalizers (`types.ts`), and the client of the local sidecar (`sidecar.ts`) |

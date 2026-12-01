@@ -112,7 +112,6 @@ export {
   type RemindControl,
   type UpcomingEventCardProps
 } from './events/types'
-export { default as ExFlowMapPage } from './flow-map/ExFlowMapPage'
 export { HelpAccordion } from './help/HelpAccordion'
 export { HelpChatBanner } from './help/HelpChatBanner'
 export { HelpPage } from './help/HelpPage'

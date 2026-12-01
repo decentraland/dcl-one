@@ -41,7 +41,6 @@ const OUTSIDE_LEGACY_SITES = [
   "/builder",
   "/play",
   "/explorer",
-  "/explorer-map",
   "/client",
   "/creator-hub",
   "/editor-scene",
