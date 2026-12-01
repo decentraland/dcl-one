@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+
+import { railIdentity } from "./railIdentity";
+import { encodeTokenId } from "./token-id";
+
+const ON_POLYGON = { chainId: 137, network: "MATIC" };
+const ON_ETHEREUM = { chainId: 1, network: "ETHEREUM" };
+
+describe("the related rail's anchor", () => {
+  it("takes the network from the shown row before the navigation's or the metadata's", () => {
+    expect(railIdentity({ routeItemId: "3", routeTokenId: null, shown: [ON_ETHEREUM], passed: ON_POLYGON, meta: ON_POLYGON })).toEqual({ network: "ETHEREUM", itemId: "3" });
+    expect(railIdentity({ routeItemId: "3", routeTokenId: null, shown: [null], passed: ON_ETHEREUM, meta: ON_POLYGON })).toEqual({ network: "ETHEREUM", itemId: "3" });
+    expect(railIdentity({ routeItemId: "3", routeTokenId: null, shown: [null], passed: null, meta: { network: "ETHEREUM" } })).toEqual({ network: "ETHEREUM", itemId: "3" });
+  });
+
+  it("reads each row's chain before its network's name", () => {
+    expect(railIdentity({ routeItemId: "3", routeTokenId: null, shown: [{ chainId: 1, network: "MATIC" }], passed: null, meta: null }).network).toBe("ETHEREUM");
+  });
+
+  it("names no network while no row does", () => {
+    expect(railIdentity({ routeItemId: "3", routeTokenId: null, shown: [null], passed: null, meta: null })).toEqual({ network: undefined, itemId: "3" });
+  });
+
+  it("takes a token's item from its row, and derives it from the token ID only for a Polygon (collections-v2) token", () => {
+    const v2 = encodeTokenId("7", "42");
+    expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [{ ...ON_ETHEREUM, itemId: "7" }, null], passed: null, meta: null }).itemId).toBe("7");
+    expect(railIdentity({ routeItemId: null, routeTokenId: v2, shown: [null, null], passed: ON_POLYGON, meta: null }).itemId).toBe("7");
+    expect(railIdentity({ routeItemId: null, routeTokenId: "42", shown: [null, null], passed: ON_ETHEREUM, meta: null }).itemId).toBeNull();
+    expect(railIdentity({ routeItemId: null, routeTokenId: v2, shown: [null, null], passed: null, meta: null })).toEqual({ network: undefined, itemId: null });
+  });
+});
