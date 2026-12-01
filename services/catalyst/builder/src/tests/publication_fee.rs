@@ -192,6 +192,29 @@ async fn a_creators_own_draft_costs_its_items_rarities_rounded_up_to_a_cent() {
         (publication.id, stored.as_str(), 3, 2201),
         "two rarities of 10 USD and one of 2.005 USD"
     );
+    assert_eq!(
+        fee.mana_wei, "8000000000000000005",
+        "and what the manager pulls in MANA, at the rarities contract's own price"
+    );
+}
+
+/// The chain's prices are the node's to read, not the caller's to fix: a sum
+/// beyond what a fee can carry is answered as unavailable, not as a bad
+/// request, so the app can offer MANA instead of showing a refusal.
+#[tokio::test]
+async fn a_fee_beyond_what_it_can_carry_is_the_nodes_to_answer_for() {
+    let Some(node) = node_with_boundless_prices().await else {
+        return;
+    };
+    let owner = address(OWNER_KEY);
+    let publication = Publication::of(&owner, &["common", "common"]);
+    draft(&node, &publication).await;
+
+    assert_eq!(
+        refusal(&node, OWNER_KEY, &publication.data()).await.0,
+        503,
+        "the node cannot tell the fee"
+    );
 }
 
 #[tokio::test]
@@ -363,6 +386,32 @@ async fn a_rarity_the_chain_does_not_list_or_prices_it_cannot_read_are_refused()
     let publication = Publication::of(&owner, &["common"]);
     draft(&blind, &publication).await;
     assert_eq!(refusal(&blind, OWNER_KEY, &publication.data()).await.0, 503);
+}
+
+/// A chain whose rarity prices are the largest a word holds, so any sum of
+/// two overflows.
+async fn node_with_boundless_prices() -> Option<Node> {
+    let pool = scratch_pool(8).await?;
+    let subgraph = FakeCommittee::with(&[]);
+    let boundless = U256::MAX.to_string();
+    subgraph.set_rarities(Some(&[("common", &boundless, "100000")]));
+    let oracle = FakeOracle::with(&[("common", "4000000000000000000")]);
+    let state = Arc::new(
+        super::support::state(
+            pool.clone(),
+            Some(committee_index(&subgraph).await),
+            crate::Settings {
+                polygon_rpc_url: Some(oracle.url().await),
+                ..crate::Settings::default()
+            },
+        )
+        .await,
+    );
+    Some(Node {
+        pool,
+        state,
+        oracle,
+    })
 }
 
 async fn node_without_rarities() -> Option<Node> {

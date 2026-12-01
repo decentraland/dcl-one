@@ -13,10 +13,12 @@
 //! it: a first transaction may have reverted.
 //!
 //! The fee is what the collection manager charges: each item's rarity price
-//! in USD ([`crate::rarities`]), summed and rounded up to a cent. A rarity
-//! the chain doesn't know refuses the call (400); a rarity whose price the
-//! chain gave is not a number answers 503, since the node, not the caller,
-//! cannot tell the fee.
+//! in USD ([`crate::rarities`]), summed and rounded up to a cent, and the
+//! same items' price in MANA, which is what the manager pulls from the
+//! creator's wallet. A rarity the chain doesn't know refuses the call (400);
+//! a rarity whose price the chain gave is not a number, or a sum beyond what
+//! a fee can carry, answers 503, since the node, not the caller, cannot tell
+//! the fee.
 
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolCall;
@@ -40,9 +42,18 @@ pub struct PublicationFee {
     pub contract: String,
     pub items: usize,
     pub usd_cents: i64,
+    /// What the collection manager pulls in MANA wei, at the rarities
+    /// contract's own oracle.
+    pub mana_wei: String,
 }
 
 const WEI_PER_USD_CENT: u64 = 10_000_000_000_000_000;
+
+/// The chain's own prices add up past what a fee can carry: the node, not
+/// the caller, cannot tell the fee.
+fn out_of_range() -> ApiError {
+    ApiError::service_unavailable("The publication fee is out of range. Try again later.")
+}
 
 fn not_a_publication() -> ApiError {
     ApiError::bad_request("The call is not a publication of a collection on this node's chain")
@@ -125,27 +136,34 @@ pub async fn for_call(
     }
     let rarities = state.rarities.all(state).await?;
     let mut usd = U256::ZERO;
+    let mut mana = U256::ZERO;
     for item in &call.items {
         let rarity = rarities
             .iter()
             .find(|rarity| rarity.name == item.rarity)
             .ok_or_else(|| ApiError::bad_request(format!("Unknown rarity {}", item.rarity)))?;
-        let price = U256::from_str_radix(&rarity.prices.usd, 10).map_err(|_| {
-            ApiError::service_unavailable(format!(
-                "The price of the rarity {} is not a number. Try again later.",
-                item.rarity
-            ))
-        })?;
+        let price = |text: &str| {
+            U256::from_str_radix(text, 10).map_err(|_| {
+                ApiError::service_unavailable(format!(
+                    "The price of the rarity {} is not a number. Try again later.",
+                    item.rarity
+                ))
+            })
+        };
         usd = usd
-            .checked_add(price)
-            .ok_or_else(|| ApiError::bad_request("The publication fee is out of range"))?;
+            .checked_add(price(&rarity.prices.usd)?)
+            .ok_or_else(out_of_range)?;
+        mana = mana
+            .checked_add(price(&rarity.prices.mana)?)
+            .ok_or_else(out_of_range)?;
     }
-    let usd_cents = i64::try_from(usd.div_ceil(U256::from(WEI_PER_USD_CENT)))
-        .map_err(|_| ApiError::bad_request("The publication fee is out of range"))?;
+    let usd_cents =
+        i64::try_from(usd.div_ceil(U256::from(WEI_PER_USD_CENT))).map_err(|_| out_of_range())?;
     Ok(PublicationFee {
         collection: id,
         contract,
         items: call.items.len(),
         usd_cents,
+        mana_wei: mana.to_string(),
     })
 }
