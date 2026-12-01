@@ -954,6 +954,18 @@ describe("a device clock the sign-in relay disagrees with", () => {
     expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.endsWith("/health/live"))).toEqual([]);
   });
 
+  it("goes on when the relay can't be asked: the check only warns, it never blocks", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    await signInWithEmail();
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/shop"));
+    expect(screen.queryByRole("dialog", { name: "Device Clock Out of Sync" })).toBeNull();
+  });
+
   it("does nothing with an email code verified after the page was left", async () => {
     const health = vi.fn(async (_url: string) => new Response(JSON.stringify({ timestamp: Date.now() }), { status: 200 }));
     vi.stubGlobal("fetch", health);

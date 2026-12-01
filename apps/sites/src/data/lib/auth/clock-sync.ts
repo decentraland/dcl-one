@@ -21,18 +21,18 @@ export function isClockSynchronized(serverTimestamp: number, now: number = Date.
 export const CLOCK_CHECK_TIMEOUT_MS = 5_000;
 
 /**
- * Asks the relay for its time (`GET <authApiUrl>/health/live`). True when the clocks agree, and also when the check
- * itself can't be made (a network error, a bad answer, no answer within five seconds): it is best-effort, and must
- * never keep a reader from signing in. The deadline is the page's own timer, so it holds on browsers without
+ * Asks the relay for its time (`GET <authApiUrl>/health/live`): true when the clocks agree, false when they don't, and
+ * null when the check itself couldn't be made (a network error, a bad answer, no answer within five seconds). It is
+ * best-effort: a caller goes on for null, so it never keeps a reader from signing in. The deadline is the page's own timer, so it holds on browsers without
  * `AbortSignal.timeout` (Safari before 16) and through a body that stops arriving; it also aborts the request.
  */
-export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch = fetch): Promise<boolean | null> {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<boolean>((resolve) => {
+  const deadline = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
       controller?.abort();
-      resolve(true);
+      resolve(null);
     }, CLOCK_CHECK_TIMEOUT_MS);
   });
   const check = (async () => {
@@ -42,11 +42,11 @@ export async function checkClockSync(authApiUrl: string, fetchImpl: typeof fetch
     });
     if (!res.ok) {
       void res.body?.cancel().catch(() => {});
-      return true;
+      return null;
     }
     const body = (await res.json().catch(() => null)) as { timestamp?: unknown } | null;
-    return typeof body?.timestamp === "number" && Number.isFinite(body.timestamp) ? isClockSynchronized(body.timestamp) : true;
-  })().catch(() => true);
+    return typeof body?.timestamp === "number" && Number.isFinite(body.timestamp) ? isClockSynchronized(body.timestamp) : null;
+  })().catch(() => null);
   try {
     return await Promise.race([check, deadline]);
   } finally {
