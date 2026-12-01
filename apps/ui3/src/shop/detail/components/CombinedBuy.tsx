@@ -897,7 +897,8 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
   const mana = `${formatMana(mixed.manaWei, { group: true })} MANA`;
 
   if (phase.kind === "approve") {
-    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} portal={portal} grant={grant} onAuthorized={approved} onCancel={declined} />;
+    // An approval given after the page moved to another listing doesn't go on to the sale: review it again.
+    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} portal={portal} grant={grant} onAuthorized={changed ? declined : approved} onCancel={declined} />;
   }
 
   return (

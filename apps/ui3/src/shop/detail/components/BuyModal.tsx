@@ -373,6 +373,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const stepReady = rail === "combined" ? !splitHeld && checked && !!mixed : rail !== null && selected === rail && (co.canConfirm || reviewRepriced);
   const stepHeld: Blocker | null = rail === "combined" ? splitHeld : held;
   const buyWith = (chosen: StepRail) => {
+    if (changed) return;
     if (reviewRepriced) {
       co.acceptChanges();
       return;
@@ -382,7 +383,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   };
 
   if (run.kind === "approve") {
-    return <AuthorizeStep auth={run.auth} requiredWei={combined.agreed?.manaWei} grant={combined.grant} onAuthorized={combined.approved} onCancel={combined.declined} portal={false} />;
+    // An approval given after the page moved to another listing doesn't go on to the sale: review it again.
+    return <AuthorizeStep auth={run.auth} requiredWei={combined.agreed?.manaWei} grant={combined.grant} onAuthorized={changed ? combined.declined : combined.approved} onCancel={combined.declined} portal={false} />;
   }
 
   if (co.approval) {
@@ -392,7 +394,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
         step={{ index: co.approval.request.index, total: co.approval.request.total }}
         requiredWei={co.approval.request.requiredWei}
         grant={co.approval.grant}
-        onAuthorized={() => co.approval?.resolve(true)}
+        onAuthorized={() => co.approval?.resolve(!changed)}
         onCancel={() => co.approval?.resolve(false)}
         portal={false}
       />
@@ -413,12 +415,13 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             manaBalanceWei={co.manaBalance === null ? ZERO_MANA : manaWei(co.manaBalance)}
             onPick={pick}
             initial={rail}
-            ready={stepReady}
+            ready={stepReady && !changed}
             onBuy={buyWith}
             onClose={close}
             notice={
-              priceChanged || stepHeld || slowQuote ? (
+              priceChanged || stepHeld || slowQuote || changed ? (
                 <span className={styles.notes}>
+                  {changed ? <span data-testid="purchase-changed">This listing changed. Close and review it again.</span> : null}
                   {priceChanged ? <span data-testid="price-changed">{TEXT.priceChanged}</span> : null}
                   {stepHeld ? (
                     <span data-testid="buy-modal-held">

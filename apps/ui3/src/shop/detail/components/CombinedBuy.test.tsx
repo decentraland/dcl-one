@@ -5,7 +5,7 @@
 
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { decodeFunctionData, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -81,14 +81,21 @@ function setup(signedFor?: string, confirm?: "none" | "reverted", value = MANA, 
   const view = presentPayment(offer, demo.session, { creditsBalance: usdCents(50), report: () => {} });
   const mixed = view.options.find((o) => o.method === "mana")!.mixed as MixedPayment;
   const line = { asset: offer.asset, listing: { acquisition: "store" as const }, display: { name: "Rainbow Hat" } };
+  // The page's "moved to another listing", which a test can flip while the dialog is open.
+  let setChangedNow: (next: boolean) => void = () => {};
+  function Dialog() {
+    const [now, set] = useState(changed);
+    setChangedNow = set;
+    return <CombinedBuy line={line} offer={offer} mixed={mixed} onClose={() => {}} portal={false} changed={now} />;
+  }
   const shell = () => (
     <DemoShell demo={demo} path="/shop/item/x/7" routes={routes}>
       <QueryProbe />
-      <CombinedBuy line={line} offer={offer} mixed={mixed} onClose={() => {}} portal={false} changed={changed} />
+      <Dialog />
     </DemoShell>
   );
   const shown = render(shell());
-  return { demo, mixed, line, shell, unmount: shown.unmount, again: () => render(shell()) };
+  return { demo, mixed, line, shell, unmount: shown.unmount, again: () => render(shell()), setChanged: (next: boolean) => act(() => setChangedNow(next)) };
 }
 
 
@@ -129,6 +136,18 @@ describe("buying with Credits and MANA", () => {
     await act(async () => fireEvent.click(confirm));
     expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
     expect(demo.relay.posts).toHaveLength(0);
+  });
+
+  it("the page moves to another listing while the approval step is open: the approval doesn't go on to the sale", async () => {
+    const { demo, setChanged } = setup();
+    await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
+    const authorize = await screen.findByTestId("authorize-step-action");
+    setChanged(true);
+    await act(async () => fireEvent.click(authorize));
+    await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
+    expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+    expect(demo.relay.posts.some((post) => { try { return relayedUseCredits(post) !== null; } catch { return false; } })).toBe(false);
+    expect(screen.queryByText(/Purchase complete/)).toBeNull();
   });
 
   it("a finished purchase has the page read its MANA balance again", async () => {

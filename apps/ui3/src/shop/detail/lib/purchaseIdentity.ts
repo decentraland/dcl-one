@@ -6,6 +6,7 @@
 import { parseEvmAddress } from "@shop/model/address";
 import { itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
 import { isEthereum, isPolygon } from "@shop/model/chain";
+import { normalizeDecimal } from "@shop/model/decimal";
 
 /** A row that names a listing or a token: its own chain, contract and item or token ID (a resale names its token). */
 export type PurchaseRow = { chainId: number; contractAddress: string; itemId?: string | null; tokenId?: string | null } | null | undefined;
@@ -20,13 +21,10 @@ export type PurchaseIdentity =
 
 export type PurchaseRoute = { contractAddress: string; itemId: string | null; tokenId: string | null };
 
+/** Whether two IDs are the same U256 decimal, as the asset reads them (leading zeros allowed; hex and anything else not). */
 const sameId = (a: string | null | undefined, b: string | null | undefined): boolean => {
-  if (a == null || b == null) return false;
-  try {
-    return BigInt(a.trim()) === BigInt(b.trim());
-  } catch {
-    return false;
-  }
+  const x = normalizeDecimal(a);
+  return x !== null && x === normalizeDecimal(b);
 };
 
 const sameContract = (row: NonNullable<PurchaseRow>, contract: string): boolean => row.contractAddress.toLowerCase() === contract.toLowerCase();

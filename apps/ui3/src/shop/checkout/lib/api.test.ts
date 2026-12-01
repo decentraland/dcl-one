@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { catalogClient, catalogTransport, COLLECTION, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, STORE_EMOTE } from "../../discovery/fixtures";
 import { createShopClient } from "@shop/api/shop";
-import { fetchStoreMintState, fetchTradeForItem } from "./api";
+import { fetchStoreMintState, fetchTradeForItem, resolveLiveCoupon } from "./api";
 
 describe("an item line's live trade", () => {
   it("is the creator's primary sale only: an item whose only listing is a resale has none, and no trade is read", async () => {
@@ -13,7 +13,7 @@ describe("an item line's live trade", () => {
       },
     });
     const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
-    expect(await fetchTradeForItem(COLLECTION, ITEM_ID, client)).toBeNull();
+    expect(await fetchTradeForItem(COLLECTION, ITEM_ID, 137, client)).toBeNull();
     const asked = transport.calls.map((c) => new URL(c.url, "http://shop.test"));
     expect(asked.filter((u) => u.pathname.endsWith("/v3/catalog/unified")).every((u) => u.searchParams.get("listingType") === "primary")).toBe(true);
     expect(asked.some((u) => u.pathname.includes("/v1/trades"))).toBe(false);
@@ -21,7 +21,36 @@ describe("an item line's live trade", () => {
 
   it("never takes a row naming a token, even if a primary read returned one", async () => {
     const client = catalogClient("ok", { "/v3/catalog/unified": { data: [RESALE_WEARABLE], total: 1 } });
-    expect(await fetchTradeForItem(COLLECTION, ITEM_ID, client)).toBeNull();
+    expect(await fetchTradeForItem(COLLECTION, ITEM_ID, 137, client)).toBeNull();
+  });
+});
+
+describe("a line's listing, read again at checkout, on its own chain", () => {
+  // At an address Ethereum and Polygon share, the item's rows can list the other network's item first.
+  const ethereumTwin = { ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", tradeId: "trade-ethereum-twin" };
+
+  it("a stale trade is replaced only by the line's chain's primary listing", async () => {
+    const transport = catalogTransport("ok", { "/v3/catalog/unified": { data: [ethereumTwin, PRIMARY_WEARABLE], total: 2 } });
+    const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
+    await fetchTradeForItem(COLLECTION, ITEM_ID, 137, client).catch(() => null);
+    const trades = transport.calls.map((c) => new URL(c.url, "http://shop.test").pathname).filter((p) => p.includes("/trades/"));
+    expect(trades.some((p) => p.endsWith(`/${PRIMARY_WEARABLE.tradeId}`))).toBe(true);
+    expect(trades.some((p) => p.includes(ethereumTwin.tradeId))).toBe(false);
+    // With only the twin listed, the line has no trade to be replaced by.
+    const twinOnly = catalogTransport("ok", { "/v3/catalog/unified": { data: [ethereumTwin], total: 1 } });
+    expect(await fetchTradeForItem(COLLECTION, ITEM_ID, 137, createShopClient({ base: "http://shop.test", mode: "canonical", transport: twinOnly, signer: null }))).toBeNull();
+    expect(twinOnly.calls.some((c) => c.url.includes("/trades/"))).toBe(false);
+  });
+
+  it("the coupon is the line's own listing's: its trade on its chain, never the twin's discount", async () => {
+    const ours = { id: "coupon-ours" };
+    const theirs = { id: "coupon-twin" };
+    const client = catalogClient("ok", {
+      "/v3/catalog/unified": { data: [{ ...ethereumTwin, coupon: theirs }, { ...PRIMARY_WEARABLE, coupon: ours }], total: 2 },
+    });
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: PRIMARY_WEARABLE.tradeId! }, client)).toEqual(ours);
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 137, tradeId: "trade-gone" }, client)).toBeUndefined();
+    expect(await resolveLiveCoupon({ contractAddress: COLLECTION, itemId: ITEM_ID, chainId: 11_155_111 }, client)).toBeUndefined();
   });
 });
 

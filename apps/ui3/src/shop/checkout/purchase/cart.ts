@@ -42,6 +42,8 @@ export function isLineBuyable(status: CartLineAvailability | undefined): boolean
 /** A line's live trade: no trade is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
 export function classifyTrade(line: Pick<CartLine, "asset">, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
   if (!trade) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
+  // A trade that sells another asset (the other network's item at a shared address among them) isn't this line's.
+  if (!tradeSellsLine(trade, line.asset)) return "unavailable";
   if (!getMarketplaceForTrade(trade)) return "unavailable";
   const expiration = trade.checks?.expiration;
   if (typeof expiration === "number" && Number.isFinite(expiration) && expiration > 0) {
@@ -81,7 +83,7 @@ export async function resolveLineAvailability(line: CartLine, client: ShopClient
     return itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client)) : "unavailable";
   }
   try {
-    const trade = await resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId }, client);
+    const trade = await resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId, chainId: line.asset.chainId }, client);
     const status = classifyTrade(line, trade);
     return status === "sold-out" && itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client)) : status;
   } catch (e) {
@@ -189,12 +191,12 @@ export type SettlementResolvers = { trade: TradeResolver; store: StoreResolver; 
 /** The live resolvers over the one client. */
 export function liveResolvers(client: ShopClient = shopClient()): SettlementResolvers {
   return {
-    trade: (line) => resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId: itemIdOf(line) }, client),
+    trade: (line) => resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId: itemIdOf(line), chainId: line.asset.chainId }, client),
     store: async (line) => {
       const itemId = itemIdOf(line);
       return itemId ? fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client) : null;
     },
-    coupon: (line) => resolveLiveCoupon({ contractAddress: line.asset.contract, itemId: itemIdOf(line) }, client),
+    coupon: (line) => resolveLiveCoupon({ contractAddress: line.asset.contract, itemId: itemIdOf(line), chainId: line.asset.chainId, tradeId: line.listing.tradeId }, client),
   };
 }
 

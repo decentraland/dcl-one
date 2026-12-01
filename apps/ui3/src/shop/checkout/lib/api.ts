@@ -14,7 +14,8 @@ import type { UnifiedListing } from "@catalyst-api/market/UnifiedListing";
 import { centsFromUsdWeiCeil } from "@shop/model/money";
 import type { SaleRecord } from "../../history/activity";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./trade";
-import { fetchPrimaryListingForItem } from "@shop/detail/api";
+import { fetchUnified } from "@shop/discovery/api";
+import { isResale } from "@shop/market/access-rule";
 
 /** Upstream `usdWeiToCents`: a USD-pegged amount (1e18 = $1) in cents, rounded UP; 0 when unparseable. */
 export function usdWeiToCents(amount?: string | null): number {
@@ -66,12 +67,14 @@ export async function fetchUnifiedListingForItem(contractAddress: string, itemId
 }
 
 /**
- * The live trade of an item's primary sale, or null when it is not on sale. Asked for primary listings only, and a
- * row naming a token is never taken: an item line buys a mint from its creator, never a resale in its place.
+ * The live trade of an item's primary sale on `chainId`, or null when it is not on sale there. Asked for primary listings
+ * only, and a row naming a token is never taken: an item line buys a mint from its creator, never a resale in its place.
+ * Ethereum and Polygon contracts can share an address, so only a row on the line's own chain is that item's.
  */
-export async function fetchTradeForItem(contractAddress: string, itemId: string, client: ShopClient): Promise<SignedTrade | null> {
+export async function fetchTradeForItem(contractAddress: string, itemId: string, chainId: number, client: ShopClient): Promise<SignedTrade | null> {
   // Only the listing's trade id is read here, which the creator-sales switch does not change.
-  const listing = await fetchPrimaryListingForItem(contractAddress, itemId, { client, creatorSales: () => false });
+  const { items } = await fetchUnified({ contractAddress, itemId, first: 5, listingType: "primary" }, { client, creatorSales: () => false });
+  const listing = items.find((l) => !isResale(l) && l.chainId === chainId) ?? null;
   return listing?.tradeId ? fetchTrade(listing.tradeId, client) : null;
 }
 
@@ -81,7 +84,7 @@ export async function fetchTradeForItem(contractAddress: string, itemId: string,
  * failures propagate: a transient error must never swap trades.
  */
 export async function resolveLiveTrade(
-  item: { tradeId?: string; contractAddress: string; itemId?: string | null },
+  item: { tradeId?: string; contractAddress: string; itemId?: string | null; chainId: number },
   client: ShopClient,
 ): Promise<SignedTrade | null> {
   if (item.tradeId) {
@@ -91,17 +94,24 @@ export async function resolveLiveTrade(
       if (!isTradeNotFound(e) || !item.itemId) throw e;
     }
   }
-  return item.itemId ? fetchTradeForItem(item.contractAddress, item.itemId, client) : null;
+  return item.itemId ? fetchTradeForItem(item.contractAddress, item.itemId, item.chainId, client) : null;
 }
 
-/** The creator discount on an item's live listing, re-read at checkout; undefined when none (or unreadable). */
+/**
+ * The creator discount on the line's live listing, re-read at checkout; undefined when none (or unreadable). Only the
+ * line's own listing counts: its trade when it names one, on its chain (the other network's item at a shared address has
+ * its own listings and discounts).
+ */
 export async function resolveLiveCoupon(
-  item: { contractAddress: string; itemId?: string | null },
+  item: { contractAddress: string; itemId?: string | null; chainId: number; tradeId?: string },
   client: ShopClient,
 ): Promise<ListingCoupon | undefined> {
   if (!item.itemId) return undefined;
   try {
-    return (await fetchUnifiedListingForItem(item.contractAddress, item.itemId, client))?.coupon ?? undefined;
+    const body = await client.catalog.unified<{ data?: UnifiedListing[] }>({ contractAddress: item.contractAddress, itemId: item.itemId, first: 5 });
+    const rows = (body?.data ?? []).filter((l) => l.chainId === item.chainId);
+    const row = item.tradeId ? rows.find((l) => l.tradeId === item.tradeId) : pickItemListing(rows);
+    return row?.coupon ?? undefined;
   } catch {
     return undefined;
   }

@@ -273,6 +273,10 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     expect(classifyTrade({ asset: storeMint(session).asset }, null)).toBe("sold-out");
     expect(classifyTrade({ asset: wearableResale(session).asset }, null)).toBe("unavailable");
     expect(classifyTrade({ asset: wearableResale(session).asset }, resaleTrade({ checks: { ...resaleTrade().checks, expiration: 1 } }))).toBe("unavailable");
+    // A live trade for another asset, the same token on the other chain included, isn't the line's to be available.
+    expect(classifyTrade({ asset: wearableResale(session).asset }, resaleTrade())).toBe("available");
+    expect(classifyTrade({ asset: { ...wearableResale(session).asset, chainId: 1 } }, resaleTrade())).toBe("unavailable");
+    expect(classifyTrade({ asset: wearableResale(session).asset }, resaleTrade({ sent: [{ ...resaleTrade().sent[0]!, tokenId: "43" }] }))).toBe("unavailable");
     expect(classifyStoreMint({ priceWei: "5", available: 0 })).toBe("sold-out");
     expect(couponForTrade(undefined, creatorTrade())).toBeUndefined();
     expect(partitionReservations({ reservations: [{ salt: "a", lineId: "1" }, { salt: "b", lineId: "2" }], spent: new Set(["a"]), settled: new Set(["a"]) })).toEqual({
