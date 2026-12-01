@@ -319,7 +319,9 @@ describe('PayoutsTab', () => {
       try {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
-        expect((await screen.findByRole('status')).textContent).toBe('Payout wallet updated');
+        await waitFor(() =>
+          expect(screen.getByRole('status').textContent).toBe('Payout wallet updated'),
+        );
         expect(document.querySelector(WALLET_CARD)).toBeTruthy();
         expect(spinner.seen()).toBe(false);
       } finally {
@@ -646,7 +648,9 @@ describe('PayoutsTab', () => {
       });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
-      expect((await screen.findByRole('status')).textContent).toBe('Payout wallet updated');
+      await waitFor(() =>
+        expect(screen.getByRole('status').textContent).toBe('Payout wallet updated'),
+      );
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.getByText('0x00000...000002')).toBeTruthy();
       expect(api.getPayoutWallet).toHaveBeenCalledTimes(1);
