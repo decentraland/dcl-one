@@ -112,6 +112,8 @@ function functionDataCall(account: string, signature: string, calldata: string):
 /**
  * Has `account` sign `calldata` as a meta-transaction on `contract` and hands it to the relayer at `serverURL`,
  * which pays the gas. Resolves with the relayed transaction's hash; every failure is a `MetaTransactionError`.
+ * `postTimeoutMs` bounds the relayer's answer, from the moment the signed call is posted: past it the outcome is
+ * unknown (`indeterminate`), as for any other answer that never came.
  */
 export async function sendMetaTransaction(
   wallet: MetaTransactionWallet,
@@ -119,7 +121,8 @@ export async function sendMetaTransaction(
   callContract: ContractCaller,
   calldata: string,
   contract: ContractData,
-  serverURL: string
+  serverURL: string,
+  { postTimeoutMs }: { postTimeoutMs?: number } = {}
 ): Promise<string> {
   if (!contract.address.trim()) {
     throw new MetaTransactionError(
@@ -166,7 +169,8 @@ export async function sendMetaTransaction(
     const response = await fetch(`${serverURL}/transactions`, {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ transactionData: { from: account, params: [contract.address, txData] } }),
-      method: 'POST'
+      method: 'POST',
+      ...(postTimeoutMs !== undefined ? { signal: AbortSignal.timeout(postTimeoutMs) } : {})
     })
     // Null when the relayer's answer is not JSON.
     const body = (await response.json().catch(() => null)) as {

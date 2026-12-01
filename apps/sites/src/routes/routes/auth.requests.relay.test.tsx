@@ -10,6 +10,7 @@ import { THIRDWEB_SESSION_KEY } from "@/data/lib/auth/thirdweb";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
 import { COLLECTION_ABI, MANA_ABI } from "../lib/auth-relay-abis";
+import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
@@ -162,13 +163,18 @@ async function confirmTransfer() {
   fireEvent.click(button);
 }
 
+// The relay claims each submission under a Web Lock, which jsdom lacks.
+let locks: FakeLocks;
+
 beforeEach(() => {
+  locks = installFakeLocks();
   localStorage.clear();
   setIdentity(null);
   delete (window as { ethereum?: unknown }).ethereum;
 });
 
 afterEach(() => {
+  locks.uninstall();
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();

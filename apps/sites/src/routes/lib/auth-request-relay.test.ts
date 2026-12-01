@@ -228,6 +228,35 @@ describe("relayReviewedCall", () => {
     expect(posted).toHaveLength(0);
   });
 
+  it("calls the outcome unknown when the relayer doesn't answer within its deadline, counted from the post", async () => {
+    let posted = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            posted += 1;
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      ),
+    );
+    // A slow signature doesn't eat into the relayer's time.
+    const provider = { request: vi.fn(async () => new Promise<string>((resolve) => setTimeout(() => resolve(SIGNATURE), 40))) };
+    const error = (await relayReviewedCall(await tipRoute(), SENDER, {
+      provider,
+      rpc: chain(),
+      beforeSign: () => {},
+      postTimeoutMs: 30,
+    }).then(
+      () => null,
+      (err: unknown) => err,
+    )) as MetaTransactionError;
+    expect(posted).toBe(1);
+    expect(error).toBeInstanceOf(MetaTransactionError);
+    expect(error.indeterminate).toBe(true);
+    expect((error.cause as Error).name).toBe("TimeoutError");
+  });
+
   // The node's own answers (catalyst/shop's `POST /transactions`): only `not_sent: true` says nothing went out. The same
   // `expectation_failed` code answers a relayer that created no transaction and one that broadcast it.
   it("takes only the relayer's explicit not_sent as certain that nothing went out, and keeps its code either way", async () => {

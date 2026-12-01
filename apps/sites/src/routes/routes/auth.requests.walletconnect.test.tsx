@@ -8,6 +8,7 @@ import { setIdentity } from "@/data/lib/auth/session";
 import type { WalletConnectAccount, WalletConnectPairing } from "@/data/lib/auth/walletconnect";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
+import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
@@ -125,7 +126,10 @@ async function approve(name = "Approve with WalletConnect") {
 
 const signMessage = { method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] };
 
+let locks: FakeLocks;
+
 beforeEach(() => {
+  locks = installFakeLocks();
   localStorage.clear();
   setIdentity(null);
   delete (window as { ethereum?: unknown }).ethereum;
@@ -133,6 +137,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  locks.uninstall();
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -506,8 +511,8 @@ describe("a tip relayed through Decentraland", () => {
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
     expect(wc.cancel).not.toHaveBeenCalled();
     expect(wc.close).toHaveBeenCalledTimes(1);
-    // The app has been told: nothing about the submission is kept.
-    await waitFor(() => expect(submissionRecords()).toEqual([]));
+    // The app has been told: the record stays as the request's marker, delivered, until the request expires.
+    await waitFor(() => expect(submission()).toMatchObject({ outcome: { result: TX_HASH }, delivered: true }));
   });
 
   it("still delivers the relayed tip when the page is left while the relayer answers", async () => {
@@ -586,7 +591,7 @@ describe("a tip relayed through Decentraland", () => {
     expect(reports.at(-1)?.body).toMatchObject({ sender: ACCOUNT, error: { message: expect.stringMatching(/may still go through/) } });
     expect(relayerPosts(calls)).toHaveLength(1);
     expect(wc.send).toHaveBeenCalledTimes(1);
-    expect(submissionRecords()).toEqual([]);
+    expect(submission()).toMatchObject({ outcome: { error: { code: 999 } }, delivered: true });
   });
 
   it("delivers a relayed tip's hash after a reload when its outcome report failed, without relaying it again", async () => {
@@ -610,7 +615,7 @@ describe("a tip relayed through Decentraland", () => {
     expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledTimes(1);
     expect(wc.send).toHaveBeenCalledTimes(1);
     expect(relayerPosts(calls)).toHaveLength(1);
-    await waitFor(() => expect(submissionRecords()).toEqual([]));
+    await waitFor(() => expect(submission()).toMatchObject({ outcome: { result: TX_HASH }, delivered: true }));
   });
 
   it("relays nothing when this browser can't keep a record of the submission first", async () => {
@@ -660,6 +665,12 @@ describe("a tip relayed through Decentraland", () => {
 });
 
 const SUBMISSION_PREFIX = "dcl:auth:relayed-call:";
+
+/** What this browser keeps of the request's relayed submission, if anything. */
+function submission(): unknown {
+  const raw = localStorage.getItem(`${SUBMISSION_PREFIX}v1:${REQUEST_ID}`);
+  return raw === null ? null : (JSON.parse(raw) as unknown);
+}
 
 /** The relayed submissions this browser still keeps. */
 function submissionRecords(): string[] {
