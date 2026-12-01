@@ -1716,25 +1716,39 @@ async fn send_deployment(
         platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now)
     })
     .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER);
-    let body = platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?;
-    let delay = retry_after.or_else(|| {
+    let mut delay = retry_after;
+    let mut body = Vec::new();
+    // A `Retry-After` refusal is sent again on its headers alone.
+    if delay.is_none() || again.is_none() {
+        (_, body) = deployment_reply(response).await?;
         let text = String::from_utf8_lossy(&body);
-        (status == StatusCode::BAD_REQUEST && POINTER_REFUSALS.iter().any(|r| text.contains(r)))
-            .then_some(pointer_window)
-    });
+        if status == StatusCode::BAD_REQUEST && POINTER_REFUSALS.iter().any(|r| text.contains(r)) {
+            delay = Some(pointer_window);
+        }
+    }
     match (delay, again) {
         (Some(delay), Some(again)) => {
             warn!(
                 "the catalyst refused the deployment for now ({status}): sending it again in {delay:?}"
             );
             async_std::task::sleep(delay).await;
-            let response = again.send().await?;
-            let status = response.status();
-            let body = platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?;
-            Ok((status, body))
+            Ok(deployment_reply(again.send().await?).await?)
         }
         _ => Ok((status, body)),
     }
+}
+
+/// An accepted deployment does not depend on its body arriving.
+async fn deployment_reply(
+    response: reqwest::Response,
+) -> Result<(StatusCode, Vec<u8>), reqwest::Error> {
+    let status = response.status();
+    let body = if status == StatusCode::OK {
+        Vec::new()
+    } else {
+        platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?
+    };
+    Ok((status, body))
 }
 
 /// The lambdas of the base domain's catalyst: where full profiles are read, and compact ones
@@ -2243,6 +2257,35 @@ mod deploy_tests {
         assert_eq!(server.join().unwrap().len(), 1);
 
         let (url, server) = serve(vec![long(RATE_LIMITED), OK.to_vec()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    /// `serve` closes the socket after this reply, short of its `Content-Length`.
+    fn cut_short(status: &str, headers: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: 40\r\nConnection: close\r\n\r\n{{\"crea"
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn an_accepted_deployment_does_not_depend_on_its_body() {
+        let accepted = || cut_short("200 OK", "");
+
+        let (url, server) = serve(vec![accepted()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (url, server) = serve(vec![bad_request(RATE_LIMITED), accepted()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_a_wait_is_sent_again_whatever_its_body() {
+        let refused = cut_short("429 Too Many Requests", "Retry-After: 0\r\n");
+        let (url, server) = serve(vec![refused, OK.to_vec()]);
         assert_eq!(send(&url).await.0, StatusCode::OK);
         assert_eq!(server.join().unwrap().len(), 2);
     }
