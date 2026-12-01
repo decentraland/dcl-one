@@ -4049,7 +4049,10 @@ correctly indexed view of the same Polygon deployment.
   then wait their own backoff, unproven, while the other heights go on; the
   repair itself does not back off for it, unless every height an attempt
   asked alone was refused and the subgraph has proven no height of the scan,
-  in that attempt or an earlier one (an outage). The event and its transaction are
+  in that attempt or an earlier one (an outage). Once it has proven one, it
+  is not taken for down again during that scan: a later outage costs each
+  due height one query asked alone per backoff period (30 seconds doubling,
+  at most an hour), and disputes nothing. The event and its transaction are
   then confirmed as above. Only a well-formed transaction calling no committee
   function is resolved with no curator. A committee call contradicts the
   subgraph, whether the rule can read its curator or not, and a sender or
@@ -4069,12 +4072,15 @@ correctly indexed view of the same Polygon deployment.
   reads in a row, about three hours of backoff: that is recorded as a
   `missing:` disagreement, so an event that is not on the chain as stored
   (or a backend that lacks the block) shows in the counts instead of being
-  deferred for good. The next scan reads it again.
+  deferred for good. Only empty answers count, in a run kept apart from the
+  deferral's attempts (`shop.curation_attestation_absent`): other missing
+  evidence before them counts for nothing, and a read with any other
+  outcome ends the run. The next scan reads the event again.
 - **Fences.** A scan belongs to the walk it was pinned on: its owner
   generation and epoch are stored with the pin, and once either moves a new
   scan is pinned, in one transaction that drops the old scan's staging,
-  deferrals, proven heights, kept logs and coverage, clears its search
-  mark, and counts no failure. An unfinished scan is also pinned again after three failed
+  deferrals, runs of empty log answers, proven heights, kept logs and
+  coverage, clears its search mark, and counts no failure. An unfinished scan is also pinned again after three failed
   attempts in a row, since its pin may be one the subgraph no longer
   serves. Every write first locks the scan's row, then takes the walk's
   reads lock, shared (a rewind holds it exclusive), and requires the same

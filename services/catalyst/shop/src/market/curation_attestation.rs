@@ -73,7 +73,9 @@
 //!   deferred on its own backoff
 //!   (`shop.curation_attestation_retry`), so it holds back no other. A
 //!   block the chain answers with no log at all [`ABSENT_AFTER`] reads in a
-//!   row is a `missing:` disagreement, read again by the next scan.
+//!   row (a run of empty answers alone, `shop.curation_attestation_absent`:
+//!   any other outcome of a read ends it) is a `missing:` disagreement, read
+//!   again by the next scan.
 //! - **Atomic and fenced.** An attempt reads its candidates and the walk on
 //!   one snapshot, and pins only on that walk. A scan belongs to the walk it
 //!   was pinned on (its owner generation and epoch): once the walk moves, a
@@ -297,9 +299,10 @@ enum Verdict {
     Unsettled,
     /// The chain answered no log at all for the event's block (its
     /// collections). A backend that lags or has pruned the block answers so
-    /// too, so it is evidence missing until [`ABSENT_AFTER`] reads in a row
-    /// ([`absent_for_long`]), which turns it into one of the others before
-    /// anything else reads the verdicts.
+    /// too, so it is evidence missing, deferred as [`Verdict::Unsettled`] is,
+    /// and counted in a run of its own (`shop.curation_attestation_absent`),
+    /// until the [`ABSENT_AFTER`]th in a row, which [`absent_for_long`] turns
+    /// into a disagreement.
     Absent,
     /// Not read: the attempt's budget ran out first.
     Untried,
@@ -988,8 +991,9 @@ async fn set_pin_below(db: Db<'_>, seen: Seen, below: Option<i64>) -> anyhow::Re
 
 /// Writes the pin `scan`, in one transaction fenced by what the attempt
 /// `seen` ([`scheduling`]), under a new scan id, with the old scan's
-/// staging, deferrals, proven heights, log evidence and coverage dropped,
-/// the search mark cleared and no failures counted: the failures that led
+/// staging, deferrals, absent runs, proven heights, log evidence and
+/// coverage dropped, the search mark cleared and no failures counted: the
+/// failures that led
 /// to a new pin were the old one's, so a new pin is not pinned again while
 /// an attempt cut by its budget reads its first pages. The new scan covers
 /// the candidates `owed`, as they are ([`checked_identity`]), every one at
@@ -1047,6 +1051,10 @@ async fn write_pin(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM shop.curation_attestation_log WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM shop.curation_attestation_absent WHERE network = $1")
         .bind(net)
         .execute(&mut *tx)
         .await?;
@@ -1569,10 +1577,11 @@ async fn confirm_staged(
     }
 }
 
-/// `verdicts` with each [`Verdict::Absent`] settled: a `missing:`
-/// disagreement once the event has been read [`ABSENT_AFTER`] times in a row
-/// (its deferral's attempts, this read included), else evidence missing,
-/// deferred.
+/// `verdicts` with each [`Verdict::Absent`] that completes a run of
+/// [`ABSENT_AFTER`] in a row (`shop.curation_attestation_absent`, this read
+/// included) a `missing:` disagreement; the others stay absent, deferred
+/// and counted by [`save`]. Only empty answers count: a read with any other
+/// outcome ends the run.
 async fn absent_for_long<'c>(
     db: Db<'_>,
     verdicts: Vec<(&'c Candidate, Verdict)>,
@@ -1587,9 +1596,9 @@ async fn absent_for_long<'c>(
     }
     let mut tx = db.begin().await?;
     let read: HashMap<(i64, i32), i32> = sqlx::query_as::<_, (i64, i32, i32)>(
-        "SELECT r.block_number, r.log_index, r.attempts FROM shop.curation_attestation_retry r \
-         JOIN UNNEST($2::bigint[], $3::int[]) AS u(b, l) ON r.block_number = u.b AND r.log_index = u.l \
-         WHERE r.network = $1",
+        "SELECT a.block_number, a.log_index, a.reads FROM shop.curation_attestation_absent a \
+         JOIN UNNEST($2::bigint[], $3::int[]) AS u(b, l) ON a.block_number = u.b AND a.log_index = u.l \
+         WHERE a.network = $1",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(absent.iter().map(|(b, _)| *b).collect::<Vec<_>>())
@@ -1597,7 +1606,7 @@ async fn absent_for_long<'c>(
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
-    .map(|(b, l, attempts)| ((b, l), attempts))
+    .map(|(b, l, reads)| ((b, l), reads))
     .collect();
     tx.commit().await?;
     Ok(verdicts
@@ -1619,7 +1628,6 @@ async fn absent_for_long<'c>(
                     )),
                 )
             }
-            Verdict::Absent => (c, Verdict::Unsettled),
             other => (c, other),
         })
         .collect())
@@ -2248,7 +2256,7 @@ async fn negatives(
         let verdicts = absent_for_long(db, verdicts).await?;
         if verdicts
             .iter()
-            .any(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Untried))
+            .any(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Absent | Verdict::Untried))
         {
             settled = false;
         }
@@ -2574,7 +2582,8 @@ struct Saved {
 /// identity), with that event's disagreement and deferral cleared in the
 /// same statement; each disagreement recorded, and each event whose
 /// evidence was missing deferred (30 seconds, doubling, at most an hour),
-/// for a covered candidate only;
+/// for a covered candidate only; the run of empty log answers extended for
+/// an absent one, and ended for any other read;
 /// the next round's size, `chunk`; and the log `evidence`: kept, or
 /// forgotten along with that of every event settled. `None`, with nothing
 /// written, when the scan or the walk moved.
@@ -2666,7 +2675,7 @@ async fn save(
     let disputed = record_disagreements(&mut tx, scan, verdicts).await?;
     let deferred: BTreeMap<(i64, i32), String> = verdicts
         .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Unsettled))
+        .filter(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Absent))
         .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
         .collect();
     if !deferred.is_empty() {
@@ -2685,6 +2694,47 @@ async fn save(
         .bind(deferred.keys().map(|(_, l)| *l).collect::<Vec<_>>())
         .bind(deferred.values().collect::<Vec<_>>())
         .bind(scan.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // The run of empty answers ([`Verdict::Absent`]): an absent read extends
+    // it, a read with any other outcome ends it, and one not read
+    // ([`Verdict::Untried`]) leaves it.
+    let absent: BTreeMap<(i64, i32), String> = verdicts
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Absent))
+        .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
+        .collect();
+    if !absent.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation_absent AS a (network, block_number, log_index, reads) \
+             SELECT $1, u.b, u.l, 1 FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, d) \
+             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
+                             AND v.log_index = u.l AND v.event_digest = u.d) \
+             ON CONFLICT (network, block_number, log_index) DO UPDATE SET reads = a.reads + 1",
+        )
+        .bind(net)
+        .bind(absent.keys().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(absent.keys().map(|(_, l)| *l).collect::<Vec<_>>())
+        .bind(absent.values().collect::<Vec<_>>())
+        .bind(scan.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let ended: Vec<(i64, i32)> = verdicts
+        .iter()
+        .filter(|(_, v)| !matches!(v, Verdict::Absent | Verdict::Untried))
+        .map(|(c, _)| (c.block_number, c.log_index))
+        .collect();
+    if !ended.is_empty() {
+        sqlx::query(
+            "DELETE FROM shop.curation_attestation_absent a USING UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
+             WHERE a.network = $1 AND a.block_number = u.b AND a.log_index = u.l",
+        )
+        .bind(net)
+        .bind(ended.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(ended.iter().map(|(_, l)| *l).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
     }

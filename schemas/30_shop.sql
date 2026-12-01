@@ -18149,6 +18149,24 @@ CREATE TABLE shop.curation_attestation_retry (
         REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
 );
 
+-- A candidate event of the current scan whose block the chain has answered
+-- with no log at all on its last `reads` reads in a row: a read with any
+-- other outcome ends the run, and deletes the row. At ten reads the event is
+-- a `missing:` disagreement (an event not on the chain as stored, or a
+-- backend that lacks the block), not evidence missing. Kept apart from the
+-- deferral's `attempts`, which every missing evidence raises. Cleared when a
+-- new scan is pinned; it goes with its event.
+CREATE TABLE shop.curation_attestation_absent (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    reads integer NOT NULL,
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT curation_attestation_absent_reads CHECK (reads > 0),
+    CONSTRAINT curation_attestation_absent_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
+);
+
 -- A candidate event on which the subgraph's attestation and the chain, read
 -- through the walk's RPC, disagree, or which they leave ambiguous: no row is
 -- written for it from either alone, so its collection reads as unknown.

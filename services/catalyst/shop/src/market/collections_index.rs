@@ -8810,46 +8810,83 @@ mod tests {
     }
 
     /// An event whose block the chain answers with no log at all, read after
-    /// read, is evidence missing until its tenth read in a row
+    /// read, is evidence missing until its tenth such read in a row
     /// (`ABSENT_AFTER`), which records a `missing:` disagreement: an event
     /// that is not on the chain as stored, or a backend that lacks the block,
-    /// shows in the counts instead of being deferred for good. The scan's
-    /// work is then done and the gate goes quiet; once the chain answers,
-    /// the next scan settles the event. As a positive (its curation
-    /// attested) and as a negative (none).
+    /// shows in the counts instead of being deferred for good. Only empty
+    /// answers count, apart from the deferral's attempts: missing evidence
+    /// of another kind before them (log reads failing, the subgraph refusing
+    /// the negative's height) counts for nothing, and one between them ends
+    /// the run. A failed transaction read is not among them: it keeps the
+    /// log's evidence, so the log is not asked again. The scan's work is then
+    /// done and the gate goes quiet; once the chain answers, the next scan
+    /// settles the event. As a positive (its curation attested) and as a
+    /// negative (none).
     #[tokio::test]
     async fn an_event_the_chain_never_answers_is_disputed_after_ten_reads() {
         use super::super::curation_attestation::idle_now;
+        use std::sync::atomic::Ordering;
         let fixture = curation_fixture();
         let due = "UPDATE shop.curation_attestation_retry \
                    SET retry_after = timezone('UTC', now()) - interval '1 second'";
-        for case in ["attested", "a negative"] {
+        let ten = ["empty"; 10];
+        // Nine log reads failing (HTTP errors), five empty answers, one more
+        // failure, then ten empty answers: disputed on the last alone.
+        let broken: Vec<&str> = ["failed"; 9]
+            .into_iter()
+            .chain(["empty"; 5])
+            .chain(["failed"])
+            .chain(ten)
+            .collect();
+        let refused_first: Vec<&str> = ["refused"; 9].into_iter().chain(ten).collect();
+        for (case, script) in [
+            ("attested", ten.to_vec()),
+            ("a negative", ten.to_vec()),
+            (
+                "attested, after failed log reads and with its run broken",
+                broken.clone(),
+            ),
+            (
+                "a negative, after failed log reads and with its run broken",
+                broken,
+            ),
+            ("a negative, after nine refused heights", refused_first),
+        ] {
             let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
                 return;
             };
-            let (rpc_url, chain, graph_url) = match case {
-                "attested" => {
-                    pre_upgrade(&pool, &fixture).await;
-                    let (rpc_url, chain) =
-                        curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture))
-                            .await;
-                    let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
-                    (rpc_url, chain, graph_url)
-                }
-                _ => {
-                    let (rpc_url, chain, graph_url, _) = all_negatives(&pool, false).await;
-                    (rpc_url, chain, graph_url)
-                }
+            let (rpc_url, chain, graph_url, graph) = if case.starts_with("attested") {
+                pre_upgrade(&pool, &fixture).await;
+                let (rpc_url, chain) =
+                    curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+                let (graph_url, graph) = graph_rpc(graph_of(&fixture)).await;
+                (rpc_url, chain, graph_url, graph)
+            } else {
+                all_negatives(&pool, false).await
             };
-            chain.empty_logs.lock().unwrap().insert(97_780_435);
-            let mut reads = 0;
-            while disagreements(&pool).await.is_empty() {
-                reads += 1;
-                assert!(reads <= 10, "{case}: no disagreement after 10 reads");
+            for (read, outcome) in script.iter().enumerate() {
+                chain.empty_logs.lock().unwrap().clear();
+                chain.poison.lock().unwrap().clear();
+                graph.refuse_height.store(0, Ordering::SeqCst);
+                match *outcome {
+                    "empty" => {
+                        chain.empty_logs.lock().unwrap().insert(97_780_435);
+                    }
+                    "failed" => {
+                        chain.poison.lock().unwrap().insert(97_780_435);
+                    }
+                    _ => graph.refuse_height.store(97_780_435, Ordering::SeqCst),
+                }
                 sqlx::query(due).execute(&pool).await.unwrap();
                 repair(&pool, &rpc_url, &graph_url, 1000).await;
+                let disputed = !disagreements(&pool).await.is_empty();
+                assert_eq!(
+                    disputed,
+                    read + 1 == script.len(),
+                    "{case}: disputed after read {} ({outcome})",
+                    read + 1
+                );
             }
-            assert_eq!(reads, 10, "{case}: disputed on the tenth read");
             assert_eq!(disagreements(&pool).await, [(97_780_435, 8)], "{case}");
             assert!(
                 reasons(&pool).await[0].starts_with(
