@@ -7,6 +7,8 @@ export type WalletConnectSession<T = AuthIdentity> = {
   qrDataUrl: string;
   connected: Promise<T | null>;
   cancel: () => void;
+  /** Aborted when the session is cancelled, aborted or times out; its reason says which (`AbortError`, `TimeoutError`). */
+  ended: AbortSignal;
 };
 
 export { hasWalletConnect, loadWalletConnectConfig } from "./walletconnect-config";
@@ -54,17 +56,19 @@ const CLOSE_RETRY_MAX_MS = 60_000;
  * Every session this site pairs is for one sign-in or one approval, and is closed after it. The SDK keeps sessions
  * across pages, so the site keeps a record of each of its own from the moment it is paired until it is seen gone, one
  * storage key per topic (a page writes only its own sessions' keys, so tabs never overwrite each other):
- * - `open`: its page is using it, and says so every HEARTBEAT_MS (`seen`);
- * - `closing`: its page set out to close it, or left (`pagehide`).
- * A client coming up closes every recorded session its store still holds that is `closing`, or `open` but not seen for
- * LEASE_MS (its page vanished, a discarded tab say); a session another live tab is using is left alone. Unreadable
- * storage reads as no records: a session then stays open until it expires, as it always has.
+ * - `open`, until `deadline`: its page may be using it until then, the end of the approval's own five minutes. A page
+ *   frozen in the background, or one whose reader is in the wallet app, still owns it; after the deadline nothing does,
+ *   since the page itself gives up on it then.
+ * - `closing`: its page set out to close it, or left for good (`pagehide`, not into the back/forward cache).
+ * A client coming up closes every recorded session its store still holds that is `closing` or past its deadline, and
+ * looks again at the deadline of one that isn't yet (its page may die meanwhile). Unreadable storage reads as no
+ * records: a session then stays open until it expires, as it always has.
  */
 const RECORD_PREFIX = "dcl-walletconnect-session:";
-const HEARTBEAT_MS = 15_000;
-const LEASE_MS = 60_000;
+// How long after a session's deadline a client looks at it again: the owner's own timeout runs first.
+const RECHECK_MARGIN_MS = 5_000;
 
-type SessionRecord = { state: "open" | "closing"; seen: number };
+type SessionRecord = { state: "open" | "closing"; deadline: number };
 
 function sessionStore(): Storage | null {
   try {
@@ -77,15 +81,15 @@ function sessionStore(): Storage | null {
 function readRecord(topic: string): SessionRecord | null {
   try {
     const record = JSON.parse(sessionStore()?.getItem(RECORD_PREFIX + topic) ?? "null") as SessionRecord | null;
-    return (record?.state === "open" || record?.state === "closing") && Number.isFinite(record.seen) ? record : null;
+    return (record?.state === "open" || record?.state === "closing") && Number.isFinite(record.deadline) ? record : null;
   } catch {
     return null;
   }
 }
 
-function writeRecord(topic: string, state: SessionRecord["state"]): void {
+function writeRecord(topic: string, state: SessionRecord["state"], deadline: number): void {
   try {
-    sessionStore()?.setItem(RECORD_PREFIX + topic, JSON.stringify({ state, seen: Date.now() }));
+    sessionStore()?.setItem(RECORD_PREFIX + topic, JSON.stringify({ state, deadline }));
   } catch {
     // See above: without storage a session can't outlive its page's own close.
   }
@@ -114,34 +118,45 @@ function recordedTopics(): string[] {
 }
 
 /**
- * Records a session as this page's from the moment it is paired, and keeps saying so while the page uses it. The
- * returned release stops that; the closer then records it as closing until it is gone.
+ * Records a session as this page's from the moment it is paired, until `deadline`. The returned release ends the hold;
+ * the closer then records it as closing until it is gone.
  */
-function holdSession(topic: string): () => void {
-  writeRecord(topic, "open");
-  const heartbeat = setInterval(() => {
-    if (readRecord(topic)?.state === "open") writeRecord(topic, "open");
-  }, HEARTBEAT_MS);
-  // A page that is left (reload, navigation, closing the tab) hands its session to the next client at once.
-  const leave = () => writeRecord(topic, "closing");
-  globalThis.addEventListener?.("pagehide", leave);
-  return () => {
-    clearInterval(heartbeat);
-    globalThis.removeEventListener?.("pagehide", leave);
+function holdSession(topic: string, deadline: number): () => void {
+  writeRecord(topic, "open", deadline);
+  // A page that is left for good (reload, navigation, closing the tab) hands its session to the next client at once; one
+  // put in the back/forward cache may come back, and keeps it until its deadline.
+  const leave = (event: Event) => {
+    if (!(event as PageTransitionEvent).persisted) writeRecord(topic, "closing", deadline);
   };
+  globalThis.addEventListener?.("pagehide", leave);
+  return () => globalThis.removeEventListener?.("pagehide", leave);
+}
+
+// The topics this page's client looks at again at their deadline, so each is looked at once.
+const rechecks = new Set<string>();
+
+/** Closes a recorded session no page owns any more, or looks at it again once its owner's deadline has passed. */
+function settleRecord(client: SigningClient, topic: string): void {
+  const record = readRecord(topic);
+  if (record?.state === "open" && Date.now() < record.deadline) {
+    if (rechecks.has(topic)) return;
+    rechecks.add(topic);
+    setTimeout(() => {
+      rechecks.delete(topic);
+      settleRecord(client, topic);
+    }, record.deadline - Date.now() + RECHECK_MARGIN_MS);
+    return;
+  }
+  if (!client.session.keys.includes(topic)) dropRecord(topic);
+  else void sessionCloser(client, topic)().catch(() => {});
 }
 
 /**
- * Closes, as a client comes up, the recorded sessions no live page is using: SignClient restores them from its storage
+ * Closes, as a client comes up, the recorded sessions no page owns any more: SignClient restores them from its storage
  * with nothing scheduled to close them. One no longer in the store (ended by the wallet, or expired) is forgotten.
  */
 function closeLeftoverSessions(client: SigningClient): void {
-  for (const topic of recordedTopics()) {
-    const record = readRecord(topic);
-    if (record?.state === "open" && Date.now() - record.seen < LEASE_MS) continue;
-    if (!client.session.keys.includes(topic)) dropRecord(topic);
-    else void sessionCloser(client, topic)().catch(() => {});
-  }
+  for (const topic of recordedTopics()) settleRecord(client, topic);
 }
 
 /**
@@ -164,13 +179,17 @@ function sessionCloser(client: SigningClient, topic: string, release: () => void
     closed = true;
     clearTimeout(retry);
     retry = undefined;
+    if (awaitingRelay) {
+      client.core.relayer.off?.(RELAYER_CONNECT, onRelay);
+      awaitingRelay = false;
+    }
     dropRecord(topic);
   };
   const close = (): Promise<void> => {
     if (closed) return Promise.resolve();
     if (!closing) {
       release();
-      writeRecord(topic, "closing");
+      writeRecord(topic, "closing", readRecord(topic)?.deadline ?? Date.now());
     }
     closing ??= client
       .disconnect({ topic, reason: { code: 6000, message: "Session finished" } })
@@ -188,13 +207,14 @@ function sessionCloser(client: SigningClient, topic: string, release: () => void
     return closing;
   };
   const attempt = () => void close().catch(() => {});
+  function onRelay() {
+    awaitingRelay = false;
+    attempt();
+  }
   const scheduleRetry = () => {
     if (!awaitingRelay) {
       awaitingRelay = true;
-      client.core.relayer.once(RELAYER_CONNECT, () => {
-        awaitingRelay = false;
-        attempt();
-      });
+      client.core.relayer.once(RELAYER_CONNECT, onRelay);
     }
     if (retry === undefined) {
       const delay = wait;
@@ -239,7 +259,7 @@ function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
 async function pairWalletConnect<T>(
   methods: string[],
   run: (address: string, request: WalletConnectRequest, signal: AbortSignal) => Promise<T>,
-  opts: { signal?: AbortSignal; chainId?: number } = {},
+  opts: { signal?: AbortSignal; chainId?: number; account?: string } = {},
 ): Promise<WalletConnectSession<T>> {
   const projectId = walletConnectProjectId();
   if (!projectId) throw new Error("WalletConnect is not configured for this site.");
@@ -256,10 +276,15 @@ async function pairWalletConnect<T>(
   const controller = new AbortController();
   const cancel = () => controller.abort(sessionError("AbortError", "The WalletConnect session was cancelled."));
   opts.signal?.addEventListener("abort", cancel, { once: true });
-  const timeout = setTimeout(
-    () => controller.abort(sessionError("TimeoutError", "The wallet didn't answer within five minutes.")),
-    SESSION_TIMEOUT_MS,
-  );
+  // The session's own end, which its record carries: other pages leave it alone until then.
+  const deadline = Date.now() + SESSION_TIMEOUT_MS;
+  const timedOut = () => controller.abort(sessionError("TimeoutError", "The wallet didn't answer within five minutes."));
+  const timeout = setTimeout(timedOut, SESSION_TIMEOUT_MS);
+  // A page frozen past its deadline resumes before its timer runs: anything it would do then is refused.
+  const checkDeadline = () => {
+    if (Date.now() >= deadline) timedOut();
+    controller.signal.throwIfAborted();
+  };
   const cancelled = new Promise<null>((resolve) => {
     controller.signal.addEventListener("abort", () => resolve(null), { once: true });
   });
@@ -267,26 +292,35 @@ async function pairWalletConnect<T>(
     const session = await approval();
     // Recorded at once: a page lost from here on (a discarded tab, while the phone shows the prompt) leaves its
     // session to the next client that comes up.
-    const end = sessionCloser(client, session.topic, holdSession(session.topic));
+    const end = sessionCloser(client, session.topic, holdSession(session.topic, deadline));
     // On abort the close starts at once; its failure is retried (sessionCloser) and reported by the `finally` below.
     controller.signal.addEventListener("abort", () => void end().catch(() => {}), { once: true });
     try {
       // Includes a late wallet approval after the pairing was cancelled.
       if (controller.signal.aborted) return null;
-      const account = (session.namespaces.eip155?.accounts ?? [])
+      // The account the caller expects when the wallet approved it on this chain, else the first one there.
+      const onChain = (session.namespaces.eip155?.accounts ?? [])
         .map((entry) => entry.split(":"))
-        .find((parts) => parts[0] === "eip155" && parts[1] === String(chainId));
-      const address = account?.[2];
+        .filter((parts) => parts[0] === "eip155" && parts[1] === String(chainId))
+        .map((parts) => parts[2]);
+      const wanted = opts.account?.toLowerCase();
+      const address = onChain.find((candidate) => candidate?.toLowerCase() === wanted) ?? onChain[0];
       const { isAddress } = await import("viem");
       if (!address || !isAddress(address)) {
         throw new Error("Wallet returned no valid Ethereum account.");
       }
-      controller.signal.throwIfAborted();
+      checkDeadline();
       return await run(
         address.toLowerCase(),
         async (method, params) => {
-          controller.signal.throwIfAborted();
-          return unlessAborted(client.request<unknown>({ topic: session.topic, chainId: chain, request: { method, params } }), controller.signal);
+          checkDeadline();
+          const answer = await unlessAborted(
+            client.request<unknown>({ topic: session.topic, chainId: chain, request: { method, params } }),
+            controller.signal,
+          );
+          // An answer after the deadline is not taken: another page may already have closed this session.
+          checkDeadline();
+          return answer;
         },
         controller.signal,
       );
@@ -313,6 +347,7 @@ async function pairWalletConnect<T>(
       qrDataUrl: "data:image/svg+xml;utf8," + encodeURIComponent(qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true })),
       connected,
       cancel,
+      ended: controller.signal,
     };
   } catch (error) {
     cancel();
@@ -353,7 +388,7 @@ export function startWalletConnect<T>(
 export function startWalletConnectApproval<T>(
   methods: string[],
   run: (address: string, request: WalletConnectRequest, signal: AbortSignal) => Promise<T>,
-  opts: { signal?: AbortSignal; chainId?: number } = {},
+  opts: { signal?: AbortSignal; chainId?: number; account?: string } = {},
 ): Promise<WalletConnectSession<T>> {
   return pairWalletConnect(methods, run, opts);
 }

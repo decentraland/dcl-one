@@ -19,6 +19,10 @@ const sdk = vi.hoisted(() => {
         once: vi.fn((event: string, listener: () => void) => {
           listeners.set(event, [...(listeners.get(event) ?? []), listener]);
         }),
+        off: vi.fn((event: string, listener: () => void) => {
+          listeners.set(event, (listeners.get(event) ?? []).filter((other) => other !== listener));
+        }),
+        listening: (event: string) => (listeners.get(event) ?? []).length,
         emit(event: string) {
           const pending = listeners.get(event) ?? [];
           listeners.delete(event);
@@ -623,4 +627,94 @@ it("keeps each tab's sessions in records of their own, so one tab's close never 
     removes.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it("closes a session a dead page left, from a client that saw it while it was still being used, once its time is up", async () => {
+  vi.useFakeTimers(FAKE_CLOCK as never);
+  try {
+    sdk.session.keys = ["session-topic"];
+    // The owner's own close never lands: it dies with the approval still open.
+    sdk.disconnect.mockReturnValue(new Promise(() => {}));
+    await holdTopic("session-topic");
+    // Another tab comes up while the approval is live, and leaves it alone.
+    const observer = await nextPage(["session-topic"]);
+    expect(observer.disconnect).not.toHaveBeenCalled();
+    // The owner is gone; once the approval's five minutes are up, the observer closes what it left.
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 5_000);
+    expect(observer.disconnect).toHaveBeenCalledWith(expect.objectContaining({ topic: "session-topic" }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves a live approval alone while its page is frozen past a minute, until its own deadline", async () => {
+  vi.useFakeTimers(FAKE_CLOCK as never);
+  try {
+    sdk.session.keys = ["session-topic"];
+    await holdTopic("session-topic");
+    // The browser freezes the tab while the reader is in the wallet app: no timer runs for a minute and a half.
+    vi.setSystemTime(Date.now() + 90_000);
+    const other = await nextPage(["session-topic"]);
+    expect(other.disconnect).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("drops a wallet answer that comes after the approval's deadline, even when its timer hasn't run yet", async () => {
+  vi.useFakeTimers(FAKE_CLOCK as never);
+  try {
+    const { session, reply, sent } = await approveHolding();
+    // A frozen tab resumes past the deadline: the answer is there before the timeout timer runs.
+    vi.setSystemTime(Date.now() + 5 * 60_000 + 1_000);
+    reply.resolve("0xlate");
+    await expect(sent).rejects.toThrow("didn't answer within five minutes");
+    await expect(session.connected).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the session of a page put in the back/forward cache, which may come back", async () => {
+  vi.useFakeTimers(FAKE_CLOCK as never);
+  try {
+    sdk.session.keys = ["session-topic"];
+    await holdTopic("session-topic");
+    window.dispatchEvent(Object.defineProperty(new Event("pagehide"), "persisted", { value: true }));
+    const next = await nextPage(["session-topic"]);
+    expect(next.disconnect).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops listening for the relay once a timed retry closed the session", async () => {
+  vi.useFakeTimers(FAKE_CLOCK as never);
+  try {
+    sdk.session.keys = ["session-topic"];
+    sdk.disconnect.mockRejectedValueOnce(new Error("Failed to publish payload")).mockImplementation(async () => {
+      sdk.session.keys = [];
+    });
+    const controller = new AbortController();
+    const { session } = await approveHolding({ signal: controller.signal });
+    controller.abort();
+    await expect(session.connected).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sdk.core.relayer.listening("relayer_connect")).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sdk.session.keys).toEqual([]);
+    expect(sdk.core.relayer.listening("relayer_connect")).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("approves with the account the request names when the wallet approves several", async () => {
+  sdk.request.mockResolvedValue("0xsigned");
+  const run = vi.fn(async (address: string) => address);
+  const { startWalletConnectApproval } = await import("./walletconnect");
+  const session = await startWalletConnectApproval(["personal_sign"], run, { account: other.address });
+  cancel.push(session.cancel);
+  approval.resolve({ ...approved, namespaces: { eip155: { accounts: [`eip155:1:${account.address}`, `eip155:1:${other.address}`] } } });
+  await expect(session.connected).resolves.toBe(other.address.toLowerCase());
 });
