@@ -713,6 +713,81 @@ async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
     );
 }
 
+/// The node's clock and the device's need not agree: a retry signed while the
+/// device runs behind the node still takes the pledge and binds it to the call
+/// it carries, which the relay then accepts.
+#[tokio::test]
+async fn a_retry_signed_behind_the_nodes_clock_still_binds_its_call() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let held = first["credit"]["id"].as_str().unwrap().to_string();
+    sqlx::query(
+        "UPDATE credits.authorizations SET created_at = created_at + interval '30 seconds' WHERE id = $1",
+    )
+    .bind(&held)
+    .execute(&lane.pool)
+    .await
+    .unwrap();
+
+    let retried = with(
+        body(&lane.creator.address),
+        &["externalCall", "salt"],
+        json!(format!("0x{}", "0d".repeat(32))),
+    );
+    let (status, again) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(retried.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(
+        again["credit"]["id"], first["credit"]["id"],
+        "the pledge it already holds"
+    );
+    let sent = sent_call(
+        &retried,
+        &lane.creator.address,
+        137,
+        DCL_ONE_POLYGON_MANAGER,
+    );
+    let bound: String =
+        sqlx::query_scalar("SELECT request_digest FROM credits.authorizations WHERE id = $1")
+            .bind(&held)
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        bound,
+        format!("{:#x}", sent.hash()),
+        "bound to the call the retry carries"
+    );
+    assert!(
+        relay(
+            &lane.pool,
+            137,
+            DCL_ONE_POLYGON_MANAGER,
+            &relayed(&lane.creator.address, &again, &sent)
+        )
+        .await,
+        "and the relay takes that call"
+    );
+}
+
 /// The window a co-signed call may live in: the credit's own life, and not a
 /// second more, so no co-signature outlives the credit it is issued with.
 #[tokio::test]

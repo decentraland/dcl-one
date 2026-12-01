@@ -3680,7 +3680,10 @@ hash and the signed request's timestamp, so the same signed request finds its
 row and answers the same credit.
 
 One draft holds one pledge. Under the same wallet lock, before that insert,
-the reservation reads the wallet's live `authorized` pledge whose line names
+the reservation first reads the live `authorized` pledge of this request's own
+`idempotency_key` (the unique index) and answers it untouched, so the same
+signed request arriving again never moves a binding. Failing that, it reads
+the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
 its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
 holds this request's `usd_cents` and expires after the call it would co-sign
@@ -3688,11 +3691,10 @@ is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
 it already holds. Its `request_digest` is then set to this call's hash: the
 second writer of that column, and the only one that writes it outside the
-insert. That binding moves only forward — a request signed before the
-pledge's `created_at` is answered without moving it — so a late duplicate
-cannot send the relay back to an older call. A pledge whose
-`submitted_tx_hash` is set is left exactly as it is, neither rebound nor
-given up, and the request reserves its own. One that no longer fits is
+insert. Only a request with no pledge of its own reaches that rebinding, so a
+late duplicate cannot send the relay back to the call it carries. A pledge
+whose `submitted_tx_hash` is set is left exactly as it is, neither rebound
+nor given up, and the request reserves its own. One that no longer fits is
 `retired` there and a fresh pledge reserved; the retired row stays in the
 hold (`SUM(usd_cents)` over `authorized` and `retired`) until the sweep reads
 its expiry, because its credit can still be spent on chain until then. Two
