@@ -212,10 +212,10 @@ describe("relayReviewedCall", () => {
     expect((await outcome()).indeterminate, "a gateway's answer").toBe(true);
     relayer({ ok: true }, 200);
     expect((await outcome()).indeterminate, "an answer with no hash").toBe(true);
+    relayer({ ok: true, txHash: "0xfeed" }, 200);
+    expect((await outcome()).indeterminate, "an answer whose hash isn't 32 bytes").toBe(true);
 
-    // The relayer's own refusal says it sent nothing; so does a failure before anything was posted.
-    relayer({ ok: false, message: "Invalid contract address", code: "invalid_contract_address" }, 400);
-    expect((await outcome()).indeterminate, "the relayer's refusal").toBe(false);
+    // A failure before anything was posted is certain.
     const posted = relayer();
     const denied = {
       request: vi.fn(async () => Promise.reject(Object.assign(new Error("User denied message signature"), { code: 4001 }))),
@@ -226,6 +226,46 @@ describe("relayReviewedCall", () => {
     )) as MetaTransactionError;
     expect(refusal.indeterminate, "the wallet's refusal").toBe(false);
     expect(posted).toHaveLength(0);
+  });
+
+  // The node's own answers (catalyst/shop's `POST /transactions`): only `not_sent: true` says nothing went out. The same
+  // `expectation_failed` code answers a relayer that created no transaction and one that broadcast it.
+  it("takes only the relayer's explicit not_sent as certain that nothing went out, and keeps its code either way", async () => {
+    const provider = { request: vi.fn(async () => SIGNATURE) };
+    const outcome = async () =>
+      (await relayReviewedCall(await tipRoute(), SENDER, { provider, rpc: chain(), beforeSign: () => {} }).then(
+        () => null,
+        (err: unknown) => err,
+      )) as MetaTransactionError;
+    const cases: Array<[string, Record<string, unknown>, number, boolean]> = [
+      [
+        "a relayer that created no transaction",
+        { ok: false, not_sent: true, error: "invalid_transaction", message: "Transaction failed: dropped", code: "expectation_failed" },
+        400,
+        false,
+      ],
+      [
+        "a broadcast that failed with its hash recorded",
+        { ok: false, error: "expectation_failed", message: "Transaction failed: dropped", code: "expectation_failed" },
+        500,
+        true,
+      ],
+      ["a relayer that timed out, keeping the reservation", { ok: false, error: "unknown", message: "Relayer timed out", code: "unknown" }, 504, true],
+      [
+        "a coded refusal forwarded from an upstream relay, which never says not_sent",
+        { ok: false, message: "Invalid contract address", code: "invalid_contract_address" },
+        400,
+        true,
+      ],
+    ];
+    for (const [what, envelope, status, indeterminate] of cases) {
+      relayer(envelope, status);
+      const error = await outcome();
+      expect(error, what).toBeInstanceOf(MetaTransactionError);
+      expect(error.indeterminate, what).toBe(indeterminate);
+      expect(error.code, what).toBe(envelope.code);
+      expect(error.message, what).toBe(envelope.message);
+    }
   });
 });
 

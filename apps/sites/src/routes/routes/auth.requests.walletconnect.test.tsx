@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeFunctionData, parseAbi, stringToHex } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
 import type { WalletConnectAccount, WalletConnectPairing } from "@/data/lib/auth/walletconnect";
@@ -33,8 +33,15 @@ const URI = "wc:pairing@2?relay-protocol=irn";
 
 type Call = { url: string; method: string; body: unknown };
 
-/** The auth API, the node's RPC and places, and Decentraland's relayer, whose answer to a relayed call `relayer` gives. */
-function serve(request: { method: string; params: unknown[] }, relayer: () => Promise<Response> = async () => Response.error()) {
+/**
+ * The auth API, the node's RPC and places, and Decentraland's relayer, whose answer to a relayed call `relayer` gives;
+ * `outcome` answers the outcome reports, taken by default.
+ */
+function serve(
+  request: { method: string; params: unknown[] },
+  relayer: () => Promise<Response> = async () => Response.error(),
+  outcome: () => Promise<Response> = async () => new Response("{}", { status: 200 }),
+) {
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
@@ -48,7 +55,7 @@ function serve(request: { method: string; params: unknown[] }, relayer: () => Pr
         return json({ expiration: new Date(Date.now() + 120_000).toISOString(), code: 7, sender: ACCOUNT, ...request });
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
-      if (url.endsWith("/outcome")) return json({});
+      if (url.endsWith("/outcome")) return outcome();
       // The node's RPC: no contract here is one of Decentraland's collections, the account has no code, and its nonce is 0.
       if (url.startsWith("/rpc/")) {
         const call = body as { id?: number; method?: string } | null;
@@ -499,6 +506,8 @@ describe("a tip relayed through Decentraland", () => {
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }));
     expect(wc.cancel).not.toHaveBeenCalled();
     expect(wc.close).toHaveBeenCalledTimes(1);
+    // The app has been told: nothing about the submission is kept.
+    await waitFor(() => expect(submissionRecords()).toEqual([]));
   });
 
   it("still delivers the relayed tip when the page is left while the relayer answers", async () => {
@@ -538,4 +547,126 @@ describe("a tip relayed through Decentraland", () => {
     expect(relayerPosts(calls)).toHaveLength(1);
     expect(wc.close).toHaveBeenCalledTimes(1);
   });
+
+  /** The outcome endpoint: down until `up` is set. */
+  function authServer() {
+    const state = { up: false };
+    const outcome = async () =>
+      state.up ? new Response("{}", { status: 200 }) : new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+    return { state, outcome };
+  }
+
+  it("offers no second approval on a reload when neither the relayer's answer nor the outcome report got through", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const server = authServer();
+    const calls = serve(tipRequest, async () => Promise.reject(new TypeError("Failed to fetch")), server.outcome);
+    const view = open();
+    await confirmTip();
+    wc.approve();
+    expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
+    // The app couldn't be told either, so the request is still pending on the server.
+    expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    view.unmount();
+
+    // The same request, reloaded while it is still pending: the page knows this browser submitted it.
+    open();
+    expect(await screen.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledTimes(1);
+    expect(wc.send).toHaveBeenCalledTimes(1);
+    expect(relayerPosts(calls)).toHaveLength(1);
+
+    // Only the outcome is delivered again, once the server takes it.
+    server.state.up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Tell the app again" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Tell the app again" })).toBeNull());
+    const reports = calls.filter((c) => c.url.endsWith("/outcome"));
+    expect(reports).toHaveLength(3);
+    expect(reports.at(-1)?.body).toMatchObject({ sender: ACCOUNT, error: { message: expect.stringMatching(/may still go through/) } });
+    expect(relayerPosts(calls)).toHaveLength(1);
+    expect(wc.send).toHaveBeenCalledTimes(1);
+    expect(submissionRecords()).toEqual([]);
+  });
+
+  it("delivers a relayed tip's hash after a reload when its outcome report failed, without relaying it again", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const server = authServer();
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })), server.outcome);
+    const view = open();
+    await confirmTip();
+    wc.approve();
+    expect(await screen.findByText(/tip sent to/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    view.unmount();
+
+    server.state.up = true;
+    open();
+    expect(await screen.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.url.endsWith("/outcome")).at(-1)?.body).toEqual({ sender: ACCOUNT, result: TX_HASH }),
+    );
+    expect(screen.queryByRole("button", { name: /Confirm|Approve/ })).toBeNull();
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledTimes(1);
+    expect(wc.send).toHaveBeenCalledTimes(1);
+    expect(relayerPosts(calls)).toHaveLength(1);
+    await waitFor(() => expect(submissionRecords()).toEqual([]));
+  });
+
+  it("relays nothing when this browser can't keep a record of the submission first", async () => {
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith(SUBMISSION_PREFIX)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    open();
+    await confirmTip();
+    wc.approve();
+    expect(await screen.findByText("The request couldn't be completed")).toBeTruthy();
+    expect(screen.getByText(/nothing was sent/)).toBeTruthy();
+    expect(relayerPosts(calls)).toHaveLength(0);
+    // Nothing went out, so the app is told it failed.
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
+        sender: ACCOUNT,
+        error: { message: expect.stringMatching(/nothing was sent/) },
+      }),
+    );
+  });
+
+  it("reports a relayer's not_sent refusal as a failure, and keeps nothing that would hold back a new approval", async () => {
+    const wc = pairing(vi.fn(async () => RELAY_SIGNATURE));
+    const notSent = { ok: false, not_sent: true, error: "invalid_transaction", message: "Transaction failed: dropped", code: "expectation_failed" };
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify(notSent), { status: 400 }));
+    const view = open();
+    await confirmTip();
+    wc.approve();
+    expect(await screen.findByText("The request couldn't be completed")).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
+        sender: ACCOUNT,
+        error: { message: "Transaction failed: dropped" },
+      }),
+    );
+    expect(submissionRecords()).toEqual([]);
+    view.unmount();
+    // Were the request still pending, a reload would offer it again: nothing of it went out.
+    open();
+    expect(await screen.findByRole("button", { name: /Confirm/ })).toBeTruthy();
+  });
 });
+
+const SUBMISSION_PREFIX = "dcl:auth:relayed-call:";
+
+/** The relayed submissions this browser still keeps. */
+function submissionRecords(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(SUBMISSION_PREFIX)) keys.push(key);
+  }
+  return keys;
+}

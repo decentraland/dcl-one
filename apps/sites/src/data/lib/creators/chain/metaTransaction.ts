@@ -14,9 +14,9 @@ export const MetaTransactionErrorCode = {
 export class MetaTransactionError extends Error {
   cause?: unknown
   /**
-   * The signed call was posted to the relayer and no answer says what became of it (the response was lost, a gateway
-   * answered, or the relayer gave no hash): it may have been sent, and may still land. The relayer's own refusal, and
-   * anything that failed before the post, leave it false.
+   * The signed call was posted to the relayer and nothing says it wasn't sent: it may land. Any failure after the post
+   * is one (a lost response, a gateway's answer, no valid hash, or a coded error) unless the relayer answered with
+   * `not_sent: true`. Anything that failed before the post leaves it false.
    */
   indeterminate = false
 
@@ -43,6 +43,7 @@ export type MetaTransactionWallet = {
 export type ContractCaller = (call: { data: string; to: string }) => Promise<string>
 
 const GET_NONCE_SELECTOR = '2d0335ab'
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/
 const EXECUTE_META_TRANSACTION_SELECTOR = '0c53c51c'
 const EXECUTE_META_TRANSACTION_FUNCTION_DATA_SELECTOR = 'd8ed1acc'
 // EIP-7702 delegated accounts carry code (0xef01 + target) yet still sign with their own key.
@@ -172,14 +173,26 @@ export async function sendMetaTransaction(
       ok?: boolean
       message?: string
       code?: string
-      txHash?: string
+      txHash?: unknown
+      not_sent?: unknown
     } | null
     if (body?.ok === false || !response.ok) {
-      if (body?.message && body.code) throw new MetaTransactionError(body.message, body.code)
-      throw new Error(`HTTP Error. Status: ${response.status}.`)
+      // Only the relayer's explicit `not_sent: true` says nothing went out. The same code answers a relayer that created
+      // no transaction and one that broadcast it, and an answer forwarded from an upstream relay never says either way.
+      const notSent = body?.not_sent === true
+      if (body?.message && body.code) {
+        const refused = new MetaTransactionError(body.message, body.code)
+        refused.indeterminate = !notSent
+        throw refused
+      }
+      const status = `HTTP Error. Status: ${response.status}.`
+      if (notSent) throw new MetaTransactionError(status, MetaTransactionErrorCode.UNKNOWN)
+      throw new Error(status)
     }
-    // Waiting on a missing hash would poll forever.
-    if (typeof body?.txHash !== 'string') throw new Error('The relayer answered without a transaction hash')
+    // Waiting on a missing hash would poll forever, and anything but 32 bytes names no transaction.
+    if (typeof body?.txHash !== 'string' || !TX_HASH_RE.test(body.txHash)) {
+      throw new Error('The relayer answered without a transaction hash')
+    }
     return body.txHash
   } catch (error) {
     if (error instanceof MetaTransactionError) throw error
@@ -192,7 +205,7 @@ export async function sendMetaTransaction(
       denied ? MetaTransactionErrorCode.USER_DENIED : MetaTransactionErrorCode.UNKNOWN,
       error
     )
-    // The relayer's own refusal was rethrown above, as given: what reaches here after the post is an answer that never
+    // A coded answer was rethrown above with its own verdict: what reaches here after the post is an answer that never
     // came, or one that doesn't say.
     failure.indeterminate = posted
     throw failure
