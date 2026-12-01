@@ -1,0 +1,25 @@
+{
+  "id": "gasp-hurdle-contract",
+  "fps": 60,
+  "settle": 0.5,
+  "duration": 3.6,
+  "camera_yaw": 0,
+  "events": [
+    { "t": 0, "right": 0, "fwd": 0, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.125, "right": 0, "fwd": 1, "walk": false, "sprint": false, "jump": false },
+    { "t": 0.99, "right": 0, "fwd": 1, "walk": false, "sprint": false, "jump": true },
+    { "t": 1.07, "right": 0, "fwd": 1, "walk": false, "sprint": false, "jump": false },
+    { "t": 2.4, "right": 0, "fwd": 0, "walk": false, "sprint": false, "jump": false }
+  ],
+  "bevySpawn": [146, 0, 4, 0],
+  "gaspTraversalExpected": {
+    "action": 1,
+    "path": "/Game/Characters/UEFN_Mannequin/Animations/Traversal/Hurdle/AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot.AM_M_Relaxed_Traversal_Hurdle_1_0_run_F_Lfoot",
+    "phase": 0.7
+  },
+  "gaspTraversalContract": {
+    "spawn": "gasp-vault",
+    "barrier": "gasp-vault-barrier",
+    "minimumGroundedZ": 7.8
+  }
+}

@@ -35,6 +35,7 @@ import {encodeGaspRigTrace} from './gasp-mover/rig-trace.ts'
 import {createGaspMoverGroundDrive,type GaspMoverControl} from './gasp-mover/ground.ts'
 import {createGaspMoverLive,type GaspLiveManifest} from './gasp-mover/live.ts'
 import {createGaspTraversalDiagnostics} from './gasp-mover/traversal-diagnostics.ts'
+import {tryGaspTraversal} from './gasp-mover/traversal-attempt.ts'
 import {createGaspFloorProbe} from './gasp-mover/traversal-probes.ts'
 import {createGaspTraversalScenePlayback} from './gasp-mover/traversal-scene-playback.ts'
 import {installGaspAvatarPose,type GaspAvatarPose} from './gasp-mover/avatar-pose-wire.ts'
@@ -132,8 +133,6 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
   const gaspRecentSteps:number[]=[]
   const gaspRecentBatches:boolean[]=[]
   const gaspNextDisplacement={x:0,y:0,z:0}
-  const gaspTraversalStep={x:0,z:0,speed:0}
-  const gaspTraversalFeet={x:0,y:0,z:0}
   const traversalDirection={x:0,y:0,z:0}
   let gaspJumpHeld=false,gaspJumpPending=false
   let gaspStrafeAvailable=false,gaspStrafe=false
@@ -757,25 +756,12 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     let gaspStepDt=0,gaspStepX=0,gaspStepZ=0,gaspStepY=0,gaspJumpSampled=false
     function advanceGasp(control:Readonly<GaspMoverControl>,delta:number) {
       if(gaspLive){
-        if(control.jump&&gaspTraversal&&groundOrigin&&gaspAirOriginY!==undefined){
-          const airborne=!!gaspLive.airState?.airborne
-          let feet=position,speed=Math.hypot(state![3],state![4])
-          if(!airborne){
-            // Stock Enhanced Input checks the sweep after the current walking
-            // step. Keep the pre-trigger pose history while predicting that step.
-            gaspLive.predictStepDisplacement(delta,gaspTraversalStep)
-            gaspTraversalFeet.x=position.x+gaspTraversalStep.x
-            gaspTraversalFeet.y=position.y
-            gaspTraversalFeet.z=position.z+gaspTraversalStep.z
-            feet=gaspTraversalFeet
-            speed=gaspTraversalStep.speed
-          }
-          const chosen=gaspTraversal.inspect(feet,traversalDirection,{...groundOrigin,y:gaspAirOriginY},
-            gaspLive.traversalQueryFrame(),speed,airborne)
-          if(chosen){
-            console.log('[mm-gasp-traversal] '+JSON.stringify(chosen))
-            const action=gaspTraversalPlayback?.prepare(chosen)
-            if(action)gaspLive.queueTraversal(action)
+        if(control.jump&&gaspTraversal&&gaspAirOriginY!==undefined){
+          const decision=tryGaspTraversal(gaspLive,gaspTraversal,gaspTraversalPlayback,position,
+            traversalDirection,state!,delta,gaspAirOriginY,!!inputTail,groundOrigin)
+          if(decision){
+            const marker=decision.queued?'[mm-gasp-traversal] ':'[mm-gasp-traversal-rejected] '
+            console.log(marker+JSON.stringify(decision.chosen))
           }
         }
         const heightBefore=gaspLive.airState?.height

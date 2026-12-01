@@ -300,7 +300,11 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   return {reset,step,state,orientations,path,joints,componentPose:animation.componentPose,
     leaveSupport:drive.leaveSupport,observeFloor:drive.observeFloor,walkingHeight:drive.walkingHeight,
     traversalQueryFrame:poseSearch.queryFrame,
-    queueTraversal:(action:GaspSceneTraversal)=>{if(!traversal&&!pendingTraversal)pendingTraversal=action},
+    queueTraversal:(action:GaspSceneTraversal)=>{
+      if(traversal||pendingTraversal)return false
+      pendingTraversal=action
+      return true
+    },
     get traversalMoving(){return !!traversal&&!traversal.released},
     get traversalPose(){return !!traversal?.player.visualActive},
     get airState(){return drive.airState},get airPoseLift(){return airPoseLift},

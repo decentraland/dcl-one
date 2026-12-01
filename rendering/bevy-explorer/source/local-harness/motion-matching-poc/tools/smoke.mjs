@@ -8,6 +8,7 @@ import { clips } from '../src/matcher.ts'
 import { captureBanks } from './reference/capture-bank.mjs'
 import { lateralReversals } from './reference/lateral-reversals.mjs'
 import {cameraCircle} from './reference/camera-circle.mjs'
+import {assertGaspTraversalOutcome,preflightGaspTraversal} from './reference/gasp-traversal-contract.mjs'
 import { locomotionCases, selectCases, checkHeader, auditOracles, trajectoryErrors } from './reference/locomotion-suites.mjs'
 
 const visual = process.argv.includes('--headed')
@@ -610,10 +611,14 @@ async function captureArcadeReview(mode = referenceMode) {
       || lateralReversals.includes(entry))
     const cppReference=referenceMode==='simple'||referenceMode==='classic'
     const captureWorker=paired && (poseAudit || nativeRig || cppReference || ['orpan','emm','ponton','voxell','sousa','carousel','gasp'].includes(referenceMode) || (referenceMode==='o3de' && visual && !fixed))
+    const traversalContract=entry.gaspTraversalContract
+    const fixture=traversalContract && await preflightGaspTraversal(browserUrl.searchParams.get('realm'),entry.bevySpawn,traversalContract)
+    if(traversalContract)assert(referenceMode==='gasp'&&captureWorker,'GASP traversal contracts need the worker trace')
     let workerStart=Infinity
     const packetMarker='[mm-'+(referenceMode==='gasp-cmc' ? 'gasp' : referenceMode)+'-trace] '
     const warmupMarker='[mm-gasp-warmup] '
     const traversalMarker='[mm-gasp-traversal] '
+    const rejectedTraversalMarker='[mm-gasp-traversal-rejected] '
     const playerFrameMarker='[mm-gasp-player-frame] '
     const packedRigMarker='[mm-gasp-rig-frame] ',rigBonesMarker='[mm-gasp-rig-bones] '
     const messages=new Map()
@@ -622,7 +627,8 @@ async function captureArcadeReview(mode = referenceMode) {
         if(line.at<workerStart) continue
         if(line.text.includes(packetMarker)||line.text.includes(gaspInputMarker)||line.text.includes(warmupMarker)||
             line.text.includes('[mm-right-rig] ')||line.text.includes(packedRigMarker)||line.text.includes(rigBonesMarker)||
-            line.text.includes('[mm-capture-outfit] ')||line.text.includes(traversalMarker)||line.text.includes(playerFrameMarker))
+            line.text.includes('[mm-capture-outfit] ')||line.text.includes(traversalMarker)||
+            line.text.includes(rejectedTraversalMarker)||line.text.includes(playerFrameMarker))
           messages.set(line.at+' '+line.text,line)
       }
     }
@@ -708,7 +714,8 @@ async function captureArcadeReview(mode = referenceMode) {
           const published=new Set(batches.flatMap(([id,rows])=>id===run?rows.map(row=>row[16]):[]))
           return inputs.every(packet=>!expectedFrames.has(packet.through)||published.has(packet.through))
         }
-        return batches.some(([,rows])=>rows.at(-1)[1]>=Math.round(entry.duration*(referenceMode==='carousel'?50:60)))
+        const seconds=traversalContract ? entry.duration-.25 : entry.duration
+        return batches.some(([,rows])=>rows.at(-1)[1]>=Math.round(seconds*(referenceMode==='carousel'?50:60)))
       },{timeout:8000,what:referenceMode+' worker replay rows'})
       const all=workerBatches(), run=all.at(-1)[0]
       const outfit=[...messages.values(),...driver.consoleMessages()].flatMap(({text})=>{
@@ -726,14 +733,24 @@ async function captureArcadeReview(mode = referenceMode) {
         const packet=parseGaspInput(text)
         return packet?.run===run?[packet]:[]
       })
-      const traversal=[...messages.values()].flatMap(({text})=>{
-        const start=text.indexOf(traversalMarker)
+      const readTraversal=marker=>[...messages.values()].flatMap(({text})=>{
+        const start=text.indexOf(marker)
         if(start<0)return []
-        const match=/^(\{.*\})/.exec(text.slice(start+traversalMarker.length))
+        const match=/^(\{.*\})/.exec(text.slice(start+marker.length))
         assert(match,'Incomplete traversal decision')
         return [JSON.parse(match[1])]
       })
+      const traversal=readTraversal(traversalMarker)
+      const rejectedTraversal=readTraversal(rejectedTraversalMarker)
       if(traversal.length)await writeFile(new URL(captureName+'.traversal.json',output),JSON.stringify(traversal))
+      if(rejectedTraversal.length)await writeFile(new URL(captureName+'.traversal-rejected.json',output),JSON.stringify(rejectedTraversal))
+      if(traversalContract){
+        const outcome=assertGaspTraversalOutcome(traversalContract,
+          {worker:sdk,frames,inputs,queued:traversal,rejected:rejectedTraversal})
+        const contractResult={case:captureName,fixture,inputPackets:inputs.length,...outcome}
+        await writeFile(new URL(captureName+'.traversal-contract.json',output),JSON.stringify(contractResult))
+        console.log(JSON.stringify(contractResult))
+      }
       if(entry.gaspTraversalExpected===false){
         assert.equal(traversal.length,0,'Unexpected traversal outside stock reach')
       }else if(entry.gaspTraversalExpected){
