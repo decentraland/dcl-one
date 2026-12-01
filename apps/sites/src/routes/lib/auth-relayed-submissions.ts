@@ -5,12 +5,14 @@
 // call may still land, or tell the app the request was declined while another tab's call is on its way.
 //
 // Every answer a page gives for such a request goes through the record and a Web Lock named after the request: the
-// relayed call (the page holds the lock from its claim until the relayer's answer is recorded), and a denial, a wallet's
-// refusal or a failure (recorded under the lock). Only one page answers; a page that finds the lock held or a record
-// there follows what that page did instead of answering too. The browser releases the lock when the submitting page goes
-// away, so a record still without an outcome once another page holds the lock was left by a page that never heard back:
-// its outcome is unknown. While the lock is held, the submitting page may still record a hash (a tab the browser froze,
-// say), so no other page settles the outcome for it.
+// relayed call, and a denial, a wallet's refusal or a failure alike. Before posting anything, the page claims the
+// request: under the lock, it writes the claim record, the smallest one there is, which holds back every later claim.
+// Only then does it post; it records the outcome once it has one, and lets go of the lock once that is recorded or the
+// app has been told it (auth-relayed-owner.ts). A page that finds the lock held or a record there follows what that page
+// did instead of answering too. The browser releases the lock when the page holding it goes away, so a record still
+// without an outcome once another page holds the lock was left by a page that never heard back: its outcome is unknown.
+// While the lock is held, that page may still record a hash (a tab the browser froze, say), so no other page settles the
+// outcome for it.
 import type { OutcomeError } from "./auth-request-recovery";
 
 const PREFIX = "dcl:auth:relayed-call:v1:";
@@ -161,14 +163,66 @@ export function readRelayedSubmission(requestId: string, now: number = Date.now(
 }
 
 /**
+ * Takes the request for one page, under its lock if there is one: no record yet, so the claim record is written. It is
+ * the same for a relayed call and for an answer that sends nothing, and holds only the sender and the expiry: the
+ * smallest record a page writes for the request, so storage that takes no claim takes nothing else either.
+ */
+function takeRecord(requestId: string, sender: string, expiresAt: number, now: number): "recorded" | "taken" | "unrecorded" {
+  pruneExpired(now);
+  if (readRelayedSubmission(requestId, now) !== null) return "taken";
+  const record: RelayedSubmission = {
+    sender,
+    outcome: null,
+    ending: null,
+    delivered: false,
+    expiresAt: lifetime(expiresAt, now),
+  };
+  return write(requestId, record) ? "recorded" : "unrecorded";
+}
+
+/** Takes the request's lock without waiting, and its record under it; the lock is held until the claim is released. */
+async function claimUnderLock(
+  locks: LockManager,
+  requestId: string,
+  sender: string,
+  expiresAt: number,
+  refuseExpired: boolean,
+): Promise<SubmissionClaim | "taken" | "expired" | "unrecorded"> {
+  return new Promise((resolve) => {
+    locks
+      .request(lockName(requestId), { ifAvailable: true }, async (lock) => {
+        if (!lock) {
+          resolve("taken");
+          return;
+        }
+        const now = Date.now();
+        if (refuseExpired && expiresAt <= now) {
+          resolve("expired");
+          return;
+        }
+        const taken = takeRecord(requestId, sender, expiresAt, now);
+        if (taken !== "recorded") {
+          resolve(taken);
+          return;
+        }
+        let release!: () => void;
+        const released = new Promise<void>((done) => (release = done));
+        resolve({ release });
+        await released;
+      })
+      .catch(() => resolve("unrecorded"));
+  });
+}
+
+/**
  * Claims the submission of `sender`'s relayed call for `requestId`, right before it is posted. `expiresAt` is the
  * request's expiry, in epoch milliseconds (NaN when it can't be read). The claim takes the request's lock without
- * waiting, then, under it, checks the request is still alive and records the submission:
- * - a claim, holding the lock until it is released, once the relayer's answer is recorded;
+ * waiting, then, under it, checks the request is still alive and writes the claim record:
+ * - a claim, holding the lock until it is released;
  * - `taken` when another page holds the lock (it is answering) or the request was already answered here: nothing is
  *   posted;
  * - `expired` when the request has expired (a wallet that answered after it did): nothing is recorded or posted;
- * - `unavailable` when this browser has no Web Locks or can't store the record: nothing is posted.
+ * - `unavailable` when this browser has no Web Locks or can't store the claim record: nothing is posted.
  */
 export async function claimRelayedSubmission(
   requestId: string,
@@ -177,78 +231,34 @@ export async function claimRelayedSubmission(
 ): Promise<SubmissionClaim | "taken" | "expired" | "unavailable"> {
   const locks = lockManager();
   if (!locks) return "unavailable";
-  return new Promise((resolve) => {
-    locks
-      .request(lockName(requestId), { ifAvailable: true }, async (lock) => {
-        if (!lock) {
-          resolve("taken");
-          return;
-        }
-        const now = Date.now();
-        if (expiresAt <= now) {
-          resolve("expired");
-          return;
-        }
-        pruneExpired(now);
-        if (readRelayedSubmission(requestId, now) !== null) {
-          resolve("taken");
-          return;
-        }
-        const recorded = write(requestId, {
-          sender,
-          outcome: null,
-          ending: null,
-          delivered: false,
-          expiresAt: lifetime(expiresAt, now),
-        });
-        if (!recorded) {
-          resolve("unavailable");
-          return;
-        }
-        let release!: () => void;
-        const released = new Promise<void>((done) => (release = done));
-        resolve({ release });
-        await released;
-      })
-      .catch(() => resolve("unavailable"));
-  });
+  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, true);
+  return claim === "unrecorded" ? "unavailable" : claim;
 }
 
 /**
- * Records `sender`'s answer for `requestId` that sends nothing through the relayer: a denial, a wallet's refusal, a
- * failure. Under the request's lock, taken without waiting:
- * - `answered` once it is recorded: no page of this browser submits the call or answers after it;
+ * Claims `requestId` for an answer of `sender`'s that sends nothing through the relayer (a denial, a wallet's refusal, a
+ * failure), before anything is posted. It writes the same claim record as a relayed call, under the lock, so every later
+ * claim finds the request taken whether or not the answer itself then fits in storage:
+ * - a claim, holding the lock until it is released;
  * - `taken` when another page holds the lock (it is submitting or answering) or the request was already answered here:
- *   this answer is dropped, and that page's is the one to follow;
- * - `unrecorded` when this browser has no Web Locks or can't store the record. No page of this browser can claim the
- *   call's submission without both, so the answer stands alone.
+ *   that page's answer is the one to follow;
+ * - `unrecorded` when the claim record can't be stored: nothing may be posted, since nothing would hold back another
+ *   page's claim.
+ * Without Web Locks no page of this browser can claim the call (claimRelayedSubmission refuses), so the record is
+ * written without one.
  */
-export async function answerRelayedRequest(
+export async function claimRelayedAnswer(
   requestId: string,
   sender: string,
   expiresAt: number,
-  answer: Settlement,
-): Promise<"answered" | "taken" | "unrecorded"> {
+): Promise<SubmissionClaim | "taken" | "unrecorded"> {
   const locks = lockManager();
-  if (!locks) return "unrecorded";
-  return new Promise((resolve) => {
-    locks
-      .request(lockName(requestId), { ifAvailable: true }, async (lock) => {
-        if (!lock) {
-          resolve("taken");
-          return;
-        }
-        const now = Date.now();
-        pruneExpired(now);
-        if (readRelayedSubmission(requestId, now) !== null) {
-          resolve("taken");
-          return;
-        }
-        const recorded = write(requestId, { sender, ...answer, delivered: false, expiresAt: lifetime(expiresAt, now) });
-        resolve(recorded ? "answered" : "unrecorded");
-      })
-      .catch(() => resolve("unrecorded"));
-  });
+  if (!locks) {
+    const taken = takeRecord(requestId, sender, expiresAt, Date.now());
+    return taken === "recorded" ? { release: () => {} } : taken;
+  }
+  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, false);
+  return claim === "expired" ? "unrecorded" : claim;
 }
 
 /**

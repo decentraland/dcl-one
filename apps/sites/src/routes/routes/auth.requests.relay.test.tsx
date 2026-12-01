@@ -10,6 +10,7 @@ import { THIRDWEB_SESSION_KEY } from "@/data/lib/auth/thirdweb";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
 import { COLLECTION_ABI, MANA_ABI } from "../lib/auth-relay-abis";
+import { forgetSubmissionOwners } from "../lib/auth-relayed-owner";
 import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
@@ -168,6 +169,8 @@ let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
+  // Each case stands for a new document: no owner of a request is left from another one.
+  forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
   delete (window as { ethereum?: unknown }).ethereum;

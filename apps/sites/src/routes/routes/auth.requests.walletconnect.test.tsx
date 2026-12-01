@@ -8,6 +8,7 @@ import { setIdentity } from "@/data/lib/auth/session";
 import type { WalletConnectAccount, WalletConnectPairing } from "@/data/lib/auth/walletconnect";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
+import { forgetSubmissionOwners } from "../lib/auth-relayed-owner";
 import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
@@ -130,6 +131,8 @@ let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
+  // Each case stands for a new document: no owner of a request is left from another one.
+  forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
   delete (window as { ethereum?: unknown }).ethereum;
@@ -572,6 +575,7 @@ describe("a tip relayed through Decentraland", () => {
     // The app couldn't be told either, so the request is still pending on the server.
     expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
     view.unmount();
+    reload();
 
     // The same request, reloaded while it is still pending: the page knows this browser submitted it.
     open();
@@ -604,6 +608,7 @@ describe("a tip relayed through Decentraland", () => {
     expect(await screen.findByText(/tip sent to/)).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
     view.unmount();
+    reload();
 
     server.state.up = true;
     open();
@@ -652,15 +657,12 @@ describe("a tip relayed through Decentraland", () => {
     await confirmTip();
     wc.approve();
     expect(await screen.findByText("The request couldn't be completed")).toBeTruthy();
-    expect(screen.getByText(/nothing was sent/)).toBeTruthy();
+    expect(screen.getByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
     expect(relayerPosts(calls)).toHaveLength(0);
-    // Nothing went out, so the app is told it failed.
-    await waitFor(() =>
-      expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toMatchObject({
-        sender: ACCOUNT,
-        error: { message: expect.stringMatching(/nothing was sent/) },
-      }),
-    );
+    // Nothing could hold back another page's claim on the request either, so the app isn't told: the request stays open.
+    await new Promise((done) => setTimeout(done, 50));
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(submissionRecords()).toEqual([]);
   });
 
   it("reports a relayer's not_sent refusal as the request's answer, and a reload shows it rather than offer it again", async () => {
@@ -679,6 +681,7 @@ describe("a tip relayed through Decentraland", () => {
     );
     await waitFor(() => expect(submission()).toMatchObject({ ending: "failed", delivered: true }));
     view.unmount();
+    reload();
     // The app has its answer, though the server still shows the request until the app reads it: a reload shows the
     // refusal, and offers nothing to approve that the server would then refuse to record.
     open();
@@ -690,6 +693,11 @@ describe("a tip relayed through Decentraland", () => {
 });
 
 const SUBMISSION_PREFIX = "dcl:auth:relayed-call:";
+
+/** The page is reloaded: a new document, which holds no owner of the request and none of its locks. */
+function reload() {
+  forgetSubmissionOwners();
+}
 
 /** What this browser keeps of the request's relayed submission, if anything. */
 function submission(): unknown {

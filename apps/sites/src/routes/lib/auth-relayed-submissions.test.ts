@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  answerRelayedRequest,
   awaitRelayedSubmission,
+  claimRelayedAnswer,
   claimRelayedSubmission,
   forgetRelayedSubmission,
   markRelayedSubmissionDelivered,
@@ -34,7 +34,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function claimed(claim: SubmissionClaim | "taken" | "expired" | "unavailable"): SubmissionClaim {
+function claimed(claim: SubmissionClaim | string): SubmissionClaim {
   if (typeof claim === "string") throw new Error(`expected a claim, got ${claim}`);
   return claim;
 }
@@ -100,37 +100,75 @@ describe("a relayed submission's claim", () => {
   });
 });
 
-describe("an answer that sends nothing", () => {
-  it("is recorded under the lock, and holds back any later claim or answer until the request expires", async () => {
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("answered");
+/** Storage that takes no record of the request's longer than `limit` characters, as a quota at a fixed level would. */
+function storageUpTo(limit: number) {
+  const setItem = Storage.prototype.setItem;
+  return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+    if (name.endsWith(REQUEST) && value.length > limit) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    setItem.call(this, name, value);
+  });
+}
+
+/** The length of the claim record for SENDER, the smallest record a page writes for the request. */
+function claimRecordLength(): number {
+  return JSON.stringify({ sender: SENDER, outcome: null, ending: null, delivered: false, expiresAt: later() }).length;
+}
+
+describe("a claim for an answer that sends nothing", () => {
+  it("writes the claim record under the lock, which holds back any later claim until the request expires", async () => {
+    const claim = claimed(await claimRelayedAnswer(REQUEST, SENDER, later()));
+    expect(locks.isHeld(LOCK)).toBe(true);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ sender: SENDER, outcome: null, ending: null, delivered: false });
+    // A wallet prompt left open elsewhere signs meanwhile: its call isn't claimed.
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
+    settleRelayedSubmission(REQUEST, DECLINED);
+    claim.release();
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
-    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: DECLINED.outcome, ending: "denied", delivered: false });
-    // A wallet prompt left open elsewhere signs afterwards: its call isn't claimed.
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), { outcome: UNKNOWN, ending: "failed" })).toBe("taken");
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("taken");
   });
 
   it("loses to a page submitting the call, and to an answer already recorded", async () => {
     const claim = claimed(await claimRelayedSubmission(REQUEST, SENDER, later()));
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("taken");
-    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("taken");
     settleRelayedSubmission(REQUEST, SENT);
     claim.release();
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("taken");
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("taken");
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, ending: "sent" });
   });
 
-  it("is unrecorded without Web Locks or storage, where no page can claim the call either", async () => {
-    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-    });
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("unrecorded");
-    setItem.mockRestore();
-    locks.uninstall();
-    expect(await answerRelayedRequest(REQUEST, SENDER, later(), DECLINED)).toBe("unrecorded");
+  it("holds back a later claim in storage that takes the claim record but not the answer", async () => {
+    const limit = claimRecordLength();
+    const quota = storageUpTo(limit);
+    const claim = claimed(await claimRelayedAnswer(REQUEST, SENDER, later()));
+    // The denial doesn't fit: the claim record stays, and still holds back the call's claim.
+    expect(settleRelayedSubmission(REQUEST, DECLINED)).toBe(false);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
+    // Once the app is told, the record says so in no more room than the claim took.
+    markRelayedSubmissionDelivered(REQUEST, DECLINED);
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
+    claim.release();
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("taken");
+    quota.mockRestore();
+  });
+
+  it("is unrecorded where storage takes no claim record, and writes it without a lock where there are no Web Locks", async () => {
+    const quota = storageUpTo(0);
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(readRelayedSubmission(REQUEST)).toBeNull();
+    // Without Web Locks no page here can claim the call, and none can hold the lock: the record is all there is.
+    locks.uninstall();
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
+    quota.mockRestore();
+    claimed(await claimRelayedAnswer(REQUEST, SENDER, later())).release();
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("taken");
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("unavailable");
   });
 });
 

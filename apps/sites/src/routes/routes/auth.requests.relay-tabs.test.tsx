@@ -11,6 +11,7 @@ import { setIdentity } from "@/data/lib/auth/session";
 import { getDeepLinkTarget } from "../lib/auth-deeplink";
 import { MANA_ABI } from "../lib/auth-relay-abis";
 import type { SubmissionOutcome } from "../lib/auth-relayed-submissions";
+import { forgetSubmissionOwners } from "../lib/auth-relayed-owner";
 import { installFakeLocks, type FakeLocks } from "../lib/auth-web-locks-fixture";
 
 vi.hoisted(() => {
@@ -25,6 +26,20 @@ vi.mock("../lib/auth-relayed-submissions", async (importOriginal) => {
     ...actual,
     awaitRelayedSubmission: (requestId: string, waitMs: number, orphaned: SubmissionOutcome) =>
       actual.awaitRelayedSubmission(requestId, submitterWait.ms ?? waitMs, orphaned),
+  };
+});
+
+// Each page rendered here stands for a tab of its own, so the owner of a request one page claimed lives in that page's
+// document, where no other page sees it, unless a test opens a page in the same document. The owner's retries once no
+// page shows it come sooner here.
+const documents = vi.hoisted(() => ({ shared: false, retryDelaysMs: [20, 20] as readonly number[] }));
+vi.mock("../lib/auth-relayed-owner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/auth-relayed-owner")>();
+  return {
+    ...actual,
+    submissionOwner: (requestId: string) => (documents.shared ? actual.submissionOwner(requestId) : null),
+    ownSubmission: (...[requestId, claim, sender, deliver]: Parameters<typeof actual.ownSubmission>) =>
+      actual.ownSubmission(requestId, claim, sender, deliver, documents.retryDelaysMs),
   };
 });
 
@@ -163,7 +178,8 @@ function openPage() {
     { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
   ]);
   const view = render(<Stub initialEntries={[path]} hydrationData={{ loaderData: { request: loaded } }} />);
-  return within(view.container);
+  // `unmount` is the reader navigating away inside the app: the document, and what it holds, stays.
+  return Object.assign(within(view.container), { unmount: view.unmount });
 }
 
 type Page = ReturnType<typeof openPage>;
@@ -178,6 +194,8 @@ let locks: FakeLocks;
 
 beforeEach(() => {
   locks = installFakeLocks();
+  // Each case stands for a new document: no owner of a request is left from another one.
+  forgetSubmissionOwners();
   localStorage.clear();
   setIdentity(null);
   delete (window as { ethereum?: unknown }).ethereum;
@@ -185,6 +203,7 @@ beforeEach(() => {
 
 afterEach(() => {
   submitterWait.ms = null;
+  documents.shared = false;
   locks.uninstall();
   cleanup();
   vi.unstubAllGlobals();
@@ -335,7 +354,9 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(await page.findByText("The request couldn't be completed")).toBeTruthy();
     expect(page.getByText(/nothing was sent/)).toBeTruthy();
     expect(relay.relayPosts()).toHaveLength(0);
-    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    // Without Web Locks no page here can claim the call: the failure is recorded, and the app is told.
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ ending: "failed" });
+    await waitFor(() => expect(relay.accepted()).toMatchObject({ error: { message: expect.stringMatching(/nothing was sent/) } }));
   });
 });
 
@@ -457,6 +478,150 @@ describe("a relayed tip's hash this browser can't store", () => {
     fireEvent.click(second.getByRole("button", { name: "Check again" }));
     expect(await second.findByText("This request was already handled")).toBeTruthy();
     expect(relay.outcomes().every((body) => (body as { result?: string }).result === TX_HASH)).toBe(true);
+    expect(wallet.signatures()).toBe(1);
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+});
+
+/** Storage that takes no record of the request longer than `limit` characters, as a quota at a fixed level would. */
+function storageUpTo(limit: number) {
+  const setItem = Storage.prototype.setItem;
+  const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+    if (name === RECORD_KEY && value.length > limit) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    setItem.call(this, name, value);
+  });
+  onTestFinished(() => quota.mockRestore());
+}
+
+/** The claim record's length: the smallest record a page writes for the request. */
+function claimRecordLength(): number {
+  const expiresAt = Date.parse(new Date(Date.now() + 120_000).toISOString());
+  return JSON.stringify({ sender: ACCOUNT, outcome: null, ending: null, delivered: false, expiresAt }).length;
+}
+
+describe("a relayed tip declined in storage that holds a claim but not the answer", () => {
+  it("never tells the app it was declined and relays it too, when a wallet prompt is already open", async () => {
+    storageUpTo(claimRecordLength());
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await second.findByRole("button", { name: "Cancel" });
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+
+    // The second page declines while the first one's prompt is open. The denial doesn't fit in storage; the claim
+    // record written before it does, and stays.
+    fireEvent.click(second.getByRole("button", { name: "Cancel" }));
+    expect(await second.findByText(/Tip Cancelled/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toMatchObject({ error: { code: -32003 } }));
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: true });
+
+    // The prompt is signed afterwards: the request is taken, so nothing is relayed, and the app was told already.
+    wallet.sign();
+    expect(await first.findByText("This request was already handled")).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(1);
+  });
+
+  it("tells the app nothing, and relays nothing, where storage takes no claim record at all", async () => {
+    storageUpTo(0);
+    const relay = node();
+    const wallet = browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await second.findByRole("button", { name: "Cancel" });
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+
+    // Nothing would hold back the open prompt's claim: the decline stays on this page.
+    fireEvent.click(second.getByRole("button", { name: "Cancel" }));
+    expect(await second.findByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
+    wallet.sign();
+    expect(await first.findByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(locks.isHeld(LOCK)).toBe(false);
+  });
+});
+
+describe("a relayed tip whose page is left while the call is with the relayer", () => {
+  /** The first page submits the tip, and the reader navigates away inside the app before the relayer answers. */
+  async function submitAndLeave(relay: ReturnType<typeof node>) {
+    const wallet = browserWallet();
+    const first = openPage();
+    await confirm(first);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+    first.unmount();
+    return wallet;
+  }
+
+  /** Storage that refuses any record holding the hash: the claim fits, the settled record doesn't. */
+  function refuseTheHash() {
+    const setItem = Storage.prototype.setItem;
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+      if (name === RECORD_KEY && value.includes(TX_HASH)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, name, value);
+    });
+    onTestFinished(() => refuse.mockRestore());
+  }
+
+  it("lets go of the lock after a bounded number of attempts, and a later page recovers without relaying it again", async () => {
+    refuseTheHash();
+    const relay = node();
+    relay.setOutcomeDown(true);
+    const wallet = await submitAndLeave(relay);
+    // The hash comes after the page is gone: storage refuses it and the auth API is down.
+    relay.sendHash();
+    await waitFor(() => expect(relay.outcomes()).toHaveLength(1 + documents.retryDelaysMs.length));
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(relay.outcomes().every((body) => (body as { result?: string }).result === TX_HASH)).toBe(true);
+
+    // A page opened later takes the lock and finds the claim without an outcome: the outcome is unknown.
+    relay.setOutcomeDown(false);
+    const later = openPage();
+    expect(await later.findByText("We couldn't confirm the tip was sent")).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toMatchObject({ error: { message: expect.stringMatching(/may still go through/) } }));
+    expect(later.queryByRole("button", { name: "Confirm & send" })).toBeNull();
+    expect(wallet.signatures()).toBe(1);
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+
+  it("tells the app the hash once the auth API is back within those attempts, and a later page finds the app told", async () => {
+    documents.retryDelaysMs = [300, 300];
+    onTestFinished(() => {
+      documents.retryDelaysMs = [20, 20];
+    });
+    refuseTheHash();
+    const relay = node();
+    relay.setOutcomeDown(true);
+    await submitAndLeave(relay);
+    relay.sendHash();
+    await waitFor(() => expect(relay.outcomes()).toHaveLength(1));
+    relay.setOutcomeDown(false);
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: true });
+
+    const later = openPage();
+    expect(await later.findByText("This request was already handled")).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(1);
+  });
+
+  it("shows the same submission when the reader comes back to it in the same document", async () => {
+    documents.shared = true;
+    const relay = node();
+    const wallet = await submitAndLeave(relay);
+    // Back on the request before the relayer answers: the page shows the submission this document still owns.
+    const back = openPage();
+    expect(await back.findByText(/is being sent from another tab/)).toBeTruthy();
+    expect(back.queryByRole("button", { name: "Confirm & send" })).toBeNull();
+    relay.sendHash();
+    expect(await back.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
     expect(wallet.signatures()).toBe(1);
     expect(relay.relayPosts()).toHaveLength(1);
   });
