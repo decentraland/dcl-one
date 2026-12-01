@@ -9,7 +9,7 @@
 
 import { type ShopClient } from "@shop/api/shop";
 import type { CreditLineRequest } from "@shop/api/types";
-import { tokenRefId } from "@shop/model/asset";
+import { sameAsset, tokenRefId } from "@shop/model/asset";
 import { discountedCents, discountedMana, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod, Quote, Session } from "@shop/model/settlement";
@@ -77,16 +77,16 @@ function itemIdOf(line: CartLine): string | null {
 export async function resolveLineAvailability(line: CartLine, client: ShopClient = shopClient()): Promise<CartLineAvailability> {
   const itemId = itemIdOf(line);
   if (line.listing.acquisition === "store") {
-    return itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, client)) : "unavailable";
+    return itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client)) : "unavailable";
   }
   try {
     const trade = await resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId }, client);
     const status = classifyTrade(line, trade);
-    return status === "sold-out" && itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, client)) : status;
+    return status === "sold-out" && itemId ? classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client)) : status;
   } catch (e) {
     if (isTradeNotFound(e)) {
       if (line.asset.token.kind === "token" || !itemId) return "unavailable";
-      return classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, client));
+      return classifyStoreMint(await fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client));
     }
     throw e;
   }
@@ -191,7 +191,7 @@ export function liveResolvers(client: ShopClient = shopClient()): SettlementReso
     trade: (line) => resolveLiveTrade({ tradeId: line.listing.tradeId, contractAddress: line.asset.contract, itemId: itemIdOf(line) }, client),
     store: async (line) => {
       const itemId = itemIdOf(line);
-      return itemId ? fetchStoreMintState(line.asset.contract, itemId, client) : null;
+      return itemId ? fetchStoreMintState(line.asset.contract, itemId, line.asset.chainId, client) : null;
     },
     coupon: (line) => resolveLiveCoupon({ contractAddress: line.asset.contract, itemId: itemIdOf(line) }, client),
   };
@@ -251,6 +251,8 @@ export async function resolveLine(
   resolvers: SettlementResolvers,
   now: number = Date.now(),
 ): Promise<LineOutcome> {
+  // The offer has to be for the line's own asset, chain included: it is what the purchase target is built from.
+  if (!sameAsset(offer.asset, line.asset)) return { status: "stale", lineId: line.id, detail: "another item" };
   const view = presentPayment(offer, session, { report: () => {} });
   const method = line.method ?? view.primary;
   const quote = offerQuote(offer, method);

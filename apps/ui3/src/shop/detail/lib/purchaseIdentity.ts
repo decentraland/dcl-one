@@ -1,0 +1,57 @@
+// What a purchase from the item page buys: the asset of the row that names the shown listing or token, on that row's own
+// chain. Ethereum and Polygon contracts can share an address, so the network is never taken from the item's metadata
+// (read by contract and item ID alone) or from the page's placeholder. The offer, the cart line and so the cart's
+// re-check and the purchase it settles all use this one asset.
+
+import { parseEvmAddress } from "@shop/model/address";
+import { itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
+import { isEthereum, isPolygon } from "@shop/model/chain";
+
+/** A row that names a listing or a token: its own chain, contract and item or token ID. */
+export type PurchaseRow = { chainId: number; contractAddress: string; itemId?: string | null; tokenId?: string | null } | null | undefined;
+
+export type PurchaseIdentity =
+  /** The asset the page sells. */
+  | { kind: "ready"; asset: AssetId }
+  /** No row names it yet: nothing is quoted or bought until one does. */
+  | { kind: "pending" }
+  /** The rows disagree with the route or with each other: the page refuses to sell. */
+  | { kind: "conflict" };
+
+export type PurchaseRoute = { contractAddress: string; itemId: string | null; tokenId: string | null };
+
+const sameId = (a: string | null | undefined, b: string | null | undefined): boolean => {
+  if (a == null || b == null) return false;
+  try {
+    return BigInt(a.trim()) === BigInt(b.trim());
+  } catch {
+    return false;
+  }
+};
+
+const sameContract = (row: NonNullable<PurchaseRow>, contract: string): boolean => row.contractAddress.toLowerCase() === contract.toLowerCase();
+
+const sellsOn = (chainId: number): boolean => isEthereum(chainId) || isPolygon(chainId);
+
+/**
+ * The purchase identity of an item route (`listing`, the shown listing) or a token route (`token`, its NFT row, and
+ * `tokenResale`, its open resale). Every row that is there has to be the route's own item or token on a chain the Shop
+ * sells on, and a token's rows have to agree on the chain.
+ */
+export function purchaseIdentity(route: PurchaseRoute, rows: { listing?: PurchaseRow; token?: PurchaseRow; tokenResale?: PurchaseRow }): PurchaseIdentity {
+  const contract = parseEvmAddress(route.contractAddress);
+  if (!contract) return { kind: "conflict" };
+  if (route.tokenId) {
+    const named = [rows.token, rows.tokenResale].filter((row): row is NonNullable<PurchaseRow> => !!row);
+    if (!named.length) return { kind: "pending" };
+    if (named.some((row) => !sameContract(row, contract) || !sameId(row.tokenId, route.tokenId) || !sellsOn(row.chainId))) return { kind: "conflict" };
+    const chainId = named[0]!.chainId;
+    if (named.some((row) => row.chainId !== chainId)) return { kind: "conflict" };
+    return { kind: "ready", asset: tokenAsset(chainId, contract, route.tokenId) };
+  }
+  if (!route.itemId) return { kind: "pending" };
+  const listing = rows.listing;
+  if (!listing) return { kind: "pending" };
+  if (!sameContract(listing, contract) || !sameId(listing.itemId, route.itemId) || !sellsOn(listing.chainId)) return { kind: "conflict" };
+  return { kind: "ready", asset: itemAsset(listing.chainId, contract, route.itemId) };
+}

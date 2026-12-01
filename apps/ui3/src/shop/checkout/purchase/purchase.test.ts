@@ -175,6 +175,13 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     expect(mint).toMatchObject({ status: "buyable", resolved: { acquisition: "store" } });
   });
 
+  it("an offer for another asset, the same item on the other chain included, is stale: never the line's purchase", async () => {
+    const { lines } = cartWith([{ offer: storeMint(session), name: "Hat" }]);
+    const line = lines[0]!;
+    const elsewhere = { ...storeMint(session), asset: { ...line.asset, chainId: line.asset.chainId === 1 ? 137 : 1 } };
+    expect(await resolveLine(line, elsewhere, session, BOOK.buyer, resolvers())).toEqual({ status: "stale", lineId: line.id, detail: "another item" });
+  });
+
   it("stale price, sold listing, own listing and unsupported settlement are each named, never charged", async () => {
     const { lines } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
     const moved = creatorTrade({ received: [{ assetType: 2, contractAddress: BOOK.mana, amount: (2n * 10n ** 18n).toString() }] });

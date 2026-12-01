@@ -114,13 +114,15 @@ const STORE_MINT_PAGE = 1000;
 /** A mint's LIVE price and remaining supply, or null when it is no longer a store mint. A store mint is a `legacy` row
  * among its item's newest-first listings, after any MANA trade listed since, however many: the pages are read until it
  * shows up, a page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased).
- * A full page with no total to bound the search is a failed read, not a missing mint; a failed read rejects. */
-export async function fetchStoreMintState(contractAddress: string, itemId: string, client: ShopClient): Promise<{ priceWei: string; available: number } | null> {
+ * A full page with no total to bound the search is a failed read, not a missing mint; a failed read rejects.
+ * Only a row on `chainId` counts: Ethereum and Polygon contracts can share an address, and the other network's item at
+ * it is another item with its own store. */
+export async function fetchStoreMintState(contractAddress: string, itemId: string, chainId: number, client: ShopClient): Promise<{ priceWei: string; available: number } | null> {
   let total: number | null = null;
   for (let skip = 0; ; skip += STORE_MINT_PAGE) {
     const body = await client.catalog.unified<{ data?: UnifiedListing[]; total?: number }>({ contractAddress, itemId, source: "legacy", first: STORE_MINT_PAGE, skip });
     const rows = body?.data ?? [];
-    const row = rows.find((r) => r.acquisition === "store");
+    const row = rows.find((r) => r.acquisition === "store" && r.chainId === chainId);
     if (row) return row.manaWei ? { priceWei: row.manaWei, available: typeof row.available === "number" ? row.available : 0 } : null;
     if (rows.length < STORE_MINT_PAGE) return null;
     if (total === null) {

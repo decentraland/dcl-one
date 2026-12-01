@@ -34,7 +34,7 @@ describe("a store mint's live state", () => {
       "/v3/catalog/unified": (url: URL) => ({ data: url.searchParams.get("source") === "legacy" ? [LEGACY_TRADE, STORE_EMOTE] : [LEGACY_TRADE], total: 2 }),
     });
     const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
-    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
   });
 
   it("reads an item's listings in one page of the node's largest size when they fit", async () => {
@@ -47,7 +47,7 @@ describe("a store mint's live state", () => {
       },
     });
     const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
-    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
     const asked = transport.calls.map((c) => new URL(c.url, "http://shop.test").searchParams);
     expect(asked.map((q) => [q.get("first"), q.get("skip")])).toEqual([["1000", "0"]]);
   });
@@ -62,7 +62,7 @@ describe("a store mint's live state", () => {
       },
     });
     const client = createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: null });
-    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
     const skips = transport.calls.map((c) => new URL(c.url, "http://shop.test").searchParams.get("skip"));
     expect(skips).toEqual(["0", "1000"]);
   });
@@ -70,11 +70,19 @@ describe("a store mint's live state", () => {
   it("rejects a full page that names no total, rather than calling the mint gone", async () => {
     const page = Array.from({ length: 1000 }, (_, i) => ({ ...LEGACY_TRADE, tradeId: `trade-legacy-${i}` }));
     const client = catalogClient("ok", { "/v3/catalog/unified": { data: page } });
-    await expect(fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, client)).rejects.toThrow(/total/);
+    await expect(fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).rejects.toThrow(/total/);
+  });
+
+  it("is the store of the line's own chain: the other network's item at a shared address has its own", async () => {
+    const twin = { ...STORE_EMOTE, chainId: 1, network: "ETHEREUM", manaWei: "9000000000000000000", available: 1 };
+    const client = catalogClient("ok", { "/v3/catalog/unified": { data: [twin, STORE_EMOTE], total: 2 } });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).toEqual({ priceWei: STORE_EMOTE.manaWei, available: STORE_EMOTE.available });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, 1, client)).toEqual({ priceWei: twin.manaWei, available: 1 });
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, 11_155_111, client)).toBeNull();
   });
 
   it("is null when the item has no store mint any more", async () => {
     const client = catalogClient("ok", { "/v3/catalog/unified": { data: [LEGACY_TRADE], total: 1 } });
-    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, client)).toBeNull();
+    expect(await fetchStoreMintState(COLLECTION, STORE_EMOTE.itemId!, STORE_EMOTE.chainId, client)).toBeNull();
   });
 });

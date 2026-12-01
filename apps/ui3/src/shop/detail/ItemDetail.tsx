@@ -10,7 +10,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Button, EmptyState, ShopBadgeSkeleton, Tooltip } from "@dcl/one-ui";
 import { useCart } from "../cart/store";
-import { itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
+import { sameAsset, type AssetId } from "@shop/model/asset";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef, type PurchaseOffer } from "@shop/model/purchase";
@@ -69,6 +69,7 @@ import { itemIdFromTokenId } from "./lib/token-id";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { fetchVrmExportBlocked } from "./lib/wearable-rules";
+import { purchaseIdentity } from "./lib/purchaseIdentity";
 import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { useManaBalance } from "../credits/hooks";
@@ -95,6 +96,8 @@ type RouteState = { item?: CatalogItem } | null;
 const PERSONAL_RAIL_SIZE = 8;
 
 const NOT_FOR_SALE_HINT = "This item isn't listed for sale right now. Get notified when it becomes available.";
+/** A listing whose own rows don't agree on what it sells. */
+const PURCHASE_REFUSED = "This listing can't be bought right now. Try again later.";
 function rarityTip(rarity: string): string {
   const max = MAX_SUPPLY[rarity.toLowerCase()];
   return max ? `${rarityLabel(rarity)} rarity \u2014 only ${max.toLocaleString("en-US")} will ever exist` : rarityDescription(rarity);
@@ -378,8 +381,10 @@ export default function ItemDetail() {
         creator: item.creator || meta.creator || "",
         rarity: item.rarity !== "common" ? item.rarity : (meta.rarity ?? item.rarity),
         category: meta.category && item.category === "wearable" && !item.name ? meta.category : item.category,
-        chainId: token ? item.chainId : (meta.chainId ?? item.chainId),
-        network: token ? item.network : (meta.network ?? item.network),
+        // The chain is the shown listing's or token's own. The metadata is read by contract and item ID alone, so at an
+        // address Ethereum and Polygon share it can be the other network's item: it only fills in for a page with neither.
+        chainId: token || tokenResale || listing ? item.chainId : (meta.chainId ?? item.chainId),
+        network: token || tokenResale || listing ? item.network : (meta.network ?? item.network),
         available: isTokenRoute ? undefined : (item.available ?? meta.available ?? undefined),
       };
     }
@@ -387,16 +392,13 @@ export default function ItemDetail() {
     return item;
   }, [seed, listing, token, tokenResale, meta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
 
-  const asset: AssetId | null = useMemo(() => {
-    const contract = parseEvmAddress(current.contractAddress);
-    if (!contract) return null;
-    try {
-      if (isTokenRoute) return tokenAsset(current.chainId, contract, routeTokenId!);
-      return pageItemId ? itemAsset(current.chainId, contract, pageItemId) : null;
-    } catch {
-      return null;
-    }
-  }, [current.contractAddress, current.chainId, isTokenRoute, routeTokenId, pageItemId]);
+  // What a purchase here buys: the shown listing's or token's own asset (lib/purchaseIdentity). The offer, the cart line,
+  // the cart's re-check and the purchase it settles all use it; rows that disagree refuse the sale.
+  const purchase = useMemo(
+    () => purchaseIdentity({ contractAddress, itemId: isTokenRoute ? null : routeItemId, tokenId: routeTokenId }, { listing, token, tokenResale }),
+    [contractAddress, isTokenRoute, routeItemId, routeTokenId, listing, token, tokenResale],
+  );
+  const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
@@ -468,8 +470,8 @@ export default function ItemDetail() {
   });
 
   const cartLines = useCart((s) => s.lines);
-  const cartInput = cardInput ? { ...cardInput, listing: listingRef } : null;
-  const cartLine = cartInput ? cartLines.find((l) => l.asset.contract === cartInput.asset.contract && JSON.stringify(l.asset.token) === JSON.stringify(cartInput.asset.token) && (l.listing.tradeId ?? "") === (cartInput.listing.tradeId ?? "")) : undefined;
+  const cartInput = cardInput && asset ? { ...cardInput, asset, listing: listingRef } : null;
+  const cartLine = cartInput ? cartLines.find((l) => sameAsset(l.asset, cartInput.asset) && (l.listing.tradeId ?? "") === (cartInput.listing.tradeId ?? "")) : undefined;
   const stockCap = isTokenRoute ? 1 : typeof current.available === "number" ? current.available : Infinity;
   const atStockCap = !!cartLine && cartLine.quantity >= stockCap;
 
@@ -825,9 +827,16 @@ export default function ItemDetail() {
                   ) : null}
                 </div>
               ) : forSale && !outOfStock ? (
+                purchase.kind === "conflict" ? (
+                  <div className="shop-pay__block shop-pdp__nfs">
+                    <p role="status" data-testid="purchase-refused">
+                      {PURCHASE_REFUSED}
+                    </p>
+                  </div>
+                ) : (
                 <PaymentPanel
                   offer={offer}
-                  status={offers.status}
+                  status={purchase.kind === "pending" ? "loading" : offers.status}
                   listing={listingPrice}
                   session={session}
                   wallet={{
@@ -854,6 +863,7 @@ export default function ItemDetail() {
                   onAddToCart={onAddToCart}
                   onBuyNow={inPlace ? () => setBuyNow({ resume: null }) : undefined}
                 />
+                )
               ) : (
                 <>
                   <div className="shop-pay__block shop-pdp__nfs">
