@@ -1452,6 +1452,54 @@ async fn a_flush_stores_again_an_entity_file_that_left_the_store() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// A withheld (denylisted) entity whose file left the store is not stored again: the flush
+/// leaves it out and records it for the retry worker, as for any missing file.
+#[tokio::test]
+async fn a_flush_does_not_store_again_a_withheld_entity_file() {
+    let Some(pool) = test_pool(3).await else {
+        return;
+    };
+    let (storage, tmp) = temp_storage("store-withheld").await;
+    let (id, _, raw) = stored_profile(&storage, &format!("{}-withheld", unique())).await;
+    let deployer = LiveSyncDeployer::new(
+        pool.clone(),
+        storage.clone(),
+        1,
+        SyncValidation::AuthChainOnly,
+    );
+    deployer
+        .deploy_entity(
+            raw.as_bytes(),
+            &id,
+            &signed_chain(&id).await,
+            DeploymentContext::Synced,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    storage.denylist().add(&id);
+    storage.delete_strict(&id).await.unwrap();
+    deployer.flush().await.unwrap();
+
+    assert!(!is_entity_deployed(&pool, &id, 0).await.unwrap());
+    assert!(!storage.exist(&id).await.unwrap(), "not stored again");
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM content.failed_deployments WHERE entity_id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(failed, 1);
+
+    sqlx::query("DELETE FROM content.failed_deployments WHERE entity_id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// A flush waits while an unlink batch holds the store lock's exclusive side, and commits once
 /// it is released.
 #[tokio::test]

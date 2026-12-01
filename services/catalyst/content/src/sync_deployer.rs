@@ -16,8 +16,9 @@
 //! history prune, the partial-upload cleanup, a refused read-through's or a
 //! corrupt file's eviction in any process) then either sees the committed
 //! rows or has already unlinked the file, and the flush finds it gone. A
-//! missing entity file is stored again from the bytes the entity was
-//! validated from, which the buffered entity keeps until its flush ends, so
+//! missing entity file is stored again (unless the denylist withholds it)
+//! from the bytes the entity was validated from, which the buffered entity
+//! keeps until its flush ends, so
 //! an eviction in another process after validation does not send the entity
 //! to the retry worker. An entity missing
 //! a content file is left out of the batch and recorded as a failed
@@ -825,9 +826,12 @@ async fn flush_batch(
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
         // An entity file another process removed (a refused read-through, a corrupt-file
-        // eviction) is stored again from the bytes this entity was validated from.
+        // eviction) is stored again from the bytes this entity was validated from; a withheld
+        // (denylisted) one is not, and the entity is left out as before.
         for e in &entities {
-            if !stored.get(&e.entity_id).copied().unwrap_or(false) {
+            if !stored.get(&e.entity_id).copied().unwrap_or(false)
+                && !storage.withholds(&e.entity_id)
+            {
                 storage
                     .store(&e.entity_id, e.entity_file.clone())
                     .await
