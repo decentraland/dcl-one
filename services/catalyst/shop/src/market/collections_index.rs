@@ -1676,14 +1676,29 @@ fn reply_of(envelope: &Value) -> Reply {
     }
 }
 
-/// The endpoints this process saw answer none of an array's requests, or
-/// fail it, and then answer a plain request: they get plain requests only.
-static REFUSES_ARRAYS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+/// What this process learned of endpoints and arrays, by address: those
+/// that answered none of an array, or failed it, and have answered no plain
+/// request since (`pending`, whichever call that comes in), and those that
+/// then did (`refusing`): they refuse arrays, they are not down, and they
+/// get plain requests only. An array answered, in whole or in part, clears
+/// a pending refusal; a timeout is no refusal.
+struct ArrayRefusals {
+    pending: BTreeSet<String>,
+    refusing: BTreeSet<String>,
+}
 
-fn refuses_arrays(rpc: &Rpc<'_>) -> bool {
-    REFUSES_ARRAYS
+static ARRAY_REFUSALS: std::sync::Mutex<ArrayRefusals> = std::sync::Mutex::new(ArrayRefusals {
+    pending: BTreeSet::new(),
+    refusing: BTreeSet::new(),
+});
+
+/// `f` over what this process learned of arrays; `None` should a panic
+/// have poisoned it, when nothing is learned or used.
+fn array_refusals<T>(f: impl FnOnce(&mut ArrayRefusals) -> T) -> Option<T> {
+    ARRAY_REFUSALS
         .lock()
-        .is_ok_and(|seen| seen.contains(rpc.url()))
+        .ok()
+        .map(|mut learned| f(&mut learned))
 }
 
 /// `requests` as one batch; when the endpoint refuses it, times out, or
@@ -1696,9 +1711,10 @@ fn refuses_arrays(rpc: &Rpc<'_>) -> bool {
 /// sent, or cut short by the deadline rather than by `cap`, is `Untried`.
 /// There is no halving: a stalled request costs one `cap` in the batch and
 /// one on its own. An endpoint that answered none of an array, or failed
-/// it, and then answered a plain request refuses arrays: for the rest of
-/// the process it gets plain requests only ([`REFUSES_ARRAYS`]), so the
-/// refusal costs one round trip, not one a round.
+/// it, and then answers a plain request, in this call or a later one,
+/// refuses arrays: for the rest of the process it gets plain requests only
+/// ([`ArrayRefusals`]), so the refusal costs one round trip, not one a
+/// round.
 pub(super) async fn curation_envelopes(
     rpc: &Rpc<'_>,
     requests: &[(&str, Value)],
@@ -1710,10 +1726,9 @@ pub(super) async fn curation_envelopes(
     if requests.is_empty() || left().is_zero() {
         return out;
     }
-    // An endpoint this process saw refuse an array gets plain requests only,
-    // so a refusal costs one round trip, not one a round.
-    let mut refused = false;
-    if requests.len() > 1 && !refuses_arrays(rpc) {
+    let url = rpc.url();
+    let refusing = array_refusals(|learned| learned.refusing.contains(url)).unwrap_or(false);
+    if requests.len() > 1 && !refusing {
         let body: Vec<Value> = requests
             .iter()
             .enumerate()
@@ -1735,10 +1750,14 @@ pub(super) async fn curation_envelopes(
                         *slot = Some(answer);
                     }
                 }
+                if got.iter().all(Option::is_none) {
+                    array_refusals(|learned| learned.pending.insert(url.to_string()));
+                } else {
+                    array_refusals(|learned| learned.pending.remove(url));
+                }
                 if got.iter().all(Option::is_some) {
                     return got.into_iter().flatten().map(reply_of).collect();
                 }
-                refused = got.iter().all(Option::is_none);
                 // Answered in part: keep those, send only the rest one by one.
                 for (slot, answer) in out.iter_mut().zip(&got) {
                     if let Some(answer) = answer {
@@ -1746,7 +1765,9 @@ pub(super) async fn curation_envelopes(
                     }
                 }
             }
-            Ok(Err(_)) => refused = true,
+            Ok(Err(_)) => {
+                array_refusals(|learned| learned.pending.insert(url.to_string()));
+            }
             // Cut at the cap: slow, not refusing.
             Err(_) => {}
         }
@@ -1761,13 +1782,13 @@ pub(super) async fn curation_envelopes(
         }
         *slot = match tokio::time::timeout(wait, rpc.call(method, params.clone())).await {
             Ok(Ok(envelope)) => {
-                // Answered plainly after answering none of the array: it
-                // refuses arrays; it is not down.
-                if std::mem::take(&mut refused)
-                    && let Ok(mut seen) = REFUSES_ARRAYS.lock()
-                {
-                    seen.insert(rpc.url().to_string());
-                }
+                // Answered plainly after refusing an array: it refuses
+                // arrays; it is not down.
+                array_refusals(|learned| {
+                    if learned.pending.remove(url) {
+                        learned.refusing.insert(url.to_string());
+                    }
+                });
                 reply_of(&envelope)
             }
             Ok(Err(_)) => Reply::Failed,
@@ -4645,6 +4666,10 @@ mod tests {
     /// The chain behind [`curation_rpc`].
     #[derive(Default)]
     struct CurationChain {
+        /// Event 97,780,435/8's metadata set to `'unattested'`, once, as
+        /// the next transaction read arrives: a change in the middle of the
+        /// attempt's confirmation.
+        before_tx: std::sync::Mutex<Option<PgPool>>,
         /// The transactions by hash (`from`, `input`).
         txs: Value,
         logs: Vec<Value>,
@@ -4771,6 +4796,21 @@ mod tests {
             Json(body): Json<Value>,
         ) -> axum::response::Response {
             use axum::response::IntoResponse;
+            if body
+                .to_string()
+                .contains("eth_getTransactionByBlockNumberAndIndex")
+            {
+                let pool = chain.before_tx.lock().unwrap().take();
+                if let Some(pool) = pool {
+                    sqlx::query(
+                        "UPDATE shop.collection_event SET metadata = 'unattested' \
+                         WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
             chain.sends.fetch_add(1, Ordering::SeqCst);
             if body.is_array() {
                 chain.arrays.fetch_add(1, Ordering::SeqCst);
@@ -8126,13 +8166,6 @@ mod tests {
     async fn a_kept_position_that_moved_is_read_again() {
         let fixture = curation_fixture();
         let earlier = fixture_hash(&fixture, "0xeb17cbedea");
-        let misplaced = concat!(
-            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
-             SELECT e.network, e.block_number, e.log_index, $1, 7, ",
-            super::super::curation_attestation::event_digest!(),
-            " FROM shop.collection_event e \
-             WHERE e.network = 'matic' AND e.block_number = 97732792 AND e.log_index = 9"
-        );
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -8140,11 +8173,7 @@ mod tests {
         let (rpc_url, _) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
-        sqlx::query(misplaced)
-            .bind(&earlier)
-            .execute(&pool)
-            .await
-            .unwrap();
+        keep_evidence(&pool, 97_732_792, 9, &earlier, 7).await;
         assert_eq!(
             repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed,
             3,
@@ -8159,11 +8188,7 @@ mod tests {
             repair_pages(&pool, &rpc_url, &graph_url, 1, 5).await.pages,
             5
         );
-        sqlx::query(misplaced)
-            .bind(&earlier)
-            .execute(&pool)
-            .await
-            .unwrap();
+        keep_evidence(&pool, 97_732_792, 9, &earlier, 7).await;
         let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
         assert_eq!(done.confirmed, 2, "{done:?}");
         let (kept, deferred): (i64, i64) = sqlx::query_as(
@@ -8198,17 +8223,9 @@ mod tests {
             repair_pages(&pool, &rpc_url, &graph_url, 1, 5).await.pages,
             5
         );
-        sqlx::query(concat!(
-            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
-             SELECT e.network, e.block_number, e.log_index, $1, 3, ",
-            super::super::curation_attestation::event_digest!(),
-            " FROM shop.collection_event e \
-             WHERE e.network = 'matic' AND e.block_number = 97732792 AND e.log_index IN (9, 10)"
-        ))
-        .bind(&earlier)
-        .execute(&pool)
-        .await
-        .unwrap();
+        for log_index in [9, 10] {
+            keep_evidence(&pool, 97_732_792, log_index, &earlier, 3).await;
+        }
         chain
             .impostors
             .lock()
@@ -8446,6 +8463,51 @@ mod tests {
             curations::Newest::Curated(curation(start + 6, 9, 11, true))
         );
         assert_eq!(both[d], curations::Newest::Unknown);
+    }
+
+    /// Kept log evidence written as a confirmation writes it: the
+    /// transaction (hash, index) at the stored event's position, for the
+    /// checked identity of that event as stored now.
+    async fn keep_evidence(
+        pool: &PgPool,
+        block: i64,
+        log_index: i32,
+        tx_hash: &str,
+        tx_index: i32,
+    ) {
+        use sqlx::Row;
+        let row = sqlx::query(
+            "SELECT contract_address, block_time, kind, item_id::text AS item_id, flag, content_hash, metadata \
+             FROM shop.collection_event WHERE network = 'matic' AND block_number = $1 AND log_index = $2",
+        )
+        .bind(block)
+        .bind(log_index)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let candidate = crate::chain_index::curations::Candidate {
+            block_number: block,
+            log_index,
+            collection: row.get("contract_address"),
+            block_time: row.get("block_time"),
+            kind: row.get("kind"),
+            item_id: row.get("item_id"),
+            flag: row.get("flag"),
+            content_hash: row.get("content_hash"),
+            metadata: row.get("metadata"),
+        };
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
+             VALUES ('matic', $1, $2, $3, $4, $5)",
+        )
+        .bind(block)
+        .bind(log_index)
+        .bind(tx_hash)
+        .bind(tx_index)
+        .bind(super::super::curation_attestation::checked_identity(&candidate))
+        .execute(pool)
+        .await
+        .unwrap();
     }
 
     /// The fixture's three events as negatives: the subgraph has no
@@ -8690,17 +8752,14 @@ mod tests {
             repair_pages(&pool, &rpc_url, &graph_url, 1, 5).await.pages,
             5
         );
-        sqlx::query(concat!(
-            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
-             SELECT e.network, e.block_number, e.log_index, $1, 3, ",
-            super::super::curation_attestation::event_digest!(),
-            " FROM shop.collection_event e \
-             WHERE e.network = 'matic' AND e.block_number = 97732792 AND e.log_index = 9"
-        ))
-        .bind(fixture_hash(&fixture, "0x3c860d157e"))
-        .execute(&pool)
-        .await
-        .unwrap();
+        keep_evidence(
+            &pool,
+            97_732_792,
+            9,
+            &fixture_hash(&fixture, "0x3c860d157e"),
+            3,
+        )
+        .await;
         let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
         assert_eq!(done.confirmed, 3, "{done:?}");
         assert!(disagreements(&pool).await.is_empty());
@@ -8803,6 +8862,181 @@ mod tests {
                 _ => Some((99, None, None, 2, true)),
             };
             assert_eq!(row, successor, "{case}");
+        }
+    }
+
+    /// Kept log evidence serves only the candidate it was checked against.
+    /// Here its event changes to a payload no log attests before the
+    /// attempt reads it, is restored while the attempt waits on the walk
+    /// (so the stored event matches the evidence again when it is read),
+    /// and changes again before the transaction is answered: the candidate
+    /// the attempt consumes is the changed one, so the evidence does not
+    /// serve it, the log is read again, and nothing is published for the
+    /// unattested payload. For an attested event and for a negative alike.
+    #[tokio::test]
+    async fn kept_evidence_serves_only_the_candidate_it_was_checked_against() {
+        use std::time::Duration;
+        const UNATTESTED: &str = "UPDATE shop.collection_event SET metadata = 'unattested' \
+                                  WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8";
+        for case in ["attested", "negative"] {
+            let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+                return;
+            };
+            let (rpc_url, chain, graph_url) = if case == "attested" {
+                let fixture = curation_fixture();
+                pre_upgrade(&pool, &fixture).await;
+                let (rpc_url, chain) =
+                    curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+                let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+                (rpc_url, chain, graph_url)
+            } else {
+                let (rpc_url, chain, graph_url, _) = all_negatives(&pool, false).await;
+                (rpc_url, chain, graph_url)
+            };
+            let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
+            assert_eq!(done.confirmed + done.negatives, 3, "{case}: {done:?}");
+            for statement in [
+                "DELETE FROM shop.collection_event_tx WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+                "UPDATE shop.curation_attestation SET negatives_at = NULL",
+            ] {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
+            chain.tx_errors.lock().unwrap().insert(97_780_435);
+            repair(&pool, &rpc_url, &graph_url, 1000).await;
+            let kept: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM shop.curation_attestation_log WHERE block_number = 97780435 AND log_index = 8",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(kept, 1, "{case}");
+            chain.tx_errors.lock().unwrap().clear();
+            sqlx::query(
+                "UPDATE shop.curation_attestation_retry SET retry_after = timezone('UTC', now())",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let checked: Option<String> = sqlx::query_scalar(
+                "SELECT metadata FROM shop.collection_event \
+                 WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(UNATTESTED).execute(&pool).await.unwrap();
+            let mut barrier = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE shop.collection_walk IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *barrier)
+                .await
+                .unwrap();
+            let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *barrier)
+                .await
+                .unwrap();
+            let worker = {
+                let (pool, rpc_url, graph_url) = (pool.clone(), rpc_url.clone(), graph_url.clone());
+                tokio::spawn(async move { repair(&pool, &rpc_url, &graph_url, 1000).await })
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let waits: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks \
+                         WHERE relation = 'shop.collection_walk'::regclass AND NOT granted \
+                           AND $1 = ANY (pg_blocking_pids(pid)))",
+                    )
+                    .bind(holder)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waits {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the attempt reads its candidates, then waits on the walk");
+            sqlx::query(
+                "UPDATE shop.collection_event SET metadata = $1 \
+                 WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+            )
+            .bind(&checked)
+            .execute(&mut *barrier)
+            .await
+            .unwrap();
+            *chain.before_tx.lock().unwrap() = Some(pool.clone());
+            barrier.commit().await.unwrap();
+            worker.await.unwrap();
+            let published: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                                JOIN shop.collection_event e USING (network, block_number, log_index) \
+                                WHERE x.resolved AND e.block_number = 97780435 AND e.log_index = 8 \
+                                  AND e.metadata = 'unattested')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(!published, "{case}: published for the unattested payload");
+        }
+    }
+
+    /// An endpoint that refused an array and answers a plain request in a
+    /// later call (the plain request after the refusal cut by the deadline,
+    /// with 185 ms replies in a 320 ms window) refuses arrays all the same:
+    /// the next group goes plain. An array answered in between clears the
+    /// pending refusal, so a plain answer after it promotes nothing.
+    #[tokio::test]
+    async fn a_refused_array_is_remembered_across_attempts() {
+        use std::{
+            sync::atomic::Ordering,
+            time::{Duration, Instant},
+        };
+        let fixture = curation_fixture();
+        let requests = [
+            (
+                "eth_getTransactionByBlockNumberAndIndex",
+                json!(["0x5d348b8", "0x3"]),
+            ),
+            (
+                "eth_getTransactionByBlockNumberAndIndex",
+                json!(["0x5d402d3", "0x0"]),
+            ),
+        ];
+        let (cap, window) = (Duration::from_millis(200), Duration::from_millis(320));
+        for case in [
+            "refused, then answered plainly",
+            "refused, then an array answered",
+        ] {
+            let (url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            chain.batchless.store(true, Ordering::SeqCst);
+            chain.refusal_delay.store(185, Ordering::SeqCst);
+            chain.delay_ms.store(185, Ordering::SeqCst);
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            let first = curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            assert!(first.iter().all(|r| matches!(r, Reply::Untried)), "{case}");
+            if case == "refused, then an array answered" {
+                chain.batchless.store(false, Ordering::SeqCst);
+                let answered =
+                    curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+                assert!(
+                    answered.iter().all(|r| matches!(r, Reply::Answer(_))),
+                    "{case}"
+                );
+            }
+            let single =
+                curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+            assert!(matches!(single[0], Reply::Answer(_)), "{case}");
+            let arrays = chain.arrays.load(Ordering::SeqCst);
+            curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            let sent = chain.arrays.load(Ordering::SeqCst) - arrays;
+            assert_eq!(
+                sent,
+                usize::from(case == "refused, then an array answered"),
+                "{case}"
+            );
         }
     }
 }

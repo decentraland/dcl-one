@@ -4049,8 +4049,8 @@ correctly indexed view of the same Polygon deployment.
   goes plain, never as a batch of one, and no send carries more requests
   than the round's size, so at one each request goes alone. An endpoint
   that answers none of an array (or fails it) and then answers a plain
-  request gets plain requests only for the rest of the process, so the
-  refusal costs one round trip. Network calls
+  request, in that call or a later one, gets plain requests only for the
+  rest of the process, so the refusal costs one round trip. Network calls
   stop a fifth of the budget early, so every round they complete is saved.
   Each subgraph call and each RPC request takes at most half the budget.
   The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
@@ -4065,14 +4065,18 @@ correctly indexed view of the same Polygon deployment.
   - each proven height;
   - each event's checked log (`shop.curation_attestation_log`: its
     transaction's hash and index, kept until the transaction is read, with
-    a digest of the event's fields it was checked against).
+    the checked identity of the candidate it was checked against).
 
   So a source slow enough that one request fills an attempt still finishes
-  every step. A kept log is written only while the stored event is the one
-  it was checked against, and used only for that version of the event and
-  for the hash the event must carry; one kept for another version is
-  dropped, and the log read again. A kept position that no longer holds
-  its transaction is forgotten, and the log read again.
+  every step. A kept log names the checked identity of the candidate it was
+  checked against (a digest of its position and checked fields), and the
+  transaction it gave. It is written only while the stored event is that
+  candidate, and used only for the hash the candidate must carry. The
+  statement that writes a row confirmed from it requires that kept row, as
+  it is then, with the confirmed candidate's identity, position and
+  transaction: if none matches, nothing is written, the kept log is
+  dropped, and the next attempt reads the log again. A kept position that
+  no longer holds its transaction is forgotten, and the log read again.
 - **Re-scans.** A finished scan starts again, at a newer pin, at most once a
   day while candidates still have no row: a day after its negatives check,
   or after its end while some negative was never proven. It reads disputed

@@ -75,13 +75,15 @@
 //!   is kept for the next attempt to resume from, under the same fences:
 //!   the pin search's mark, a negative's proven height, and an event's
 //!   checked log position (`shop.curation_attestation_log`), bound to the
-//!   version of the event it was checked against: written only while the
-//!   stored event is that version, used only for it and for the hash the
-//!   event must carry, dropped otherwise, and forgotten once its position
+//!   candidate it was checked against ([`checked_identity`]): written only
+//!   while the stored event is that candidate, used only for the hash the
+//!   candidate must carry, required as it is, for the very candidate
+//!   confirmed, by the statement that writes a row from it (dropped, and
+//!   read again, when it does not match), and forgotten once its position
 //!   holds another transaction, or none. A single request goes plain, no
 //!   send carries more requests than the round's size, an endpoint seen to
-//!   refuse arrays gets plain requests only, and a round a slow endpoint cut
-//!   with nothing settled is halved for the next.
+//!   refuse arrays gets plain requests only, and a round a slow endpoint
+//!   cut with nothing settled is halved for the next.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -152,15 +154,29 @@ macro_rules! same_event {
     };
 }
 
-/// A digest of those fields of the stored event `e`: kept log evidence
-/// holds for the version of its event it was checked against only.
-macro_rules! event_digest {
-    () => {
-        "md5(row(e.block_time, e.kind, e.contract_address, e.item_id, e.flag, e.content_hash, e.metadata)::text)"
-    };
+/// The checked identity of a candidate: a digest (keccak-256) of its
+/// position and every field its log is checked against
+/// ([`log_of_candidate`]), block time included. Kept log evidence names the
+/// identity of the candidate it was checked against, and a row is written
+/// from it only for a candidate with the same one, in the statement that
+/// writes the row ([`save`]).
+pub(super) fn checked_identity(c: &Candidate) -> String {
+    let fields = json!([
+        c.block_number,
+        c.log_index,
+        c.block_time,
+        c.kind,
+        c.collection,
+        c.item_id,
+        c.flag,
+        c.content_hash,
+        c.metadata
+    ]);
+    format!(
+        "0x{:x}",
+        alloy_primitives::keccak256(fields.to_string().as_bytes())
+    )
 }
-#[cfg(test)]
-pub(super) use event_digest;
 
 /// The collections subgraph the repair reads.
 #[derive(Clone, Copy)]
@@ -195,11 +211,13 @@ struct Scan {
 /// What the confirmation of one candidate gave.
 #[derive(Clone, Debug, PartialEq)]
 enum Verdict {
-    /// Both stacks agree: the row to write.
+    /// Both stacks agree: the row to write. `from_kept` when the log's part
+    /// came from kept evidence, which the write then requires as it is.
     Confirmed {
         tx_hash: String,
         tx_index: i32,
         curator: Option<String>,
+        from_kept: bool,
     },
     /// They disagree, or leave it ambiguous: why, with what each gave.
     Disagreed(String),
@@ -1398,7 +1416,9 @@ fn log_of_candidate<'l>(
 
 /// Each event's log evidence, kept across attempts: the transaction (hash,
 /// index in its block) its log at its position gave, once that log passed
-/// every check, by event position.
+/// every check, by event position. The candidate it was checked against is
+/// kept with it in the database ([`checked_identity`]), where the write of
+/// a row confirmed from it requires that candidate.
 type Kept = HashMap<(i64, i32), (String, i32)>;
 
 /// What a confirmation learned besides its verdicts: evidence to keep
@@ -1445,15 +1465,22 @@ async fn confirm<'c>(
     width: usize,
     deadline: Instant,
     cap: Duration,
-) -> (Vec<Result<(String, i32, Committee), Verdict>>, Evidence<'c>) {
+) -> (
+    Vec<Result<(String, i32, Committee, bool), Verdict>>,
+    Evidence<'c>,
+) {
     let topics: Vec<String> = curations::TX_KINDS
         .iter()
         .filter_map(|k| tx_kind_topic(k))
         .collect();
+    // Kept evidence of another hash than the one the candidate must carry
+    // is no evidence for it. Which candidate it was checked against, the
+    // write requires ([`save`]).
     let usable = |c: &Candidate, hash: Option<&str>| {
         kept.get(&(c.block_number, c.log_index))
             .filter(|(h, _)| hash.is_none_or(|a| a.eq_ignore_ascii_case(h)))
     };
+    let mut evidence = Evidence::default();
     let mut blocks: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
     for (c, hash, _) in wanted {
         if usable(c, *hash).is_none() {
@@ -1533,7 +1560,6 @@ async fn confirm<'c>(
         .copied()
         .zip(sent(rpc, &requests, width, deadline, cap).await)
         .collect();
-    let mut evidence = Evidence::default();
     let mut outcomes = Vec::with_capacity(wanted.len());
     for ((c, ..), p) in wanted.iter().zip(placed) {
         let (hash, index, was_kept) = match p {
@@ -1550,7 +1576,7 @@ async fn confirm<'c>(
                 match (shown, tx.get("from").and_then(Value::as_str), tx.get("input").and_then(Value::as_str)) {
                     (Some(h), Some(from), Some(input)) if h.eq_ignore_ascii_case(&hash) => {
                         match curations::committee_call(from, input) {
-                            Some(call) => Ok((hash, index, call)),
+                            Some(call) => Ok((hash, index, call, was_kept)),
                             // A sender or an input not well-formed proves
                             // nothing: evidence missing.
                             None => Err(Verdict::Unsettled),
@@ -1606,22 +1632,25 @@ async fn confirm_attested<'c>(
         .zip(read)
         .map(|((c, a), r)| {
             let verdict = match r {
-                Ok((tx_hash, tx_index, Committee::Curator(curator))) if curator == a.curator => {
+                Ok((tx_hash, tx_index, Committee::Curator(curator), from_kept))
+                    if curator == a.curator =>
+                {
                     Verdict::Confirmed {
                         tx_hash,
                         tx_index,
                         curator: Some(curator),
+                        from_kept,
                     }
                 }
-                Ok((tx_hash, _, Committee::Curator(curator))) => Verdict::Disagreed(format!(
+                Ok((tx_hash, _, Committee::Curator(curator), _)) => Verdict::Disagreed(format!(
                     "contradicts: the chain's transaction {tx_hash} gives curator {curator}; the subgraph's curation {} names {}",
                     a.id, a.curator
                 )),
-                Ok((tx_hash, _, Committee::NotCalled)) => Verdict::Disagreed(format!(
+                Ok((tx_hash, _, Committee::NotCalled, _)) => Verdict::Disagreed(format!(
                     "contradicts: the chain's transaction {tx_hash} calls no committee function; the subgraph's curation {} names {}",
                     a.id, a.curator
                 )),
-                Ok((tx_hash, _, Committee::Undecodable)) => Verdict::Disagreed(format!(
+                Ok((tx_hash, _, Committee::Undecodable, _)) => Verdict::Disagreed(format!(
                     "malformed: the chain's transaction {tx_hash} calls the committee but names no curator the rule can read; the subgraph's curation {} names {}",
                     a.id, a.curator
                 )),
@@ -1763,16 +1792,17 @@ async fn negatives(
             .collect();
         verdicts.extend(wanted.iter().zip(read).map(|((c, ..), r)| {
             let verdict = match r {
-                Ok((tx_hash, tx_index, Committee::NotCalled)) => Verdict::Confirmed {
+                Ok((tx_hash, tx_index, Committee::NotCalled, from_kept)) => Verdict::Confirmed {
                     tx_hash,
                     tx_index,
                     curator: None,
+                    from_kept,
                 },
-                Ok((tx_hash, _, Committee::Curator(curator))) => Verdict::Disagreed(format!(
+                Ok((tx_hash, _, Committee::Curator(curator), _)) => Verdict::Disagreed(format!(
                     "contradicts: the chain's transaction {tx_hash} gives curator {curator}; the subgraph at block {} has no curation of this event",
                     scan.block_number
                 )),
-                Ok((tx_hash, _, Committee::Undecodable)) => Verdict::Disagreed(format!(
+                Ok((tx_hash, _, Committee::Undecodable, _)) => Verdict::Disagreed(format!(
                     "malformed: the chain's transaction {tx_hash} calls the committee but names no curator the rule can read; the subgraph at block {} has no curation of this event",
                     scan.block_number
                 )),
@@ -1790,6 +1820,16 @@ async fn negatives(
         let Some(saved) = save(db, scan, &verdicts, next, &evidence).await? else {
             return Ok(false);
         };
+        // A confirmation the write refused (its stored event or its kept
+        // evidence no longer the one confirmed) is not settled: the next
+        // attempt reads it again, its kept evidence dropped.
+        let confirmed = verdicts
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Confirmed { .. }))
+            .count();
+        if saved.written < confirmed {
+            settled = false;
+        }
         remember(&mut kept, &verdicts, evidence);
         *chunk = next;
         done.negatives += saved.written;
@@ -1798,27 +1838,13 @@ async fn negatives(
     Ok(settled)
 }
 
-/// The log evidence kept for the scan ([`Kept`]): only what was checked
-/// against its event as stored now. Evidence checked against another
-/// version of its event is dropped in the same statement, so its log is
-/// read again.
+/// The log evidence kept for the scan ([`Kept`]).
 async fn kept_evidence(db: Db<'_>) -> anyhow::Result<Kept> {
     let mut tx = db.begin().await?;
-    let rows: Vec<(i64, i32, String, i32)> = sqlx::query_as(concat!(
-        "WITH stale AS ( \
-             DELETE FROM shop.curation_attestation_log g USING shop.collection_event e \
-             WHERE g.network = $1 AND e.network = g.network \
-               AND e.block_number = g.block_number AND e.log_index = g.log_index \
-               AND g.event_digest <> ",
-        event_digest!(),
-        ") \
-         SELECT g.block_number, g.log_index, g.tx_hash, g.tx_index \
-         FROM shop.curation_attestation_log g \
-         JOIN shop.collection_event e ON e.network = g.network \
-              AND e.block_number = g.block_number AND e.log_index = g.log_index \
-         WHERE g.network = $1 AND g.event_digest = ",
-        event_digest!()
-    ))
+    let rows: Vec<(i64, i32, String, i32)> = sqlx::query_as(
+        "SELECT block_number, log_index, tx_hash, tx_index \
+         FROM shop.curation_attestation_log WHERE network = $1",
+    )
     .bind(ChainNet::Matic.db_name())
     .fetch_all(&mut *tx)
     .await?;
@@ -2088,8 +2114,10 @@ struct Saved {
 /// Settles `verdicts` in one transaction fenced by the scan and the walk
 /// ([`fenced`]): each confirmed row written, resolved, if its stored event
 /// is still the one confirmed (every field the confirmation compared, and
-/// its block time), with that event's disagreement and deferral cleared in
-/// the same statement; each disagreement recorded; each event whose
+/// its block time) and, when its log came from kept evidence, if that kept
+/// row is still there for this candidate (its position, transaction and
+/// checked identity), with that event's disagreement and deferral cleared
+/// in the same statement; each disagreement recorded; each event whose
 /// evidence was missing deferred (30 seconds, doubling, at most an hour);
 /// the next round's size, `chunk`; and the log `evidence`: kept, or
 /// forgotten along with that of every event settled. `None`, with nothing
@@ -2114,14 +2142,21 @@ async fn save(
     .bind(scan.id)
     .execute(&mut *tx)
     .await?;
-    let confirmed: Vec<(&Candidate, &str, i32, Option<&str>)> = verdicts
+    let confirmed: Vec<(&Candidate, &str, i32, Option<&str>, bool)> = verdicts
         .iter()
         .filter_map(|(c, v)| match v {
             Verdict::Confirmed {
                 tx_hash,
                 tx_index,
                 curator,
-            } => Some((*c, tx_hash.as_str(), *tx_index, curator.as_deref())),
+                from_kept,
+            } => Some((
+                *c,
+                tx_hash.as_str(),
+                *tx_index,
+                curator.as_deref(),
+                *from_kept,
+            )),
             _ => None,
         })
         .collect();
@@ -2132,10 +2167,13 @@ async fn save(
                  INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved, curator) \
                  SELECT $1, u.b, u.l, u.h, u.t, true, u.cur \
                  FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
-                             $9::text[], $10::bool[], $11::text[], $12::text[], $13::bigint[]) \
-                      AS u(b, l, h, t, cur, k, c, i, f, ch, m, bt) \
+                             $9::text[], $10::bool[], $11::text[], $12::text[], $13::bigint[], $14::bool[], $15::text[]) \
+                      AS u(b, l, h, t, cur, k, c, i, f, ch, m, bt, kept, d) \
                  WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
                                WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ", same_event!(), ") \
+                   AND (NOT u.kept OR EXISTS (SELECT 1 FROM shop.curation_attestation_log g \
+                                              WHERE g.network = $1 AND g.block_number = u.b AND g.log_index = u.l \
+                                                AND g.tx_hash = u.h AND g.tx_index = u.t AND g.event_digest = u.d)) \
                  ON CONFLICT (network, block_number, log_index) DO NOTHING \
                  RETURNING block_number, log_index), \
              cleared AS ( \
@@ -2150,8 +2188,8 @@ async fn save(
         .bind(confirmed.iter().map(|(c, ..)| c.block_number).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.log_index).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(_, h, ..)| *h).collect::<Vec<_>>())
-        .bind(confirmed.iter().map(|(_, _, t, _)| *t).collect::<Vec<_>>())
-        .bind(confirmed.iter().map(|(.., cur)| *cur).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(_, _, t, ..)| *t).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(_, _, _, cur, _)| *cur).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.kind.as_str()).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.collection.as_str()).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.item_id.as_deref()).collect::<Vec<_>>())
@@ -2159,6 +2197,8 @@ async fn save(
         .bind(confirmed.iter().map(|(c, ..)| c.content_hash.as_deref()).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.metadata.as_deref()).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.block_time).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(.., kept)| *kept).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| checked_identity(c)).collect::<Vec<_>>())
         .fetch_one(&mut *tx)
         .await?;
         written = usize::try_from(count)?;
@@ -2203,15 +2243,15 @@ async fn save(
         .await?;
     }
     if !evidence.keep.is_empty() {
-        // Kept only while the stored event is still the one its log was
-        // checked against, with that version's digest.
+        // Kept only while the stored event is still the candidate its log
+        // was checked against, with that candidate's checked identity.
         let keep = &evidence.keep;
         sqlx::query(concat!(
             "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
-             SELECT $1, u.b, u.l, u.h, u.t, ",
-            event_digest!(),
-            " FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
-                         $9::bool[], $10::text[], $11::text[], $12::bigint[]) AS u(b, l, h, t, k, c, i, f, ch, m, bt) \
+             SELECT $1, u.b, u.l, u.h, u.t, u.d \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
+                         $9::bool[], $10::text[], $11::text[], $12::bigint[], $13::text[]) \
+                  AS u(b, l, h, t, k, c, i, f, ch, m, bt, d) \
              JOIN shop.collection_event e ON e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ",
             same_event!(),
             " ON CONFLICT (network, block_number, log_index) DO UPDATE \
@@ -2229,6 +2269,7 @@ async fn save(
         .bind(keep.iter().map(|(c, _)| c.content_hash.as_deref()).collect::<Vec<_>>())
         .bind(keep.iter().map(|(c, _)| c.metadata.as_deref()).collect::<Vec<_>>())
         .bind(keep.iter().map(|(c, _)| c.block_time).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| checked_identity(c)).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
     }
