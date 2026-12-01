@@ -1355,7 +1355,7 @@ describe('PayoutsTab', () => {
         fireEvent.click(continueButton(dialog));
         await waitFor(() => expect(api.putEnrollment).toHaveBeenCalledTimes(2));
         expect(vi.mocked(api.putEnrollment).mock.calls[1][0].email).toBe('jane.doe@example.net');
-        expect((await within(dialog).findByRole('status')).textContent).toBe(SEND_SOON);
+        expect((await within(dialog).findByText(SEND_SOON)).getAttribute('role')).toBe('status');
         expect(emailInput(dialog).value).toBe('jane.doe@example.net');
         expect(api.postEmailVerification).toHaveBeenCalledTimes(1);
       });
