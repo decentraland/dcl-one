@@ -164,9 +164,10 @@ describe('loading time', () => {
     assert.match(cut.measurement.error!, /deadline cut the wait short/)
   })
 
-  test('the tour starts from the last location and visits each once', () => {
+  test('the tour starts from the last location and visits every other one once', () => {
     const third = { name: 'Third', position: '1,1' }
-    assert.deepEqual(teleportLegs([GENESIS, MUSEUM, third]).map(([a, b]) => `${a.name}>${b.name}`), ['Third>Genesis Plaza', 'Genesis Plaza>DCL Museum', 'DCL Museum>Third'])
+    assert.deepEqual(teleportLegs([GENESIS, MUSEUM, third]).map(([a, b]) => `${a.name}>${b.name}`), ['Third>Genesis Plaza', 'Genesis Plaza>DCL Museum'])
+    assert.deepEqual(teleportLegs([GENESIS, MUSEUM]).map(([a, b]) => `${a.name}>${b.name}`), ['DCL Museum>Genesis Plaza'])
     assert.deepEqual(teleportLegs([GENESIS]), [])
   })
 

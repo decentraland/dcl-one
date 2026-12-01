@@ -179,10 +179,10 @@ export async function measureTeleport(
   }
 }
 
-/** The legs of the teleport tour: from the last location to the first, then on through the list. */
+/** The legs of the teleport tour: from the last location to the first, then on through the list,
+ *  ending before the last. A leg back to the client's boot location would time a scene it already loaded. */
 export function teleportLegs(locations: Location[]): [Location, Location][] {
-  if (locations.length < 2) return []
-  return locations.map((to, index) => [locations[(index + locations.length - 1) % locations.length]!, to])
+  return locations.slice(0, -1).map((to, index) => [locations[index === 0 ? locations.length - 1 : index - 1]!, to])
 }
 
 /** The readings over their threshold, one line each. */

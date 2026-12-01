@@ -210,7 +210,8 @@ back to what they were.
   ready: the player's scene and every scene within one parcel of the player. It includes the
   sign-in through `/hud_login` and the new guest's first profile deploy.
 - **Teleport time**: the last client teleports from its location to the first, then on through the
-  list, each leg from the `/teleport` until the same readiness at the destination.
+  list, each leg from the `/teleport` until the same readiness at the destination. The tour ends
+  before the last location: the client booted there and has its scene loaded.
 
 Readiness is the engine's own, keyed to the arrival `/world_state` counts: `/scene_loading_state`'s
 `firstRing.arrival` must reach the arrival after the boot or the teleport. Its instant is the
@@ -232,7 +233,8 @@ deadline (30 minutes by default, well under the workflow step's 45, since an aba
 abandoned and the readings left are recorded as skipped. A client without `firstRing` fails its
 first reading at once, and the readings after it are not attempted. A failed boot keeps its
 evidence under `report/boot-failures/`, as in the suite. The thresholds in `loading-time.json`
-are ceilings for a regression, not targets.
+are ceilings for a regression, not targets; they start wide (180 s to world, 90 s per teleport)
+and are retuned from a week of the runner's readings.
 
 `.github/workflows/bevy-explorer-loading-time.yml` runs it three times a day on the GPU runner of
 [CI](#ci) and keeps each run's `report/` as an artifact for 90 days. It runs only while the

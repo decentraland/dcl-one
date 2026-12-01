@@ -1,7 +1,7 @@
 {
   "thresholds": {
-    "timeToWorldMs": 120000,
-    "teleportMs": 60000
+    "timeToWorldMs": 180000,
+    "teleportMs": 90000
   },
   "locations": [
     { "name": "Genesis Plaza", "position": "0,0" },
