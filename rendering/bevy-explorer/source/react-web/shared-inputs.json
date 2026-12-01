@@ -13253,7 +13253,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Avatar.tsx",
-      "sha256": "55351398d9fc6bcb5cd4dc3788267f01fb0460643700ca8f816e556d28a356c2"
+      "sha256": "3f9fc96f8950459909ec9d42f81140f25cebfbbd9877f7d86976fbc45d900103"
     },
     {
       "path": "library/ui/apps/hud/design/Chip.tsx",
@@ -14749,7 +14749,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatar.test.tsx",
-      "sha256": "af132864baec0fd2b283673c4d8d6765da9ddb038eb825acf7bccff6498cc8a7"
+      "sha256": "d024539f13718fca54b0177c7f4bd021795e0abe4fe3217c9c1ebd1d7c8cf6bf"
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",

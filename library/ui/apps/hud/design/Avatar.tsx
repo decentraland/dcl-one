@@ -12,8 +12,8 @@ const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 32_000]
 // Failed pictures, shared by every Avatar showing the same URL: one probe per retry, and a load
 // (the probe's, or an <img> that was still in flight) puts the picture back up everywhere at once.
 // Each failure is its own object, so a probe from an earlier failure of the same URL stands down.
-// A URL is probed only while an Avatar shows it: the last one to unmount stops its retry and the next
-// to mount resumes it, so no timer outlives the pictures it is for.
+// A URL is probed only while an Avatar shows it: the last one to unmount forgets its failure, so no
+// timer outlives the pictures it is for, and the next to mount tries the <img> again.
 interface Failure {
   attempt: number
   /** The pending retry, while one waits. */
@@ -45,7 +45,8 @@ function show(src: string): () => void {
     const pending = failedAttempts.get(src)
     if (pending) {
       clearTimeout(pending.timer)
-      pending.timer = undefined
+      failedAttempts.delete(src)
+      notify()
     }
   }
 }
@@ -76,7 +77,7 @@ function scheduleProbe(src: string, failure: Failure): void {
     failedAttempts.delete(src)
     return
   }
-  // no Avatar shows it: the next one to mount resumes from this attempt
+  // an <img> that failed before its Avatar's effect ran: show() schedules the retry
   if (!shown.has(src)) return
   failure.timer = setTimeout(() => {
     failure.timer = undefined

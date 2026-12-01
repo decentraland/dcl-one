@@ -87,7 +87,7 @@ describe('Avatar', () => {
       const { unmount } = render(<Avatar src="https://faces/f.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
       unmount()
-      // the test environment is gone: a probe built now throws, as it did after a test file's teardown
+      // the test environment is gone: a probe built now would throw, as after a test file's teardown
       vi.stubGlobal('Image', undefined)
       expect(vi.getTimerCount()).toBe(0)
       expect(() => vi.advanceTimersByTime(600_000)).not.toThrow()
@@ -103,20 +103,23 @@ describe('Avatar', () => {
       expect(imgs()).toHaveLength(1)
     })
 
-    it('should resume the retry when the picture is shown again', () => {
+    it('should try the picture again straight away when it is shown again, and retry it afresh if it fails', () => {
       const { unmount } = render(<Avatar src="https://faces/h.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
+      for (let attempt = 0; attempt < 3; attempt++) act(() => nextProbe().onerror?.())
       unmount()
       act(() => vi.advanceTimersByTime(600_000))
       expect(FakeImage.probes).toHaveLength(0)
 
       render(<Avatar src="https://faces/h.png" name="robtfm" />)
-      expect(imgs()).toHaveLength(0)
-      act(() => nextProbe().onload?.())
       expect(imgs()).toHaveLength(1)
+      fireEvent.error(imgs()[0])
+      // the first retry of a fresh failure, not the fourth of the old one
+      act(() => vi.advanceTimersByTime(2_000))
+      expect(FakeImage.probes).toHaveLength(1)
     })
 
-    it('should schedule nothing when a probe in flight fails after the unmount, and resume on the next mount', () => {
+    it('should schedule nothing when a probe in flight fails after the unmount', () => {
       const { unmount } = render(<Avatar src="https://faces/i.png" name="robtfm" />)
       fireEvent.error(imgs()[0])
       const probe = nextProbe()
@@ -125,9 +128,27 @@ describe('Avatar', () => {
       expect(vi.getTimerCount()).toBe(0)
 
       render(<Avatar src="https://faces/i.png" name="robtfm" />)
-      expect(imgs()).toHaveLength(0)
-      act(() => nextProbe().onload?.())
       expect(imgs()).toHaveLength(1)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
+
+  describe('when another Avatar mounts with a failed picture', () => {
+    it('should keep one retry timer while a retry waits', () => {
+      render(<Avatar src="https://faces/j.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      render(<Avatar src="https://faces/j.png" name="robtfm" />)
+      expect(vi.getTimerCount()).toBe(1)
+    })
+
+    it('should keep one retry timer when the probe loading meanwhile fails', () => {
+      render(<Avatar src="https://faces/k.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      const probe = nextProbe()
+      render(<Avatar src="https://faces/k.png" name="robtfm" />)
+      expect(vi.getTimerCount()).toBe(0)
+      act(() => probe.onerror?.())
+      expect(vi.getTimerCount()).toBe(1)
     })
   })
 
