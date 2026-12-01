@@ -471,7 +471,7 @@ describe('publishCollection', () => {
       salt: '0x2222222222222222222222222222222222222222222222222222222222222222'
     })
     expect(toTransaction(send.mock.calls[0][0])).toEqual({
-      to: '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c',
+      to: getContract(ContractName.CreditsManager, CHAIN_ID).address,
       data:
         '0x1863572d' +
         '0000000000000000000000000000000000000000000000000000000000000020' +

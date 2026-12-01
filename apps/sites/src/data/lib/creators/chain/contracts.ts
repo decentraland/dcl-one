@@ -1,6 +1,7 @@
 // The contracts this app calls, per chain, with their EIP-712 domain and only the ABI functions used here.
 // Values from decentraland-transactions@3.3.0 (Apache-2.0).
 import { encodeFunctionData, parseAbi, type Abi } from 'viem'
+import { configuredCreditsManager } from '@web-core/shop-chain-env'
 
 /** How a contract's `executeMetaTransaction` takes the call: r/s/v split, or one signature blob. */
 export type MetaTransactionStyle = 'functionSignature' | 'functionData'
@@ -229,13 +230,13 @@ const REGISTRY = {
     abi: CREDITS_MANAGER_ABI,
     on: {
       [POLYGON]: {
-        address: '0xe21289022b9324f9b9145a91ee59297ceb040c06',
+        address: '0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5',
         name: 'Decentraland Credits',
         version: '1.0.0',
         metaTransaction: 'functionData'
       },
       [AMOY]: {
-        address: '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c',
+        address: '0x8052a560e6e6ac86eeb7e711a4497f639b322fb3',
         name: 'Decentraland Credits',
         version: '1.0.0',
         metaTransaction: 'functionData'
@@ -349,11 +350,28 @@ export const ContractName = Object.fromEntries(Object.keys(REGISTRY).map(name =>
 
 export type ContractAbi<N extends ContractName> = (typeof REGISTRY)[N]['abi']
 
-/** Throws when the contract is not deployed on `chainId`. */
+/**
+ * @throws when the contract is not deployed on `chainId`
+ * @returns for CreditsManager, the manager `VITE_SHOP_CREDITS_MANAGER` settles through where it names one for
+ *   `chainId`, under the registry manager's EIP-712 domain, which the same contract hashes; the registry
+ *   deployment otherwise
+ */
 export function getContract<N extends ContractName>(name: N, chainId: number): ContractData<ContractAbi<N>> {
   const deployment = (REGISTRY[name].on as Partial<Record<number, Deployment>>)[chainId]
   if (!deployment) throw new Error(`Could not get a valid contract for ${name} using chain ${chainId}`)
-  return { ...deployment, chainId, abi: REGISTRY[name].abi }
+  const settled = name === ContractName.CreditsManager ? configuredCreditsManager(chainId) : null
+  return { ...deployment, address: settled ?? deployment.address, chainId, abi: REGISTRY[name].abi }
+}
+
+/**
+ * The chain's registry CreditsManager where the build settles through another one.
+ * @returns that address, lowercased; null where the build settles through the registry manager itself
+ */
+export function replacedCreditsManager(chainId: number): string | null {
+  const on: Partial<Record<number, Deployment>> = REGISTRY.CreditsManager.on
+  const registry = on[chainId]?.address.toLowerCase() ?? null
+  const settled = configuredCreditsManager(chainId)
+  return registry && settled && settled !== registry ? registry : null
 }
 
 const COLLECTION = { name: 'Decentraland Collection', version: '2', metaTransaction: 'functionSignature' } as const
