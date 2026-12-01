@@ -743,6 +743,50 @@ stored client-supplied sale category never establishes eligibility.
   required offset APIs. Define tie-breaking, replay windows and deletion
   handling; a cursor alone does not give snapshot consistency.
 
+### Content pointer-changes read horizon
+
+`GET /pointer-changes` pages `content.deployments` by `local_timestamp` (or
+`entity_timestamp`) with a `(timestamp, lower(entity_id))` keyset; peers resume
+from the newest row they saw. `local_timestamp` is the writing transaction's
+`now()`, its start, fixed before the writer waits on the store lock and the
+pointer locks, so writers on several processes commit out of timestamp order.
+Invariant: a page never serves a row stamped after one that may still commit.
+Before the page query, in its own statement (as part of the same statement
+the page's snapshot would come first and a commit between the two would be
+missed by both), `content::read_horizon::writer_horizon` takes the oldest
+`xact_start` in `pg_stat_activity` among the database's client backends that
+are younger than 120 s, hold or await the store lock's shared side, or hold
+`RowExclusiveLock` on `content.deployments`; the page then serves only rows
+with `local_timestamp` at or before a millisecond before it, or before now with
+none open. The cap applies whatever the sort field; `filters.to`, the `next`
+link and `moreData` stay those of the capped rows, so a row past the horizon
+is served on a later poll, never skipped.
+
+The pool is shared with every area's jobs, several of which keep a transaction
+open for many minutes (statement timeouts up to an hour), and with migrations
+and sessions left idle in a transaction (ended by the pool's 30 s
+`idle_in_transaction_session_timeout`). Counting every transaction, as the
+snapshot generator's horizon does, would stall the feed for as long as the
+longest of them. Every writer of a deployment row requests the store lock
+within two statements of `BEGIN`, so the 120 s grace covers the moment before
+its lock shows in `pg_locks`. The grace counts any young transaction, so the
+feed routinely trails by up to 120 s while other work runs. The other holders
+of the store lock's shared side (world deploys and mirror passes, builder
+blob writes, the profile-render repair) commit a few database statements
+after taking it. The horizon never trails the database clock by
+more than 10 minutes: a writer open longer than that (every writer statement
+runs under the 60 s `statement_timeout`) is passed, and a reader paging by
+timestamp can skip its rows until its next full resync. The trade-off favours
+a moving feed over that skip. A long deleter repair, which updates
+`content.deployments` in one transaction, holds the feed back for its duration
+up to that bound. `content_pointer_changes_horizon_lag_seconds` reports the
+last lag, and a warning (at most once a minute) names a horizon held past the
+grace or cut at the bound. `xact_start` is visible only for sessions of the
+reading role, or to a role with `pg_read_all_stats`; every writer runs as the
+pool's role. The horizon read is one scan of `pg_stat_activity` and
+`pg_locks` per page request, which the 5 s deployments memo shares across
+identical polls.
+
 The anonymous Registry `GET /denylist` feed reads `content.denylist` through the
 existing content pool: `id`, `added_by` and `added_at`, ordered newest first.
 Expected lists contain hundreds of rows; the read checks overflow at 100,001 rows

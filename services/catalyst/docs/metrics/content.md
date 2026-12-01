@@ -99,6 +99,12 @@ command outside `serve` and exports nothing.
 | `dcl_content_server_snapshot_entities` | gauge `type` | not applicable | | Declared but never set by the content server, so no dashboard reads a value from it. |
 | `dcl_deployed_entities_bloom_filter_checks_total` | counter `hit` = `true`, `false` | emitted | `content/src/batch_deployer.rs` `schedule_entity_deployment`, `retain_undeployed` | Already-deployed probes of synced entities: `true` when the entity is deployed, `false` for a filter miss and for a false positive the database refuted. |
 
+## Families with no legacy series
+
+| Family | Type | Observed at | Notes |
+|---|---|---|---|
+| `content_pointer_changes_horizon_lag_seconds` (`content/src/metrics.rs`) | gauge | `content/src/read_horizon.rs` `writer_horizon` | How far the last `/pointer-changes` read horizon trailed the database clock. Any transaction younger than 120 s can hold it back, so it stays below 120 unless a transaction that may write `content.deployments` has been open longer; it reaches 600 at most, where the horizon is cut (`DATABASE.md`, "Content pointer-changes read horizon"). |
+
 ## Not applicable
 
 | Legacy series | Type and labels | Status | Notes |

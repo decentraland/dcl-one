@@ -411,4 +411,83 @@ mod tests {
 
         sqlx::query(wipe).execute(&pool).await.unwrap();
     }
+
+    /// The `test-pchorizon-` ids of a page and its `moreData`.
+    async fn horizon_page(router: axum::Router, query: &str) -> (Vec<String>, bool) {
+        let body = get(router, &format!("/pointer-changes?{query}")).await;
+        let ids = body["deltas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["entityId"].as_str())
+            .filter(|id| id.starts_with("test-pchorizon-"))
+            .map(str::to_owned)
+            .collect();
+        (ids, body["pagination"]["moreData"].as_bool().unwrap())
+    }
+
+    /// Needs Postgres (an isolated database: another test's open transaction
+    /// would move the horizon). A writer holds the store lock and has stamped
+    /// its row with its start; a row committed after it, stamped later, is
+    /// withheld in every sort until the writer ends, so a reader that resumes
+    /// from the newest row it saw (`from` + `lastId`, as the sync client does)
+    /// still gets the writer's row.
+    #[tokio::test]
+    async fn rows_after_an_open_writer_wait_for_it_in_every_sort() {
+        use crate::tests::support::TestNode;
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let node =
+            TestNode::with_pool_settings("pchorizon", pool.clone(), crate::Settings::for_tests())
+                .await;
+        let insert = "INSERT INTO content.deployments
+                (deployer_address, version, entity_type, entity_id, entity_timestamp,
+                 entity_pointers, local_timestamp, auth_chain)
+             VALUES ('0x0', 'v3', 'scene', $1, to_timestamp(1700000000), ARRAY[$1], now(), '[]')";
+        seed(&pool, "test-pchorizon-before", 1_700_000_000_000).await;
+
+        let mut writer = pool.begin().await.unwrap();
+        crate::storage::gc::lock_store_shared(&mut writer)
+            .await
+            .unwrap();
+        sqlx::query(insert)
+            .bind("test-pchorizon-held")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        sqlx::query(insert)
+            .bind("test-pchorizon-after")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let from = "from=1699999999000";
+        let asc = format!("sortingOrder=ASC&sortingField=local_timestamp&{from}");
+        let by_entity = format!("sortingOrder=ASC&sortingField=entity_timestamp&{from}");
+        for query in [asc.as_str(), from, by_entity.as_str()] {
+            let (ids, more) = horizon_page(node.router(), &format!("{query}&limit=1")).await;
+            assert_eq!(ids, ["test-pchorizon-before"], "{query}");
+            assert!(!more, "{query}: nothing past the horizon is announced");
+        }
+
+        // The reader's cursor: the newest row it saw.
+        writer.commit().await.unwrap();
+        let resume = "sortingOrder=ASC&sortingField=local_timestamp&from=1700000000000\
+                      &lastId=test-pchorizon-before&limit=10";
+        let (ids, more) = horizon_page(node.router(), resume).await;
+        assert_eq!(ids, ["test-pchorizon-held", "test-pchorizon-after"]);
+        assert!(!more);
+        let (ids, _) = horizon_page(node.router(), &format!("{from}&limit=10")).await;
+        assert_eq!(
+            ids,
+            [
+                "test-pchorizon-after",
+                "test-pchorizon-held",
+                "test-pchorizon-before"
+            ]
+        );
+    }
 }
