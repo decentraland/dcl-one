@@ -27,8 +27,11 @@ Nothing in the glb tells the two apart, so the wearable has to say which it is.
 | absent, `null` or `false` | draw without `COLOR_0` |
 | `true` | keep `COLOR_0`, multiplied into the base colour |
 
-**The default is off.** Every wearable published before the field existed lacks it and draws as
-it did.
+**An absent flag is off, for the wearables published before the field existed.** Each of them
+lacks it and draws as it did. This is compatibility for that content, not the default for new
+wearables: the creator tools are to set `data.useVertexColor: true` on every new wearable, so a
+new wearable draws its `COLOR_0` as the glTF specification says unless its creator turns the
+flag off.
 
 **The flag covers the wearable's own meshes.** A body shape is a wearable and answers for its
 own meshes: the base bodies carry no flag, so they draw without vertex colours. Emote props and
@@ -68,8 +71,9 @@ a string, a number or any other value as an absent flag and loads the wearable.
 - The creator tools do not write the flag. The item editor builds an entity's `data` from a
   fixed list of keys (`buildWearableData`, `apps/sites/src/data/lib/creators/catalystEntity.ts`)
   and leaves it out; its `wearable.json` import accepts `data.useVertexColor` and does not carry
-  it over. When the editor writes it, it must write it only where a creator set it, so that the
-  content hashes of existing items do not change.
+  it over. When the editor writes it, it sets `true` on every new wearable and leaves an
+  existing item's metadata as it is, so that the content hashes of existing items do not change.
+  Until then no new wearable carries the flag, and each draws without `COLOR_0`.
 - The SDK preview server (`serveWearable` in `@dcl/sdk-commands`) rebuilds `data` and drops the
   flag.
 - `@dcl/schemas` does not declare the field.
