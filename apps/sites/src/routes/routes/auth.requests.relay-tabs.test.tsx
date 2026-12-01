@@ -18,14 +18,19 @@ vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
 });
 
-// A page waits three minutes for another tab's submission: a test that holds a page past that wait shortens it.
-const submitterWait = vi.hoisted(() => ({ ms: null as number | null }));
+// A page waits three minutes for another tab's submission, and a claim five seconds for a lock held without a record: a
+// test that holds a page past either wait shortens it.
+const submitterWait = vi.hoisted(() => ({ ms: null as number | null, claimMs: null as number | null }));
 vi.mock("../lib/auth-relayed-submissions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/auth-relayed-submissions")>();
   return {
     ...actual,
     awaitRelayedSubmission: (requestId: string, waitMs: number, orphaned: SubmissionOutcome) =>
       actual.awaitRelayedSubmission(requestId, submitterWait.ms ?? waitMs, orphaned),
+    claimRelayedSubmission: (requestId: string, sender: string, expiresAt: number) =>
+      actual.claimRelayedSubmission(requestId, sender, expiresAt, submitterWait.claimMs ?? actual.CLAIM_LOCK_WAIT_MS),
+    claimRelayedAnswer: (requestId: string, sender: string, expiresAt: number) =>
+      actual.claimRelayedAnswer(requestId, sender, expiresAt, submitterWait.claimMs ?? actual.CLAIM_LOCK_WAIT_MS),
   };
 });
 
@@ -217,6 +222,7 @@ beforeEach(() => {
 afterEach(() => {
   session.unreadable = false;
   submitterWait.ms = null;
+  submitterWait.claimMs = null;
   documents.shared = false;
   locks.uninstall();
   cleanup();
@@ -639,6 +645,58 @@ describe("a relayed tip declined in storage that holds a claim but not the answe
     expect(relay.relayPosts()).toHaveLength(0);
     expect(relay.outcomes()).toHaveLength(0);
     expect(locks.isHeld(LOCK)).toBe(false);
+  });
+});
+
+describe("a relayed tip whose lock another page holds without recording anything", () => {
+  it("is relayed once that page lets go within the wait, rather than dropping the signature", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await confirm(page);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    // A page reading the record holds the lock just as the signature comes in.
+    const letGo = locks.hold(LOCK);
+    wallet.sign();
+    await new Promise((done) => setTimeout(done, 100));
+    expect(relay.relayPosts()).toHaveLength(0);
+    letGo();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+    relay.sendHash();
+    expect(await page.findByText(/tip sent to/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+  });
+
+  it("says the signature wasn't sent, and sends nothing, when that page holds on past the wait", async () => {
+    submitterWait.claimMs = 50;
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await confirm(page);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    const letGo = locks.hold(LOCK);
+    wallet.sign();
+    expect(await page.findByText(/your signature wasn't sent and nothing went out/)).toBeTruthy();
+    expect(page.getByRole("button", { name: "Confirm & send" })).toBeTruthy();
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    letGo();
+  });
+
+  it("says a decline wasn't sent, and sends nothing, when that page holds on past the wait", async () => {
+    submitterWait.claimMs = 50;
+    const relay = node();
+    browserWallet();
+    const page = openPage();
+    await page.findByRole("button", { name: "Cancel" });
+    const letGo = locks.hold(LOCK);
+    fireEvent.click(page.getByRole("button", { name: "Cancel" }));
+    expect(await page.findByText(/your answer wasn't sent/)).toBeTruthy();
+    expect(page.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    letGo();
   });
 });
 

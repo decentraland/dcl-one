@@ -216,6 +216,43 @@ describe("an outcome storage refuses", () => {
   });
 });
 
+describe("a relayed call's claim while another page holds the lock without recording anything", () => {
+  it("waits for that page, then claims", async () => {
+    const letGo = locks.hold(LOCK);
+    await Promise.resolve();
+    const claiming = claimRelayedSubmission(REQUEST, SENDER, later(), 5_000);
+    await new Promise((done) => setTimeout(done, 30));
+    letGo();
+    claimed(await claiming).release();
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ sender: SENDER, outcome: null });
+  });
+
+  it("is taken past the wait, and still checks the expiry once it holds the lock", async () => {
+    const stillHeld = locks.hold(LOCK);
+    await Promise.resolve();
+    expect(await claimRelayedSubmission(REQUEST, SENDER, later(), 30)).toBe("taken");
+    expect(readRelayedSubmission(REQUEST)).toBeNull();
+    const expiring = claimRelayedSubmission(REQUEST, SENDER, Date.now() + 10, 5_000);
+    await new Promise((done) => setTimeout(done, 40));
+    stillHeld();
+    expect(await expiring).toBe("expired");
+  });
+});
+
+describe("the fake lock manager", () => {
+  it("grants a lock at once only when no request is queued for it, as the Web Locks API does", async () => {
+    const letGo = locks.hold(LOCK);
+    await Promise.resolve();
+    const queued = navigator.locks.request(LOCK, async () => "queued");
+    letGo();
+    // Released, but the queued request comes first.
+    expect(await navigator.locks.request(LOCK, { ifAvailable: true }, async (lock) => (lock ? "granted" : "refused"))).toBe(
+      "refused",
+    );
+    expect(await queued).toBe("queued");
+  });
+});
+
 describe("whether this browser can answer a relayed request", () => {
   it("can where it has Web Locks and storage takes a claim record, and leaves nothing behind", () => {
     expect(canAnswerRelayedRequests(SENDER, later())).toBe(true);

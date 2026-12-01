@@ -231,21 +231,25 @@ async function claimUnderLock(
  *   posted;
  * - `expired` when the request has expired (a wallet that answered after it did): nothing is recorded or posted;
  * - `unavailable` when this browser has no Web Locks or can't store the claim record: nothing is posted.
+ * A lock held by a page that recorded nothing (one reading the record, or a claim on its way out) is waited for, up to
+ * `waitMs`, rather than dropping a signature the reader just gave; past that it is `taken`.
  */
 export async function claimRelayedSubmission(
   requestId: string,
   sender: string,
   expiresAt: number,
+  waitMs: number = CLAIM_LOCK_WAIT_MS,
 ): Promise<SubmissionClaim | "taken" | "expired" | "unavailable"> {
   const locks = lockManager();
   if (!locks) return "unavailable";
-  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: true });
+  let claim = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: true });
+  if (claim === "busy") claim = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: true, waitMs });
   if (claim === "unrecorded") return "unavailable";
   return claim === "busy" ? "taken" : claim;
 }
 
-/** How long a page answering waits for the lock when the page holding it recorded nothing. */
-export const ANSWER_LOCK_WAIT_MS = 5_000;
+/** How long a claim waits for the request's lock when the page holding it recorded nothing. */
+export const CLAIM_LOCK_WAIT_MS = 5_000;
 
 /**
  * Claims `requestId` for an answer of `sender`'s that sends nothing through the relayer (a denial, a wallet's refusal, a
@@ -264,7 +268,7 @@ export async function claimRelayedAnswer(
   requestId: string,
   sender: string,
   expiresAt: number,
-  waitMs: number = ANSWER_LOCK_WAIT_MS,
+  waitMs: number = CLAIM_LOCK_WAIT_MS,
 ): Promise<SubmissionClaim | "taken" | "unrecorded"> {
   const locks = lockManager();
   if (!locks) return "unrecorded";

@@ -324,6 +324,12 @@ const SUBMISSION_NOT_RECORDED =
 
 // What a page shows for an answer it couldn't make durable: nothing would hold back another page's claim, so the app
 // isn't told, and the request stays open.
+// What a page shows when another page of this browser held the request's lock, without recording anything, for longer
+// than a claim waits: nothing of this page's went out, and the reader can try again.
+const SIGNATURE_NOT_SENT_BUSY =
+  "Another tab of this browser was busy with this request, so your signature wasn't sent and nothing went out. Approve it again.";
+const ANSWER_NOT_SENT_BUSY = "Another tab of this browser was busy with this request, so your answer wasn't sent. Try again in a moment.";
+
 /** An account of an address's length, to size a claim record before the request's own account is known. */
 const ANY_ACCOUNT = `0x${"0".repeat(40)}`;
 
@@ -686,6 +692,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       }
       const claim = await claimRelayedAnswer(loaded.id, sender, Date.parse(request.expiration));
       if (claim === "taken") {
+        // Taken by a page that recorded nothing and held on past the wait: this answer isn't sent, and the reader is told.
+        if (!readRelayedSubmission(loaded.id)) {
+          setError(ANSWER_NOT_SENT_BUSY);
+          setPhase("ready");
+          return;
+        }
         await followSubmission(sender);
         return;
       }
@@ -832,7 +844,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   });
 
   const onApprove = useCallback(async () => {
-    if (!request) return;
+    if (!request || isDenyingRef.current) return;
     if (
       approveBlocked({
         isSigning: phase === "signing",
@@ -1117,6 +1129,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           }
           // Another page, or an earlier attempt, answered first: what became of the request is shown instead.
           if (cause instanceof SubmissionTaken) {
+            // Taken by a page that recorded nothing and held on past the wait: nothing went out, and nothing is told.
+            if (!readRelayedSubmission(loaded.id)) {
+              setError(SIGNATURE_NOT_SENT_BUSY);
+              setPhase("ready");
+              return;
+            }
             await followSubmission(sender);
             return;
           }
@@ -1193,7 +1211,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   ]);
 
   const onDeny = useCallback(async () => {
-    if (!request) return;
+    // A decline waits for no approval under way, nor an approval for a decline: one answer at a time from this page.
+    if (!request || isApprovingRef.current) return;
 
     await runExclusive(isDenyingRef, async () => {
       const relayed = route?.kind === "relayed";
