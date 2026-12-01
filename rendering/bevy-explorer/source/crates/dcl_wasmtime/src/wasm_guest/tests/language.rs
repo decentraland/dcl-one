@@ -313,6 +313,37 @@ fn json_stringify_writes_what_v8_writes() {
             show('after a failure', () => JSON.stringify({ ok: [true] }));
             show('deep', () => { let o = 1; for (let i = 0; i < 200; i++) o = i % 2 ? [o] : { o }; return JSON.stringify(o).length; });
 
+            // again and again, as a scene does that writes what it can and goes on: an object
+            // that is given up on part way keeps its names, the ones made as it ran too
+            const fresh = (count) => { const o = {}; for (let i = 0; i < count; i++) o[`fresh${i}`] = i; return Object.keys(o).length; };
+            show('itself many times', () => {
+                const o = { n: 1 }; o.o = o; o[`made${1}`] = o;
+                let thrown = 0;
+                for (let i = 0; i < 40; i++) { try { JSON.stringify(o); } catch (e) { thrown += 1; } }
+                return `${thrown} ${fresh(500)} ${Object.keys(o)} ${o.made1 === o} ${JSON.stringify({ n: 1, made1: 2, o: 3 })}`;
+            });
+            show('a tree that knows its parents many times', () => {
+                class Node { constructor(parent) { this.parent = parent; this.children = []; if (parent) parent.children.push(this); } }
+                const root = new Node(null); new Node(new Node(root));
+                const safe = (value) => { try { return JSON.stringify(value); } catch (e) { return 'not written'; } };
+                let last;
+                for (let i = 0; i < 40; i++) last = safe(root);
+                return `${last} ${fresh(500)} ${Object.keys(root)} ${Object.keys(root.children[0])}`;
+            });
+            show('a function before a getter many times', () => {
+                const o = { f() {}, get g() { return 7; } };
+                const made = {}; made[`made${2}`] = () => 1; Object.defineProperty(made, 'got', { get() { return 8; }, enumerable: true });
+                let last;
+                for (let i = 0; i < 40; i++) last = JSON.stringify([o, made]);
+                return `${last} ${fresh(500)} ${Object.keys(o)} ${Object.keys(made)} ${typeof made.made2}`;
+            });
+            show('an object before a numbered name many times', () => {
+                const o = {}; o[`made${3}`] = { a: 1 }; o[5] = 'five'; o.after = [o.made3];
+                let last;
+                for (let i = 0; i < 40; i++) last = JSON.stringify(o);
+                return `${last} ${fresh(500)} ${Object.keys(o)}`;
+            });
+
             // with a replacer or a gap, where nothing is read directly
             const value = { a: 1, b: [2, { c: 3 }, []], d: {}, e: 'f' };
             show('a gap of two', () => JSON.stringify(value, null, 2));
@@ -347,6 +378,8 @@ fn json_stringify_writes_what_v8_writes() {
             "itself: throws TypeError",
             r#"twice and not inside itself: {\"a\":{\"x\":1},\"b\":{\"x\":1},\"c\":[{\"x\":1},{\"x\":1}]}"#,
             r#"after a failure: {\"ok\":[true]}"#,
+            r#"itself many times: 40 500 n,o,made1 true {\"n\":1,\"made1\":2,\"o\":3}"#,
+            r#"a function before a getter many times: [{\"g\":7},{\"got\":8}] 500 f,g made2,got function"#,
         ],
     );
     compare_with_v8(&as_a_scene(script), Engine::default, 4, true);

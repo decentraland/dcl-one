@@ -66,7 +66,7 @@
  
  static JSValue JS_ToQuotedStringFree(JSContext *ctx, JSValue val) {
      JSValue r = JS_ToQuotedString(ctx, val);
-@@ -51625,6 +51663,313 @@
+@@ -51625,6 +51663,314 @@
  
  static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
                            JSValueConst holder, JSValue val,
@@ -258,7 +258,7 @@
 +    JSValue v;
 +    uint32_t ran, len, n, index;
 +    int i, count = 0, ret = -1;
-+    bool held = false, has_content = false;
++    bool held = false, kept = false, has_content = false;
 +
 +    if (p->class_id == JS_CLASS_ARRAY) {
 +        /* (a row may be shorter than the array's length says) */
@@ -336,6 +336,7 @@
 +    if (held) {
 +        for (i = 0; i < count; i++)
 +            JS_DupAtom(ctx, keys[i].atom);
++        kept = true;
 +    }
 +    ran = jsc->ran;
 +    string_buffer_putc8(jsc->b, '{');
@@ -366,7 +367,7 @@
 +    jsc->stack_len--;
 +    ret = 1;
 + done:
-+    if (held) {
++    if (kept) {
 +        for (i = 0; i < count; i++)
 +            JS_FreeAtom(ctx, keys[i].atom);
 +    }
@@ -380,7 +381,7 @@
                            JSValueConst indent)
  {
      JSValue indent1, sep, sep1, tab, v, prop;
-@@ -51645,6 +51990,16 @@
+@@ -51645,6 +51991,16 @@
      }
  
      if (JS_IsObject(val)) {
@@ -397,7 +398,7 @@
          p = JS_VALUE_GET_OBJ(val);
          cl = p->class_id;
          if (cl == JS_CLASS_STRING) {
-@@ -51669,13 +52024,8 @@
+@@ -51669,13 +52025,8 @@
              val = val1;
              goto concat_value;
          }
@@ -412,7 +413,7 @@
          indent1 = JS_ConcatString(ctx, js_dup(indent), js_dup(jsc->gap));
          if (JS_IsException(indent1))
              goto exception;
-@@ -51690,9 +52040,6 @@
+@@ -51690,9 +52041,6 @@
              sep = js_dup(jsc->empty);
              sep1 = js_dup(jsc->empty);
          }
@@ -422,7 +423,7 @@
          ret = js_is_array(ctx, val);
          if (ret < 0)
              goto exception;
-@@ -51772,8 +52119,7 @@
+@@ -51772,8 +52120,7 @@
              }
              string_buffer_putc8(jsc->b, '}');
          }
@@ -432,7 +433,7 @@
          JS_FreeValue(ctx, val);
          JS_FreeValue(ctx, tab);
          JS_FreeValue(ctx, sep);
-@@ -51829,7 +52175,11 @@
+@@ -51829,7 +52176,11 @@
      int64_t i, j, n;
  
      jsc->replacer_func = JS_UNDEFINED;
@@ -445,7 +446,7 @@
      jsc->property_list = JS_UNDEFINED;
      jsc->gap = JS_UNDEFINED;
      jsc->b = &b_s;
-@@ -51838,9 +52188,6 @@
+@@ -51838,9 +52189,6 @@
      wrapper = JS_UNDEFINED;
  
      string_buffer_init(ctx, jsc->b, 0);
@@ -455,7 +456,7 @@
      if (JS_IsFunction(ctx, replacer)) {
          jsc->replacer_func = replacer;
      } else {
-@@ -51922,23 +52269,33 @@
+@@ -51922,23 +52270,33 @@
      }
      JS_FreeValue(ctx, space);
      if (JS_IsException(jsc->gap))
@@ -497,7 +498,7 @@
          goto exception;
  
      ret = string_buffer_end(jsc->b);
-@@ -51953,7 +52310,7 @@
+@@ -51953,7 +52311,7 @@
      JS_FreeValue(ctx, jsc->empty);
      JS_FreeValue(ctx, jsc->gap);
      JS_FreeValue(ctx, jsc->property_list);
