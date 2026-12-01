@@ -129,6 +129,9 @@ struct Without {
     builder: bool,
     writes: bool,
     publication_grants: bool,
+    /// `CREDITS_TTL_SECONDS` shorter than the window the app signs its call
+    /// for, so no call of that app fits inside a credit of this node.
+    enough_credit_life: bool,
     /// `CREDITS_MANAGER_CONTRACT` left on the shared upstream manager the
     /// mainnet mirror posture defaults to, which issues nothing of ours.
     own_manager: bool,
@@ -150,6 +153,11 @@ async fn lane(without: Without) -> Option<Lane> {
             manager()
         }),
         mana_price_max_staleness_secs: 3600,
+        credit_ttl_seconds: if without.enough_credit_life {
+            120
+        } else {
+            CREDIT_TTL_SECS as u64
+        },
         ..RawSettings::default()
     })
     .unwrap();
@@ -986,6 +994,14 @@ async fn a_node_that_cannot_co_sign_or_settle_a_publication_answers_unavailable(
                 ..Without::default()
             },
             None,
+        ),
+        (
+            "credits that outlive no call the app signs",
+            Without {
+                enough_credit_life: true,
+                ..Without::default()
+            },
+            Some("CREDITS_TTL_SECONDS"),
         ),
     ] {
         let Some(lane) = lane(without).await else {

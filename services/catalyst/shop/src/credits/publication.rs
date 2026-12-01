@@ -58,6 +58,12 @@ pub const SALE_KIND: &str = "publication_fee";
 pub const ASSET_KIND: &str = "collection";
 pub const SOURCE: &str = "credits-publication";
 pub const SIGNER_CONFIGURE: &str = "CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE";
+pub const TTL_CONFIGURE: &str = "CREDITS_TTL_SECONDS";
+
+/// The window the creators app signs its call for (`EXTERNAL_CALL_TTL_MS`).
+/// A node whose credits live shorter than this can co-sign none of its calls,
+/// and says so instead of refusing each one.
+const CLIENT_CALL_WINDOW: u64 = 4 * 60;
 
 /// How far ahead a co-signed `createCollection` may expire: exactly the life
 /// of the credit it is issued with, so the call never outlives it. A
@@ -271,6 +277,12 @@ pub async fn authorize(
             "a publication cannot be paid with credits on this node: no builder prices it",
         )));
     };
+    if call_window(settings) < CLIENT_CALL_WINDOW {
+        return Err(unavailable(
+            TTL_CONFIGURE,
+            "a publication cannot be paid with credits on this node: its credits live shorter than the call the app signs",
+        ));
+    }
     let wallet = TreasuryWallet::from_hex(signer_key)
         .map_err(|e| ApiError::Internal(format!("invalid credits signer key: {e}")))?;
     let co_signer = TreasuryWallet::from_hex(co_signer_key).map_err(|e| {
