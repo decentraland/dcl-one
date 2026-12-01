@@ -17957,9 +17957,12 @@ CREATE INDEX collection_event_replay_idx ON shop.collection_event (network, cont
 -- the curator the gate resolves from it (`tx.from` for a direct
 -- `manageCollection`, else the meta-transaction's signer; NULL when the input
 -- is no committee call). The walk writes the row with the event, carrying the
--- hash of the log it read the event from: a row has no other source, so an
--- event stored before the table, or by a write that kept another event at its
--- position, has none until the collections walk reads it again. The gate finds
+-- hash of the log it read the event from. Its only other source is the repair
+-- of pre-upgrade curations (`shop.curation_attestation`), which writes a row,
+-- resolved, only where the subgraph and the walk's RPC agree. So an event
+-- stored before the table has none until that repair confirms it, and one
+-- stored by a write that kept another event at its position has none until
+-- the collections walk reads it again. The gate finds
 -- the transaction's index in its block (`tx_index`) in the block's logs, reads
 -- the transaction by that position, which needs no transaction-hash index on
 -- the endpoint, and checks its hash; its save requires the row to be the
@@ -18011,6 +18014,9 @@ CREATE INDEX collection_event_tx_hash_idx
 -- nothing settled and doubled back, to 100, after a whole one. `pin_below`
 -- is where a pin's search for a checkpoint the subgraph serves goes on:
 -- only checkpoints under it are tried (NULL: from the newest).
+-- `settled_walk_owner` and `settled_walk_epoch` name the walk on which no
+-- candidate was owed: while it stands, an attempt skips the candidates
+-- scan (the walk writes every new curation event's row itself).
 CREATE TABLE shop.curation_attestation (
     network text PRIMARY KEY,
     scan_id bigint NOT NULL DEFAULT 0,
@@ -18026,11 +18032,14 @@ CREATE TABLE shop.curation_attestation (
     failures integer NOT NULL DEFAULT 0,
     confirm_chunk integer NOT NULL DEFAULT 100,
     pin_below bigint,
+    settled_walk_owner bigint,
+    settled_walk_epoch bigint,
     CONSTRAINT curation_attestation_network CHECK (network = 'matic'),
     CONSTRAINT curation_attestation_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_pinned CHECK (num_nulls(walk_owner, walk_epoch, deployment, block_number, block_hash) IN (0, 5)),
     CONSTRAINT curation_attestation_failures CHECK (failures >= 0),
-    CONSTRAINT curation_attestation_chunk CHECK (confirm_chunk > 0)
+    CONSTRAINT curation_attestation_chunk CHECK (confirm_chunk > 0),
+    CONSTRAINT curation_attestation_settled CHECK (num_nulls(settled_walk_owner, settled_walk_epoch) IN (0, 2))
 );
 
 -- The attestations the current scan of `shop.curation_attestation` read,

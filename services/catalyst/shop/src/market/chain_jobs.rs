@@ -1547,10 +1547,16 @@ fn visit_projections(
             settings.collections_owned.contains(&ChainNet::Matic),
             state.settings.matic_collections_subgraph_url.as_deref(),
         ) {
-            let pool = state.pool.clone();
-            tokio::spawn(
-                async move { super::curation_attestation::warn_without_source(&pool).await },
-            );
+            // Once a process: this is reached for the scheduler and for the
+            // metrics' expected cursors alike.
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let pool = state.pool.clone();
+                tokio::spawn(async move {
+                    super::curation_attestation::warn_without_source(&pool).await
+                });
+            }
         }
         let url = state.chain_rpc_url(net);
         // The factories' lists (the walk's filter) and the collections'

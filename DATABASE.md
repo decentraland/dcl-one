@@ -3953,10 +3953,13 @@ The curator follows the subgraph's rule:
 
 Another call gives no curator (NULL), so the event is no curation.
 
-**Where the rows come from.** Only the walk writes them, with the events it
+**Where the rows come from.** The walk writes them, with the events it
 inserts, each carrying the hash of the log it read the event from: the walked
-branch's own evidence. Nothing else supplies a hash:
-- An event stored before the table existed has no row.
+branch's own evidence. The only other writer is the repair below, which
+writes a row, already resolved, only where the subgraph and the walk's RPC
+agree on an event's log and transaction. Otherwise nothing supplies a hash:
+- An event stored before the table existed has no row until the repair
+  confirms it.
 - So does an event a walk found already stored at its position (another
   write's), or a log without a hash.
 
@@ -3989,7 +3992,9 @@ correctly indexed view of the same Polygon deployment.
     walk.
 - **Read whole or not at all.** A page must be a list of curations in
   increasing id order past the scan's position. A curation that cannot be
-  read but whose id names an event disputes that event. One whose id names
+  read (its collection or curator no address, say) but whose id names an
+  event disputes that event. The subgraph's text is quoted in reasons and
+  logs only up to 200 characters. One whose id names
   no event makes the page unreadable: the scan keeps its position and the
   repair backs off.
 - **Unique across the view.** Every page is staged first
@@ -4015,7 +4020,8 @@ correctly indexed view of the same Polygon deployment.
   several heights (GraphQL errors) proves none of them: the round is halved,
   and kept so, until a refused height is asked alone. That height's events
   then wait their own backoff, unproven, while the other heights go on; the
-  repair itself does not back off for it. The event and its transaction are
+  repair itself does not back off for it, unless every height an attempt
+  asked alone was refused and none proven (an outage). The event and its transaction are
   then confirmed as above. Only a well-formed transaction calling no committee
   function is resolved with no curator. A committee call contradicts the
   subgraph, whether the rule can read its curator or not, and a sender or
@@ -4026,14 +4032,16 @@ correctly indexed view of the same Polygon deployment.
   or says which one is missing (`missing:`, `contradicts:`, `ambiguous:`,
   `malformed:`).
 - **Missing evidence is no disagreement.** An event whose evidence a request
-  did not give (it failed, or answered without what the check needs) is
+  did not give (it failed, answered without what the check needs, or gave no
+  log at all for the block, as a lagging or pruned backend does) is
   deferred on its own backoff (`shop.curation_attestation_retry`, 30 seconds
   doubling, at most an hour). The confirmation takes the least tried events
   first, so one deferred event holds back no other, positive or negative.
 - **Fences.** A scan belongs to the walk it was pinned on: its owner
   generation and epoch are stored with the pin, and once either moves a new
-  scan is pinned, in one transaction that drops the old scan's staging and
-  deferrals. An unfinished scan is also pinned again after three failed
+  scan is pinned, in one transaction that drops the old scan's staging,
+  deferrals, proven heights and kept logs, clears its search mark, and
+  counts no failure. An unfinished scan is also pinned again after three failed
   attempts in a row, since its pin may be one the subgraph no longer
   serves. Every write first locks the scan's row, then takes the walk's
   reads lock, shared (a rewind holds it exclusive), and requires the same
@@ -4048,15 +4056,17 @@ correctly indexed view of the same Polygon deployment.
   so no statement of a cut attempt goes on waiting. A single RPC request
   goes plain, never as a batch of one, and no send carries more requests
   than the round's size, so at one each request goes alone. An endpoint
-  that answers none of an array (or fails it) and then answers a plain
+  that answers an array with none of its requests and then answers a plain
   request, in that call or a later one, gets plain requests only for the
-  rest of the process, so the refusal costs one round trip. Network calls
+  rest of the process, so the refusal costs one round trip; a failed array
+  or plain request (down or slow, not refusing) is no refusal, and a
+  refusal with no plain answer within ten minutes expires. Network calls
   stop a fifth of the budget early, so every round they complete is saved.
   Each subgraph call and each RPC request takes at most half the budget.
   The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
   round a slow endpoint cut with nothing settled, and double back after a
-  whole one. A subgraph that fails or stalls backs the repair
-  off on its own (`retry_after`, 30 seconds doubling, at most an hour), and
+  whole one. A subgraph that fails or stalls, or an attempt that fails on
+  its own first reads, backs the repair off on its own (`retry_after`, 30 seconds doubling, at most an hour), and
   the walk goes on publishing.
 - **Every completed request is kept.** A step that takes several requests
   goes on, in the next attempt, from the last one that completed:
@@ -4096,9 +4106,40 @@ correctly indexed view of the same Polygon deployment.
   - the scan.
 
   A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor.
+  collections walk has no cursor. One read serves the `/v1/indexes` calls of
+  thirty seconds (a call waits on the read in flight), and a read that takes
+  more than two seconds answers null counts.
 
   The Builder's queue reads per-collection readiness, not these counts.
+- **Workload.** Two statements read the candidates' whole history:
+  `rowless_candidates` (the owed rows) and `repair_counts` (the counts). Both
+  run the shared candidates rule: every pre-start `set_approved` event, and a
+  window over every `add_item` and `rescue_item` event, by item.
+  - **Where they run.** `rowless_candidates` runs once per gate attempt that
+    has work; the negatives check reuses its rows. `repair_counts` runs once
+    per `/v1/indexes` read (shared for thirty seconds, cut at two) and once at
+    startup on an owner without a subgraph.
+  - **The idle check.** Every gate attempt first makes two small reads: the
+    repair's row with its staged events, then the walk's cursor. When there
+    is nothing to do, the attempt reads no candidate. That covers nothing
+    owed on the walk as it stands (`settled_walk_owner`,
+    `settled_walk_epoch`), and a finished scan whose negatives are checked,
+    whose re-scan isn't due and which has no staged event waiting. The
+    second case includes a residual of disputes. The steady state therefore
+    costs no history scan, apart from the daily re-scan.
+  - **Measured cost.** On mainnet's volume, synthetic (about 3 million
+    `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
+    `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
+    160 ms. They read about 66,000 rows through
+    `collection_event_replay_idx` (`kind <> 'issue'`) and sort them for the
+    window.
+  - **No new index.** A partial index on `(network, contract_address,
+    item_id, block_number, log_index) WHERE kind IN ('add_item',
+    'rescue_item')` measured no gain: 100 to 110 ms with it, because the
+    window's sort dominates.
+  - **Row counts.** The repair's own tables hold at most one row per
+    candidate (about 25,000 on mainnet), and the staging at most one per
+    curation (about 15,000). They are cleared at each new pin.
 - **The fallback**, if this assumption is ever refused, is to prove each log
   against Polygon's checkpoints on Ethereum (`RootChain.headerBlocks`). That
   means a Merkle proof of the block in its checkpoint (`bor_getRootHash` over
