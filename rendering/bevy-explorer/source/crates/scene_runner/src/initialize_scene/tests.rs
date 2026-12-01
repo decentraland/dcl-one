@@ -1471,14 +1471,15 @@ fn a_wider_radius_resolves_the_new_parcels_with_the_player_standing_still() {
     );
     let mut app = city_realm_app(content);
     run_until(&mut app, |app| pointer(app, IVec2::X).is_some());
-    let outer = IVec2::new(4, 0);
+    // past the fixture's radius (the live keep ring, about 68 m): 10 parcels is 160 m
+    let outer = IVec2::new(10, 0);
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(1));
         app.update();
     }
     assert_eq!(pointer(&app, outer), None);
 
-    app.world_mut().resource_mut::<SceneLoadDistance>().ring = 100.0;
+    app.world_mut().resource_mut::<SceneLoadDistance>().ring = 250.0;
     run_until(&mut app, |app| pointer(app, outer).is_some());
     assert_eq!(pointer(&app, outer), Some(PointerResult::Nothing));
 }
