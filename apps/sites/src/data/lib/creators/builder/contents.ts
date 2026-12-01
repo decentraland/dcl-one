@@ -13,7 +13,10 @@ export const getContentsStorageUrl = (hash = '') => `${baseUrl()}/storage/conten
 export const storageNeedsSigning = (host = typeof window === 'undefined' ? '' : window.location.host) =>
   !isDecentralandHost(host)
 
+const CONTENT_HASH = /^(?:Qm|ba)[A-Za-z0-9]{1,126}$/
+
 const readStored = (hash: string, signal?: AbortSignal) => {
+  if (!CONTENT_HASH.test(hash)) throw new BuilderServerError(`Not a content hash: ${hash}`, 0)
   const init: RequestInit = { signal, cache: 'no-store' }
   return storageNeedsSigning()
     ? signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, init)

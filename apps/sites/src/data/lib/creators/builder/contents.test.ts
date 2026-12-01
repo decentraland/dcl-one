@@ -90,6 +90,35 @@ describe('when the page is on a Decentraland host, whose storage redirects to a 
   })
 })
 
+describe('when an item names a file with something that is not a content hash', () => {
+  beforeEach(() => {
+    ;(currentSession as Mock).mockReturnValue({ address: CREATOR, kind: 'web3' })
+    ;(signedFetch as Mock).mockClear()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('taken'))
+    )
+  })
+
+  afterEach(() => {
+    ;(currentSession as Mock).mockReturnValue(null)
+    vi.unstubAllGlobals()
+  })
+
+  it.each(['../../v1/collections', 'bafmodel?x=1', 'baf model', ''])(
+    'should refuse %p instead of signing a request for it',
+    async hash => {
+      await expect(fetchContent(hash)).rejects.toThrow(/content hash/)
+      expect(signedFetch).not.toHaveBeenCalled()
+    }
+  )
+
+  it('should refuse it when measuring too', async () => {
+    await expect(fetchContentSize('../../v1/collections')).rejects.toThrow(/content hash/)
+    expect(signedFetch).not.toHaveBeenCalled()
+  })
+})
+
 describe('getContentsStorageUrl', () => {
   it('builds the storage URL for a content hash', () => {
     expect(getContentsStorageUrl('Qmx')).toBe('http://localhost:3000/builder-api/v1/storage/contents/Qmx')

@@ -147,7 +147,12 @@ describe('local validator', () => {
           }
         ]
       },
-      contents: { 'male/dance.glb': 'a', 'male/sound.mp3': 'b', 'female/dance.glb': 'a', 'female/sound.mp3': 'b' }
+      contents: {
+        'male/dance.glb': 'bafDance',
+        'male/sound.mp3': 'bafSound',
+        'female/dance.glb': 'bafDance',
+        'female/sound.mp3': 'bafSound'
+      }
     } as Item
     fetchMock.mockImplementation(async () => new Response(new Uint8Array([1])))
     await getValidator().validate({ kind: 'item', item: emote }, { type: ItemType.EMOTE })
