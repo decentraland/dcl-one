@@ -35,7 +35,7 @@ rounded time is a change, and it makes many files equally new, where the one Car
 depends on the order of a directory listing. A build script that names a directory makes Cargo
 read the time of every directory below it, and a checkout writes those too. In CI the tree is
 only ever written at checkout, before any build. Without a manifest (a cold cache) restore
-changes nothing.
+changes nothing; a target that holds a build but no manifest disagrees with every other.
 
 The script is for CI checkouts. A tracked file's id is the one of the index, so a local edit that
 is not staged would get the recorded time back. A tracked link is no input: its id is the text of
@@ -124,9 +124,13 @@ def restore(root, *targets):
     (restored, left with the checkout's time)."""
     manifests = []
     for target in targets:
-        found = [d / MANIFEST for d in fingerprint_dirs(target) if (d / MANIFEST).is_file()]
+        profiles = fingerprint_dirs(target)
+        found = [d / MANIFEST for d in profiles if (d / MANIFEST).is_file()]
         if found:
             manifests.append(json.loads(found[0].read_text()))
+        elif profiles:
+            # A build of unknown inputs: it disagrees on every path, and no record is later than it.
+            manifests.append({})
 
     def agreed(group, path, name):
         """The oldest time of the manifests that record `path` as `name` that is later than the record of every

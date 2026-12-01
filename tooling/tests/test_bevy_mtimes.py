@@ -219,12 +219,49 @@ class BevyMtimesTest(unittest.TestCase):
         self.set_mtime(RPC, 1_700_000_200 * SECOND)
         mtimes.record(self.root, third)
         self.edit_manifest(third, lambda m: m.update(recorded=1_700_000_250 * SECOND))
-        self.git('checkout', '-q', '--', '.')
         self.git('reset', '-q', '--hard')
         self.checkout_now()
         # The engine's 100 is not later than the third target's record (250); the preview's 300 is.
         mtimes.restore(self.root, engine, preview, third)
         self.assertEqual(self.mtime(RPC), 1_700_000_300 * SECOND)
+
+    def changed_after(self, *records):
+        """RPC recorded unchanged by the engine at 100, and changed by targets recorded at `records`; returns them."""
+        self.set_mtime(RPC, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        self.write(RPC, 'pub fn import_changed() {}\n')
+        self.git('add', '.')
+        others = []
+        for index, recorded in enumerate(records):
+            other = self.root / f'rendering/bevy-explorer/source/target-{index}'
+            (other / 'debug/.fingerprint').mkdir(parents=True)
+            mtimes.record(self.root, other)
+            self.edit_manifest(other, lambda m, recorded=recorded: m.update(recorded=recorded * SECOND))
+            others.append(other)
+        self.git('reset', '-q', '--hard')
+        return others
+
+    def test_a_time_equal_to_a_disagreeing_record_keeps_the_checkout_time(self):
+        # Cargo treats an input as new as its output as fresh: the time must be strictly later.
+        others = self.changed_after(1_700_000_100)
+        now = self.checkout_now()
+        mtimes.restore(self.root, self.target, *others)
+        self.assertEqual(self.mtime(RPC), now)
+
+    def test_the_time_must_beat_every_disagreeing_record(self):
+        others = self.changed_after(1_700_000_050, 1_700_000_150)
+        now = self.checkout_now()
+        mtimes.restore(self.root, self.target, *others)
+        self.assertEqual(self.mtime(RPC), now)
+        mtimes.restore(self.root, self.target, others[0])
+        self.assertEqual(self.mtime(RPC), 1_700_000_100 * SECOND)
+
+    def test_a_restored_build_without_a_manifest_disagrees_with_every_other(self):
+        self.set_mtime(DUI, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, self.target)
+        now = self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, self.preview_target()), (0, 4))
+        self.assertEqual(self.mtime(DUI), now)
 
     def test_a_target_without_a_manifest_leaves_the_others_in_charge(self):
         self.set_mtime(DUI, 1_700_000_000 * SECOND)
