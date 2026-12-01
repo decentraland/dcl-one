@@ -46,6 +46,8 @@ fn panel(ui: ExplorerUi) -> Option<HudPanel> {
         ExplorerUi::EuEvents => Some(HudPanel::Events),
         // a confirmation over the world, not a menu page: see `item_purchase`
         ExplorerUi::EuItemPurchase => None,
+        // the Shop is not a `HudPanel` page in this client
+        ExplorerUi::EuShop | ExplorerUi::EuShopNames => None,
     }
 }
 
@@ -269,5 +271,11 @@ mod tests {
         assert_eq!(events, Some(HudPanel::Events));
         assert_eq!(events.map(HudPanel::action), Some(SystemAction::Events));
         assert_eq!(panel(ExplorerUi::EuItemPurchase), None);
+    }
+
+    #[test]
+    fn the_shop_panels_are_a_feature_this_client_lacks() {
+        assert_eq!(panel(ExplorerUi::EuShop), None);
+        assert_eq!(panel(ExplorerUi::EuShopNames), None);
     }
 }
