@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Button } from "@dcl/one-ui";
 import { data, useLoaderData } from "react-router";
 
 import { useAuth } from "@/data/lib/auth/context";
@@ -131,6 +132,7 @@ import {
   type SubmissionOutcome,
 } from "../lib/auth-relayed-submissions";
 import { routeTransaction, type TransactionRoute } from "../lib/auth-request-route";
+import actions from "../lib/auth-request-actions.module.css";
 import { relayedFacts, type RelayedFact } from "../lib/auth-relay-facts";
 import { notifyTip } from "../lib/auth-tip-forward";
 import { fetchCreatorPlace, fetchTokenMetadata, transferReview, type TransferReview } from "../lib/auth-transfer";
@@ -1688,32 +1690,29 @@ function WalletConnectPanel({
   onCancel?: () => void;
 }) {
   if (pairing) {
+    // Part of the page, not a modal: it takes no focus, so it is a labelled region rather than a dialog.
     return (
-      <div style={{ margin: "16px 0 4px" }} role="dialog" aria-label="Pair your phone wallet">
-        <p style={{ ...subtle, fontSize: 14, margin: "0 0 8px" }}>
-          Scan this code with your phone wallet, then approve the request there.
-        </p>
-        <img src={pairing.qrDataUrl} alt="WalletConnect pairing code" width={220} height={220} style={{ background: "#fff", borderRadius: 8 }} />
-        <p style={{ ...subtle, fontSize: 13, margin: "8px 0 0" }}>
-          <a href={pairing.uri} style={{ color: "#c8b8ff" }}>
-            Open in your wallet app
-          </a>
-        </p>
-        <button type="button" style={denyButton} onClick={onCancel}>
+      <div className={actions.panel} role="region" aria-label="Pair your phone wallet">
+        <p className={actions.hint}>Scan this code with your phone wallet, then approve the request there.</p>
+        <img src={pairing.qrDataUrl} alt="WalletConnect pairing code" width={220} height={220} className={actions.qr} />
+        <a href={pairing.uri} className={actions.walletLink}>
+          Open in your wallet app
+        </a>
+        <Button variant="outline" size="md" onClick={onCancel}>
           Cancel WalletConnect
-        </button>
+        </Button>
       </div>
     );
   }
   if (!waiting) return null;
   return (
-    <div style={{ margin: "16px 0 4px" }} role="status">
-      <p style={{ ...subtle, fontSize: 14, margin: "0 0 8px" }}>
+    <div className={actions.panel} role="group" aria-label="Waiting for your phone wallet">
+      <p className={actions.hint} role="status">
         Approve the request in your phone wallet. If it doesn&#x2019;t show it, cancel and try again.
       </p>
-      <button type="button" style={denyButton} onClick={onCancel}>
+      <Button variant="outline" size="md" onClick={onCancel}>
         Cancel WalletConnect
-      </button>
+      </Button>
     </div>
   );
 }
@@ -1957,10 +1956,10 @@ export function ApprovalCard({
 /** A submission another tab still holds: looked at again on request, with nothing signed, sent or told meanwhile. */
 function CheckAgain({ onCheck }: { onCheck: () => void }) {
   return (
-    <div style={{ marginTop: 16 }}>
-      <button style={button} onClick={onCheck}>
+    <div className={actions.action}>
+      <Button size="md" onClick={onCheck}>
         Check again
-      </button>
+      </Button>
     </div>
   );
 }
@@ -1968,11 +1967,11 @@ function CheckAgain({ onCheck }: { onCheck: () => void }) {
 /** An outcome the app hasn't been told yet: delivered again on request, with nothing signed or sent again. */
 function DeliveryRetry({ onRetry }: { onRetry: () => void }) {
   return (
-    <div style={{ marginTop: 16 }}>
-      <p style={{ ...subtle, fontSize: 14, margin: "0 0 8px" }}>The app that asked for this hasn&#x2019;t been told yet.</p>
-      <button style={button} onClick={onRetry}>
+    <div className={actions.action}>
+      <p className={actions.hint}>The app that asked for this hasn&#x2019;t been told yet.</p>
+      <Button size="md" onClick={onRetry}>
         Tell the app again
-      </button>
+      </Button>
     </div>
   );
 }
