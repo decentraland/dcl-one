@@ -206,7 +206,8 @@ describe('performance tab sections', () => {
   beforeEach(() => resetSettingsTab())
 
   it('groups the rows under General, Avatars and Scene Loading, in that order', async () => {
-    const list = ['Far LOD Ring', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))
+    const distant = base({ name: 'Distant Scene Rendering', category: 'performance', namedVariants: ['Off', 'Normal', 'Ultra'].map((name) => ({ name, description: '' })), value: 1, maxValue: 2 })
+    const list = [distant, ...['Far LOD Ring', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))]
     const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
@@ -217,6 +218,8 @@ describe('performance tab sections', () => {
     for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Far LOD Ring']]) {
       expect(within(section(title)).getAllByRole('slider')).toEqual([screen.getByRole('slider', { name })])
     }
+    // the switch that turns the far rings off sits with them
+    expect(within(section('Scene Loading')).getByRole('button', { name: 'Distant Scene Rendering' })).toBeTruthy()
   })
 
   it('a scene loading ring counts parcels, and the imposter ring\'s last value reads No limit', async () => {

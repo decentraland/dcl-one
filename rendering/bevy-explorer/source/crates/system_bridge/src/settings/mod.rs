@@ -200,9 +200,6 @@ impl Plugin for SettingBridgePlugin {
             apply_to_camera::<ShadowSetting>.in_set(SceneSets::RestrictedActions),
         );
 
-        if !is_preview {
-            add_enum_setting::<ImposterSetting>(app, &mut settings, &mut schedule, &config);
-        }
         add_enum_setting::<ParcelGrassSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<FogSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<BloomSetting>(app, &mut settings, &mut schedule, &config);
@@ -227,7 +224,9 @@ impl Plugin for SettingBridgePlugin {
         }
 
         if !is_preview {
-            // the four bands, nearest first
+            // the switch first, above the two rings it turns off, then the four bands, nearest
+            // first
+            add_enum_setting::<ImposterSetting>(app, &mut settings, &mut schedule, &config);
             add_int_setting::<LiveSceneRingSetting>(app, &mut settings, &mut schedule, &config);
             add_int_setting::<NearLodRingSetting>(app, &mut settings, &mut schedule, &config);
             add_int_setting::<FarLodRingSetting>(app, &mut settings, &mut schedule, &config);

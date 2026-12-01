@@ -10980,7 +10980,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "605b2a7de89a36797eaf4ae4f8861ceb97fe3a4d757eae0125ae00a1a2069085"
+      "sha256": "f42808bb01a7d075e459e4bfed0f9387f6450bd62b042087901cc33570351af9"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14452,7 +14452,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "ef2ab684aba9c408560d3da2a06190c9b713014864a44ce2b4522a6cb5918be0"
+      "sha256": "2a6182f7b5b4261947a1cbf4a08161e08f7be9073f582e21868787524964d805"
     },
     {
       "path": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
@@ -15228,7 +15228,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
-      "sha256": "0c11e03c018731dd0261c88dcc2282978c83a8a5347706c52a97d2de3fbe7eb6"
+      "sha256": "717ae5583df73da3cd2e1e3c3235cde567684ef5af79ed61edf23a4060909427"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.test.tsx",

@@ -305,9 +305,10 @@ nodes, or on the floor where it has none.
 
 Scene loading is four bands around the player, each with one ring setting in parcels, under
 "Scene Loading" in the Performance tab: live scenes, near LODs, far LODs and imposters. They are
-read each frame, so a change applies on the next one, and are hidden in preview mode. The HUD's
-Graphics Preset sets all four with "Distant Scene Rendering", so a preset is one profile (Medium
-is the engine default); changing one shows the preset as Custom.
+read each frame, so a change applies on the next one, and are hidden in preview mode. The
+"Distant Scene Rendering" switch is the first row of the same section, above the two rings it
+turns off. The HUD's Graphics Preset sets all four rings with it, so a preset is one profile
+(Medium is the engine default); changing one shows the preset as Custom.
 
 | Setting | Range | Low | Medium | High | What it sets |
 | --- | --- | --- | --- | --- | --- |
@@ -315,7 +316,7 @@ is the engine default); changing one shows the preset as Custom.
 | Near LOD Ring | 1 to 8 | 2 | 3 | 4 | near LODs start within it; kept one ring further |
 | Far LOD Ring | 5 to 30 | 12 | 20 | 30 | far LODs' outer bound; the imposter tiles end them first where nearer: about 13 to 18 parcels out on Normal, where a value above 18 changes nothing, and about 25 to 30 on Ultra |
 | Imposter Ring | 20 to 150 | 50 | 150 | 150 | where the imposter tiles end; 150 is no limit |
-| Distant Scene Rendering (Graphics) | Off, Normal, Ultra | Normal | Normal | Ultra | the imposter tile distances; Off removes imposters and far LODs |
+| Distant Scene Rendering | Off, Normal, Ultra | Normal | Normal | Ultra | the imposter tile distances; Off removes imposters and far LODs |
 
 - **One control per band.** The ring is the only setting of its band. The counts follow it, so
   a wider ring never draws fewer: `AppConfig::near_lods_cap` is ring × (ring + 1), at most 40

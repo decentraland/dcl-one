@@ -421,7 +421,6 @@ const mockSettings: Setting[] = [
   choice('HDR', 'graphics', ON_OFF, 1),
   choice('Bloom', 'graphics', ON_OFF, 1),
   choice('Avatar Outline', 'graphics', ON_OFF, 1),
-  choice('Distant Scene Rendering', 'graphics', ['Off', 'Normal', 'Ultra'], 1),
   level('Landscape Distance', 'graphics', 7000, 7000, 1000, 0.5),
   choice('Sun Shadows', 'graphics', ON_OFF, 1),
   choice('Sun Lens Flare', 'graphics', ON_OFF, 1),

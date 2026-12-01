@@ -39,7 +39,7 @@ impl AppSetting for ImposterSetting {
     }
 
     fn category() -> SettingCategory {
-        SettingCategory::Graphics
+        SettingCategory::Performance
     }
 
     fn description(&self) -> String {
