@@ -1147,7 +1147,9 @@ jobs:
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         run: python3 ../../../apps/bevy-explorer/install-web-tools.py ${{ env.BEVY_WEB_OPT == 'unoptimized' && '--no-opt' || '' }}
       # The preview's own workspace and target. A PR's build differs from main's only by skipping
-      # wasm-opt, so it reuses main's target; only main saves one.
+      # wasm-opt, so it reuses main's target; only main saves one. v1 entries hold manifests without
+      # a record time, which keep every input they disagree on at the checkout's time: main restores
+      # one once and saves it under v2 with a timed manifest.
       - name: Restore the avatar preview target cache
         if: steps.preview-cache.outputs.cache-matched-key == ''
         id: preview-target-cache
@@ -1158,9 +1160,11 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             rendering/avatar-preview/target/
-          key: avatar-preview-target-v1-${{ hashFiles('rendering/avatar-preview/Cargo.lock', 'rendering/avatar-preview/Cargo.toml',
+          key: avatar-preview-target-v2-${{ hashFiles('rendering/avatar-preview/Cargo.lock', 'rendering/avatar-preview/Cargo.toml',
             'rendering/avatar-preview/.cargo/config.toml', 'rendering/bevy-explorer/vendor/**') }}
-          restore-keys: avatar-preview-target-v1-
+          restore-keys: |
+            avatar-preview-target-v2-
+            avatar-preview-target-v1-
       # One restore for both targets: a manifest older than the other target's build cannot give a
       # changed input a time older than that build. A target whose cache was not restored holds no
       # manifest.

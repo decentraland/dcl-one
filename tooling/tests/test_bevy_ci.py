@@ -567,7 +567,10 @@ class WorkflowTest(unittest.TestCase):
         # other target's build compiled with different bytes.
         times = job.index('bevy-mtimes.py" restore target ../../avatar-preview/target')
         self.assertEqual(job.count('bevy-mtimes.py" restore'), 1)
-        self.assertLess(job.index('      - name: Restore the pull request wasm target cache'), times)
+        for cache in ('Restore the pull request wasm target cache', 'Restore wasm target cache'):
+            self.assertLess(job.index(f'      - name: {cache}\n'), times)
+        # Main saves timed manifests under v2, starting from a v1 entry rather than a cold build.
+        self.assertIn('          restore-keys: |\n            avatar-preview-target-v2-\n            avatar-preview-target-v1-\n', job)
         build = job.index('      - name: Build and test the local web app')
         record = job.index("bevy-mtimes.py\" record ../../avatar-preview/target")
         save = job.index('      - name: Save the avatar preview target cache\n'

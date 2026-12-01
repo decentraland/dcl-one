@@ -68,6 +68,11 @@ class BevyMtimesTest(unittest.TestCase):
             self.set_mtime(name, now)
         return now
 
+    def preview_target(self):
+        preview = self.root / 'rendering/avatar-preview/target'
+        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True, exist_ok=True)
+        return preview
+
     def test_unchanged_files_get_their_recorded_time_back(self):
         self.set_mtime(RPC, 1_700_000_000 * SECOND + 750_000_000)
         mtimes.record(self.root, self.target)
@@ -175,8 +180,7 @@ class BevyMtimesTest(unittest.TestCase):
         # The branch has the old bytes, so only the preview's manifest matches; the engine's generated code is
         # stale, so the file must stay newer than the engine's build.
         proto = 'library/protocol/proto/decentraland/sdk/components/common/explorer_ui.proto'
-        preview = self.root / 'rendering/avatar-preview/target'
-        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True)
+        preview = self.preview_target()
         self.write(proto, 'enum ExplorerUi { EU_MAP = 0; }\n')
         self.commit()
         old = self.git('rev-parse', 'HEAD')
@@ -194,19 +198,18 @@ class BevyMtimesTest(unittest.TestCase):
         mtimes.restore(self.root, preview)
         self.assertLess(self.mtime(proto), 1_700_000_100 * SECOND)
 
-    def test_inputs_every_manifest_records_unchanged_take_the_oldest_time(self):
-        # Each target's build is newer than the time it recorded, so the oldest time leaves both fresh.
-        preview = self.root / 'rendering/avatar-preview/target'
-        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True)
+    def test_inputs_every_manifest_records_unchanged_take_the_newest_time(self):
+        # No target sees a time older than its own record, so none of its kept units can look fresh.
+        preview = self.preview_target()
         self.set_mtime(DUI, 1_700_000_000 * SECOND)
         mtimes.record(self.root, preview)
         self.set_mtime(DUI, 1_700_000_100 * SECOND)
         mtimes.record(self.root, self.target)
         self.checkout_now()
         self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 0))
-        self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
+        self.assertEqual(self.mtime(DUI), 1_700_000_100 * SECOND)
 
-    def test_the_oldest_matching_time_later_than_every_disagreeing_record_wins(self):
+    def test_the_newest_matching_time_must_beat_every_disagreeing_record(self):
         engine, preview, third = self.target, self.preview_target(), self.root / 'rendering/bevy-explorer/source/target-third'
         (third / 'debug/.fingerprint').mkdir(parents=True)
         for target, mtime in ((engine, 1_700_000_100), (preview, 1_700_000_300)):
@@ -221,7 +224,7 @@ class BevyMtimesTest(unittest.TestCase):
         self.edit_manifest(third, lambda m: m.update(recorded=1_700_000_250 * SECOND))
         self.git('reset', '-q', '--hard')
         self.checkout_now()
-        # The engine's 100 is not later than the third target's record (250); the preview's 300 is.
+        # The newest matching time (the preview's 300) is later than the third target's record (250).
         mtimes.restore(self.root, engine, preview, third)
         self.assertEqual(self.mtime(RPC), 1_700_000_300 * SECOND)
 
@@ -269,11 +272,6 @@ class BevyMtimesTest(unittest.TestCase):
         self.checkout_now()
         self.assertEqual(mtimes.restore(self.root, self.target, self.root / 'rendering/avatar-preview/target'), (4, 0))
         self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
-
-    def preview_target(self):
-        preview = self.root / 'rendering/avatar-preview/target'
-        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True, exist_ok=True)
-        return preview
 
     def edit_manifest(self, target, change):
         for manifest in Path(target).glob('**/.fingerprint/' + mtimes.MANIFEST):
@@ -336,8 +334,8 @@ class BevyMtimesTest(unittest.TestCase):
         mtimes.record(self.root, self.target)
         now = self.checkout_now()
         mtimes.restore(self.root, self.target, preview)
-        # The same names: the oldest time. Other names in a manifest recorded later than this time: the checkout's.
-        self.assertEqual(self.mtime(same), 1_700_000_000 * SECOND)
+        # The same names: the newest time. Other names in a manifest recorded later than this time: the checkout's.
+        self.assertEqual(self.mtime(same), 1_700_000_100 * SECOND)
         self.assertEqual(self.mtime(grown), now)
 
     def test_a_manifest_without_directories_leaves_them_the_checkout_time(self):
