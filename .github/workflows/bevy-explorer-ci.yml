@@ -80,10 +80,12 @@ jobs:
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
-      - name: Reject a custom dist-tag from main
-        if: github.event_name == 'workflow_dispatch' && inputs.publish-tag != '' && github.ref == 'refs/heads/main'
+      - name: Reject a custom dist-tag from main, and next or latest anywhere
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.publish-tag != '' &&
+          (github.ref == 'refs/heads/main' || inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')
         run: |
-          echo 'publish-tag is for branches; main publishes next on push' >&2
+          echo 'publish-tag is for branches and cannot be next or latest; main publishes next on push' >&2
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check publication and selection guards
@@ -1476,7 +1478,7 @@ jobs:
         run: |
           if ! tags=$(curl -fsS --retry 5 --retry-connrefused --retry-delay 15 --retry-max-time 120 --max-time 10 \
             'https://registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags'); then
-            echo '::error::Cannot read the npm dist-tags: re-run this job, or roll out with bevy-explorer-rollout-manual.yml'
+            echo '::error::Cannot read the dist-tags from registry.npmjs.org: re-run this job, or roll out with bevy-explorer-rollout-manual.yml'
             exit 1
           fi
           next=$(jq -r '.next // empty' <<< "$tags" 2>/dev/null) || next=
