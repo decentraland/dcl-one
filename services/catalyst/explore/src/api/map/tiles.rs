@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::Shared;
 use super::http_cache;
+use crate::casts;
 
 /// Tile bodies built at once. A build holds the projected grid as JSON
 /// values and then its serialized body, and each distinct bbox or projection
@@ -182,26 +183,42 @@ pub fn coords_to_id(x: i32, y: i32) -> String {
 
 /// The bbox and projection a tiles request resolves to; the cache key is
 /// built from these, so spellings that select the same tiles share one entry.
+/// A bbox whose integer span is empty (`x1=1.2&x2=1.8`) has `min > max` and
+/// selects no tile.
 struct TileQuery {
     bbox: Option<(i32, i32, i32, i32)>,
     fields: Option<Vec<&'static str>>,
 }
 
 impl TileQuery {
+    /// The atlas's `getTilesFilter`: the bbox applies when all four bounds
+    /// are non-empty and read as a JavaScript `Number` (`1.5`, `1e2`, `0x10`
+    /// and ` 3 ` included); tiles sit on integer coordinates, so the mins
+    /// round up and the maxes down. `include` applies when it names a valid
+    /// field, else `exclude` when it does, else neither.
     fn parse(q: &HashMap<String, String>) -> Self {
-        let bbox = match (
-            q.get("x1").and_then(|s| s.parse::<i32>().ok()),
-            q.get("x2").and_then(|s| s.parse::<i32>().ok()),
-            q.get("y1").and_then(|s| s.parse::<i32>().ok()),
-            q.get("y2").and_then(|s| s.parse::<i32>().ok()),
-        ) {
-            (Some(x1), Some(x2), Some(y1), Some(y2)) => {
-                Some((x1.min(x2), x1.max(x2), y1.min(y2), y1.max(y2)))
-            }
+        let bound = |k: &str| {
+            q.get(k)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| js_number(s))
+        };
+        let bbox = match (bound("x1"), bound("x2"), bound("y1"), bound("y2")) {
+            (Some(x1), Some(x2), Some(y1), Some(y2)) => Some((
+                casts::f64_i32(x1.min(x2).ceil()),
+                casts::f64_i32(x1.max(x2).floor()),
+                casts::f64_i32(y1.min(y2).ceil()),
+                casts::f64_i32(y1.max(y2).floor()),
+            )),
             _ => None,
         };
-        let fields = if let Some(s) = q.get("include") {
-            let included: Vec<&str> = s.split(',').collect();
+        let named = |k: &str| -> Option<Vec<&str>> {
+            let names: Vec<&str> = q.get(k)?.split(',').collect();
+            VALID_FIELDS
+                .iter()
+                .any(|f| names.contains(f))
+                .then_some(names)
+        };
+        let fields = if let Some(included) = named("include") {
             Some(
                 VALID_FIELDS
                     .iter()
@@ -210,8 +227,7 @@ impl TileQuery {
                     .collect(),
             )
         } else {
-            q.get("exclude").map(|s| {
-                let excluded: Vec<&str> = s.split(',').collect();
+            named("exclude").map(|excluded| {
                 VALID_FIELDS
                     .iter()
                     .copied()
@@ -221,6 +237,60 @@ impl TileQuery {
         };
         Self { bbox, fields }
     }
+}
+
+/// JavaScript's `Number(s)` (ECMA-262 StringToNumber), `None` for NaN:
+/// surrounding JS whitespace trimmed, empty is 0, `0x`/`0o`/`0b` integers
+/// without a sign, `Infinity` with an optional sign, else a decimal literal.
+fn js_number(s: &str) -> Option<f64> {
+    let s = s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{FEFF}'
+        )
+    });
+    if s.is_empty() {
+        return Some(0.0);
+    }
+    let radix = match s.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => 0,
+    };
+    if radix != 0 {
+        let digits = &s[2..];
+        if digits.is_empty() {
+            return None;
+        }
+        return digits.chars().try_fold(0.0_f64, |acc, c| {
+            c.to_digit(radix)
+                .map(|d| acc * f64::from(radix) + f64::from(d))
+        });
+    }
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if unsigned == "Infinity" {
+        return Some(if s.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    // Rust also reads `inf`, `nan` and `infinity`, which JavaScript does not.
+    if !unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        return None;
+    }
+    s.parse::<f64>().ok()
 }
 
 /// `bounds` is the grid's extent: a bbox is clamped to it, so every bbox
@@ -246,9 +316,7 @@ fn canonical_key(
             }
         }
     };
-    // The legacy shape ignores the projection.
     let fields = match &tq.fields {
-        _ if prefix == "v1" => "-".to_string(),
         None => "*".to_string(),
         Some(f) => f.join(","),
     };
@@ -282,7 +350,9 @@ pub fn filter_tiles<'a>(
     let TileQuery { bbox, fields } = TileQuery::parse(q);
     let use_bbox = match bbox {
         Some((min_x, max_x, min_y, max_y)) => {
-            // The bbox is ordered (min <= max), so each side is at least 1.
+            if min_x > max_x || min_y > max_y {
+                return Vec::new();
+            }
             let w = u64::from(max_x.abs_diff(min_x)) + 1;
             let h = u64::from(max_y.abs_diff(min_y)) + 1;
             w.checked_mul(h)
@@ -331,7 +401,11 @@ fn legacy_type(tile: &Tile) -> i32 {
     if tile.price.is_some() {
         return 10;
     }
-    match tile.tile_type {
+    unpriced_legacy_type(tile.tile_type)
+}
+
+fn unpriced_legacy_type(tile_type: TileType) -> i32 {
+    match tile_type {
         TileType::District => 5,
         TileType::Owned => 9,
         TileType::Unowned => 11,
@@ -357,6 +431,33 @@ pub fn to_legacy(tile: &Tile) -> LegacyTile {
             .as_ref()
             .map(|rl| rl.max_price_per_day()),
     }
+}
+
+/// `/v1/tiles`' tile: the atlas runs `toLegacyTile` on the projected tile,
+/// so under an applied `include`/`exclude` a legacy key is kept only when
+/// its source field survives, the type reads 10 (on sale) only when `price`
+/// does, and `rentalPricePerDay` (from `rentalListing`, never a projectable
+/// field) is dropped.
+fn legacy_value(tile: &Tile, fields: &Option<Vec<&'static str>>) -> Value {
+    let Some(fields) = fields else {
+        return serde_json::to_value(to_legacy(tile)).unwrap_or(Value::Null);
+    };
+    let has = |f: &str| fields.contains(&f);
+    let mut legacy = to_legacy(tile);
+    if !has("price") {
+        legacy.tile_type = unpriced_legacy_type(tile.tile_type);
+    }
+    let Value::Object(full) = serde_json::to_value(legacy).unwrap_or(Value::Null) else {
+        return Value::Null;
+    };
+    fn source(key: &str) -> &str {
+        match key {
+            "estate_id" => "estateId",
+            "rentalPricePerDay" => "rentalListing",
+            k => k,
+        }
+    }
+    Value::Object(full.into_iter().filter(|(k, _)| has(source(k))).collect())
 }
 
 fn cached_json(body: Arc<Vec<u8>>, last: i64, key: &str) -> Response {
@@ -425,14 +526,14 @@ async fn serve_tiles(
     };
     state.map.count_tiles_build();
     let mut map = Map::new();
+    let fields = legacy.then(|| TileQuery::parse(q).fields);
     for (id, value) in filter_tiles(&grid.tiles, q) {
-        let value = if legacy {
-            grid.tiles
+        let value = match &fields {
+            Some(fields) => grid
+                .tiles
                 .get(id)
-                .map(|t| serde_json::to_value(to_legacy(t)).unwrap_or(Value::Null))
-                .unwrap_or(Value::Null)
-        } else {
-            value
+                .map_or(Value::Null, |t| legacy_value(t, fields)),
+            None => value,
         };
         map.insert(id.clone(), value);
     }
@@ -694,11 +795,125 @@ mod tests {
             "a partly overlapping bbox keys as its part inside the grid"
         );
         let legacy = |pairs: &[(&str, &str)]| canonical_key("v1", &query(pairs), bounds, 1);
-        assert_eq!(
+        assert_ne!(
             legacy(&[("include", "x")]),
             legacy(&[("exclude", "owner")]),
-            "the legacy shape ignores the projection"
+            "the legacy shape keys its projection"
         );
+        assert_eq!(key(&[("include", "bogus")]), key(&[]));
+        assert_eq!(key(&[("exclude", "bogus")]), key(&[]));
+        assert_eq!(
+            key(&[("include", "bogus"), ("exclude", "owner")]),
+            key(&[("exclude", "owner")]),
+            "an include naming no valid field gives way to the exclude"
+        );
+        assert_eq!(
+            key(&[("x1", "1.2"), ("x2", "1.8"), ("y1", "0"), ("y2", "0")]),
+            key(&[("x1", "700"), ("x2", "800"), ("y1", "0"), ("y2", "0")]),
+            "a bbox holding no integer coordinate selects nothing"
+        );
+    }
+
+    #[test]
+    fn bounds_read_as_javascript_numbers() {
+        for (s, n) in [
+            ("1", 1.0),
+            ("-1.5", -1.5),
+            (" 3 ", 3.0),
+            (" ", 0.0),
+            ("1e2", 100.0),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("+7", 7.0),
+            ("0x10", 16.0),
+            ("0b11", 3.0),
+            ("0o17", 15.0),
+            ("-Infinity", f64::NEG_INFINITY),
+        ] {
+            assert_eq!(js_number(s), Some(n), "{s:?}");
+        }
+        for s in [
+            "x", "1x", "inf", "nan", "infinity", "-0x10", "0x", "1e", "--1", "1,2",
+        ] {
+            assert_eq!(js_number(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn fractional_and_padded_bounds_select_like_the_atlas() {
+        let mut tiles = HashMap::new();
+        for x in 0..5 {
+            for y in 0..5 {
+                let mut t = owned_tile();
+                t.id = coords_to_id(x, y);
+                t.x = x;
+                t.y = y;
+                tiles.insert(t.id.clone(), t);
+            }
+        }
+        let n = |pairs: &[(&str, &str)]| filter_tiles(&tiles, &query(pairs)).len();
+        assert_eq!(
+            n(&[("x1", "0.5"), ("x2", "2.5"), ("y1", "0"), ("y2", "0")]),
+            2
+        );
+        assert_eq!(
+            n(&[("x1", "1.2"), ("x2", "1.8"), ("y1", "0"), ("y2", "4")]),
+            0
+        );
+        assert_eq!(
+            n(&[("x1", " 1 "), ("x2", "1"), ("y1", "0x0"), ("y2", "1e0")]),
+            2
+        );
+        assert_eq!(
+            n(&[
+                ("x1", "-Infinity"),
+                ("x2", "Infinity"),
+                ("y1", "0"),
+                ("y2", "0")
+            ]),
+            5
+        );
+        assert_eq!(
+            n(&[("x1", ""), ("x2", "1"), ("y1", "0"), ("y2", "0")]),
+            25,
+            "an empty bound drops the bbox"
+        );
+    }
+
+    #[test]
+    fn no_valid_field_leaves_the_tile_whole() {
+        let mut tiles = HashMap::new();
+        tiles.insert("1,2".to_string(), owned_tile());
+        let whole = keys(&filter_tiles(&tiles, &HashMap::new())[0].1);
+        for pairs in [[("include", "bogus")], [("exclude", "junk")]] {
+            assert_eq!(
+                keys(&filter_tiles(&tiles, &query(&pairs))[0].1),
+                whole,
+                "{pairs:?}"
+            );
+        }
+        assert!(whole.contains(&"rentalListing".to_string()), "{whole:?}");
+    }
+
+    #[test]
+    fn legacy_tiles_follow_the_projection() {
+        let mut tile = owned_tile();
+        tile.price = Some(100.0);
+        let fields = |pairs: &[(&str, &str)]| TileQuery::parse(&query(pairs)).fields;
+        let lk = |v: Value| keys(&v);
+
+        assert_eq!(legacy_value(&tile, &None)["type"], 10);
+        let v = legacy_value(&tile, &fields(&[("include", "type,x,estateId")]));
+        assert_eq!(v["type"], 9, "on sale only when the price survives");
+        assert_eq!(lk(v), ["estate_id", "type", "x"]);
+        let v = legacy_value(&tile, &fields(&[("exclude", "owner")]));
+        assert_eq!(v["type"], 10);
+        let k = lk(v);
+        assert!(
+            !k.contains(&"owner".to_string()) && k.contains(&"price".to_string()),
+            "{k:?}"
+        );
+        assert!(!k.contains(&"rentalPricePerDay".to_string()), "{k:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
