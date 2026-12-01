@@ -1,6 +1,8 @@
 // The Shop's avatar preview in the bridge (bridge-scene/src/domains/avatarPreview): the camera framed as the Shop's
 // page draws the avatar, eased from one page's framing to another's while the stage stays up, the engine's own
-// nametag put on the avatar as the page asks, and the emote the Shop or the Backpack plays on it. The engine's ECS is a fake that keeps components as plain records.
+// nametag put on the avatar as the page asks, and the emote the Shop or the Backpack plays on it. And the Backpack's
+// own camera beside it: the wheel and the drag the Shop's stage leaves alone. The engine's ECS is a fake that keeps
+// components as plain records.
 import { describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { PageToScene } from '@explorer-core/engine/protocol'
@@ -67,13 +69,13 @@ vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () =
 const { api } = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
-const { SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE } = await import('../../bridge-scene/src/domains/previewView')
+const { BACKPACK_FOV, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, rangeForFov } = await import('../../bridge-scene/src/domains/previewView')
 
 const WINDOW = { x: 0, y: 138, width: 573, height: 942 }
 const STAGE = { x: 0, y: 68, width: 1920, height: 1080 }
 
-/** A fresh preview, its Shop stage up on a page of `framing`. */
-async function openShop(framing: 'names' | 'catalog') {
+/** A fresh preview: the Backpack's own, or with the Shop's stage up on a page of `framing`. */
+async function openShop(framing: 'names' | 'catalog' | null) {
   vi.resetModules()
   ecs.reset()
   draft.look = null
@@ -93,12 +95,132 @@ async function openShop(framing: 'names' | 'catalog') {
     const [cam] = [...ecs.stores.get('TextureCamera')!.values()] as { mode: { orthographic: { verticalRange: number } } }[]
     return cam.mode.orthographic.verticalRange
   }
+  /** The height at the avatar the camera's view is centred on, less the camera's own (fixed) rise over it. */
+  const height = (): number => {
+    const [entity] = [...ecs.stores.get('TextureCamera')!.keys()]
+    return (ecs.stores.get('Transform')!.get(entity) as { position: { y: number } }).position.y
+  }
   emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, dpr: 1 } as PageToScene)
-  emit({ kind: 'previewStage', rect: STAGE, framing } as PageToScene)
+  if (framing != null) emit({ kind: 'previewStage', rect: STAGE, framing } as PageToScene)
   frame()
   frame()
-  return { emit, frame, camera }
+  return { emit, frame, camera, height }
 }
+
+// The Backpack's framings (avatarPreview's FRAMING): the whole body, and the upper body.
+const BODY = 6.25
+const TOP = 3.96
+const WIDEST = rangeForFov(BACKPACK_FOV.widest, BODY)
+const TIGHTEST = rangeForFov(BACKPACK_FOV.tightest, BODY)
+/** Long enough for the view to reach what the wheel asked for. */
+const settle = (preview: { frame: (dt?: number) => void }): void => {
+  for (let i = 0; i < 400; i++) preview.frame(1 / 60)
+}
+
+describe("the Backpack's camera", () => {
+  it('zooms in with the wheel, following it over the next frames, and stops at the tightest view', async () => {
+    const backpack = await openShop(null)
+    expect(backpack.camera()).toBeCloseTo(BODY, 9)
+    backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    expect(backpack.camera()).toBeCloseTo(BODY, 9)
+    backpack.frame(1 / 60)
+    const first = backpack.camera()
+    expect(first).toBeLessThan(BODY)
+    backpack.frame(1 / 60)
+    expect(backpack.camera()).toBeLessThan(first)
+    settle(backpack)
+    expect(backpack.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - Math.pow(6, 0.7), BODY), 6)
+
+    for (let i = 0; i < 12; i++) {
+      backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+      settle(backpack)
+    }
+    expect(backpack.camera()).toBeCloseTo(TIGHTEST, 6)
+  })
+
+  it("zooms out of a category's framing to the whole body, back at the whole body's height", async () => {
+    const backpack = await openShop(null)
+    const whole = backpack.height()
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    expect(backpack.camera()).toBeCloseTo(TOP, 9)
+    expect(backpack.height()).toBeGreaterThan(whole)
+
+    const top = backpack.height()
+    backpack.emit({ kind: 'previewScroll', delta: -6 } as PageToScene)
+    expect(backpack.height()).toBe(top)
+    backpack.frame(1 / 60)
+    expect(top - backpack.height()).toBeGreaterThan(0)
+    expect(top - backpack.height()).toBeLessThan(0.05)
+
+    for (let i = 0; i < 12; i++) {
+      backpack.emit({ kind: 'previewScroll', delta: -6 } as PageToScene)
+      settle(backpack)
+    }
+    expect(backpack.camera()).toBeCloseTo(WIDEST, 6)
+    expect(backpack.camera()).toBeGreaterThan(BODY)
+    expect(backpack.height()).toBeCloseTo(whole, 6)
+  })
+
+  it("gives a category its own framing whatever the wheel had left, and the same category's again when asked", async () => {
+    const backpack = await openShop(null)
+    for (let i = 0; i < 3; i++) backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(backpack)
+    expect(backpack.camera()).toBeLessThan(BODY)
+
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    expect(backpack.camera()).toBeCloseTo(TOP, 9)
+
+    backpack.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    settle(backpack)
+    expect(backpack.camera()).toBeLessThan(TOP)
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    expect(backpack.camera()).toBeCloseTo(TOP, 9)
+    // and a wheel turned before the pick no longer pulls the view
+    settle(backpack)
+    expect(backpack.camera()).toBeCloseTo(TOP, 9)
+  })
+
+  it('moves its view with a drag only while zoomed in, and a category puts it back', async () => {
+    const backpack = await openShop(null)
+    const whole = backpack.height()
+    backpack.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
+    expect(backpack.height()).toBe(whole)
+
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    const top = backpack.height()
+    backpack.emit({ kind: 'previewPan', dy: 20 } as PageToScene)
+    expect(backpack.height()).toBeCloseTo(top + 0.2, 9)
+    backpack.emit({ kind: 'previewPan', dy: 10000 } as PageToScene)
+    const highest = backpack.height()
+    backpack.emit({ kind: 'previewPan', dy: 10000 } as PageToScene)
+    expect(backpack.height()).toBe(highest)
+    backpack.emit({ kind: 'previewPan', dy: -10000 } as PageToScene)
+    const lowest = backpack.height()
+    backpack.emit({ kind: 'previewPan', dy: -10000 } as PageToScene)
+    expect(backpack.height()).toBe(lowest)
+    expect(lowest).toBeLessThan(whole)
+
+    backpack.emit({ kind: 'previewFocus', focus: 'top' } as PageToScene)
+    backpack.frame(0.6)
+    expect(backpack.height()).toBeCloseTo(top, 9)
+  })
+
+  it("leaves the Shop's stage as its page frames it", async () => {
+    const shop = await openShop('catalog')
+    const at = shop.height()
+    shop.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
+    shop.emit({ kind: 'previewPan', dy: 40 } as PageToScene)
+    settle(shop)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
+    expect(shop.height()).toBe(at)
+    shop.emit({ kind: 'previewZoom', zoom: 2, anchor: 0.5 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / 2, 9)
+  })
+})
 
 describe("the Shop's avatar preview", () => {
   it("eases to Names' framing, a resize midway not snapping it, and back from midway", async () => {

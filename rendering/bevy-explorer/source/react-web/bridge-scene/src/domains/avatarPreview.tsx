@@ -24,7 +24,7 @@ import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
-import { SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, shiftWithin } from './previewView'
+import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentred, scrolledFov, shiftWithin } from './previewView'
 
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -63,6 +63,10 @@ const THUMBNAIL_FRAMING = { range: 6.25, centerY: 1.85 }
 const SIGNIN_FRAMING = { range: 7.3, centerY: 1.95 }
 const SIGNIN_PODIUM_SCALE = 1.38
 const FOCUS_SECONDS = 0.6
+// How far a drag moves the Backpack's view: up to the head's framing, and down to a little under the shoes'.
+const PAN_BOUNDS = { min: FRAMING.shoes.centerY - 0.18, max: FRAMING.head.centerY }
+// The wheel's view is close enough to where it was sent once it is this near (metres, of its height and its centre).
+const SCROLL_SETTLED = 0.001
 const CAMERA_PITCH = 12
 const CAMERA_DISTANCE = 8
 // The camera is pitched down, so its view centre sits this far below it at the avatar.
@@ -220,6 +224,10 @@ let framingT = 1
 // keep the height the page zoomed toward in place: 1 and 0 are the framing as it is.
 let zoom = 1
 let zoomShift = 0
+// The Backpack's own camera (previewScroll / previewPan): the view the wheel last asked for, which the view
+// follows in height and centre alike, and whether the wheel or a drag has moved the view off the category's framing.
+let scrollTarget: { range: number; centerY: number } | null = null
+let userView = false
 // Non-persisting preview override (selecting an item in the Backpack): when set, the preview
 // avatar wears these urns instead of the player's actual equipped set. null = no override.
 let previewUrns: string[] | null = null
@@ -554,6 +562,8 @@ function clearPreview(): void {
   shownLoaded = false
   zoom = 1
   zoomShift = 0
+  scrollTarget = null
+  userView = false
   previewClip = null
 }
 
@@ -766,6 +776,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
       stage = nextStage
       framing = framingFrom = framingTo = FRAMING.body
       framingT = 1
+      scrollTarget = null
+      userView = false
     }
     const opened = msg.rect != null && (msg.region !== region || rect == null)
     if (msg.region !== region && stage === 'backpack' && avatarEntity != null) {
@@ -775,6 +787,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (msg.region !== region && stage === 'backpack') {
       framing = framingFrom = framingTo = msg.region === 'signin' ? SIGNIN_FRAMING : FRAMING.body
       framingT = 1
+      scrollTarget = null
+      userView = false
     }
     region = msg.region
     if (msg.rect == null) {
@@ -826,11 +840,14 @@ export function registerAvatarPreview(ctx: Ctx): void {
   }
   ctx.on('engineViewport', onViewport)
 
-  // The Backpack's selected category: ease the camera to frame that part of the avatar.
+  // The Backpack's selected category: ease the camera to frame that part of the avatar. It takes the place of
+  // whatever view the wheel and the drag had left.
   ctx.on('previewFocus', (msg) => {
     if (stage !== 'backpack' || region === 'signin' || shopStage != null) return
     const to = FRAMING[msg.focus] ?? FRAMING.body
-    if (to === framingTo) return
+    if (to === framingTo && !userView) return
+    scrollTarget = null
+    userView = false
     framingFrom = framing
     framingTo = to
     framingT = 0
@@ -879,6 +896,18 @@ export function registerAvatarPreview(ctx: Ctx): void {
     }
     applyFraming(framing)
   })
+  ctx.push((dt) => {
+    if (scrollTarget == null || framingT < 1 || cameraEntity == null || !backpackOwnCamera()) return
+    const left = { range: scrollTarget.range - framing.range, centerY: scrollTarget.centerY - framing.centerY }
+    if (Math.abs(left.range) <= SCROLL_SETTLED && Math.abs(left.centerY) <= SCROLL_SETTLED) {
+      framing = scrollTarget
+      scrollTarget = null
+    } else {
+      const share = 1 - Math.exp(-SCROLL_FOLLOW * dt)
+      framing = { range: framing.range + left.range * share, centerY: framing.centerY + left.centerY * share }
+    }
+    applyFraming(framing)
+  })
 
   // The Shop draws its stage around the avatar's window: the same image goes behind the avatar, standing on
   // the floor the image has, so the Backpack's podium steps aside. The avatar is framed as the page draws it.
@@ -900,6 +929,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
     showPodium(shopStage == null)
     framing = framingFrom = framingTo = shopStage != null ? page : FRAMING.body
     framingT = 1
+    scrollTarget = null
+    userView = false
     applyFraming(framing)
   })
 
@@ -921,6 +952,31 @@ export function registerAvatarPreview(ctx: Ctx): void {
     const height = framing.centerY + shiftWithin(framing, zoom, zoomShift) + (framing.range / zoom) * above
     zoomShift = shiftWithin(framing, next, height - (framing.range / next) * above - framing.centerY)
     zoom = next
+    applyFraming(framing)
+  })
+
+  ctx.on('previewScroll', (msg) => {
+    if (!backpackOwnCamera()) return
+    const from = fovForRange(framing.range, FRAMING.body.range)
+    const to = scrolledFov(from, msg.delta)
+    if (to === from) return
+    userView = true
+    const range = rangeForFov(to, FRAMING.body.range)
+    if (framingT < 1) {
+      // a category's framing still easing in: it ends at the view the wheel asks for
+      framingTo = { range, centerY: recentred(framingTo.centerY, FRAMING.body.centerY, from, to) }
+      return
+    }
+    scrollTarget = { range, centerY: recentred(scrollTarget?.centerY ?? framing.centerY, FRAMING.body.centerY, from, to) }
+  })
+  ctx.on('previewPan', (msg) => {
+    if (!backpackOwnCamera() || framingT < 1) return
+    const centerY = panned(framing.centerY, msg.dy, fovForRange(framing.range, FRAMING.body.range), PAN_BOUNDS)
+    if (centerY === framing.centerY) return
+    userView = true
+    // a view still following the wheel ends as far from where it was headed as the drag moved it
+    if (scrollTarget != null) scrollTarget = { range: scrollTarget.range, centerY: scrollTarget.centerY + centerY - framing.centerY }
+    framing = { range: framing.range, centerY }
     applyFraming(framing)
   })
 
@@ -1003,6 +1059,10 @@ function showPodium(visible: boolean): void {
     const layer = PODIUM_LAYERS[i]
     Transform.getMutable(e).scale = visible ? podiumLayerScale(layer) : Vector3.Zero()
   })
+}
+
+function backpackOwnCamera(): boolean {
+  return stage === 'backpack' && region !== 'signin' && shopStage == null
 }
 
 // The framing on the camera, zoomed `z` times with its centre moved `shift` up (the page's zoom unless told
