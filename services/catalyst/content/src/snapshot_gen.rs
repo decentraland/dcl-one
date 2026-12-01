@@ -833,14 +833,16 @@ async fn generate_window(
     storage.store(&hash, bytes.clone()).await?;
 
     let mut tx = pool.begin().await?;
-    // As a deploy does: under the shared store lock until the row commits, the file is stored
-    // again if an unlink batch removed an old orphan with this hash since the store above; a
-    // later batch sees the row.
-    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    // The rows lock first: the deleter repair holds it exclusive for a long scan, and the store
+    // lock's shared side held across that wait would keep unlink batches and evictions out.
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
+    // As a deploy does: under the shared store lock until the row commits, the file is stored
+    // again if an unlink batch removed an old orphan with this hash since the store above; a
+    // later batch sees the row.
+    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
     // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(
@@ -1166,6 +1168,56 @@ mod tests {
         let t = naive(1_577_836_800_123).unwrap();
         assert_eq!(t.to_string(), "2020-01-01 00:00:00.123");
         assert_eq!(t.and_utc().timestamp_millis(), 1_577_836_800_123);
+    }
+
+    /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch
+    /// takes the exclusive side meanwhile, and the window is written once the repair ends.
+    #[tokio::test]
+    async fn a_window_waiting_for_the_rows_lock_leaves_the_store_lock_free() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        crate::tests::support::require_test_db!(
+            Some(db) = OwnedDatabase::new("snapshot-rows", Schema::Full, 4).await
+        );
+        let (storage, root) = crate::sync_test_support::temp_storage("snapshot-rows").await;
+        let _root = crate::sync_test_support::RemoveOnDrop(root);
+        let window = TimeRange {
+            init_timestamp: 0,
+            end_timestamp: 86_400_000,
+        };
+
+        let mut repair = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SNAPSHOT_ROWS_LOCK)
+            .execute(&mut *repair)
+            .await
+            .unwrap();
+        let generating = tokio::spawn({
+            let (pool, storage) = (db.pool.clone(), storage.clone());
+            async move { generate_window(&pool, &storage, window, None).await }
+        });
+        let waiting = || async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+                   AND (classid::bigint << 32 | objid::bigint) = $1)",
+            )
+            .bind(SNAPSHOT_ROWS_LOCK)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        while !waiting().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let unlinking =
+            crate::storage::gc::lock_store_exclusive_within(&db.pool, Duration::from_secs(1))
+                .await
+                .expect("the waiting window holds no store lock");
+        unlinking.rollback().await.unwrap();
+
+        repair.rollback().await.unwrap();
+        let written = generating.await.unwrap().unwrap();
+        assert!(storage.exist(&written.hash).await.unwrap());
     }
 
     /// A window's file is checked again under the shared store lock with its row: an unlink batch
