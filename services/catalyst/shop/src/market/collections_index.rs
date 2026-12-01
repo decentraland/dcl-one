@@ -1692,9 +1692,9 @@ enum Outcome {
     /// not settle it (the index, when found in this attempt's logs), and why.
     Failed(Option<i32>, Unsettled),
     /// The index it kept from an earlier attempt gave another transaction,
-    /// or none (a `null` answer), or an answer not well-formed: forgotten,
-    /// so the next attempt finds it again in the logs. A request that failed
-    /// keeps it.
+    /// or none (a `null` answer): forgotten, so the next attempt finds it
+    /// again in the logs. A request that failed, or an answer not
+    /// well-formed, says nothing of the position and keeps it.
     Mislaid(Unsettled),
     /// Not asked before the deadline.
     Untried,
@@ -2292,7 +2292,8 @@ async fn read_chunk(
                 TxAnswer::Other => Outcome::Failed(None, Unsettled::OtherTx),
                 TxAnswer::Null if kept => Outcome::Mislaid(Unsettled::NoTx),
                 TxAnswer::Null => Outcome::Failed(found, Unsettled::NoTx),
-                TxAnswer::Unreadable if kept => Outcome::Mislaid(Unsettled::Malformed),
+                // Not a transaction answer: it says nothing of the position,
+                // as an envelope without a result says nothing.
                 TxAnswer::Unreadable => Outcome::Failed(found, Unsettled::Malformed),
             },
             // A failed request says nothing of the position: kept.
@@ -13268,9 +13269,10 @@ mod tests {
     }
 
     /// The fixture's events, unresolved (`legacy` false) or as rows resolved
-    /// before the strict rule (`legacy` true).
-    async fn curations_of(legacy: bool) -> PgPool {
-        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+    /// before the strict rule (`legacy` true); `None` without a scratch
+    /// database.
+    async fn curations_of(legacy: bool) -> Option<PgPool> {
+        let pool = crate::db::scratch::isolated_pool(4).await?;
         legacy_curations(&pool, &curation_fixture()).await;
         if !legacy {
             sqlx::query("UPDATE shop.collection_event_tx SET resolved = false")
@@ -13278,7 +13280,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        pool
+        Some(pool)
     }
 
     /// `copies` more events of `block`'s transaction, copied from its event
@@ -13360,7 +13362,9 @@ mod tests {
     async fn waiting_events_ahead_never_push_the_due_ones_out() {
         let fixture = curation_fixture();
         for legacy in [false, true] {
-            let pool = curations_of(legacy).await;
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
             let waiting = pass_rows(legacy) + 50;
             copy_event(&pool, 97_163_148, 413, 1000, waiting).await;
             sqlx::query(
@@ -13414,7 +13418,9 @@ mod tests {
     async fn a_held_row_ahead_never_holds_a_large_transaction_back() {
         let fixture = curation_fixture();
         for legacy in [false, true] {
-            let pool = curations_of(legacy).await;
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
             let rows = pass_rows(legacy);
             copy_event(&pool, 97_732_792, 9, 1000, rows - 2).await;
             copy_event(&pool, 97_163_148, 413, 2000, 2).await;
@@ -13467,7 +13473,9 @@ mod tests {
     async fn a_held_row_never_takes_the_head_slot_pass_after_pass() {
         let fixture = curation_fixture();
         for legacy in [false, true] {
-            let pool = curations_of(legacy).await;
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
             let mut writer = pool.begin().await.unwrap();
             sqlx::query(
                 "SELECT 1 FROM shop.collection_event_tx \
@@ -13506,7 +13514,9 @@ mod tests {
     async fn a_transaction_is_read_once_a_pass_with_its_waiting_events() {
         let fixture = curation_fixture();
         for legacy in [false, true] {
-            let pool = curations_of(legacy).await;
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
             copy_event(&pool, 97_163_148, 413, 1000, 5).await;
             sqlx::query(
                 "UPDATE shop.collection_event_tx SET attempts = 1, \
@@ -13554,7 +13564,9 @@ mod tests {
     async fn a_transaction_larger_than_a_pass_is_taken_alone_up_to_its_rows() {
         let fixture = curation_fixture();
         for legacy in [false, true] {
-            let pool = curations_of(legacy).await;
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
             let rows = pass_rows(legacy);
             copy_event(&pool, 97_163_148, 413, 1000, rows + 10).await;
             let (url, _) =
@@ -13582,6 +13594,74 @@ mod tests {
                 progress_at(&pool, 97_163_148, true).await,
                 (4, 0),
                 "the transactions behind it, legacy {legacy}"
+            );
+        }
+    }
+
+    /// Each answer's class, exactly: an envelope without a result is no
+    /// answer, an error is a failure, an explicit `null` is no transaction,
+    /// a missing hash or one that is no transaction hash is unreadable, a
+    /// valid other hash is another transaction, and the event's own hash is
+    /// its own (not well-formed without a sender and an input).
+    #[test]
+    fn each_answer_is_classified_exactly() {
+        let own = format!("0x{:064x}", 7);
+        let other = format!("0x{:064x}", 8);
+        assert!(matches!(
+            reply_of(&json!({"jsonrpc": "2.0", "id": 0})),
+            Reply::Malformed
+        ));
+        assert!(matches!(
+            reply_of(
+                &json!({"jsonrpc": "2.0", "id": 0, "error": {"code": -32000, "message": "x"}})
+            ),
+            Reply::Failed
+        ));
+        assert!(matches!(
+            reply_of(&json!({"jsonrpc": "2.0", "id": 0, "result": null})),
+            Reply::Answer(Value::Null)
+        ));
+        assert_eq!(tx_answer(&Value::Null, &own), TxAnswer::Null);
+        assert_eq!(tx_answer(&json!({}), &own), TxAnswer::Unreadable);
+        assert_eq!(
+            tx_answer(&json!({"hash": "not-a-hash"}), &own),
+            TxAnswer::Unreadable
+        );
+        assert_eq!(tx_answer(&json!({"hash": other}), &own), TxAnswer::Other);
+        assert_eq!(tx_answer(&json!({"hash": own}), &own), TxAnswer::Own(None));
+    }
+
+    /// An answer at a kept position that is not a transaction answer (a hash
+    /// that is no transaction hash) says nothing of the position: the row
+    /// keeps its index and is deferred (`malformed`), as for an envelope
+    /// without a result, in the resolution and in the check alike.
+    #[tokio::test]
+    async fn an_unreadable_answer_keeps_the_index() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let Some(pool) = curations_of(legacy).await else {
+                return;
+            };
+            let (url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            chain.impostors.lock().unwrap().insert(
+                "0xeb17cbedea04c273524809e94afc37737800b9f340c6820b15b5c846c688da66".into(),
+                "not-a-hash".into(),
+            );
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            one_pass(&pool, &rpc, legacy, page_of(legacy)).await;
+            let rows: Vec<(bool, Option<i32>, Option<String>)> = sqlx::query_as(
+                "SELECT resolved, tx_index, reason FROM shop.collection_event_tx \
+                 WHERE block_number = 97732792 ORDER BY log_index",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![(false, Some(3), Some("malformed".to_string())); 2],
+                "legacy {legacy}"
             );
         }
     }
