@@ -37,11 +37,14 @@
 //!   has no `Curation`. For those left after a full scan, the subgraph's own
 //!   `_meta` at the event's height, of the pinned deployment and without
 //!   indexing errors, must name the RPC log's block hash (kept for the scan
-//!   once proven); the event and its
-//!   transaction are then confirmed as above. Only a well-formed transaction
-//!   calling no committee function is resolved with no curator; a committee
-//!   call, whether the rule can read its curator or not, contradicts the
-//!   subgraph, and an answer not well-formed proves nothing.
+//!   once proven). A query of several heights the subgraph refuses proves
+//!   none: the round is halved, and kept so, until a refused height is asked
+//!   alone, and that height's events wait their own backoff, unknown, while
+//!   the rest go on. The event and its transaction are then confirmed as
+//!   above. Only a well-formed transaction calling no committee function is
+//!   resolved with no curator; a committee call, whether the rule can read
+//!   its curator or not, contradicts the subgraph, and an answer not
+//!   well-formed proves nothing.
 //! - **Fail closed.** Any disagreement or ambiguity writes no row; it is
 //!   recorded in `shop.curation_disagreement` with the reason (both
 //!   observations, or which one is missing), counted and logged. Neither side
@@ -58,7 +61,9 @@
 //!   Every write locks the scan, then takes the walk's reads lock, shared (a
 //!   rewind holds it exclusive), and requires both unmoved, and a row
 //!   requires its stored event to still be the one confirmed, block time
-//!   included. No provisional row ever exists for another resolver to
+//!   included. The scheduling state (the search mark, a pin, the backoff)
+//!   is written only while the walk and the scan id the attempt started
+//!   from stand, so a superseded attempt leaves its successor's alone. No provisional row ever exists for another resolver to
 //!   finish.
 //! - **Bounded and local.** Each gate attempt spends at most
 //!   [`ATTEST_BUDGET`], its database waits included (each transaction's
@@ -69,10 +74,14 @@
 //!   budget, so that window always fits one. What each completed call read
 //!   is kept for the next attempt to resume from, under the same fences:
 //!   the pin search's mark, a negative's proven height, and an event's
-//!   checked log position (`shop.curation_attestation_log`, forgotten once
-//!   that position holds another transaction, or none). A single request
-//!   goes plain, and a round a slow endpoint cut with nothing settled is
-//!   halved for the next.
+//!   checked log position (`shop.curation_attestation_log`), bound to the
+//!   version of the event it was checked against: written only while the
+//!   stored event is that version, used only for it and for the hash the
+//!   event must carry, dropped otherwise, and forgotten once its position
+//!   holds another transaction, or none. A single request goes plain, no
+//!   send carries more requests than the round's size, an endpoint seen to
+//!   refuse arrays gets plain requests only, and a round a slow endpoint cut
+//!   with nothing settled is halved for the next.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -131,6 +140,27 @@ const PAGE_QUERY: &str = "query($h: Bytes!, $last: String!, $n: Int!) { \
          id txHash isApproved timestamp curator { id } collection { id } } }";
 
 type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
+
+/// The stored event `e` is the candidate the confirmation compared, `u`:
+/// every field its log is checked against ([`log_of_candidate`]), and its
+/// block time.
+macro_rules! same_event {
+    () => {
+        "e.block_time = u.bt AND e.kind = u.k AND e.contract_address = u.c \
+         AND e.item_id IS NOT DISTINCT FROM u.i::numeric AND e.flag IS NOT DISTINCT FROM u.f \
+         AND e.content_hash IS NOT DISTINCT FROM u.ch AND e.metadata IS NOT DISTINCT FROM u.m"
+    };
+}
+
+/// A digest of those fields of the stored event `e`: kept log evidence
+/// holds for the version of its event it was checked against only.
+macro_rules! event_digest {
+    () => {
+        "md5(row(e.block_time, e.kind, e.contract_address, e.item_id, e.flag, e.content_hash, e.metadata)::text)"
+    };
+}
+#[cfg(test)]
+pub(super) use event_digest;
 
 /// The collections subgraph the repair reads.
 #[derive(Clone, Copy)]
@@ -272,8 +302,12 @@ pub(super) async fn attest_within(
         if backed_off(db).await? {
             return Ok(());
         }
-        let result = run(db, rpc, graph, finalized, page, max_pages, &mut done).await;
-        settle(db, result).await
+        let mut seen = None;
+        let result = run(
+            db, rpc, graph, finalized, page, max_pages, &mut done, &mut seen,
+        )
+        .await;
+        settle(db, result, seen).await
     })
     .await;
     match attempt {
@@ -322,52 +356,98 @@ async fn backed_off(db: Db<'_>) -> anyhow::Result<bool> {
 
 /// After an attempt: a clean one clears the repair's backoff, a failure of
 /// either source backs it off (30 seconds, doubling, at most an hour); a
-/// budget that ran out changes nothing.
-async fn settle(db: Db<'_>, result: anyhow::Result<()>) -> anyhow::Result<()> {
+/// budget that ran out changes nothing. Only while what the attempt `seen`
+/// still stands ([`scheduling`]): a superseded attempt leaves its
+/// successor's backoff alone, and one that saw nothing writes nothing.
+async fn settle(db: Db<'_>, result: anyhow::Result<()>, seen: Option<Seen>) -> anyhow::Result<()> {
     let net = ChainNet::Matic.db_name();
-    match result {
-        Ok(()) => {
-            let mut tx = db.begin().await?;
-            sqlx::query(
-                "UPDATE shop.curation_attestation SET failures = 0, retry_after = NULL \
-                 WHERE network = $1 AND (failures > 0 OR retry_after IS NOT NULL)",
-            )
-            .bind(net)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-        }
-        Err(e) if out_of_budget(&e) => {}
+    let failed = match result {
+        Ok(()) => false,
+        Err(e) if out_of_budget(&e) => return Ok(()),
         Err(e) => {
             tracing::warn!(
                 error = %format!("{e:#}"),
                 "collections matic: the curation repair backs off; the walk goes on"
             );
-            let mut tx = db.begin().await?;
-            sqlx::query(
-                "INSERT INTO shop.curation_attestation AS a (network, failures, retry_after) \
-                 VALUES ($1, 1, timezone('UTC', now()) + interval '30 seconds') \
-                 ON CONFLICT (network) DO UPDATE SET failures = a.failures + 1, \
-                     retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(a.failures, 10)), interval '1 hour')",
-            )
-            .bind(net)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
+            true
         }
+    };
+    let Some(seen) = seen else {
+        return Ok(());
+    };
+    let Some(mut tx) = scheduling(db, seen).await? else {
+        return Ok(());
+    };
+    if failed {
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation AS a (network, failures, retry_after) \
+             VALUES ($1, 1, timezone('UTC', now()) + interval '30 seconds') \
+             ON CONFLICT (network) DO UPDATE SET failures = a.failures + 1, \
+                 retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(a.failures, 10)), interval '1 hour') \
+             WHERE a.scan_id = $2",
+        )
+        .bind(net)
+        .bind(seen.scan_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE shop.curation_attestation SET failures = 0, retry_after = NULL \
+             WHERE network = $1 AND scan_id = $2 AND (failures > 0 OR retry_after IS NOT NULL)",
+        )
+        .bind(net)
+        .bind(seen.scan_id)
+        .execute(&mut *tx)
+        .await?;
     }
+    tx.commit().await?;
     Ok(())
+}
+
+/// What an attempt saw of the repair's own state: the scan id (0 before
+/// any pin) and the walk (owner generation, epoch). Its scheduling writes
+/// (the pin's search mark, a new pin, the backoff) apply only while both
+/// still stand.
+#[derive(Clone, Copy)]
+struct Seen {
+    scan_id: i64,
+    walk: (i64, i64),
+}
+
+/// Opens a transaction in which an attempt that saw `seen` may still write
+/// the repair's scheduling state: the repair's row locked, then the walk's
+/// reads lock, shared, and its token the one seen, as [`fenced`] takes
+/// them. `None`, with nothing held, once the walk moved. Each write also
+/// requires the scan id seen (0 before any pin) on the row it changes, so
+/// an attempt another one superseded leaves its successor's state alone.
+async fn scheduling(db: Db<'_>, seen: Seen) -> anyhow::Result<Option<Tx>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT 1 FROM shop.curation_attestation WHERE network = $1 FOR UPDATE")
+        .bind(ChainNet::Matic.db_name())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+        .bind(READS_LOCK)
+        .bind(ChainNet::Matic.chain_id_i32())
+        .execute(&mut *tx)
+        .await?;
+    if reads_token(&mut *tx, ChainNet::Matic).await? != Some(seen.walk) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    Ok(Some(tx))
 }
 
 /// What an attempt starts from, read on one snapshot, so the candidates are
 /// the walk's as it reads: the candidates with no row at or below the
-/// finalized block, the walk (owner generation, epoch), the scan, whether a
-/// finished scan may start again, the failed attempts in a row, and the
-/// round in use.
+/// finalized block, the walk (owner generation, epoch), the scan, the
+/// repair's scan id (0 before any pin), whether a finished scan may start
+/// again, the failed attempts in a row, and the round in use.
 struct Start {
     owed: Vec<Candidate>,
     walk: (i64, i64),
     scan: Option<Scan>,
+    scan_id: i64,
     rescan_due: bool,
     failures: i32,
     chunk: i64,
@@ -384,9 +464,10 @@ async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
         return Ok(None);
     };
     let scan = load_scan(&mut tx).await?;
-    let (rescan_due, failures, chunk): (bool, i32, i64) = sqlx::query_as(
+    let (rescan_due, failures, chunk, scan_id): (bool, i32, i64, i64) = sqlx::query_as(
         "SELECT coalesce(bool_and(coalesce(negatives_at, finished_at) < timezone('UTC', now()) - make_interval(secs => $2)), true), \
-                coalesce(max(failures), 0), coalesce(max(confirm_chunk), $3)::bigint \
+                coalesce(max(failures), 0), coalesce(max(confirm_chunk), $3)::bigint, \
+                coalesce(max(scan_id), 0) \
          FROM shop.curation_attestation WHERE network = $1",
     )
     .bind(ChainNet::Matic.db_name())
@@ -399,12 +480,17 @@ async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
         owed,
         walk,
         scan,
+        scan_id,
         rescan_due,
         failures,
         chunk,
     }))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one attempt's inputs, its tally and what it saw"
+)]
 async fn run(
     db: Db<'_>,
     rpc: &Rpc<'_>,
@@ -413,10 +499,16 @@ async fn run(
     page: i64,
     max_pages: usize,
     done: &mut Attested,
+    seen: &mut Option<Seen>,
 ) -> anyhow::Result<()> {
     let Some(start) = start(db, finalized).await? else {
         return Ok(());
     };
+    let mut saw = Seen {
+        scan_id: start.scan_id,
+        walk: start.walk,
+    };
+    *seen = Some(saw);
     // The scan goes on while the walk it was pinned on stands; a finished
     // one starts again once due, an unfinished one after failing
     // [`REPIN_AFTER_FAILURES`] attempts in a row.
@@ -428,8 +520,12 @@ async fn run(
         {
             scan
         }
-        _ => match pin(db, graph, finalized, &start.owed, start.walk).await? {
-            Some(scan) => scan,
+        _ => match pin(db, graph, finalized, &start.owed, saw).await? {
+            Some(scan) => {
+                saw.scan_id = scan.id;
+                *seen = Some(saw);
+                scan
+            }
             None => return Ok(()),
         },
     };
@@ -520,13 +616,15 @@ async fn fenced(db: Db<'_>, scan: &Scan) -> anyhow::Result<Option<Tx>> {
 /// the first refusal the subgraph's own indexed block lowers it past every
 /// checkpoint the subgraph has not reached. [`PIN_CANDIDATES`] subgraph
 /// reads per attempt at most; with no covering checkpoint left under the
-/// mark, it starts again from the newest. `None` when the walk moved since.
+/// mark, it starts again from the newest. `None` when the walk or the
+/// repair's scan moved since the attempt `seen` them: a superseded attempt
+/// neither reads for nor writes its successor's search.
 async fn pin(
     db: Db<'_>,
     graph: Budgeted<'_>,
     finalized: i64,
     owed: &[Candidate],
-    walk: (i64, i64),
+    seen: Seen,
 ) -> anyhow::Result<Option<Scan>> {
     let net = ChainNet::Matic.db_name();
     let highest = owed.iter().map(|c| c.block_number).max().unwrap_or(0);
@@ -555,11 +653,13 @@ async fn pin(
         let Some((owner, epoch, number, hash)) = found else {
             anyhow::bail!("the collections walk has no cursor");
         };
-        if (owner, epoch) != walk {
+        if (owner, epoch) != seen.walk {
             return Ok(None);
         }
         let (Some(block_number), Some(block_hash)) = (number, hash) else {
-            set_pin_below(db, None).await?;
+            if !set_pin_below(db, seen, None).await? {
+                return Ok(None);
+            }
             anyhow::bail!(
                 "the subgraph serves no checkpoint of the collections walk covering the owed history; the search starts again from the newest"
             );
@@ -587,7 +687,7 @@ async fn pin(
                     .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment"))?;
                 let scan = Scan {
                     id: 0,
-                    walk,
+                    walk: seen.walk,
                     deployment: deployment.to_string(),
                     block_number,
                     block_hash: block_hash.to_ascii_lowercase(),
@@ -596,7 +696,7 @@ async fn pin(
                     negatives_done: false,
                 };
                 match check_meta(meta, &scan) {
-                    Ok(()) => return write_pin(db, scan).await,
+                    Ok(()) => return write_pin(db, scan, seen).await,
                     Err(e) => format!("{e:#}"),
                 }
             }
@@ -606,7 +706,9 @@ async fn pin(
             why = %refused,
             "collections matic: the subgraph does not serve this checkpoint; the pin tries an older one"
         );
-        set_pin_below(db, Some(block_number)).await?;
+        if !set_pin_below(db, seen, Some(block_number)).await? {
+            return Ok(None);
+        }
         if !head_read && reads < PIN_CANDIDATES {
             head_read = true;
             reads += 1;
@@ -617,8 +719,9 @@ async fn pin(
                 Ok(head) => {
                     if let Some(indexed) = head["_meta"]["block"]["number"].as_i64()
                         && indexed < block_number
+                        && !set_pin_below(db, seen, Some(indexed.saturating_add(1))).await?
                     {
-                        set_pin_below(db, Some(indexed.saturating_add(1))).await?;
+                        return Ok(None);
                     }
                 }
                 Err(e) if e.is::<GraphRefused>() => {}
@@ -628,44 +731,40 @@ async fn pin(
     }
 }
 
-/// Keeps where the pin's search goes on (`None`: from the newest).
-async fn set_pin_below(db: Db<'_>, below: Option<i64>) -> anyhow::Result<()> {
-    let mut tx = db.begin().await?;
-    sqlx::query(
-        "INSERT INTO shop.curation_attestation (network, pin_below) VALUES ($1, $2) \
-         ON CONFLICT (network) DO UPDATE SET pin_below = EXCLUDED.pin_below",
+/// Keeps where the pin's search goes on (`None`: from the newest), while
+/// what the attempt `seen` stands ([`scheduling`]); `false`, with nothing
+/// written, once it moved.
+async fn set_pin_below(db: Db<'_>, seen: Seen, below: Option<i64>) -> anyhow::Result<bool> {
+    let Some(mut tx) = scheduling(db, seen).await? else {
+        return Ok(false);
+    };
+    let set = sqlx::query(
+        "INSERT INTO shop.curation_attestation AS a (network, pin_below) VALUES ($1, $2) \
+         ON CONFLICT (network) DO UPDATE SET pin_below = EXCLUDED.pin_below \
+         WHERE a.scan_id = $3",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(below)
+    .bind(seen.scan_id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
     tx.commit().await?;
-    Ok(())
+    Ok(set == 1)
 }
 
-/// Writes the pin `scan`, in one transaction fenced like [`fenced`] by its
-/// walk, under a new scan id, with the old scan's staging, deferrals, proven
-/// heights and log evidence dropped and the search mark cleared. `None` when the walk
-/// moved since.
-async fn write_pin(db: Db<'_>, mut scan: Scan) -> anyhow::Result<Option<Scan>> {
+/// Writes the pin `scan`, in one transaction fenced by what the attempt
+/// `seen` ([`scheduling`]), under a new scan id, with the old scan's
+/// staging, deferrals, proven heights and log evidence dropped and the
+/// search mark cleared. `None`, with nothing written, when the walk or the
+/// repair's scan moved since.
+async fn write_pin(db: Db<'_>, mut scan: Scan, seen: Seen) -> anyhow::Result<Option<Scan>> {
     let net = ChainNet::Matic.db_name();
     let (owner, epoch) = scan.walk;
-    let mut tx = db.begin().await?;
-    // The scan's row first, then the reads lock, as every write takes them.
-    sqlx::query("SELECT 1 FROM shop.curation_attestation WHERE network = $1 FOR UPDATE")
-        .bind(net)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
-        .bind(READS_LOCK)
-        .bind(ChainNet::Matic.chain_id_i32())
-        .execute(&mut *tx)
-        .await?;
-    if reads_token(&mut *tx, ChainNet::Matic).await? != Some(scan.walk) {
-        tx.rollback().await?;
+    let Some(mut tx) = scheduling(db, seen).await? else {
         return Ok(None);
-    }
-    scan.id = sqlx::query_scalar(
+    };
+    let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO shop.curation_attestation AS a \
              (network, scan_id, walk_owner, walk_epoch, deployment, block_number, block_hash, last_id) \
          VALUES ($1, 1, $2, $3, $4, $5, $6, '') \
@@ -674,6 +773,7 @@ async fn write_pin(db: Db<'_>, mut scan: Scan) -> anyhow::Result<Option<Scan>> {
              deployment = EXCLUDED.deployment, block_number = EXCLUDED.block_number, \
              block_hash = EXCLUDED.block_hash, last_id = '', finished_at = NULL, negatives_at = NULL, \
              pin_below = NULL \
+         WHERE a.scan_id = $7 \
          RETURNING scan_id",
     )
     .bind(net)
@@ -682,8 +782,14 @@ async fn write_pin(db: Db<'_>, mut scan: Scan) -> anyhow::Result<Option<Scan>> {
     .bind(&scan.deployment)
     .bind(scan.block_number)
     .bind(&scan.block_hash)
-    .fetch_one(&mut *tx)
+    .bind(seen.scan_id)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some(id) = id else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    scan.id = id;
     // What an earlier scan staged, deferred or proved belongs to its own pin.
     sqlx::query("DELETE FROM shop.curation_attestation_staged WHERE network = $1")
         .bind(net)
@@ -1084,8 +1190,15 @@ async fn confirm_staged(
                 )),
             }
         }
-        let (read, evidence) =
-            confirm_attested(rpc, &unique, &kept, db.calls_end, db.call_cap).await;
+        let (read, evidence) = confirm_attested(
+            rpc,
+            &unique,
+            &kept,
+            width(*chunk),
+            db.calls_end,
+            db.call_cap,
+        )
+        .await;
         verdicts.extend(read);
         let next = next_chunk(*chunk, pending.len(), &verdicts);
         let Some(saved) = save(db, scan, &verdicts, next, &evidence).await? else {
@@ -1096,6 +1209,11 @@ async fn confirm_staged(
         done.confirmed += saved.written;
         done.disagreed += saved.disputed;
     }
+}
+
+/// The requests a send of a round of size `chunk` carries at most.
+fn width(chunk: i64) -> usize {
+    usize::try_from(chunk).unwrap_or(1).max(1)
 }
 
 /// The round after one of `round` events read with `verdicts`: half of it
@@ -1284,37 +1402,61 @@ fn log_of_candidate<'l>(
 type Kept = HashMap<(i64, i32), (String, i32)>;
 
 /// What a confirmation learned besides its verdicts: evidence to keep
-/// (events whose log passed every check but whose transaction was not read)
-/// and kept evidence to forget (a position that no longer holds that
-/// transaction, so the log is read again).
+/// (events whose log passed every check but whose transaction was not read,
+/// each with the version of the event it was checked against) and kept
+/// evidence to forget (a position that no longer holds that transaction, so
+/// the log is read again).
 #[derive(Default)]
-struct Evidence {
-    keep: Vec<((i64, i32), (String, i32))>,
+struct Evidence<'c> {
+    keep: Vec<(&'c Candidate, (String, i32))>,
     forget: Vec<(i64, i32)>,
+}
+
+/// `requests` through [`curation_envelopes`], `width` at a time: the round's
+/// size bounds every send, so at one each request goes plain and alone, and
+/// an endpoint without batches still completes one per call.
+async fn sent(
+    rpc: &Rpc<'_>,
+    requests: &[(&str, Value)],
+    width: usize,
+    deadline: Instant,
+    cap: Duration,
+) -> Vec<Reply> {
+    let mut replies = Vec::with_capacity(requests.len());
+    for group in requests.chunks(width.max(1)) {
+        replies.extend(curation_envelopes(rpc, group, deadline, cap).await);
+    }
+    replies
 }
 
 /// The block logs and the transactions behind `wanted` (each candidate with
 /// the hash it must carry, if known, and the block hash its log must sit
-/// in, if known), read through the walk's RPC before `deadline`, each
-/// request waiting `cap` at most: per candidate, the transaction's hash,
-/// index and what it is to the committee ([`curations::committee_call`]),
-/// or why not. An event with `kept` evidence skips its log and reads only
-/// its transaction; one whose log is read but not its transaction gives
-/// evidence to keep, so every completed request counts.
-async fn confirm(
+/// in, if known), read through the walk's RPC before `deadline`, `width`
+/// requests a send, each waiting `cap` at most: per candidate, the
+/// transaction's hash, index and what it is to the committee
+/// ([`curations::committee_call`]), or why not. An event with `kept`
+/// evidence (of its version, and of the hash it must carry) skips its log
+/// and reads only its transaction; one whose log is read but not its
+/// transaction gives evidence to keep, so every completed request counts.
+async fn confirm<'c>(
     rpc: &Rpc<'_>,
-    wanted: &[(&Candidate, Option<&str>, Option<&str>)],
+    wanted: &[(&'c Candidate, Option<&str>, Option<&str>)],
     kept: &Kept,
+    width: usize,
     deadline: Instant,
     cap: Duration,
-) -> (Vec<Result<(String, i32, Committee), Verdict>>, Evidence) {
+) -> (Vec<Result<(String, i32, Committee), Verdict>>, Evidence<'c>) {
     let topics: Vec<String> = curations::TX_KINDS
         .iter()
         .filter_map(|k| tx_kind_topic(k))
         .collect();
+    let usable = |c: &Candidate, hash: Option<&str>| {
+        kept.get(&(c.block_number, c.log_index))
+            .filter(|(h, _)| hash.is_none_or(|a| a.eq_ignore_ascii_case(h)))
+    };
     let mut blocks: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for (c, ..) in wanted {
-        if !kept.contains_key(&(c.block_number, c.log_index)) {
+    for (c, hash, _) in wanted {
+        if usable(c, *hash).is_none() {
             blocks
                 .entry(c.block_number)
                 .or_default()
@@ -1331,12 +1473,12 @@ async fn confirm(
     let logs: HashMap<i64, Reply> = blocks
         .keys()
         .copied()
-        .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
+        .zip(sent(rpc, &requests, width, deadline, cap).await)
         .collect();
     // Each event's transaction (hash, index) and whether it was kept.
     let mut placed: Vec<Result<(String, i32, bool), Verdict>> = Vec::with_capacity(wanted.len());
     for (c, hash, block_hash) in wanted {
-        if let Some((h, i)) = kept.get(&(c.block_number, c.log_index)) {
+        if let Some((h, i)) = usable(c, *hash) {
             placed.push(Ok((h.clone(), *i, true)));
             continue;
         }
@@ -1389,7 +1531,7 @@ async fn confirm(
     let answers: HashMap<(i64, i32), Reply> = positions
         .iter()
         .copied()
-        .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
+        .zip(sent(rpc, &requests, width, deadline, cap).await)
         .collect();
     let mut evidence = Evidence::default();
     let mut outcomes = Vec::with_capacity(wanted.len());
@@ -1432,7 +1574,7 @@ async fn confirm(
             // Not answered: the log's evidence is kept for the next try.
             reply => {
                 if !was_kept {
-                    evidence.keep.push((event, (hash, index)));
+                    evidence.keep.push((*c, (hash, index)));
                 }
                 match reply {
                     Some(Reply::Untried) => Err(Verdict::Untried),
@@ -1450,14 +1592,15 @@ async fn confirm_attested<'c>(
     rpc: &Rpc<'_>,
     matched: &[(&'c Candidate, Attestation)],
     kept: &Kept,
+    width: usize,
     deadline: Instant,
     cap: Duration,
-) -> (Vec<(&'c Candidate, Verdict)>, Evidence) {
+) -> (Vec<(&'c Candidate, Verdict)>, Evidence<'c>) {
     let wanted: Vec<(&Candidate, Option<&str>, Option<&str>)> = matched
         .iter()
         .map(|(c, a)| (*c, Some(a.tx_hash.as_str()), None))
         .collect();
-    let (read, evidence) = confirm(rpc, &wanted, kept, deadline, cap).await;
+    let (read, evidence) = confirm(rpc, &wanted, kept, width, deadline, cap).await;
     let verdicts = matched
         .iter()
         .zip(read)
@@ -1546,20 +1689,46 @@ async fn negatives(
                     )
                 })
                 .collect();
-            let data = graph
+            match graph
                 .call(&format!("{{ {} }}", fields.join(" ")), json!({}))
-                .await?;
-            let mut fresh: Vec<(i64, String)> = Vec::new();
-            for b in &asked {
-                match meta_hash(&data[format!("b{b}")], *b, scan) {
-                    Ok(hash) => fresh.push((*b, hash)),
-                    Err(why) => unproven.push(format!("{b}: {why}")),
+                .await
+            {
+                Ok(data) => {
+                    let mut fresh: Vec<(i64, String)> = Vec::new();
+                    for b in &asked {
+                        match meta_hash(&data[format!("b{b}")], *b, scan) {
+                            Ok(hash) => fresh.push((*b, hash)),
+                            Err(why) => unproven.push(format!("{b}: {why}")),
+                        }
+                    }
+                    if !keep_heights(db, scan, &fresh).await? {
+                        return Ok(false);
+                    }
+                    proven.extend(fresh);
                 }
+                // A refusal of several heights proves none and condemns
+                // none: the round is halved, and kept so, until a refused
+                // height is asked alone.
+                Err(e) if e.is::<GraphRefused>() && asked.len() > 1 => {
+                    let half = i64::try_from(asked.len() / 2).unwrap_or(1).max(1);
+                    if save(db, scan, &[], half, &Evidence::default())
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(false);
+                    }
+                    *chunk = half;
+                    at -= batch.len();
+                    continue;
+                }
+                // Refused alone: that height is unprovable for now, so its
+                // events wait their own backoff and the rest go on. An
+                // errored answer proves nothing.
+                Err(e) if e.is::<GraphRefused>() => {
+                    unproven.extend(asked.iter().map(|b| format!("{b}: {e:#}")));
+                }
+                Err(e) => return Err(e),
             }
-            if !keep_heights(db, scan, &fresh).await? {
-                return Ok(false);
-            }
-            proven.extend(fresh);
         }
         if let Some(first) = unproven.first() {
             tracing::warn!(
@@ -1578,7 +1747,15 @@ async fn negatives(
             .iter()
             .filter_map(|c| Some((*c, None, Some(hashes.get(&c.block_number)?.as_str()))))
             .collect();
-        let (read, evidence) = confirm(rpc, &wanted, &kept, db.calls_end, db.call_cap).await;
+        let (read, evidence) = confirm(
+            rpc,
+            &wanted,
+            &kept,
+            width(*chunk),
+            db.calls_end,
+            db.call_cap,
+        )
+        .await;
         let mut verdicts: Vec<(&Candidate, Verdict)> = in_batch
             .iter()
             .filter(|c| !hashes.contains_key(&c.block_number))
@@ -1621,13 +1798,27 @@ async fn negatives(
     Ok(settled)
 }
 
-/// The log evidence kept for the scan ([`Kept`]).
+/// The log evidence kept for the scan ([`Kept`]): only what was checked
+/// against its event as stored now. Evidence checked against another
+/// version of its event is dropped in the same statement, so its log is
+/// read again.
 async fn kept_evidence(db: Db<'_>) -> anyhow::Result<Kept> {
     let mut tx = db.begin().await?;
-    let rows: Vec<(i64, i32, String, i32)> = sqlx::query_as(
-        "SELECT block_number, log_index, tx_hash, tx_index FROM shop.curation_attestation_log \
-         WHERE network = $1",
-    )
+    let rows: Vec<(i64, i32, String, i32)> = sqlx::query_as(concat!(
+        "WITH stale AS ( \
+             DELETE FROM shop.curation_attestation_log g USING shop.collection_event e \
+             WHERE g.network = $1 AND e.network = g.network \
+               AND e.block_number = g.block_number AND e.log_index = g.log_index \
+               AND g.event_digest <> ",
+        event_digest!(),
+        ") \
+         SELECT g.block_number, g.log_index, g.tx_hash, g.tx_index \
+         FROM shop.curation_attestation_log g \
+         JOIN shop.collection_event e ON e.network = g.network \
+              AND e.block_number = g.block_number AND e.log_index = g.log_index \
+         WHERE g.network = $1 AND g.event_digest = ",
+        event_digest!()
+    ))
     .bind(ChainNet::Matic.db_name())
     .fetch_all(&mut *tx)
     .await?;
@@ -1640,7 +1831,7 @@ async fn kept_evidence(db: Db<'_>) -> anyhow::Result<Kept> {
 
 /// `kept` after a save of `verdicts` and `evidence`: what was kept added,
 /// what was forgotten or settled (confirmed, disputed) dropped.
-fn remember(kept: &mut Kept, verdicts: &[(&Candidate, Verdict)], evidence: Evidence) {
+fn remember(kept: &mut Kept, verdicts: &[(&Candidate, Verdict)], evidence: Evidence<'_>) {
     for (c, v) in verdicts {
         if matches!(v, Verdict::Confirmed { .. } | Verdict::Disagreed(_)) {
             kept.remove(&(c.block_number, c.log_index));
@@ -1649,7 +1840,12 @@ fn remember(kept: &mut Kept, verdicts: &[(&Candidate, Verdict)], evidence: Evide
     for event in evidence.forget {
         kept.remove(&event);
     }
-    kept.extend(evidence.keep);
+    kept.extend(
+        evidence
+            .keep
+            .into_iter()
+            .map(|(c, tx)| ((c.block_number, c.log_index), tx)),
+    );
 }
 
 /// Keeps the heights the subgraph proved (height, block hash) for the scan,
@@ -1903,7 +2099,7 @@ async fn save(
     scan: &Scan,
     verdicts: &[(&Candidate, Verdict)],
     chunk: i64,
-    evidence: &Evidence,
+    evidence: &Evidence<'_>,
 ) -> anyhow::Result<Option<Saved>> {
     let net = ChainNet::Matic.db_name();
     let Some(mut tx) = fenced(db, scan).await? else {
@@ -1931,7 +2127,7 @@ async fn save(
         .collect();
     let mut written = 0;
     if !confirmed.is_empty() {
-        let count: i64 = sqlx::query_scalar(
+        let count: i64 = sqlx::query_scalar(concat!(
             "WITH written AS ( \
                  INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved, curator) \
                  SELECT $1, u.b, u.l, u.h, u.t, true, u.cur \
@@ -1939,10 +2135,7 @@ async fn save(
                              $9::text[], $10::bool[], $11::text[], $12::text[], $13::bigint[]) \
                       AS u(b, l, h, t, cur, k, c, i, f, ch, m, bt) \
                  WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                               WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l \
-                                 AND e.block_time = u.bt AND e.kind = u.k AND e.contract_address = u.c \
-                                 AND e.item_id IS NOT DISTINCT FROM u.i::numeric AND e.flag IS NOT DISTINCT FROM u.f \
-                                 AND e.content_hash IS NOT DISTINCT FROM u.ch AND e.metadata IS NOT DISTINCT FROM u.m) \
+                               WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ", same_event!(), ") \
                  ON CONFLICT (network, block_number, log_index) DO NOTHING \
                  RETURNING block_number, log_index), \
              cleared AS ( \
@@ -1951,8 +2144,8 @@ async fn save(
              undeferred AS ( \
                  DELETE FROM shop.curation_attestation_retry r USING written w \
                  WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index) \
-             SELECT count(*) FROM written",
-        )
+             SELECT count(*) FROM written"
+        ))
         .bind(net)
         .bind(confirmed.iter().map(|(c, ..)| c.block_number).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| c.log_index).collect::<Vec<_>>())
@@ -2010,19 +2203,32 @@ async fn save(
         .await?;
     }
     if !evidence.keep.is_empty() {
-        sqlx::query(
-            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index) \
-             SELECT $1, u.b, u.l, u.h, u.i FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[]) AS u(b, l, h, i) \
-             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
-             ON CONFLICT (network, block_number, log_index) DO UPDATE \
-             SET tx_hash = EXCLUDED.tx_hash, tx_index = EXCLUDED.tx_index",
-        )
+        // Kept only while the stored event is still the one its log was
+        // checked against, with that version's digest.
+        let keep = &evidence.keep;
+        sqlx::query(concat!(
+            "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
+             SELECT $1, u.b, u.l, u.h, u.t, ",
+            event_digest!(),
+            " FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
+                         $9::bool[], $10::text[], $11::text[], $12::bigint[]) AS u(b, l, h, t, k, c, i, f, ch, m, bt) \
+             JOIN shop.collection_event e ON e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ",
+            same_event!(),
+            " ON CONFLICT (network, block_number, log_index) DO UPDATE \
+             SET tx_hash = EXCLUDED.tx_hash, tx_index = EXCLUDED.tx_index, event_digest = EXCLUDED.event_digest"
+        ))
         .bind(net)
-        .bind(evidence.keep.iter().map(|((b, _), _)| *b).collect::<Vec<_>>())
-        .bind(evidence.keep.iter().map(|((_, l), _)| *l).collect::<Vec<_>>())
-        .bind(evidence.keep.iter().map(|(_, (h, _))| h.as_str()).collect::<Vec<_>>())
-        .bind(evidence.keep.iter().map(|(_, (_, i))| *i).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(_, (h, _))| h.as_str()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(_, (_, i))| *i).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.kind.as_str()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.collection.as_str()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.item_id.as_deref()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.flag).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.content_hash.as_deref()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.metadata.as_deref()).collect::<Vec<_>>())
+        .bind(keep.iter().map(|(c, _)| c.block_time).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
     }

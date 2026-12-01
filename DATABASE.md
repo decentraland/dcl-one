@@ -4011,8 +4011,12 @@ correctly indexed view of the same Polygon deployment.
   well-formed block hash, which must be the RPC log's block hash. Otherwise
   the event stays unknown, deferred. A proven height is kept for the scan
   (`shop.curation_attestation_height`) as soon as it is read, so an attempt
-  cut after it asks only the RPC again. The event and its transaction are then
-  confirmed as above. Only a well-formed transaction calling no committee
+  cut after it asks only the RPC again. A subgraph that refuses a query of
+  several heights (GraphQL errors) proves none of them: the round is halved,
+  and kept so, until a refused height is asked alone. That height's events
+  then wait their own backoff, unproven, while the other heights go on; the
+  repair itself does not back off for it. The event and its transaction are
+  then confirmed as above. Only a well-formed transaction calling no committee
   function is resolved with no curator. A committee call contradicts the
   subgraph, whether the rule can read its curator or not, and a sender or
   an input that is not well-formed proves nothing (deferred).
@@ -4034,14 +4038,21 @@ correctly indexed view of the same Polygon deployment.
   serves. Every write first locks the scan's row, then takes the walk's
   reads lock, shared (a rewind holds it exclusive), and requires the same
   scan and the same walk. A row also requires its stored event to still be
-  the one confirmed, block time included.
+  the one confirmed, block time included. The repair's scheduling state
+  (the search mark, a new pin, the backoff) is written only while the walk
+  and the scan id the attempt started from both stand, so an attempt that
+  another one superseded leaves its successor's state alone.
 - **Bounded.** An attempt spends at most 10 seconds, its database waits
   included: the whole attempt is cut at its deadline, and each of its
   transactions sets `lock_timeout` and `statement_timeout` to the time left,
   so no statement of a cut attempt goes on waiting. A single RPC request
-  goes plain, never as a batch of one. Network calls stop a
-  fifth of the budget early, so every round they complete is saved. Each
-  subgraph call and each RPC request takes at most half the budget.
+  goes plain, never as a batch of one, and no send carries more requests
+  than the round's size, so at one each request goes alone. An endpoint
+  that answers none of an array (or fails it) and then answers a plain
+  request gets plain requests only for the rest of the process, so the
+  refusal costs one round trip. Network calls
+  stop a fifth of the budget early, so every round they complete is saved.
+  Each subgraph call and each RPC request takes at most half the budget.
   The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
   round a slow endpoint cut with nothing settled, and double back after a
   whole one. A subgraph that fails or stalls backs the repair
@@ -4053,11 +4064,15 @@ correctly indexed view of the same Polygon deployment.
   - each page, with the scan's position;
   - each proven height;
   - each event's checked log (`shop.curation_attestation_log`: its
-    transaction's hash and index, kept until the transaction is read).
+    transaction's hash and index, kept until the transaction is read, with
+    a digest of the event's fields it was checked against).
 
   So a source slow enough that one request fills an attempt still finishes
-  every step. A kept position that no longer holds its transaction is
-  forgotten, and the log read again.
+  every step. A kept log is written only while the stored event is the one
+  it was checked against, and used only for that version of the event and
+  for the hash the event must carry; one kept for another version is
+  dropped, and the log read again. A kept position that no longer holds
+  its transaction is forgotten, and the log read again.
 - **Re-scans.** A finished scan starts again, at a newer pin, at most once a
   day while candidates still have no row: a day after its negatives check,
   or after its end while some negative was never proven. It reads disputed

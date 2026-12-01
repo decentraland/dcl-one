@@ -18072,7 +18072,11 @@ CREATE TABLE shop.curation_attestation_height (
 -- (hash, index in its block) its log at its position gave, once that log
 -- passed every check (the stored event's fields, and the attested hash or
 -- the proven block hash), kept while the transaction is not read yet, so an
--- attempt cut after the log goes on from it. A position that no longer
+-- attempt cut after the log goes on from it. `event_digest` is the digest
+-- of the stored event's checked fields (block time, kind, collection, item,
+-- flag, content hash, metadata) as the log was checked against them: the
+-- evidence holds for that version of the event only, and is written only
+-- while the stored event is still that version. A position that no longer
 -- holds that transaction is forgotten, and the log read again. Cleared when
 -- a new scan is pinned; it goes with its event.
 CREATE TABLE shop.curation_attestation_log (
@@ -18081,6 +18085,7 @@ CREATE TABLE shop.curation_attestation_log (
     log_index integer NOT NULL,
     tx_hash text NOT NULL,
     tx_index integer NOT NULL,
+    event_digest text NOT NULL,
     PRIMARY KEY (network, block_number, log_index),
     CONSTRAINT curation_attestation_log_hash CHECK (tx_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_log_index CHECK (tx_index >= 0),
