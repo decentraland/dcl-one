@@ -239,69 +239,20 @@ impl TileQuery {
     }
 }
 
-/// JavaScript's `Number(s)` (ECMA-262 StringToNumber), `None` for NaN:
-/// surrounding JS whitespace trimmed, empty is 0, `0x`/`0o`/`0b` integers
-/// without a sign, `Infinity` with an optional sign, else a decimal literal.
+/// JavaScript's `Number(s)`, `None` for NaN.
 fn js_number(s: &str) -> Option<f64> {
-    let s = s.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-                ..='\u{200A}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202F}'
-                    | '\u{205F}'
-                    | '\u{3000}'
-                    | '\u{FEFF}'
-        )
-    });
-    if s.is_empty() {
-        return Some(0.0);
-    }
-    let radix = match s.get(..2) {
-        Some("0x" | "0X") => 16,
-        Some("0o" | "0O") => 8,
-        Some("0b" | "0B") => 2,
-        _ => 0,
-    };
-    if radix != 0 {
-        let digits = &s[2..];
-        if digits.is_empty() {
-            return None;
-        }
-        return digits.chars().try_fold(0.0_f64, |acc, c| {
-            c.to_digit(radix)
-                .map(|d| acc * f64::from(radix) + f64::from(d))
-        });
-    }
-    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
-    if unsigned == "Infinity" {
-        return Some(if s.starts_with('-') {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        });
-    }
-    // Rust also reads `inf`, `nan` and `infinity`, which JavaScript does not.
-    if !unsigned
-        .bytes()
-        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
-    {
-        return None;
-    }
-    s.parse::<f64>().ok()
+    let n = catalyst_shared::js::number_from_str(s);
+    (!n.is_nan()).then_some(n)
 }
 
 /// `bounds` is the grid's extent: a bbox is clamped to it, so every bbox
 /// covering the grid keys as no bbox and every disjoint one as empty.
 fn canonical_key(
     prefix: &str,
-    q: &HashMap<String, String>,
+    tq: &TileQuery,
     bounds: Option<(i32, i32, i32, i32)>,
     tag: u64,
 ) -> String {
-    let tq = TileQuery::parse(q);
     let bbox = match (tq.bbox, bounds) {
         (None, _) => "all".to_string(),
         (Some(b), None) => format!("{},{},{},{}", b.0, b.1, b.2, b.3),
@@ -340,14 +291,13 @@ const VALID_FIELDS: &[&str] = &[
     "expiresAt",
 ];
 
-/// The tiles inside the bbox (when all four bounds parse), projected to the
-/// `include`d fields or everything but the `exclude`d ones. A bbox smaller
-/// than the grid is walked coordinate by coordinate; otherwise the grid is.
-pub fn filter_tiles<'a>(
+/// The tiles inside the query's bbox, unprojected. A bbox smaller than the
+/// grid is walked coordinate by coordinate; otherwise the grid is.
+fn filter_tiles<'a>(
     tiles: &'a HashMap<String, Tile>,
-    q: &HashMap<String, String>,
-) -> Vec<(&'a String, Value)> {
-    let TileQuery { bbox, fields } = TileQuery::parse(q);
+    tq: &TileQuery,
+) -> Vec<(&'a String, &'a Tile)> {
+    let bbox = tq.bbox;
     let use_bbox = match bbox {
         Some((min_x, max_x, min_y, max_y)) => {
             if min_x > max_x || min_y > max_y {
@@ -361,26 +311,25 @@ pub fn filter_tiles<'a>(
         }
         None => false,
     };
-    let mut out = Vec::new();
     if let (true, Some((min_x, max_x, min_y, max_y))) = (use_bbox, bbox) {
+        let mut out = Vec::new();
         for x in min_x..=max_x {
             for y in min_y..=max_y {
-                if let Some((id, tile)) = tiles.get_key_value(&coords_to_id(x, y)) {
-                    out.push((id, project(tile, &fields)));
+                if let Some(entry) = tiles.get_key_value(&coords_to_id(x, y)) {
+                    out.push(entry);
                 }
             }
         }
-    } else {
-        for (id, tile) in tiles {
-            if let Some((min_x, max_x, min_y, max_y)) = bbox
-                && (tile.x < min_x || tile.x > max_x || tile.y < min_y || tile.y > max_y)
-            {
-                continue;
-            }
-            out.push((id, project(tile, &fields)));
-        }
+        return out;
     }
-    out
+    tiles
+        .iter()
+        .filter(|(_, t)| {
+            bbox.is_none_or(|(min_x, max_x, min_y, max_y)| {
+                t.x >= min_x && t.x <= max_x && t.y >= min_y && t.y <= max_y
+            })
+        })
+        .collect()
 }
 
 fn project(tile: &Tile, fields: &Option<Vec<&'static str>>) -> Value {
@@ -491,9 +440,10 @@ async fn serve_tiles(
         return state.map.unavailable();
     };
     let last = grid.last_updated_at;
+    let tq = TileQuery::parse(q);
     let key = canonical_key(
         if legacy { "v1" } else { "v2" },
-        q,
+        &tq,
         grid.bounds,
         grid.content_tag,
     );
@@ -526,14 +476,11 @@ async fn serve_tiles(
     };
     state.map.count_tiles_build();
     let mut map = Map::new();
-    let fields = legacy.then(|| TileQuery::parse(q).fields);
-    for (id, value) in filter_tiles(&grid.tiles, q) {
-        let value = match &fields {
-            Some(fields) => grid
-                .tiles
-                .get(id)
-                .map_or(Value::Null, |t| legacy_value(t, fields)),
-            None => value,
+    for (id, tile) in filter_tiles(&grid.tiles, &tq) {
+        let value = if legacy {
+            legacy_value(tile, &tq.fields)
+        } else {
+            project(tile, &tq.fields)
         };
         map.insert(id.clone(), value);
     }
@@ -544,20 +491,30 @@ async fn serve_tiles(
     cached_json(body, last, &key)
 }
 
+/// The query as the atlas reads it (`URLSearchParams.get`): a repeated key
+/// keeps its first value.
+fn first_values(pairs: Vec<(String, String)>) -> HashMap<String, String> {
+    let mut q = HashMap::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        q.entry(k).or_insert(v);
+    }
+    q
+}
+
 pub async fn get_tiles(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
+    Query(q): Query<Vec<(String, String)>>,
 ) -> Response {
-    serve_tiles(&state, &headers, &q, false).await
+    serve_tiles(&state, &headers, &first_values(q), false).await
 }
 
 pub async fn get_legacy_tiles(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
+    Query(q): Query<Vec<(String, String)>>,
 ) -> Response {
-    serve_tiles(&state, &headers, &q, true).await
+    serve_tiles(&state, &headers, &first_values(q), true).await
 }
 
 /// `/v2/tiles/info`: the grid's content stamp, and when the build last
@@ -631,6 +588,18 @@ mod tests {
         }
     }
 
+    /// The selected tiles, projected as `/v2/tiles` serves them.
+    fn filtered<'a>(
+        tiles: &'a HashMap<String, Tile>,
+        q: &HashMap<String, String>,
+    ) -> Vec<(&'a String, Value)> {
+        let tq = TileQuery::parse(q);
+        filter_tiles(tiles, &tq)
+            .into_iter()
+            .map(|(id, t)| (id, project(t, &tq.fields)))
+            .collect()
+    }
+
     fn keys(v: &Value) -> Vec<String> {
         let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
         k.sort();
@@ -695,10 +664,10 @@ mod tests {
         tiles.insert("1,2".to_string(), owned_tile());
         let q: HashMap<String, String> =
             [("include".to_string(), "x,y,owner,bogus".to_string())].into();
-        let out = filter_tiles(&tiles, &q);
+        let out = filtered(&tiles, &q);
         assert_eq!(keys(&out[0].1), ["owner", "x", "y"]);
         let q: HashMap<String, String> = [("exclude".to_string(), "owner,name".to_string())].into();
-        let out = filter_tiles(&tiles, &q);
+        let out = filtered(&tiles, &q);
         let k = keys(&out[0].1);
         assert!(
             !k.contains(&"owner".to_string()) && k.contains(&"estateId".to_string()),
@@ -724,13 +693,13 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        assert_eq!(filter_tiles(&tiles, &bbox(0, 1, 0, 1)).len(), 4);
+        assert_eq!(filtered(&tiles, &bbox(0, 1, 0, 1)).len(), 4);
         assert_eq!(
-            filter_tiles(&tiles, &bbox(19, 0, 19, 0)).len(),
+            filtered(&tiles, &bbox(19, 0, 19, 0)).len(),
             400,
             "reversed bounds are normalized"
         );
-        assert_eq!(filter_tiles(&tiles, &bbox(-5, -1, 0, 1)).len(), 0);
+        assert_eq!(filtered(&tiles, &bbox(-5, -1, 0, 1)).len(), 0);
     }
 
     #[test]
@@ -738,12 +707,12 @@ mod tests {
         let a: HashMap<String, String> = [("include".to_string(), "x,y,owner".to_string())].into();
         let b: HashMap<String, String> = [("include".to_string(), "owner,y,x".to_string())].into();
         assert_eq!(
-            canonical_key("v2", &a, None, 7),
-            canonical_key("v2", &b, None, 7)
+            canonical_key("v2", &TileQuery::parse(&a), None, 7),
+            canonical_key("v2", &TileQuery::parse(&b), None, 7)
         );
         assert_ne!(
-            canonical_key("v2", &a, None, 7),
-            canonical_key("v2", &a, None, 8),
+            canonical_key("v2", &TileQuery::parse(&a), None, 7),
+            canonical_key("v2", &TileQuery::parse(&a), None, 8),
             "the grid tag is part of the key"
         );
     }
@@ -758,7 +727,9 @@ mod tests {
     #[test]
     fn junk_spellings_collapse_to_the_same_key() {
         let bounds = Some((-150, 150, -150, 150));
-        let key = |pairs: &[(&str, &str)]| canonical_key("v2", &query(pairs), bounds, 1);
+        let key = |pairs: &[(&str, &str)]| {
+            canonical_key("v2", &TileQuery::parse(&query(pairs)), bounds, 1)
+        };
         assert_eq!(key(&[("exclude", "junk1")]), key(&[("exclude", "junk2")]));
         assert_eq!(
             key(&[("include", "x,bogus")]),
@@ -794,7 +765,9 @@ mod tests {
             key(&[("x1", "-150"), ("x2", "10"), ("y1", "5"), ("y2", "150")]),
             "a partly overlapping bbox keys as its part inside the grid"
         );
-        let legacy = |pairs: &[(&str, &str)]| canonical_key("v1", &query(pairs), bounds, 1);
+        let legacy = |pairs: &[(&str, &str)]| {
+            canonical_key("v1", &TileQuery::parse(&query(pairs)), bounds, 1)
+        };
         assert_ne!(
             legacy(&[("include", "x")]),
             legacy(&[("exclude", "owner")]),
@@ -851,7 +824,7 @@ mod tests {
                 tiles.insert(t.id.clone(), t);
             }
         }
-        let n = |pairs: &[(&str, &str)]| filter_tiles(&tiles, &query(pairs)).len();
+        let n = |pairs: &[(&str, &str)]| filtered(&tiles, &query(pairs)).len();
         assert_eq!(
             n(&[("x1", "0.5"), ("x2", "2.5"), ("y1", "0"), ("y2", "0")]),
             2
@@ -884,10 +857,10 @@ mod tests {
     fn no_valid_field_leaves_the_tile_whole() {
         let mut tiles = HashMap::new();
         tiles.insert("1,2".to_string(), owned_tile());
-        let whole = keys(&filter_tiles(&tiles, &HashMap::new())[0].1);
+        let whole = keys(&filtered(&tiles, &HashMap::new())[0].1);
         for pairs in [[("include", "bogus")], [("exclude", "junk")]] {
             assert_eq!(
-                keys(&filter_tiles(&tiles, &query(&pairs))[0].1),
+                keys(&filtered(&tiles, &query(&pairs))[0].1),
                 whole,
                 "{pairs:?}"
             );
@@ -914,6 +887,72 @@ mod tests {
             "{k:?}"
         );
         assert!(!k.contains(&"rentalPricePerDay".to_string()), "{k:?}");
+    }
+
+    /// The map routes over a grid of `owned_tile`s at 0..12 × 0..2.
+    async fn tiles_app() -> axum::Router {
+        let state = crate::api::tests_support::state_without_db().await;
+        let mut tiles = HashMap::new();
+        for x in 0..12 {
+            for y in 0..2 {
+                let mut t = owned_tile();
+                t.id = coords_to_id(x, y);
+                t.x = x;
+                t.y = y;
+                tiles.insert(t.id.clone(), t);
+            }
+        }
+        state.map.set(super::super::Grid::from_tiles(
+            tiles,
+            1,
+            chrono::Utc::now().naive_utc(),
+        ));
+        super::super::routes().with_state(state)
+    }
+
+    async fn get_data(app: &axum::Router, uri: &str) -> Map<String, Value> {
+        use tower::ServiceExt as _;
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        let mut v: Value = serde_json::from_slice(&body).unwrap();
+        match v["data"].take() {
+            Value::Object(m) => m,
+            other => panic!("{uri}: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_routes_project_and_select_like_the_atlas() {
+        let app = tiles_app().await;
+
+        let data = get_data(&app, "/v1/tiles?include=x,y").await;
+        assert_eq!(data.len(), 24);
+        assert_eq!(keys(&data["1,1"]), ["x", "y"], "/v1 applies the projection");
+        let data = get_data(&app, "/v1/tiles").await;
+        assert_eq!(data["1,1"]["type"], 10);
+        assert!(data["1,1"].get("rentalPricePerDay").is_some());
+
+        let data = get_data(&app, "/v2/tiles?include=bogus&exclude=owner").await;
+        let k = keys(&data["1,1"]);
+        assert!(
+            !k.contains(&"owner".to_string()) && k.contains(&"estateId".to_string()),
+            "an include naming no valid field gives way to the exclude: {k:?}"
+        );
+
+        // A repeated key keeps its first value, as URLSearchParams.get does.
+        let data = get_data(&app, "/v2/tiles?x1=0&x1=5&x2=10&y1=0&y2=0").await;
+        assert_eq!(data.len(), 11, "x 0..=10 on row 0");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
