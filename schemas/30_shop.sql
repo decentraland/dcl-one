@@ -18014,9 +18014,9 @@ CREATE INDEX collection_event_tx_hash_idx
 -- nothing settled and doubled back, to 100, after a whole one. `pin_below`
 -- is where a pin's search for a checkpoint the subgraph serves goes on:
 -- only checkpoints under it are tried (NULL: from the newest).
--- `settled_walk_owner` and `settled_walk_epoch` name the walk on which no
--- candidate was owed: while it stands, an attempt skips the candidates
--- scan (the walk writes every new curation event's row itself).
+-- `debt_checked_at` is when an attempt last found no candidate owed: for a
+-- minute after it, attempts skip the candidates scan, so any debt, however
+-- stored, shows up within that.
 CREATE TABLE shop.curation_attestation (
     network text PRIMARY KEY,
     scan_id bigint NOT NULL DEFAULT 0,
@@ -18032,14 +18032,12 @@ CREATE TABLE shop.curation_attestation (
     failures integer NOT NULL DEFAULT 0,
     confirm_chunk integer NOT NULL DEFAULT 100,
     pin_below bigint,
-    settled_walk_owner bigint,
-    settled_walk_epoch bigint,
+    debt_checked_at timestamp without time zone,
     CONSTRAINT curation_attestation_network CHECK (network = 'matic'),
     CONSTRAINT curation_attestation_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
     CONSTRAINT curation_attestation_pinned CHECK (num_nulls(walk_owner, walk_epoch, deployment, block_number, block_hash) IN (0, 5)),
     CONSTRAINT curation_attestation_failures CHECK (failures >= 0),
-    CONSTRAINT curation_attestation_chunk CHECK (confirm_chunk > 0),
-    CONSTRAINT curation_attestation_settled CHECK (num_nulls(settled_walk_owner, settled_walk_epoch) IN (0, 2))
+    CONSTRAINT curation_attestation_chunk CHECK (confirm_chunk > 0)
 );
 
 -- The attestations the current scan of `shop.curation_attestation` read,

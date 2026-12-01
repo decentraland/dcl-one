@@ -87,8 +87,8 @@
 //!   send carries more requests than the round's size, an endpoint seen to
 //!   refuse arrays gets plain requests only, and a round a slow endpoint
 //!   cut with nothing settled is halved for the next. An attempt with
-//!   nothing to do ([`idle`]: nothing owed on the walk, or a finished scan
-//!   with nothing waiting) reads no candidate.
+//!   nothing to do ([`idle`]: a finished scan with nothing waiting, or
+//!   nothing owed a minute ago at most) reads no candidate.
 //!
 //! The fallback, if this assumption is ever refused, is proving each log
 //! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
@@ -322,7 +322,8 @@ pub(super) async fn attest_within(
     // deadline: the gate awaits it before the walk's own pass. A transaction
     // cut short is rolled back as its connection returns to the pool.
     let attempt = tokio::time::timeout(budget, async {
-        if backed_off(db).await? {
+        let (backed_off, scan_before) = backed_off(db).await?;
+        if backed_off {
             return Ok(());
         }
         let mut seen = None;
@@ -330,7 +331,7 @@ pub(super) async fn attest_within(
             db, rpc, graph, finalized, page, max_pages, &mut done, &mut seen,
         )
         .await;
-        settle(db, result, seen).await
+        settle(db, result, seen, scan_before).await
     })
     .await;
     match attempt {
@@ -364,83 +365,105 @@ fn out_of_budget(e: &anyhow::Error) -> bool {
         })
 }
 
-async fn backed_off(db: Db<'_>) -> anyhow::Result<bool> {
+/// Whether the repair is backed off, and its scan id as the attempt begins
+/// (0 before any pin, or no row): what a failure before the attempt sees
+/// anything else is fenced on ([`settle`]).
+async fn backed_off(db: Db<'_>) -> anyhow::Result<(bool, i64)> {
     let mut tx = db.begin().await?;
-    let backed_off: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.curation_attestation \
-                        WHERE network = $1 AND retry_after > timezone('UTC', now()))",
+    let state: Option<(bool, i64)> = sqlx::query_as(
+        "SELECT coalesce(retry_after > timezone('UTC', now()), false), scan_id \
+         FROM shop.curation_attestation WHERE network = $1",
     )
     .bind(ChainNet::Matic.db_name())
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(backed_off)
+    Ok(state.unwrap_or((false, 0)))
 }
 
+/// How long after an attempt found nothing owed the next one checks the
+/// debt again (the candidates scan, 100 to 160 ms on mainnet's volume, up
+/// to the finalized height then): any debt, whatever stored it, shows up
+/// within this.
+const DEBT_RECHECK: Duration = Duration::from_secs(60);
+
 /// Whether the repair has nothing to do now, read without the candidates
-/// scan: nothing was owed on the walk as it stands ([`settled_on`]), or the
-/// scan pinned on that walk is finished, its negatives checked, its
-/// re-scan not due, and no staged curation waits (one with no row, not
-/// disputed by the scan, not deferred). The steady state, a residual of
-/// disputes included, so costs two small reads an attempt. The walk is read
-/// only once the repair's own state could be idle, so an attempt with work
-/// to do reads it first in its own snapshot ([`start`]).
+/// scan:
+/// - an attempt found nothing owed less than [`DEBT_RECHECK`] ago
+///   ([`owed_nothing`]); or
+/// - the scan pinned on the walk as it stands is finished, its negatives
+///   checked, its re-scan not due, and no staged curation waits (one with
+///   no row, not disputed by the scan, not deferred), a residual of
+///   disputes included.
+///
+/// The repair's own row is read first, and the walk only for the second
+/// case, so an attempt with work to do reads the walk first in its own
+/// snapshot ([`start`]).
 async fn idle(db: Db<'_>) -> anyhow::Result<bool> {
     let mut tx = db.begin().await?;
-    let quiet: Option<((i64, i64), bool)> = sqlx::query_as::<_, (Option<i64>, Option<i64>, bool)>(
-        "SELECT coalesce(a.settled_walk_owner, a.walk_owner), coalesce(a.settled_walk_epoch, a.walk_epoch), \
-                a.settled_walk_owner IS NOT NULL \
-         FROM shop.curation_attestation a \
-         WHERE a.network = $1 \
-           AND (a.settled_walk_owner IS NOT NULL \
-                OR (a.finished_at IS NOT NULL AND a.negatives_at IS NOT NULL \
-                    AND a.negatives_at >= timezone('UTC', now()) - make_interval(secs => $2) \
-                    AND NOT EXISTS ( \
-                        SELECT 1 FROM shop.curation_attestation_staged s \
-                        LEFT JOIN shop.curation_attestation_retry r ON r.network = s.network \
-                             AND r.block_number = s.block_number AND r.log_index = s.log_index \
-                        WHERE s.network = a.network \
-                          AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                                          WHERE x.network = s.network AND x.block_number = s.block_number \
-                                            AND x.log_index = s.log_index) \
-                          AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
-                                          WHERE d.network = s.network AND d.block_number = s.block_number \
-                                            AND d.log_index = s.log_index AND d.scan_id = a.scan_id) \
-                          AND (r.retry_after IS NULL OR r.retry_after <= timezone('UTC', now())))))",
+    let row: Option<(bool, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT coalesce(a.debt_checked_at > timezone('UTC', now()) - make_interval(secs => $3), false), \
+                a.walk_owner, a.walk_epoch, \
+                (a.finished_at IS NOT NULL AND a.negatives_at IS NOT NULL \
+                 AND a.negatives_at >= timezone('UTC', now()) - make_interval(secs => $2) \
+                 AND NOT EXISTS ( \
+                     SELECT 1 FROM shop.curation_attestation_staged s \
+                     LEFT JOIN shop.curation_attestation_retry r ON r.network = s.network \
+                          AND r.block_number = s.block_number AND r.log_index = s.log_index \
+                     WHERE s.network = a.network \
+                       AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                                       WHERE x.network = s.network AND x.block_number = s.block_number \
+                                         AND x.log_index = s.log_index) \
+                       AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d \
+                                       WHERE d.network = s.network AND d.block_number = s.block_number \
+                                         AND d.log_index = s.log_index AND d.scan_id = a.scan_id) \
+                       AND (r.retry_after IS NULL OR r.retry_after <= timezone('UTC', now())))) \
+         FROM shop.curation_attestation a WHERE a.network = $1",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(RESCAN_AFTER.as_secs_f64())
+    .bind(DEBT_RECHECK.as_secs_f64())
     .fetch_optional(&mut *tx)
-    .await?
-    .and_then(|(owner, epoch, settled)| Some(((owner?, epoch?), settled)));
-    let Some((walk, _)) = quiet else {
-        tx.commit().await?;
-        return Ok(false);
+    .await?;
+    let idle = match row {
+        Some((true, ..)) => true,
+        Some((false, Some(owner), Some(epoch), true)) => {
+            reads_token(&mut *tx, ChainNet::Matic).await? == Some((owner, epoch))
+        }
+        _ => false,
     };
-    let idle = reads_token(&mut *tx, ChainNet::Matic).await? == Some(walk);
     tx.commit().await?;
     Ok(idle)
 }
 
-/// Records that nothing is owed on the walk the attempt `seen`: while that
-/// walk stands, [`idle`] skips the candidates scan. Every event the walk
-/// stores gets its row from its own log, so the debt only falls; a rewind,
-/// a rebuild or a new owner moves the walk, and the next attempt scans
-/// again. Fenced as the other scheduling writes ([`scheduling`]).
-async fn settled_on(db: Db<'_>, seen: Seen) -> anyhow::Result<()> {
+/// [`idle`] for tests, within a five-second budget.
+#[cfg(test)]
+pub(super) async fn idle_now(pool: &PgPool) -> bool {
+    let budget = Duration::from_secs(5);
+    let now = Instant::now();
+    let db = Db {
+        pool,
+        deadline: now + budget,
+        calls_end: now + budget - budget / 5,
+        call_cap: budget / 2,
+    };
+    idle(db).await.unwrap()
+}
+
+/// Records that the attempt that `seen` the repair found nothing owed, so
+/// that [`idle`] skips the debt check for [`DEBT_RECHECK`]. Fenced as the
+/// other scheduling writes ([`scheduling`]).
+async fn owed_nothing(db: Db<'_>, seen: Seen) -> anyhow::Result<()> {
     let Some(mut tx) = scheduling(db, seen).await? else {
         return Ok(());
     };
     sqlx::query(
-        "INSERT INTO shop.curation_attestation AS a (network, settled_walk_owner, settled_walk_epoch) \
-         VALUES ($1, $2, $3) \
-         ON CONFLICT (network) DO UPDATE \
-         SET settled_walk_owner = EXCLUDED.settled_walk_owner, settled_walk_epoch = EXCLUDED.settled_walk_epoch \
-         WHERE a.scan_id = $4",
+        "INSERT INTO shop.curation_attestation AS a (network, debt_checked_at) \
+         VALUES ($1, timezone('UTC', now())) \
+         ON CONFLICT (network) DO UPDATE SET debt_checked_at = EXCLUDED.debt_checked_at \
+         WHERE a.scan_id = $2",
     )
     .bind(ChainNet::Matic.db_name())
-    .bind(seen.walk.0)
-    .bind(seen.walk.1)
     .bind(seen.scan_id)
     .execute(&mut *tx)
     .await?;
@@ -453,8 +476,13 @@ async fn settled_on(db: Db<'_>, seen: Seen) -> anyhow::Result<()> {
 /// budget that ran out changes nothing. Only while what the attempt `seen`
 /// still stands ([`scheduling`]): a superseded attempt leaves its
 /// successor's backoff alone. One that failed before it saw anything backs
-/// off without counting a failure.
-async fn settle(db: Db<'_>, result: anyhow::Result<()>, seen: Option<Seen>) -> anyhow::Result<()> {
+/// off without counting a failure, fenced on the scan id it began on.
+async fn settle(
+    db: Db<'_>,
+    result: anyhow::Result<()>,
+    seen: Option<Seen>,
+    scan_before: i64,
+) -> anyhow::Result<()> {
     let net = ChainNet::Matic.db_name();
     let failed = match result {
         Ok(()) => false,
@@ -469,15 +497,18 @@ async fn settle(db: Db<'_>, result: anyhow::Result<()>, seen: Option<Seen>) -> a
     };
     let Some(seen) = seen else {
         // A failure before the attempt saw anything (its own first reads):
-        // it backs off all the same, without counting toward a new pin.
+        // it backs off all the same, without counting toward a new pin, and
+        // only the scan it began on (`scan_before`), never a successor's.
         if failed {
             let mut tx = db.begin().await?;
             sqlx::query(
                 "INSERT INTO shop.curation_attestation AS a (network, retry_after) \
                  VALUES ($1, timezone('UTC', now()) + interval '30 seconds') \
-                 ON CONFLICT (network) DO UPDATE SET retry_after = greatest(a.retry_after, EXCLUDED.retry_after)",
+                 ON CONFLICT (network) DO UPDATE SET retry_after = greatest(a.retry_after, EXCLUDED.retry_after) \
+                 WHERE a.scan_id = $2",
             )
             .bind(net)
+            .bind(scan_before)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -622,7 +653,7 @@ async fn run(
     };
     *seen = Some(saw);
     if start.owed.is_empty() {
-        return settled_on(db, saw).await;
+        return owed_nothing(db, saw).await;
     }
     // The scan goes on while the walk it was pinned on stands; a finished
     // one starts again once due, an unfinished one after failing
@@ -939,13 +970,14 @@ fn check_meta(meta: &Value, scan: &Scan) -> anyhow::Result<()> {
     );
     anyhow::ensure!(
         meta["deployment"].as_str() == Some(scan.deployment.as_str()),
-        "the subgraph answered from deployment {:?}, not the pinned {}",
-        meta["deployment"],
+        "the subgraph answered from deployment {}, not the pinned {}",
+        clip(&meta["deployment"].to_string()),
         scan.deployment
     );
     anyhow::ensure!(
         number == Some(scan.block_number) && hash.as_deref() == Some(scan.block_hash.as_str()),
-        "the subgraph answered at block {number:?} {hash:?}, not the pinned {} {}",
+        "the subgraph answered at block {number:?} {}, not the pinned {} {}",
+        clip(hash.as_deref().unwrap_or("none")),
         scan.block_number,
         scan.block_hash
     );
@@ -959,23 +991,28 @@ fn meta_hash(meta: &Value, block: i64, scan: &Scan) -> Result<String, String> {
     if meta["deployment"].as_str() != Some(scan.deployment.as_str()) {
         return Err(format!(
             "deployment {}, not the pinned {}",
-            meta["deployment"], scan.deployment
+            clip(&meta["deployment"].to_string()),
+            scan.deployment
         ));
     }
     if meta["hasIndexingErrors"] != Value::Bool(false) {
-        return Err(format!("hasIndexingErrors {}", meta["hasIndexingErrors"]));
+        return Err(format!(
+            "hasIndexingErrors {}",
+            clip(&meta["hasIndexingErrors"].to_string())
+        ));
     }
     if block > scan.block_number || meta["block"]["number"].as_i64() != Some(block) {
         return Err(format!(
             "block {} for height {block} (pinned at {})",
-            meta["block"]["number"], scan.block_number
+            clip(&meta["block"]["number"].to_string()),
+            scan.block_number
         ));
     }
     meta["block"]["hash"]
         .as_str()
         .map(str::to_ascii_lowercase)
         .filter(|h| is_tx_hash(h))
-        .ok_or_else(|| format!("block hash {}", meta["block"]["hash"]))
+        .ok_or_else(|| format!("block hash {}", clip(&meta["block"]["hash"].to_string())))
 }
 
 /// The subgraph within an attempt's budget: each call waits `cap` at most,
@@ -1010,9 +1047,9 @@ impl Budgeted<'_> {
         {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(crate::chain_index::graph::GraphQueryError::Refused(e))) => {
-                Err(GraphRefused(e).into())
+                Err(GraphRefused(clip(&e)).into())
             }
-            Ok(Err(e)) => Err(anyhow::anyhow!("subgraph: {e}")),
+            Ok(Err(e)) => Err(anyhow::anyhow!("subgraph: {}", clip(&e.to_string()))),
             Err(_) if wait < self.cap => Err(OutOfBudget.into()),
             Err(_) => Err(anyhow::anyhow!(
                 "the subgraph did not answer within {:?}",
@@ -1221,7 +1258,7 @@ async fn read_pages(
                 Err(why) => {
                     let id = c["id"].as_str().unwrap_or_default();
                     let (collection, log_index) = identity_of(id).ok_or_else(|| {
-                        anyhow::anyhow!("the subgraph's curation {id:?} names no event: {why}")
+                        anyhow::anyhow!("the subgraph's curation {} names no event: {why}", clip(id))
                     })?;
                     let time = c["timestamp"].as_str().and_then(|t| t.parse::<i64>().ok());
                     for candidate in owed.iter().filter(|o| {
@@ -2449,35 +2486,56 @@ async fn save(
 /// the read in flight instead of starting its own.
 const STATUS_FOR: Duration = Duration::from_secs(30);
 
-/// The last status read, by database, and when.
-static STATUS: std::sync::LazyLock<tokio::sync::Mutex<HashMap<String, (Instant, Value)>>> =
+/// How long a status read may take, from waiting for a connection to its
+/// last statement: past it, the counts are unknown.
+const STATUS_WITHIN: Duration = Duration::from_secs(2);
+
+/// One database's last status read and when, behind its own lock: a call
+/// waits on the read in flight for its database only.
+type StatusSlot = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, Value)>>>;
+
+/// The status slots, by database server and name.
+static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// The repair's state for `/v1/indexes` ([`read_status`]), read at most once
-/// every [`STATUS_FOR`].
+/// every [`STATUS_FOR`] per database.
 pub async fn status(pool: &PgPool) -> Value {
-    let database = pool
-        .connect_options()
-        .get_database()
-        .unwrap_or_default()
-        .to_string();
-    let mut last = STATUS.lock().await;
-    if let Some((at, status)) = last.get(&database)
+    let options = pool.connect_options();
+    let database = format!(
+        "{}:{}/{}",
+        options.get_host(),
+        options.get_port(),
+        options.get_database().unwrap_or_default()
+    );
+    let slot = STATUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(database)
+        .or_default()
+        .clone();
+    let mut last = slot.lock().await;
+    if let Some((at, status)) = last.as_ref()
         && at.elapsed() < STATUS_FOR
     {
         return status.clone();
     }
     let status = read_status(pool).await;
-    last.insert(database, (Instant::now(), status.clone()));
+    *last = Some((Instant::now(), status.clone()));
     status
 }
 
-/// The repair's state, read in one snapshot within two seconds: the counts
-/// at or below the collections walk's cursor, the disagreements, the
-/// deferred events, and the scan. A count it cannot read (in time) is
-/// unknown (null), never 0: so is every count while the walk has no cursor.
+/// The repair's state, read in one snapshot within [`STATUS_WITHIN`] (the
+/// wait for a connection included): the counts at or below the collections
+/// walk's cursor, the disagreements, the deferred events, and the scan. A
+/// count it cannot read (in time) is unknown (null), never 0: so is every
+/// count while the walk has no cursor.
 pub(super) async fn read_status(pool: &PgPool) -> Value {
-    match status_snapshot(pool).await {
+    let read = match tokio::time::timeout(STATUS_WITHIN, status_snapshot(pool)).await {
+        Ok(read) => read,
+        Err(_) => Err(anyhow::anyhow!("no answer within {STATUS_WITHIN:?}")),
+    };
+    match read {
         Ok(status) => status,
         Err(e) => {
             tracing::warn!(
@@ -2561,4 +2619,39 @@ pub async fn warn_without_source(pool: &PgPool) -> Option<curations::RepairCount
         );
         counts
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text the subgraph answers is bounded wherever a diagnostic quotes it:
+    /// a deployment of several kilobytes gives a line of a few hundred bytes,
+    /// in the pin's check and in a negative's height check alike.
+    #[test]
+    fn diagnostics_bound_the_subgraphs_text() {
+        let tail = "untrusted-tail";
+        let foreign = "x".repeat(8192) + tail;
+        let scan = Scan {
+            id: 1,
+            walk: (1, 0),
+            deployment: "known".into(),
+            block_number: 10,
+            block_hash: format!("0x{:064x}", 1),
+            last_id: String::new(),
+            finished: false,
+            negatives_done: false,
+        };
+        let meta = json!({ "hasIndexingErrors": false, "deployment": foreign,
+                           "block": { "number": 10, "hash": scan.block_hash } });
+        let pinned = check_meta(&meta, &scan).unwrap_err().to_string();
+        let height = meta_hash(&meta, 10, &scan).unwrap_err();
+        for why in [pinned, height] {
+            assert!(
+                why.len() < 400 && !why.contains(tail),
+                "{} bytes",
+                why.len()
+            );
+        }
+    }
 }

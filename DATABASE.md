@@ -4065,9 +4065,10 @@ correctly indexed view of the same Polygon deployment.
   Each subgraph call and each RPC request takes at most half the budget.
   The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
   round a slow endpoint cut with nothing settled, and double back after a
-  whole one. A subgraph that fails or stalls, or an attempt that fails on
-  its own first reads, backs the repair off on its own (`retry_after`, 30 seconds doubling, at most an hour), and
-  the walk goes on publishing.
+  whole one. A subgraph that fails or stalls backs the repair off on its own
+  (`retry_after`, 30 seconds doubling, at most an hour), and the walk goes on
+  publishing. So does an attempt that fails on its own first reads, without
+  counting a failure, and only for the scan it began on, never a successor's.
 - **Every completed request is kept.** A step that takes several requests
   goes on, in the next attempt, from the last one that completed:
   - the pin's search mark;
@@ -4107,8 +4108,9 @@ correctly indexed view of the same Polygon deployment.
 
   A count that cannot be read is null, never 0; so is every count while the
   collections walk has no cursor. One read serves the `/v1/indexes` calls of
-  thirty seconds (a call waits on the read in flight), and a read that takes
-  more than two seconds answers null counts.
+  thirty seconds for its database server and name; a call waits only on the
+  read in flight for its own database. A read that takes more than two
+  seconds, the wait for a connection included, answers null counts.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:
@@ -4119,14 +4121,21 @@ correctly indexed view of the same Polygon deployment.
     has work; the negatives check reuses its rows. `repair_counts` runs once
     per `/v1/indexes` read (shared for thirty seconds, cut at two) and once at
     startup on an owner without a subgraph.
-  - **The idle check.** Every gate attempt first makes two small reads: the
-    repair's row with its staged events, then the walk's cursor. When there
-    is nothing to do, the attempt reads no candidate. That covers nothing
-    owed on the walk as it stands (`settled_walk_owner`,
-    `settled_walk_epoch`), and a finished scan whose negatives are checked,
-    whose re-scan isn't due and which has no staged event waiting. The
-    second case includes a residual of disputes. The steady state therefore
-    costs no history scan, apart from the daily re-scan.
+  - **The idle check.** Every gate attempt first reads the repair's row.
+    When there is nothing to do, the attempt reads no candidate. There are
+    two such cases:
+    - an attempt found nothing owed less than a minute ago
+      (`debt_checked_at`). The next debt check then runs up to the
+      finalized height, so any debt, whatever stored it, shows up within a
+      minute.
+    - the scan pinned on the walk as it stands (the walk's cursor is read
+      for this case only) is finished, its negatives are checked, its
+      re-scan isn't due, and no staged event is waiting. A residual of
+      disputes counts.
+
+    The steady state therefore costs one debt check a minute (100 to
+    160 ms) while nothing is owed, and none with a quiet scan, apart from
+    the daily re-scan.
   - **Measured cost.** On mainnet's volume, synthetic (about 3 million
     `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
