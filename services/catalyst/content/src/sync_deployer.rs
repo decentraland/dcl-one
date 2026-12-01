@@ -827,16 +827,22 @@ async fn flush_batch(
             .map_err(|e| SyncError::Storage(e.to_string()))?;
         // An entity file another process removed (a refused read-through, a corrupt-file
         // eviction) is stored again from the bytes this entity was validated from; a withheld
-        // (denylisted) one is not, and the entity is left out as before.
+        // (denylisted) one is not, and an entity whose file could not be stored is left out as
+        // a missing one is, without failing the rest of the batch.
         for e in &entities {
             if !stored.get(&e.entity_id).copied().unwrap_or(false)
                 && !storage.withholds(&e.entity_id)
             {
-                storage
-                    .store(&e.entity_id, e.entity_file.clone())
-                    .await
-                    .map_err(|e| SyncError::Storage(e.to_string()))?;
-                stored.insert(e.entity_id.clone(), true);
+                match storage.store(&e.entity_id, e.entity_file.clone()).await {
+                    Ok(()) => {
+                        stored.insert(e.entity_id.clone(), true);
+                    }
+                    Err(error) => tracing::warn!(
+                        entity_id = e.entity_id,
+                        %error,
+                        "a removed entity file could not be stored again; the entity is left out"
+                    ),
+                }
             }
         }
         entities.retain(|e| {
