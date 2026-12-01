@@ -676,6 +676,18 @@ pub const LIVE_SCENE_RINGS: RangeInclusive<u16> = 0..=4;
 pub const NEAR_LOD_RINGS: RangeInclusive<u16> = 1..=8;
 /// The values the "Far LOD Ring" setting takes, in parcel rings.
 pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
+/// The largest imposter tile level (tiles of 2^level parcels a side) a far LOD may sit in. The
+/// imposters split any tile with a stand-in's parcel in it down to single parcels; keeping far
+/// LODs out of larger tiles keeps that split to the small tiles near the player, so the edge
+/// between far LODs and imposters falls on a tile boundary. At the default imposter distances
+/// tiles of level 2 (4 parcels a side) start 200 m away, so far LODs end between about 200 m and
+/// 290 m, depending on how the tiles align. The edge has no hysteresis: holding a far LOD past it
+/// would split a level-2 tile, so a far LOD goes, and its tile is drawn, as soon as the focus
+/// parcel moves its tile out of level 1.
+/// The stand-ins keep to it (`scene_runner::scene_lod`), and the far LOD count follows the edge
+/// it gives ([`AppConfig::far_lods_cap`]).
+pub const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
+
 /// The values the "Imposter Ring" setting takes, in parcel rings. The last one is no limit.
 pub const IMPOSTER_RINGS: RangeInclusive<u16> = 20..=150;
 
@@ -888,13 +900,16 @@ impl AppConfig {
         let ring = self
             .far_lod_ring
             .clamp(*FAR_LOD_RINGS.start(), *FAR_LOD_RINGS.end());
-        match self.scene_imposter_distances.as_slice() {
-            [_, second, _, ..] => {
-                let tiles_end = (second + 64.0 * std::f32::consts::SQRT_2) / 16.0;
-                ring.min(tiles_end as u16)
-            }
-            _ => ring,
+        // the first tiles too large for a far LOD start at this distance, if the list has any
+        let too_large = FAR_LOD_MAX_TILE_LEVEL + 1;
+        if self.scene_imposter_distances.len() <= too_large {
+            return ring;
         }
+        let tile = 16.0 * (1 << too_large) as f32;
+        let tiles_end = (self.scene_imposter_distances[FAR_LOD_MAX_TILE_LEVEL]
+            + tile * std::f32::consts::SQRT_2)
+            / 16.0;
+        ring.min(tiles_end as u16)
     }
 
     /// How many scenes may load or show a far LOD (the asset pipeline's simplified mesh) at once,
@@ -1122,7 +1137,7 @@ impl AppConfig {
     /// gen 6: new defaults for the player speeds and jump heights, which now measure a jump
     /// released at once. A value still on its old default moves to the new default.
     /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
-    /// the nearest live ring, and both distances go back to their defaults.
+    /// the widest live ring inside it, and both distances go back to their defaults.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -1156,9 +1171,9 @@ impl AppConfig {
             }
         }
         if self.settings_generation < 7 {
-            // the load distance settings are gone: a raised one becomes the nearest live ring,
-            // so one just past the default does not start a ring of scenes more
-            let covering = (self.scene_load_distance / 16.0).round() as u16;
+            // the load distance settings are gone: a raised one becomes the widest live ring
+            // inside it, so the migration runs no more scenes than the distance did
+            let covering = (self.scene_load_distance / 16.0).floor() as u16;
             let mut ring = self.live_scene_ring;
             if self.scene_load_distance > default.scene_load_distance {
                 ring = ring.max(covering);
@@ -3738,9 +3753,10 @@ mod tests {
         // the default distance, and one below it, keep the ring
         assert_eq!(migrated(10.0, 1), (10.0, 1));
         assert_eq!(migrated(0.0, 0), (10.0, 0));
-        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m is nearest to ring 1
+        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m and 47 m round down
         assert_eq!(migrated(48.0, 1), (10.0, 3));
         assert_eq!(migrated(17.0, 1), (10.0, 1));
+        assert_eq!(migrated(47.0, 1), (10.0, 2));
         assert_eq!(migrated(150.0, 1), (10.0, 4));
         // a ring already wider stays
         assert_eq!(migrated(20.0, 3), (10.0, 3));

@@ -39,7 +39,10 @@ use common::{
     bounds_calc::scene_regions,
     partition::{LoadPriority, Tier},
     sets::SceneSets,
-    structs::{AppConfig, PreviewMode, SceneMeta, FAR_LOD_RINGS, LIVE_SCENE_RINGS, NEAR_LOD_RINGS},
+    structs::{
+        AppConfig, PreviewMode, SceneMeta, FAR_LOD_MAX_TILE_LEVEL, FAR_LOD_RINGS, LIVE_SCENE_RINGS,
+        NEAR_LOD_RINGS,
+    },
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -119,16 +122,6 @@ impl Rings {
         self.far.max(self.near_keep)
     }
 }
-
-/// The largest imposter tile level (tiles of 2^level parcels a side) a far LOD may sit in. The
-/// imposters split any tile with a stand-in's parcel in it down to single parcels; keeping far
-/// LODs out of larger tiles keeps that split to the small tiles near the player, so the edge
-/// between far LODs and imposters falls on a tile boundary. At the default imposter distances
-/// tiles of level 2 (4 parcels a side) start 200 m away, so far LODs end between about 200 m and
-/// 290 m, depending on how the tiles align. The edge has no hysteresis: holding a far LOD past it
-/// would split a level-2 tile, so a far LOD goes, and its tile is drawn, as soon as the focus
-/// parcel moves its tile out of level 1.
-pub(crate) const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
 
 /// The imposters' tile layout around the focus, which they write when it changes.
 /// `SceneLodPlugin` registers it as `Off`, which only an app without the imposter plugin keeps;
