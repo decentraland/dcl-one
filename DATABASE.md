@@ -177,14 +177,17 @@ references; a content deploy waits at most 5 s for it and answers 503 past
 that. The peer-sync flush (read-through's too) takes the shared side in its
 batch transaction and probes the batch's distinct files there. A missing
 entity file is stored again from the bytes the buffered entity was validated
-from; an entity whose content file is gone is left out and recorded in
-`content.failed_deployments` for the retry worker, and the rest commits.
+from, unless the denylist withholds the entity; an entity whose file stays
+gone is left out and recorded in `content.failed_deployments` for the retry
+worker, and the rest commits.
 Content's two entity-file evictions run in any `serve` process under the
 exclusive lock, waiting at most 1 s and keeping the file past that: a
 refused or undecided read-through copy is unlinked only if no reference
 names it (its own `content.failed_deployments` rows aside, since a retry
-fetches the entity again), and a corrupt entity file is re-read and
-re-verified there before it is unlinked. So neither removes a valid entity
+fetches the entity again), and a corrupt entity file is moved aside and its
+moved bytes re-verified there before they are unlinked (a valid moved copy
+goes back unless a newer one took the path), so a valid copy another
+process stores without the lock meanwhile stays. So neither removes a valid entity
 file of a deployment another process committed, and a sync leader that buffered
 the entity stores it again in its flush. So the unlinks that skip the age
 floor never remove a file a content deployment commits: the history prune
