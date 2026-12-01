@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import time
 
 FALLBACK_MIRROR = 'https://mirrors.edge.kernel.org/ubuntu/'
@@ -16,6 +17,19 @@ def resolves(host):
         socket.getaddrinfo(host, 443)
     except OSError:
         return False
+    return True
+
+
+def prefer_fallback(mirrors):
+    if not mirrors.is_file():
+        return False
+    listed = mirrors.read_text()
+    preferred = f'{FALLBACK_MIRROR}\tpriority:0\n'
+    if listed.startswith(preferred):
+        return False
+    retained = [line for line in listed.splitlines(keepends=True)
+                if line.split()[:1] != [FALLBACK_MIRROR]]
+    mirrors.write_text(preferred + ''.join(retained))
     return True
 
 
@@ -36,16 +50,8 @@ def configure(apt_root):
             path.write_text(updated)
             print(f'Using the Ubuntu archive in {path.name}', flush=True)
     mirrors = apt_root / 'apt-mirrors.txt'
-    if mirrors.is_file():
-        listed = mirrors.read_text()
-        if not any(line.split()[:1] == [FALLBACK_MIRROR] for line in listed.splitlines()):
-            if resolves('archive.ubuntu.com'):
-                # APT tries an unprioritized mirror after the runner's numbered mirrors.
-                separator = '\n' if listed and not listed.endswith('\n') else ''
-                mirrors.write_text(f'{listed}{separator}{FALLBACK_MIRROR}\n')
-            else:
-                mirrors.write_text(f'{FALLBACK_MIRROR}\tpriority:0\n{listed}')
-                print('archive.ubuntu.com does not resolve; trying mirrors.edge.kernel.org first', flush=True)
+    if mirrors.is_file() and not resolves('archive.ubuntu.com') and prefer_fallback(mirrors):
+        print('archive.ubuntu.com does not resolve; trying mirrors.edge.kernel.org first', flush=True)
     config = apt_root / 'apt.conf.d/80-bevy-ci-network'
     config.write_text('Acquire::Retries "3";\n'
                       'Acquire::http::Timeout "30";\n'
@@ -58,8 +64,27 @@ def install(packages, apt_root=Path('/etc/apt')):
     env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_SUSPEND': '1'}
     started = time.monotonic()
     # Do not proceed with stale indexes when any repository update fails.
-    subprocess.run(['apt-get', '-o', 'APT::Update::Error-Mode=any', 'update'],
-                   env=env, check=True)
+    update = ['apt-get', '-o', 'APT::Update::Error-Mode=any', 'update']
+    try:
+        result = subprocess.run(update, env={**env, 'LC_ALL': 'C'}, check=True,
+                                stderr=subprocess.PIPE, text=True)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr or ''
+        print(detail, end='', file=sys.stderr)
+        mirrors = apt_root / 'apt-mirrors.txt'
+        network_errors = ('connect', 'timed out', 'timeout', 'resolving', 'resolve',
+                          'server fd', 'network is unreachable', 'tls handshake')
+        failed_transfer = any(f'Failed to fetch mirror+file:{mirrors}/' in line
+                              and any(reason in line.lower() for reason in network_errors)
+                              for line in detail.splitlines())
+        if not failed_transfer or not prefer_fallback(mirrors):
+            raise
+        print('Ubuntu mirror transfer failed; retrying the signed index update via '
+              'mirrors.edge.kernel.org', flush=True)
+        subprocess.run(update, env=env, check=True)
+    else:
+        if result.stderr:
+            print(result.stderr, end='', file=sys.stderr)
     subprocess.run(['apt-get', 'install', '--yes', '--no-install-recommends', *packages],
                    env=env, check=True)
     print(f'Linux dependency installation: {time.monotonic() - started:.1f}s', flush=True)
