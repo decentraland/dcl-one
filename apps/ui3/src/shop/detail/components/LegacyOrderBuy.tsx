@@ -43,6 +43,8 @@ export type LegacyOrderBuyProps = {
   portal?: boolean;
   /** Reads the Estate registry (defaults to the node's read relay for the order's chain). */
   reader?: ChainReader;
+  /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
+  changed?: boolean;
 };
 
 type Phase = { kind: "review" } | { kind: "working"; step: OrderPhase } | { kind: "success"; txHash: string } | PurchaseFailure;
@@ -53,7 +55,7 @@ const STEP_TEXT: Record<OrderPhase, string> = {
   pending: "Waiting for the transaction to confirm…",
 };
 
-export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, portal, reader }: LegacyOrderBuyProps) {
+export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, quoted, onClose, onDone, onPending, wait, portal, reader, changed = false }: LegacyOrderBuyProps) {
   const wallet = useShopWallet();
   const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
@@ -92,7 +94,7 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
         : estate && !fingerprint.value
           ? "Reading this Estate's parcels…"
           : null;
-  const ready = !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
+  const ready = !changed && !blocked && !wrongNetwork && wallet.chainId === chainId && (!moved || accepted);
   const busy = phase.kind === "working";
   const title = `Buy ${name}`;
 
@@ -158,6 +160,11 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
                 <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} disabled={busy} />
                 The price changed from {formatMana(quoted!, { group: true })} MANA to {formatMana(price, { group: true })} MANA. Buy at the new price.
               </label>
+            ) : null}
+            {changed && phase.kind === "review" ? (
+              <p className="shop-orderbuy__note" role="status" data-testid="purchase-changed">
+                This listing changed. Close and review it again.
+              </p>
             ) : null}
             {blocked ? <p className="shop-orderbuy__note" role="status">{blocked}</p> : null}
             {!blocked && wrongNetwork ? (

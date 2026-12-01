@@ -683,6 +683,47 @@ describe("a LAND legacy order, bought from its token page", () => {
     }
   });
 
+  it("web3: an order dialog left open while the token's resales read lands with a trade asks for review again, and its Buy stays off", async () => {
+    const wallet = fakeWallet({ chainId: 1 });
+    const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });
+    let releaseResales = (): void => undefined;
+    const resalesHeld = new Promise<void>((r) => (releaseResales = r));
+    try {
+      const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL_ROW], total: 1 });
+      // A signed resale of this very token, on its chain, that the item's resales read only now answers with.
+      const resale = { ...RESALE_WEARABLE, contractAddress: BOOK.land, tokenId: TOKEN_ID, itemId: "0", chainId: 1, network: "ETHEREUM", tradeId: "trade-new", category: "parcel" };
+      const client = catalogClient("ok", {
+        "/v1/nfts": nfts,
+        "/v1/items": { data: [], total: 0 },
+        "/v3/catalog/unified": async (url: URL) => {
+          if (!url.searchParams.get("itemId")) return { data: [], total: 0 };
+          await resalesHeld;
+          return { data: [resale], total: 1 };
+        },
+      });
+      const host = fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet });
+      render(
+        <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${BOOK.land}/${TOKEN_ID}`} session="web3" host={host} client={client} offers={fixtureOfferSource({ kind: "parcel" })}>
+          <ItemDetailRoute />
+        </ShopHarness>,
+      );
+      const buy = await screen.findByTestId("cta-buy");
+      await waitFor(() => expect(buy).toBeEnabled());
+      fireEvent.click(buy);
+      const dialog = await screen.findByTestId("legacy-order-buy");
+      const confirm = within(dialog).getByTestId("order-buy");
+      await waitFor(() => expect(confirm).toBeEnabled());
+      expect(within(dialog).queryByTestId("purchase-changed")).toBeNull();
+      await act(async () => releaseResales());
+      expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+      expect(within(dialog).getByTestId("order-buy")).toBeDisabled();
+      await act(async () => fireEvent.click(within(dialog).getByTestId("order-buy")));
+      expect(wallet.sent).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
   it("web3: a bought order keeps its success up, and the page reads the token again only once it closes", async () => {
     const wallet = fakeWallet({ chainId: 1 });
     const restore = fakeChain({ contracts: { [manaToken(CHAIN.ETHEREUM).address]: { abi: ERC20_ABI, answer: () => 0n } } });

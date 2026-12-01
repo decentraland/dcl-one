@@ -43,6 +43,8 @@ type Opts = {
   seenAt?: number;
   /** More pages the dialog may lead to. */
   routes?: Record<string, ReactNode>;
+  /** The page has moved to another asset or listing since the dialog opened. */
+  changed?: boolean;
 };
 
 function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
@@ -59,7 +61,7 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
   const resume = opts.resume ? { account: opts.resume.account ?? BOOK.buyer.toLowerCase(), lineId: opts.resume.lineId ?? first.id, credits: opts.resume.credits } : null;
   const dialog = (
     <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
-      <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} />
+      <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={opts.changed} />
     </DemoShell>
   );
   const view = render(opts.strict ? <StrictMode>{dialog}</StrictMode> : dialog);
@@ -183,6 +185,18 @@ describe("Buy now's dialog", () => {
       await waitFor(() => expect(within(dialog).getByTestId("buy-modal-buy")).toBeEnabled());
       expect(within(dialog).queryByTestId("price-changed")).toBeNull();
     });
+  });
+
+  it("opened on a listing the page has since moved from: Buy stays off once the check answers, and the dialog asks to review again", async () => {
+    const check = heldOffers();
+    const { line, lineId } = renderBuy({ session: "web2" }, { seenAt: Date.now(), changed: true, tweak: (d) => void (d.services.fetchOffers = check.fetchOffers) });
+    const dialog = await settledDialog();
+    await check.answer({ [lineId]: line.seen! });
+    expect(await within(dialog).findByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
   });
 
   it("a check still running after a moment says why Buy waits, and the notice goes with the answer", async () => {

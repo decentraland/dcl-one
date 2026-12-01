@@ -10,7 +10,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Button, EmptyState, ShopBadgeSkeleton, Tooltip } from "@dcl/one-ui";
 import { useCart } from "../cart/store";
-import { sameAsset, type AssetId } from "@shop/model/asset";
+import { assetKey, sameAsset, type AssetId } from "@shop/model/asset";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef, type PurchaseOffer } from "@shop/model/purchase";
@@ -521,6 +521,12 @@ export default function ItemDetail() {
 
   const cartLines = useCart((s) => s.lines);
   const cartInput = cardInput && asset ? { ...cardInput, asset, listing: listingRef } : null;
+  // What a purchase dialog opens on, and is held to: the asset and the listing the buyer reviewed. Once the page moves
+  // to another asset or listing, an open dialog asks for review again instead of buying (a payment it already sent
+  // keeps being tracked).
+  const reviewKey = asset ? [assetKey(asset), listingRef.tradeId ?? "", listingRef.orderId ?? "", listingRef.acquisition ?? ""].join("|") : null;
+  // Buy now's line as the page has it now, with the offer the buyer sees.
+  const liveBuyLine = cartInput ? { ...cartInput, seen: offer ?? null } : null;
   const cartLine = cartInput ? cartLines.find((l) => sameAsset(l.asset, cartInput.asset) && (l.listing.tradeId ?? "") === (cartInput.listing.tradeId ?? "")) : undefined;
   const stockCap = isTokenRoute ? 1 : typeof current.available === "number" ? current.available : Infinity;
   const atStockCap = !!cartLine && cartLine.quantity >= stockCap;
@@ -529,7 +535,8 @@ export default function ItemDetail() {
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
   const [resaleListOpen, setResaleListOpen] = useState(false);
-  const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null } | null>(null);
+  // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
+  const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
   // unmounts, not while it shows: the read drops the token until it answers, and would take the dialog with it.
   const { arm: readOrderAgainOnClose, fire: readIfOrdered } = useReadOnClose(invalidateShopQueries);
@@ -537,10 +544,11 @@ export default function ItemDetail() {
     setBuyingOrder(null);
     readIfOrdered();
   };
-  const [buyingMixed, setBuyingMixed] = useState<{ line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment } | null>(null);
+  const [buyingMixed, setBuyingMixed] = useState<{ line: CartAddInput; offer: PurchaseOffer; mixed: MixedPayment; reviewed: string | null } | null>(null);
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
-  const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null } | null>(null);
+  // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
+  const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null } | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
     if (search.get("buy") !== "resume" || session.kind === "signedOut" || !account) return;
@@ -654,11 +662,11 @@ export default function ItemDetail() {
   const onBuy = (method: PaymentMethod, _offer?: unknown, mixed?: MixedPayment) => {
     if (!cartInput) return;
     if (mixed && method === "mana" && offer) {
-      setBuyingMixed({ line: cartInput, offer, mixed });
+      setBuyingMixed({ line: cartInput, offer, mixed, reviewed: reviewKey });
       return;
     }
     if (legacyOrder && method === "mana" && offer && offerSettlementKey(offer, "mana")?.call.kind === "one") {
-      setBuyingOrder({ order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null });
+      setBuyingOrder({ order: legacyOrder, quoted: orderQuote?.method === "mana" ? orderQuote.amount : null, reviewed: reviewKey });
       return;
     }
     launch({ line: cartInput, method, offer }, (to) => navigate(to));
@@ -911,7 +919,7 @@ export default function ItemDetail() {
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onAddToCart={onAddToCart}
-                  onBuyNow={inPlace ? () => setBuyNow({ resume: null }) : undefined}
+                  onBuyNow={inPlace && liveBuyLine ? () => setBuyNow({ resume: null, line: liveBuyLine, reviewed: reviewKey }) : undefined}
                 />
                 )
               ) : (
@@ -1022,13 +1030,14 @@ export default function ItemDetail() {
         }}
       >
         <Suspense fallback={null}>
-          {buyNow && inPlace && cartInput ? (
+          {buyNow && (buyNow.line || (inPlace && liveBuyLine)) ? (
             <BuyModal
-              line={{ ...cartInput, seen: offer ?? null }}
+              line={buyNow.line ?? liveBuyLine!}
               returnPath={itemHref}
               resume={buyNow.resume}
-              onResumeUsed={() => setBuyNow((b) => (b ? { resume: null } : b))}
+              onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={() => setBuyNow(null)}
+              changed={!!buyNow.line && buyNow.reviewed !== reviewKey}
             />
           ) : null}
           {buyingMixed ? (
@@ -1036,6 +1045,7 @@ export default function ItemDetail() {
               line={buyingMixed.line}
               offer={buyingMixed.offer}
               mixed={buyingMixed.mixed}
+              changed={buyingMixed.reviewed !== reviewKey}
               onClose={() => setBuyingMixed(null)}
               onDone={() => invalidateShopQueries()}
             />
@@ -1047,6 +1057,7 @@ export default function ItemDetail() {
               tokenId={routeTokenId}
               order={buyingOrder.order}
               quoted={buyingOrder.quoted}
+              changed={buyingOrder.reviewed !== reviewKey}
               onClose={closeOrderBuy}
               onDone={readOrderAgainOnClose}
               onPending={readOrderAgainOnClose}

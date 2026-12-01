@@ -87,6 +87,8 @@ export type CombinedBuyProps = {
   onClose(): void;
   onDone?(txHash: string | null): void;
   portal?: boolean;
+  /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
+  changed?: boolean;
 };
 
 type CombinedPhase =
@@ -888,7 +890,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
   };
 }
 
-export default function CombinedBuy({ line, offer, mixed, onClose, onDone, portal }: CombinedBuyProps) {
+export default function CombinedBuy({ line, offer, mixed, onClose, onDone, portal, changed = false }: CombinedBuyProps) {
   const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone });
   const title = `Buy ${line.display.name}`;
   const credits = `${mixed.credits} ${mixed.credits === 1 ? "Credit" : "Credits"}`;
@@ -938,6 +940,11 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
               </div>
             </dl>
             <p className="shop-orderbuy__note">One transaction pays both. Your Credits are used first; MANA covers the rest.</p>
+            {changed && phase.kind === "review" ? (
+              <p className="shop-orderbuy__note" role="status" data-testid="purchase-changed">
+                This listing changed. Close and review it again.
+              </p>
+            ) : null}
             {blocked ? <p className="shop-orderbuy__note" role="status">{blocked}</p> : null}
             {busy ? (
               <p className="shop-orderbuy__note" role="status" aria-live="polite">
@@ -957,7 +964,7 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
               </p>
             ) : null}
             <div className="shop-orderbuy__actions">
-              <Button size="md" onClick={() => void start()} disabled={!!blocked || busy} data-testid="combined-confirm">
+              <Button size="md" onClick={() => void (changed && phase.kind === "review" ? undefined : start())} disabled={!!blocked || busy || (changed && phase.kind === "review")} data-testid="combined-confirm">
                 {busy ? "Working…" : `Pay ${credits} + ${mana}`}
               </Button>
               <Button size="md" variant="outline" onClick={onClose} disabled={busy}>

@@ -176,6 +176,8 @@ export type BuyModalProps = {
   /** The dialog took the resume (paid with it, or set it aside for a press): the page drops it, so no remount reuses it. */
   onResumeUsed?(): void;
   onClose(): void;
+  /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
+  changed?: boolean;
 };
 
 export default function BuyModal(props: BuyModalProps) {
@@ -200,7 +202,7 @@ export default function BuyModal(props: BuyModalProps) {
 
 type Phase = "loading" | "nofunds" | "ready" | "processing" | "pending" | "complete" | "error";
 
-function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose }: BuyModalProps) {
+function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClose, changed = false }: BuyModalProps) {
   // The resume this dialog opened with, kept for its life: the page drops its own copy once it is used (so a dialog
   // mounted again never reuses it), but this one still owes the buyer the price-change notice it implies.
   const [resume] = useState(given);
@@ -343,6 +345,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   // since a top-up is only a notice, so a wallet gone in the meantime is still said.
   const held = !co.canConfirm && !reviewRepriced && checked && !co.running ? (co.blocks.find((b) => HELD[b.kind] !== undefined) ?? null) : null;
   const pay = () => {
+    if (changed) return;
     if (reviewRepriced) {
       // The new price is on screen now; this press agrees to it, and the next one pays.
       co.acceptChanges();
@@ -500,8 +503,13 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 {TEXT.quoting}
               </DialogWarning>
             ) : null}
+            {changed ? (
+              <DialogWarning status testId="purchase-changed">
+                This listing changed. Close and review it again.
+              </DialogWarning>
+            ) : null}
             <DialogCtas>
-              <DialogButton variant="gradient" full onClick={pay} disabled={!co.canConfirm && !reviewRepriced} data-testid="buy-modal-buy">
+              <DialogButton variant="gradient" full onClick={pay} disabled={changed || (!co.canConfirm && !reviewRepriced)} data-testid="buy-modal-buy">
                 {TEXT.buy}
               </DialogButton>
             </DialogCtas>

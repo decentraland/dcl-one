@@ -57,7 +57,7 @@ function relayedUseCredits(body: unknown): { maxCreditedValue: bigint; maxUncred
  * The node answers a credit for the Credits part (`creditsCents`), worth `value` (1 MANA by default), spendable `expiresIn`
  * s; `handlers` answer the node's other routes.
  */
-function setup(signedFor?: string, confirm?: "none" | "reverted", value = MANA, expiresIn?: number, handlers: FakeHandlers = {}, routes?: Record<string, ReactNode>) {
+function setup(signedFor?: string, confirm?: "none" | "reverted", value = MANA, expiresIn?: number, handlers: FakeHandlers = {}, routes?: Record<string, ReactNode>, changed = false) {
   const demo = createDemo({
     session: "web3",
     ...(confirm ? { confirm } : {}),
@@ -84,7 +84,7 @@ function setup(signedFor?: string, confirm?: "none" | "reverted", value = MANA, 
   const shell = () => (
     <DemoShell demo={demo} path="/shop/item/x/7" routes={routes}>
       <QueryProbe />
-      <CombinedBuy line={line} offer={offer} mixed={mixed} onClose={() => {}} portal={false} />
+      <CombinedBuy line={line} offer={offer} mixed={mixed} onClose={() => {}} portal={false} changed={changed} />
     </DemoShell>
   );
   const shown = render(shell());
@@ -119,6 +119,16 @@ describe("buying with Credits and MANA", () => {
     // The 2.3 MANA mint: the 1 MANA credit and the 1.3 MANA gap, each its own cap.
     expect(relayedUseCredits(demo.relay.posts[1])).toMatchObject({ maxCreditedValue: MANA, maxUncreditedValue: (13n * MANA) / 10n });
     expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
+  });
+
+  it("opened on a listing the page has since moved from: nothing is authorized or relayed, and the dialog asks to review again", async () => {
+    const { demo } = setup(undefined, undefined, MANA, undefined, {}, undefined, true);
+    expect(screen.getByTestId("purchase-changed")).toHaveTextContent("This listing changed. Close and review it again.");
+    const confirm = screen.getByTestId("combined-confirm");
+    expect(confirm).toBeDisabled();
+    await act(async () => fireEvent.click(confirm));
+    expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+    expect(demo.relay.posts).toHaveLength(0);
   });
 
   it("a finished purchase has the page read its MANA balance again", async () => {
