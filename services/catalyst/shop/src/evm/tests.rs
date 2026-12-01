@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::abi::executeMetaTransactionCall;
-use super::admin::RuntimeConfig;
+use super::admin::RelayerControl;
 use super::errors::ApiError;
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
 use super::transaction::{MetaTxSender, TransactionComponent};
@@ -523,7 +523,14 @@ fn sender(addr: &str) -> MetaTxSender {
 }
 
 fn component(pool: PgPool) -> TransactionComponent {
-    TransactionComponent::new(pool, None, None, None, None, RuntimeConfig::new())
+    TransactionComponent::new(
+        pool.clone(),
+        None,
+        None,
+        None,
+        None,
+        RelayerControl::new(pool),
+    )
 }
 
 fn unique_address() -> String {
@@ -2654,8 +2661,8 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
             "{path}: {text}"
         );
     }
-    // The relayer controls change process-local atomics only: they pass the
-    // gate and stop at the admin bearer, so an operator can pause
+    // The relayer controls pass the data-write gate and stop at the
+    // admin bearer, so an operator can pause
     // broadcasting or pick the signer before writes are turned on.
     for path in ["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"] {
         let (status, text) = send(&app, "POST", path, Some("{}".into()), &[]).await;
@@ -2686,7 +2693,20 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
 
 #[tokio::test]
 async fn money_routes_need_the_admin_bearer() {
-    let (app, _, _) = chain_only_app(true).await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let (chain_url, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool,
+        Settings {
+            polygon_rpc_url: Some(chain_url),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            admin_token: Some(ADMIN.into()),
+            ..Settings::for_tests()
+        },
+    ));
     let body = json!({ "collection": COLLECTION, "tokenId": "7" }).to_string();
     let (status, text) = send(&app, "POST", "/v1/escrow/reclaim", Some(body.clone()), &[]).await;
     assert_eq!(status, 403, "{text}");
@@ -2883,7 +2903,7 @@ async fn a_direct_relay_is_signed_locally_and_recorded_with_its_target() {
         None,
         None,
         None,
-        RuntimeConfig::new(),
+        RelayerControl::new(pool.clone()),
     )
     .get_by_user_address(&user)
     .await
@@ -4155,6 +4175,433 @@ async fn the_direct_signer_refuses_a_fee_over_its_cap_before_sending() {
     assert_eq!(raws.lock().unwrap().len(), 2);
 }
 
+/// A fake chain for the relayer nonce: `pending` is the number of transactions it accepted, and
+/// each accepted transaction's nonce is kept. A send waits (up to `gate`) for a second nonce read
+/// since the last accepted send, so two signers that are not serialized both read the same count
+/// before either send lands. While `stall` is set a send never answers; while `hold_fees` is set
+/// the fee lookup (inside signing, under the nonce lock) waits. Nothing ever mines: `latest` and
+/// `finalized` counts are 0, no receipt exists, and only accepted transactions are known.
+struct NonceChain {
+    nonces: Mutex<Vec<u64>>,
+    hashes: Mutex<Vec<String>>,
+    hold_fees: std::sync::atomic::AtomicBool,
+    held: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+    stalled: std::sync::atomic::AtomicUsize,
+    stall: std::sync::atomic::AtomicBool,
+    gate: Duration,
+}
+
+async fn spawn_nonce_chain(gate: Duration) -> (String, Arc<NonceChain>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let chain = Arc::new(NonceChain {
+        nonces: Mutex::new(Vec::new()),
+        hashes: Mutex::new(Vec::new()),
+        hold_fees: Default::default(),
+        held: Default::default(),
+        reads: Default::default(),
+        stalled: Default::default(),
+        stall: Default::default(),
+        gate,
+    });
+    async fn handle(
+        axum::extract::State(chain): axum::extract::State<Arc<NonceChain>>,
+        Json(req): Json<Value>,
+    ) -> Json<Value> {
+        let id = req.get("id").cloned().unwrap_or(json!(1));
+        let ok = |v: Value| Json(json!({ "jsonrpc": "2.0", "id": id, "result": v }));
+        match req.get("method").and_then(|m| m.as_str()).unwrap_or("") {
+            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_maxPriorityFeePerGas" => {
+                if chain.hold_fees.load(SeqCst) {
+                    chain.held.fetch_add(1, SeqCst);
+                    while chain.hold_fees.load(SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+                ok(json!("0x59682f00"))
+            }
+            "eth_getTransactionReceipt" => ok(Value::Null),
+            "eth_getTransactionByHash" => {
+                let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
+                if chain.hashes.lock().unwrap().contains(&hash) {
+                    ok(json!({ "hash": hash }))
+                } else {
+                    ok(Value::Null)
+                }
+            }
+            "eth_getBlockByNumber" => ok(json!({ "number": "0x1", "baseFeePerGas": "0x3b9aca00" })),
+            "eth_getTransactionCount" => {
+                if req["params"][1].as_str() != Some("pending") {
+                    return ok(json!("0x0"));
+                }
+                chain.reads.fetch_add(1, SeqCst);
+                let pending = chain.nonces.lock().unwrap().len();
+                ok(json!(format!("{pending:#x}")))
+            }
+            "eth_sendRawTransaction" => {
+                if chain.stall.load(SeqCst) {
+                    chain.stalled.fetch_add(1, SeqCst);
+                    std::future::pending::<()>().await;
+                }
+                let deadline = tokio::time::Instant::now() + chain.gate;
+                while chain.reads.load(SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                let raw = req["params"][0].as_str().unwrap_or("");
+                let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
+                let nonce = {
+                    use alloy_consensus::Transaction;
+                    use alloy_eips::eip2718::Decodable2718;
+                    alloy_consensus::TxEnvelope::decode_2718(&mut bytes.as_slice())
+                        .expect("a signed transaction")
+                        .nonce()
+                };
+                let hash = format!("{:#x}", alloy_primitives::keccak256(&bytes));
+                chain.nonces.lock().unwrap().push(nonce);
+                chain.hashes.lock().unwrap().push(hash.clone());
+                chain.reads.store(0, SeqCst);
+                ok(json!(hash))
+            }
+            _ => Json(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
+            ),
+        }
+    }
+    let app = axum::Router::new()
+        .route("/", post(handle))
+        .with_state(chain.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind nonce chain");
+    let addr = listener.local_addr().expect("chain addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), chain)
+}
+
+/// Two signers holding one key, as two processes do: each its own signer and, with the nonce
+/// lock, its own pool.
+fn twin_signers(
+    url: &str,
+    key: &str,
+    pools: [Option<PgPool>; 2],
+) -> [super::signer::DirectSigner; 2] {
+    pools.map(|pool| {
+        let chain = Arc::new(super::chain::ChainComponent::new(
+            Outbound::for_tests(),
+            url,
+            Duration::from_secs(5),
+        ));
+        let signer = super::signer::DirectSigner::new(
+            chain,
+            key,
+            137,
+            1_500_000,
+            Duration::from_millis(1),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        match pool {
+            Some(pool) => signer.with_nonce_lock(pool),
+            None => signer,
+        }
+    })
+}
+
+/// Without the nonce lock, two signers on one key (two processes) both read the same `pending`
+/// count and sign two transactions with one nonce: a node keeps one and drops the other.
+#[tokio::test]
+async fn two_signers_on_one_key_without_the_nonce_lock_reuse_a_nonce() {
+    let (url, chain) = spawn_nonce_chain(Duration::from_secs(2)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [None, None]);
+    let to = Address::repeat_byte(0x11);
+    let (sa, sb) = tokio::join!(
+        a.send_direct_call(to, Bytes::new()),
+        b.send_direct_call(to, Bytes::new())
+    );
+    sa.unwrap();
+    sb.unwrap();
+    assert_eq!(
+        *chain.nonces.lock().unwrap(),
+        vec![0, 0],
+        "one nonce signed twice"
+    );
+}
+
+/// With the nonce lock, concurrent sends from two signers on one key, each over its own pool to
+/// one database, take distinct, contiguous nonces, through both the plain and the recorded send.
+#[tokio::test]
+async fn two_signers_on_one_key_take_distinct_contiguous_nonces_under_the_nonce_lock() {
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(50)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let to = Address::repeat_byte(0x11);
+    let recorded = Mutex::new(Vec::new());
+    async fn send(
+        signer: &super::signer::DirectSigner,
+        recorded: &Mutex<Vec<String>>,
+        to: Address,
+        round: usize,
+    ) -> Result<String, ApiError> {
+        if round.is_multiple_of(2) {
+            signer.send_direct_call(to, Bytes::new()).await
+        } else {
+            signer
+                .send_direct_call_recorded(to, Bytes::new(), |signed| async move {
+                    recorded.lock().unwrap().push(signed.hash);
+                    Ok(())
+                })
+                .await
+        }
+    }
+    let sends = (0..4).flat_map(|round| {
+        [
+            send(&a, &recorded, to, round),
+            send(&b, &recorded, to, round),
+        ]
+    });
+    for sent in futures::future::join_all(sends).await {
+        sent.expect("every send goes out");
+    }
+    let mut nonces = chain.nonces.lock().unwrap().clone();
+    nonces.sort_unstable();
+    assert_eq!(
+        nonces,
+        (0..8).collect::<Vec<u64>>(),
+        "distinct and contiguous"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 4);
+}
+
+/// A send dropped while it holds the nonce lock (a cancelled request) does not keep the lock: the
+/// lock's transaction ends with it, and the other signer sends at once.
+#[tokio::test]
+async fn a_dropped_send_frees_the_nonce_lock() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let a = Arc::new(a);
+    let to = Address::repeat_byte(0x11);
+    chain.stall.store(true, SeqCst);
+    let stuck = tokio::spawn({
+        let a = a.clone();
+        async move { a.send_direct_call(to, Bytes::new()).await }
+    });
+    while chain.stalled.load(SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stuck.abort();
+    let _ = stuck.await;
+    chain.stall.store(false, SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), b.send_direct_call(to, Bytes::new()))
+        .await
+        .expect("the other signer takes the lock once the dropped send's lock ends")
+        .expect("it sends");
+}
+
+/// Ends the session holding `signer`'s nonce lock, as the server does to a session idle in a
+/// transaction past its bound; answers how many sessions it ended.
+async fn end_the_nonce_lock_session(pool: &PgPool, signer: &super::signer::DirectSigner) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FILTER (WHERE pg_terminate_backend(l.pid)) FROM pg_locks l, \
+         (SELECT hashtextextended($1, 0) AS k) h \
+         WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+           AND l.classid = ((h.k >> 32) & 4294967295)::oid AND l.objid = (h.k & 4294967295)::oid",
+    )
+    .bind(super::signer::nonce_lock_key(
+        signer.chain_id(),
+        signer.relayer_address(),
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("end the lock session")
+}
+
+/// When the nonce lock's session ends while a send is still signing, nothing is sent: another
+/// process may already hold the nonce. A plain send answers `RelayerFailed` (nothing went out); a
+/// recorded send answers `RelayerTimeout`, its bytes recorded for a resume to send.
+#[tokio::test]
+async fn a_send_whose_nonce_lock_session_ended_sends_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (Some(lock_pool), Some(admin)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(1).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [signer, _] = twin_signers(&url, &key, [Some(lock_pool), None]);
+    let to = Address::repeat_byte(0x11);
+    let recorded = Mutex::new(Vec::new());
+    let recorded = &recorded;
+    for recorded_send in [false, true] {
+        chain.hold_fees.store(true, SeqCst);
+        chain.held.store(0, SeqCst);
+        let send = async {
+            if recorded_send {
+                signer
+                    .send_direct_call_recorded(to, Bytes::new(), |signed| async move {
+                        recorded.lock().unwrap().push(signed.hash);
+                        Ok(())
+                    })
+                    .await
+            } else {
+                signer.send_direct_call(to, Bytes::new()).await
+            }
+        };
+        let end = async {
+            while chain.held.load(SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let ended = end_the_nonce_lock_session(&admin, &signer).await;
+            chain.hold_fees.store(false, SeqCst);
+            ended
+        };
+        let (sent, ended) = tokio::join!(send, end);
+        assert_eq!(ended, 1, "the signing send held the lock");
+        let err = sent.unwrap_err();
+        if recorded_send {
+            assert!(
+                matches!(&err, ApiError::RelayerTimeout(why) if why.contains("recorded but was not sent")),
+                "{err:?}"
+            );
+            assert_eq!(recorded.lock().unwrap().len(), 1);
+        } else {
+            assert!(
+                matches!(&err, ApiError::RelayerFailed(why) if why.contains("was not sent")),
+                "{err:?}"
+            );
+        }
+        assert!(chain.nonces.lock().unwrap().is_empty(), "nothing was sent");
+    }
+}
+
+/// A nonce lock that cannot be taken sends nothing and reads no nonce: here another process
+/// holds it past the waiting signer's statement timeout, and an unreachable database refuses it.
+#[tokio::test]
+async fn a_nonce_lock_that_cannot_be_taken_sends_nothing() {
+    let Some(url) = crate::db::scratch::url().await else {
+        return;
+    };
+    let holder = crate::db::scratch::pool(1).await.expect("scratch pool");
+    let impatient = crate::db::connect_pool(
+        &url,
+        &crate::db::PoolSettings {
+            max_connections: 1,
+            statement_timeout_ms: 200,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("impatient pool");
+    let (rpc, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [waiting, unreachable] = twin_signers(&rpc, &key, [Some(impatient), Some(lazy_pool())]);
+    let mut held = holder.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(super::signer::nonce_lock_key(
+            waiting.chain_id(),
+            waiting.relayer_address(),
+        ))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let to = Address::repeat_byte(0x11);
+    for signer in [&waiting, &unreachable] {
+        let err = signer.send_direct_call(to, Bytes::new()).await.unwrap_err();
+        assert!(
+            matches!(&err, ApiError::RelayerFailed(why) if why.contains("nonce lock unavailable")),
+            "{err:?}"
+        );
+        let recorded = signer
+            .send_direct_call_recorded(to, Bytes::new(), |_| async {
+                Err(ApiError::Internal("recorded without the lock".into()))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&recorded, ApiError::RelayerFailed(why) if why.contains("nonce lock unavailable")),
+            "{recorded:?}"
+        );
+    }
+    held.rollback().await.unwrap();
+    assert_eq!(
+        chain.reads.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no nonce was read"
+    );
+    assert!(chain.nonces.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// A recorded transaction is re-sent under the nonce lock. While no other transaction holds its
+/// nonce it goes out; once another process's send took the nonce (the recorded one dropped from
+/// the node), it is not sent beside it and the answer is retryable until finality decides.
+#[tokio::test]
+async fn a_rebroadcast_never_sends_beside_another_transaction_at_its_nonce() {
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let to = Address::repeat_byte(0x11);
+    // Sign and record without sending: the record step refuses, as a crash after it would.
+    let signed = Mutex::new(None);
+    let slot = &signed;
+    let _ = a
+        .send_direct_call_recorded(to, Bytes::new(), |tx| async move {
+            *slot.lock().unwrap() = Some(tx);
+            Err(ApiError::Internal("stop before the send".into()))
+        })
+        .await;
+    let signed = signed.into_inner().unwrap().expect("signed");
+    assert!(chain.nonces.lock().unwrap().is_empty());
+
+    assert_eq!(
+        a.rebroadcast(&signed.hash, &signed.raw).await.unwrap(),
+        super::signer::Rebroadcast::Sent
+    );
+    assert_eq!(
+        *chain.nonces.lock().unwrap(),
+        vec![0],
+        "re-sent at its nonce"
+    );
+
+    // The node drops it and another process signs nonce 0 again.
+    chain.nonces.lock().unwrap().clear();
+    chain.hashes.lock().unwrap().clear();
+    b.send_direct_call(to, Bytes::from_static(&[1]))
+        .await
+        .unwrap();
+    let err = a.rebroadcast(&signed.hash, &signed.raw).await.unwrap_err();
+    assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
+    assert_eq!(
+        chain.nonces.lock().unwrap().len(),
+        1,
+        "only the other transaction holds nonce 0"
+    );
+}
+
 fn trial_relay() -> Settings {
     Settings {
         trial_mode: true,
@@ -4476,6 +4923,9 @@ async fn without_a_relayer_key_dcl_ones_manager_is_refused_here_and_never_forwar
 #[tokio::test]
 async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl_ones_manager() {
     use super::transaction::BroadcastRoute;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let testnet = |names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled: true,
         relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
@@ -4489,8 +4939,8 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         names_signer_enabled,
         ..Settings::for_tests()
     };
-    let keyed = State::new(lazy_pool(), Outbound::for_tests(), testnet(false))
-        .expect("the testnet relay starts");
+    let keyed =
+        State::new(pool, Outbound::for_tests(), testnet(false)).expect("the testnet relay starts");
     let signer = keyed
         .transaction
         .direct_signer()
@@ -4503,7 +4953,10 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         keyed.settings.names_signer_absence(),
         "off (NAMES_SIGNER_ENABLED=false)"
     );
-    assert_eq!(keyed.transaction.broadcast_route(), BroadcastRoute::Direct);
+    assert_eq!(
+        keyed.transaction.broadcast_route().await.unwrap(),
+        BroadcastRoute::Direct
+    );
     let manager = format!("{:#x}", crate::policy_entry::DCL_ONE_AMOY_MANAGER);
     assert!(keyed.contracts.is_whitelisted(&manager).await.unwrap());
     // The flag is what keeps it off: on, the same key would sign on NAMES_CHAIN_ID over ETH_RPC_URL.
@@ -4527,6 +4980,9 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
 /// key and `ETH_RPC_URL` are there but broadcasting is off. Nothing reaches a chain either way.
 #[tokio::test]
 async fn a_name_route_without_the_ethereum_signer_says_why() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let names = |meta_tx_broadcast_enabled: bool, names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled,
@@ -4545,7 +5001,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
             "not provisioned (set META_TX_BROADCAST_ENABLED=true with RELAYER_PRIVATE_KEY_FILE + ETH_RPC_URL)",
         ),
     ] {
-        let app = router(state(lazy_pool(), settings));
+        let app = router(state(pool.clone(), settings));
         let (status, text) = send(
             &app,
             "POST",
@@ -6169,4 +6625,624 @@ async fn a_released_forward_that_mined_after_all_confirms_the_claim() {
     );
     delete_key(&pool, "broker_purchases", &key).await;
     clear_items_pass(&pool).await;
+}
+
+#[tokio::test]
+async fn relayer_controls_are_shared_durable_and_audited() {
+    use super::admin::SignerPreference;
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_control",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let settings = || Settings {
+        admin_token: Some(ADMIN.into()),
+        landiler_escrow_address: Some(ESCROW.into()),
+        ..Settings::for_tests()
+    };
+    let first = state(db.pool.clone(), settings());
+    let second = state(replica_pool.clone(), settings());
+    let app = router(first.clone());
+    let bearer = format!("Bearer {ADMIN}");
+    let initial = second.relayer_control.read().await.unwrap();
+    assert!(initial.enabled);
+    assert_eq!(initial.signer, SignerPreference::Auto);
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(second.relayer_control.read().await.unwrap(), initial);
+    let (status, text) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[
+            ("authorization", &bearer),
+            ("x-catalyrst-admin", "someone-else"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(!second.relayer_control.read().await.unwrap().enabled);
+    let restarted_off = state(replica_pool.clone(), settings());
+    assert!(!restarted_off.relayer_control.read().await.unwrap().enabled);
+    let replica_app = router(second.clone());
+    for (path, body) in [
+        (
+            "/v1/broker/buy",
+            json!({"mode":"primary", "collection":COLLECTION, "itemId":"7", "priceWei":"1", "escrowAddress":ESCROW, "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/escrow/reclaim",
+            json!({"collection":COLLECTION, "tokenId":"7"}),
+        ),
+        (
+            "/v1/escrow/release",
+            json!({"collection":COLLECTION, "tokenId":"7", "buyer":BUYER}),
+        ),
+        (
+            "/v1/broker/names/buy",
+            json!({"mode":"mint", "name":"example", "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/broker/names/transfer",
+            json!({"tokenId":"7", "toAddress":BUYER}),
+        ),
+        (
+            "/v1/admin/collections/approve-mana",
+            json!({"spender":"collection-store"}),
+        ),
+    ] {
+        let (status, response) = send(
+            &replica_app,
+            "POST",
+            path,
+            Some(body.to_string()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 503, "{path}: {response}");
+        assert!(
+            response.contains("relayer toggle is OFF"),
+            "{path}: {response}"
+        );
+    }
+    assert!(
+        crate::checkout::broker::resume(&second, "unclaimed")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("relayer toggle is OFF")
+    );
+
+    assert_eq!(
+        second.transaction.broadcast_route().await.unwrap(),
+        super::transaction::BroadcastRoute::Disabled
+    );
+    assert!(
+        super::handlers::require_broadcast_enabled(&second, "test")
+            .await
+            .is_err()
+    );
+    // Pause the first edit inside its audit insert while it still holds the
+    // control row. The second edit must wait on SELECT FOR UPDATE, then read
+    // the first edit's committed value before changing the other field.
+    sqlx::raw_sql("CREATE FUNCTION ops.pause_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(31300001); RETURN NEW; END; $$; CREATE TRIGGER pause_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.pause_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let mut barrier = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(31300001)")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let enabled = tokio::spawn({
+        let first = first.clone();
+        async move { first.relayer_control.set_enabled(true, "operator-a").await }
+    });
+    wait_for_relayer_sql_lock(&db.pool, "%INSERT INTO ops.admin_audit%").await;
+    let signer = tokio::spawn({
+        let second = second.clone();
+        async move {
+            second
+                .relayer_control
+                .set_signer(SignerPreference::Direct, "operator-b")
+                .await
+        }
+    });
+    wait_for_relayer_sql_lock(
+        &db.pool,
+        "%FROM shop.relayer_control WHERE singleton FOR UPDATE%",
+    )
+    .await;
+    barrier.commit().await.unwrap();
+    enabled.await.unwrap().unwrap();
+    signer.await.unwrap().unwrap();
+    let restarted = state(replica_pool.clone(), settings());
+    let saved = restarted.relayer_control.read().await.unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.signer, SignerPreference::Direct);
+    assert_eq!(saved.revision, initial.revision + 3);
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM ops.admin_audit WHERE domain = 'economy' AND target = 'relayer' ORDER BY id")
+        .fetch_all(&db.pool).await.unwrap();
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0], "relayer.toggle");
+    let (actor, result): (String, String) =
+        sqlx::query_as("SELECT actor, result FROM ops.admin_audit ORDER BY id LIMIT 1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(actor, "token:economy-admin");
+    assert_eq!(result, "ok");
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_control_audit_failure_rolls_back_and_missing_authority_refuses() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_audit",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let control = RelayerControl::new(db.pool.clone());
+    let before = control.read().await.unwrap();
+    let mut blocked = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        control.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "authority wait has a finite deadline"
+    );
+    blocked.rollback().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION ops.refuse_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END; $$; CREATE TRIGGER refuse_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.refuse_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    assert!(matches!(
+        control.set_enabled(false, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(control.read().await.unwrap(), before);
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let restarted = RelayerControl::new(db.pool.clone());
+    assert!(matches!(
+        restarted.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(matches!(
+        restarted.set_enabled(true, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.relayer_control")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await;
+    assert!(matches!(
+        RelayerControl::new(lazy_pool()).read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn relayer_control_upgrade_seeds_once_and_preserves_operator_choice() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_upgrade",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    sqlx::query("DROP TABLE shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(db.pool.clone());
+    assert!(control.read().await.unwrap().enabled);
+    control.set_enabled(false, "operator").await.unwrap();
+    control
+        .set_signer(super::admin::SignerPreference::Oz, "operator")
+        .await
+        .unwrap();
+    let chosen = control.read().await.unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(control.read().await.unwrap(), chosen);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn missing_relayer_authority_never_forwards_and_refunds_reserved_quota() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_authority",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let app = upstream_app(&db.pool, &upstream, Duration::from_secs(2));
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let bearer = format!("Bearer {ADMIN}");
+    for trial_mode in [false, true] {
+        let settings = if trial_mode {
+            trial_relay()
+        } else {
+            Settings::for_tests()
+        };
+        let replica = router(state(
+            replica_pool.clone(),
+            Settings {
+                admin_token: Some(ADMIN.into()),
+                data_writes_enabled: false,
+                ops_writes_enabled: false,
+                ..settings
+            },
+        ));
+        let (status, _) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "the emergency exemption still requires the bearer"
+        );
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/signer",
+            Some(r#"{"preference":"auto"}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ops.admin_audit WHERE actor='token:economy-admin'"
+            )
+            .fetch_one(&replica_pool)
+            .await
+            .unwrap(),
+            if trial_mode { 4 } else { 2 }
+        );
+        let user = unique_address();
+        let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+        let (status, text) = post_with_auth(&app, &request).await;
+        assert_eq!(status, 503, "{text}");
+        assert!(text.contains("relayer toggle is OFF"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+        assert!(seen.lock().unwrap().is_none());
+    }
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let user = unique_address();
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let (status, text) = post_with_auth(&app, &request).await;
+    assert_eq!(status, 503, "{text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+        true
+    );
+    assert_eq!(row_count(&db.pool, &user).await, 0);
+    assert!(seen.lock().unwrap().is_none());
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_rpc",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let state = state(
+        db.pool.clone(),
+        Settings {
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    state.transaction.refresh_relayer_accounts().await.unwrap();
+    let app = router(state.clone());
+    let user = unique_address();
+    let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    for enabled in [false, true] {
+        state
+            .relayer_control
+            .set_enabled(enabled, "operator")
+            .await
+            .unwrap();
+        let (status, response) = post_with_auth(&app, &body).await;
+        assert_eq!(status, 503, "{response}");
+        assert!(
+            response.contains("cannot be verified without an RPC endpoint"),
+            "{response}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+    }
+    db.drop().await;
+}
+
+// Query the server's wait state, rather than assuming two spawned tasks overlap.
+async fn wait_for_relayer_sql_lock(pool: &PgPool, query: &str) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1)",
+            )
+            .bind(query)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control edit must wait on the expected SQL lock");
+}
+
+#[tokio::test]
+async fn relayer_authorization_captures_one_provider_across_operator_edit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_captured",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let first = state(
+        db.pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            collections_chain_id: 80_002,
+            ..Settings::for_tests()
+        },
+    );
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let second = state(replica_pool.clone(), Settings::for_tests());
+    let authorized = first.transaction.authorize_relay().await.unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    assert!(first.transaction.authorize_relay().await.is_err());
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    // A previously captured provider remains authorized even after both edits.
+    let reply = authorized
+        .upstream()
+        .unwrap()
+        .forward(b"{}", Some("application/json"))
+        .await
+        .unwrap();
+    assert!(reply.is_success());
+    assert!(seen.lock().unwrap().is_some());
+    assert!(first.transaction.authorize_relay().await.is_err());
+    // Exercise the local send branch too: it formerly performed a second
+    // control read after the HTTP handler selected the route.
+    second
+        .relayer_control
+        .set_enabled(true, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Auto, "operator")
+        .await
+        .unwrap();
+    let (rpc, _) = spawn_fake_chain().await;
+    let local = state(
+        db.pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(rpc),
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    let authorized = local.transaction.authorize_relay().await.unwrap();
+    assert!(authorized.upstream().is_none());
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    assert!(local.transaction.authorize_relay().await.is_err());
+    let user = unique_address();
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
+    let hash = authorized.send(&tx).await.unwrap();
+    assert_eq!(hash.len(), 66);
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_sql_deadline",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(pool.clone());
+    let settings_sql =
+        "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')";
+    let before: (String, String) = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    for edit in [false, true] {
+        let failure = if edit {
+            control.set_enabled(false, "operator").await
+        } else {
+            control.read().await
+        };
+        assert!(matches!(failure, Err(ApiError::RelayerUnavailable(_))));
+        // The table stays locked: client cancellation alone cannot make the
+        // blocked statement finish. Server bounds must free this same backend.
+        let (reused_pid, settings): (i32, (String, String)) =
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let reused_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let settings = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+                (reused_pid, settings)
+            })
+            .await
+            .expect("server lock deadline must release the pooled backend");
+        assert_eq!(reused_pid, pid);
+        assert_eq!(settings, before);
+    }
+    blocker.rollback().await.unwrap();
+    // A statement that holds no contended lock is still bounded server-side.
+    sqlx::raw_sql("CREATE FUNCTION ops.slow_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(10); RETURN NEW; END; $$; CREATE TRIGGER slow_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.slow_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let error = control.set_enabled(false, "operator").await.unwrap_err();
+    assert!(error.to_string().contains("Re-read GET /v1/admin/relayer"));
+    let saved = tokio::time::timeout(Duration::from_secs(1), control.read())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.revision, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        pid
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(settings_sql)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ops.admin_audit")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    pool.close().await;
+    db.drop().await;
 }
