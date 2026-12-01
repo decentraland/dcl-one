@@ -18334,3 +18334,21 @@ CREATE TABLE shop.collection_projection (
     CONSTRAINT collection_projection_network_known CHECK (network IN ('ethereum', 'matic')),
     CONSTRAINT collection_projection_pending_nonneg CHECK (pending >= 0)
 );
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE shop.picks_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION shop.advance_picks_revision() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO shop.picks_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = shop.picks_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER picks_picks_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON shop.picks
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.advance_picks_revision();

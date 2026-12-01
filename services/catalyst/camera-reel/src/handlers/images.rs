@@ -423,7 +423,7 @@ async fn finalize_upload(
                 tracing::error!(%error, "failed to restore uploaded image availability");
                 ApiError::Internal("failed to upload image".to_owned())
             })?;
-        state.apply_verdict(&released);
+        state.apply_verdict(&released).await;
     }
 
     // PhotoTaken's counter handler is best-effort upstream. Retain the false
@@ -705,10 +705,12 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&BlobVerdict {
-        withheld: deleted.withheld.clone(),
-        released: Vec::new(),
-    });
+    state
+        .apply_verdict(&BlobVerdict {
+            withheld: deleted.withheld.clone(),
+            released: Vec::new(),
+        })
+        .await;
     Ok(deleted)
 }
 
@@ -744,9 +746,8 @@ pub async fn update_image_visibility(
     Ok(StatusCode::OK.into_response())
 }
 
-/// The public image URL redirects even when its target does not exist.
-/// The configured bucket owns its object responses; the local byte endpoint
-/// resolves photo aliases and enforces the shared store's moderation policy.
+/// Filename aliases resolve a live photo before redirecting. Other object names
+/// preserve the bucket redirect contract. Both paths enforce blob authority.
 pub async fn get_image(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
@@ -755,10 +756,34 @@ pub async fn get_image(
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     // A hash this node withholds (rejected, deleted or denied) is never sent
-    // to an origin that may still hold a copy; the in-memory denylist needs
-    // no database.
-    if state.storage.withholds(&image_id) {
+    // to an origin that may still hold a copy.
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .unwrap_or(true)
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
+    }
+    if image_id.as_bytes().get(36) == Some(&b'-')
+        && image_id
+            .get(..36)
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        let blob = state
+            .db
+            .image_blob_for_name(&image_id)
+            .await
+            .map_err(|e| ApiError::Internal(format!("photo authority: {e}")))?
+            .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+        if state
+            .denylist
+            .contains_authoritative(&blob.hash)
+            .await
+            .unwrap_or(true)
+        {
+            return Err(ApiError::NotFound("image not found".to_string()));
+        }
     }
     let bucket_url = state
         .settings
@@ -804,7 +829,12 @@ pub async fn get_image_bytes(
             ApiError::NotFound("image not found".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    if state.storage.withholds(&image_blob.hash) {
+    if state
+        .denylist
+        .contains_authoritative(&image_blob.hash)
+        .await
+        .unwrap_or(true)
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
 
@@ -885,7 +915,7 @@ pub async fn admin_update_image_review(
             ApiError::Internal("failed to update image review status".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&verdict);
+    state.apply_verdict(&verdict).await;
 
     Ok(StatusCode::OK.into_response())
 }
@@ -896,7 +926,12 @@ pub async fn get_metadata(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if state.storage.withholds(&image_id) {
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .unwrap_or(true)
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     let db_image = match state.db.get_image(&image_id).await {
@@ -977,12 +1012,16 @@ mod decode_guard_tests {
 
     #[test]
     fn refuses_an_image_wider_than_the_dimension_cap() {
-        assert!(thumbnail_for_format(&jpeg(MAX_IMAGE_DIMENSION + 1, 1), ImageFormat::Jpeg).is_err());
+        assert!(
+            thumbnail_for_format(&jpeg(MAX_IMAGE_DIMENSION + 1, 1), ImageFormat::Jpeg).is_err()
+        );
     }
 
     #[test]
     fn refuses_an_image_taller_than_the_dimension_cap() {
-        assert!(thumbnail_for_format(&jpeg(1, MAX_IMAGE_DIMENSION + 1), ImageFormat::Jpeg).is_err());
+        assert!(
+            thumbnail_for_format(&jpeg(1, MAX_IMAGE_DIMENSION + 1), ImageFormat::Jpeg).is_err()
+        );
     }
 
     #[test]

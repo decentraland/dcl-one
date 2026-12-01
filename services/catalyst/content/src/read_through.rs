@@ -539,7 +539,15 @@ impl ReadThrough {
     /// Fetches a content file this node does not hold; `true` when the caller should look
     /// again (a fill ran or was joined).
     pub async fn fill_content(&self, hash: &str) -> bool {
-        if !is_canonical_cid(hash) || self.upstream.storage.denylist().contains(hash) {
+        if !is_canonical_cid(hash)
+            || self
+                .upstream
+                .storage
+                .denylist()
+                .contains_authoritative(hash)
+                .await
+                .unwrap_or(true)
+        {
             return false;
         }
         let upstream = self.upstream.clone();

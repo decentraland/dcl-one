@@ -60,7 +60,12 @@ fn upstream_failure(hash: &str, e: &UpstreamError) -> Response {
 /// bucket, by hash; a hash the node withholds (a rejected or deleted
 /// camera-reel photo, `content::Denylist`) is a 404 like a miss.
 pub async fn get_content(State(state): State<SharedState>, Path(hash): Path<String>) -> Response {
-    if state.denylist.contains(&hash) {
+    if state
+        .denylist
+        .contains_authoritative(&hash)
+        .await
+        .unwrap_or(true)
+    {
         return ApiError::not_found(format!("no builder item content for {hash}")).into_response();
     }
     let content = match state.catalog.content(&hash).await {

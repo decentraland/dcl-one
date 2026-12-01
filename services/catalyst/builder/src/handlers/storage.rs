@@ -33,7 +33,12 @@ pub async fn get_storage_content(
     Path(hash): Path<String>,
     Query(params): Query<ContentParams>,
 ) -> Response {
-    if state.denylist.contains(&hash) {
+    if state
+        .denylist
+        .contains_authoritative(&hash)
+        .await
+        .unwrap_or(true)
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     if is_canonical_cid(&hash) {
@@ -107,7 +112,13 @@ pub async fn head_storage_content_exists(
     Path(hash): Path<String>,
     Query(params): Query<ContentParams>,
 ) -> Response {
-    if !is_valid_content_hash(&hash) || state.denylist.contains(&hash) {
+    if !is_valid_content_hash(&hash)
+        || state
+            .denylist
+            .contains_authoritative(&hash)
+            .await
+            .unwrap_or(true)
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
 

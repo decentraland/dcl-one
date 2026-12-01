@@ -57,7 +57,9 @@ async fn image_urls_redirect_without_a_database_or_existing_object() {
 async fn follow_photo(app: Router, url: &str) -> (StatusCode, Vec<u8>) {
     let path = url.strip_prefix("http://127.0.0.1:5149").unwrap();
     let (status, headers, body) = send(app.clone(), "GET", path, vec![], None).await;
-    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    if status != StatusCode::TEMPORARY_REDIRECT {
+        return (status, body);
+    }
     assert!(body.is_empty());
     let target = headers[header::LOCATION]
         .to_str()
@@ -584,7 +586,7 @@ async fn reupload_releases_deleted_bytes_but_retains_other_denials() {
                             .await
                             .unwrap()
                             .unwrap();
-                        s.state.apply_verdict(&verdict);
+                        s.state.apply_verdict(&verdict).await;
                         for hash in [&stored.image_hash, &stored.thumbnail_hash] {
                             assert_eq!(s.withheld(hash).await.as_deref(), Some(WITHHELD_REJECTED));
                         }

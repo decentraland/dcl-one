@@ -179,6 +179,15 @@ async fn lookup(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Option
     let Some((cid, content_type)) = row else {
         return Ok(None);
     };
+    if state
+        .content
+        .storage
+        .denylist()
+        .contains_authoritative(&cid)
+        .await?
+    {
+        return Ok(Some(Served::Miss));
+    }
     match state
         .content
         .storage
@@ -277,6 +286,16 @@ async fn answer(state: Shared, kind: Kind, file: String) -> Response {
             content_type,
             cid,
         }) => {
+            if state
+                .content
+                .storage
+                .denylist()
+                .contains_authoritative(&cid)
+                .await
+                .unwrap_or(true)
+            {
+                return not_found();
+            }
             let mut resp = Response::new(axum::body::Body::from(body));
             let h = resp.headers_mut();
             if let Ok(v) = HeaderValue::from_str(&content_type) {

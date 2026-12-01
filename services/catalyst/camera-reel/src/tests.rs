@@ -4145,3 +4145,144 @@ async fn a_dropped_upload_keeps_its_decode_permit_until_the_decode_ends() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
+
+#[tokio::test]
+async fn independent_replica_applies_photo_review_release_and_delete_at_origin() {
+    let Some(mut writer) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let reader_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer.db().pool().connect_options()).clone())
+        .await
+        .unwrap();
+    let reader_storage = Arc::new(Storage::from_config(&writer.dir).await.unwrap());
+    reader_storage
+        .denylist()
+        .bind_authority(reader_pool.clone());
+    let replica = Arc::new(State::new(
+        reader_pool.clone(),
+        reader_storage,
+        Settings::new(API_URL),
+        None,
+    ));
+    let app = Router::new().nest(PREFIX, router(replica.clone()));
+    let owner = writer.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"fleet-photo");
+    let thumb = bytes::Bytes::from_static(b"fleet-thumbnail");
+    let hash = writer.hash(&hash_bytes_v1(&bytes));
+    let thumbnail = writer.hash(&hash_bytes_v1(&thumb));
+    writer.state.storage.store(&hash, bytes).await.unwrap();
+    writer.state.storage.store(&thumbnail, thumb).await.unwrap();
+    let photo = image(&owner, &hash, &thumbnail, true, "");
+    writer.db().insert_image(&photo).await.unwrap();
+    let status = |hash: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(format!("{PREFIX}/api/files/{hash}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::OK);
+    }
+    let now = chrono::Utc::now().naive_utc();
+    writer
+        .db()
+        .update_image_review_status(&photo.id.to_string(), "rejected", now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::NOT_FOUND);
+    }
+    assert!(
+        replica
+            .db
+            .get_user_images_page(&owner, &Page::Offset(0), 10, true)
+            .await
+            .unwrap()
+            .images
+            .is_empty()
+    );
+    writer
+        .db()
+        .update_image_review_status(&photo.id.to_string(), "ok", now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::OK);
+    }
+    writer
+        .db()
+        .delete_image_owned(&photo.id.to_string(), None, now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::NOT_FOUND);
+    }
+    reader_pool.close().await;
+    writer.done().await;
+}
+
+#[tokio::test]
+async fn retained_camera_overlay_probes_revision_and_reloads_only_after_change() {
+    let Some(writer) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash,image_id,reason,withheld_at)
+        SELECT 'bafkrei' || md5(n::text) || repeat('a',20), '11111111-1111-4111-8111-111111111111'::uuid,
+               'deleted', now() FROM generate_series(1,100000) AS n")
+        .execute(writer.db().pool()).await.unwrap();
+    let started = Instant::now();
+    assert_eq!(writer.state.load_withheld().await.unwrap(), 100000);
+    let full = started.elapsed();
+    let mut lock = writer.db().pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), writer.state.load_withheld())
+            .await
+            .expect("unchanged revision must not scan the locked retained overlay")
+            .unwrap(),
+        100000
+    );
+    let unchanged = started.elapsed();
+    lock.rollback().await.unwrap();
+    let hash: String = sqlx::query_scalar("DELETE FROM camera_reel.withheld_blobs WHERE hash=(SELECT min(hash) FROM camera_reel.withheld_blobs) RETURNING hash")
+        .fetch_one(writer.db().pool()).await.unwrap();
+    let started = Instant::now();
+    writer
+        .state
+        .apply_verdict(&BlobVerdict {
+            withheld: vec![],
+            released: vec![hash.clone()],
+        })
+        .await;
+    let local = started.elapsed();
+    assert!(!writer.state.denylist.contains(&hash));
+    assert_eq!(writer.state.denylist.camera_len(), 99999);
+    assert_eq!(writer.state.load_withheld().await.unwrap(), 99999);
+    // A delayed old callback re-reads current SQL instead of reinstalling its old verdict.
+    writer
+        .state
+        .apply_verdict(&BlobVerdict {
+            withheld: vec![hash.clone()],
+            released: vec![],
+        })
+        .await;
+    assert!(!writer.state.denylist.contains(&hash));
+    eprintln!(
+        "camera retained-overlay synthetic workload: 100000 hashes x59 bytes; full reload={full:?}; unchanged scalar probe={unchanged:?}; one-hash post-commit reconciliation={local:?}; payload strings=5900000 bytes plus vector/set allocations"
+    );
+    writer.done().await;
+}

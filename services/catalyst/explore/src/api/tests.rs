@@ -636,8 +636,8 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
 }
 
 #[test]
-fn production_denylist_reload_has_thirty_second_interval_and_five_second_budget() {
-    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(30));
+fn production_denylist_reload_has_five_second_interval_and_budget() {
+    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(5));
     assert_eq!(denylist::RELOAD_TIMEOUT, Duration::from_secs(5));
 }
 
@@ -4110,10 +4110,13 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-denylist-mirror",
             "explorer-denylist-reload",
             "explorer-flags-mirror",
+            "explorer-flags-reload",
             "explorer-lists-mirror",
+            "explorer-manifest-reload",
             "explorer-map-grid",
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
+            "explorer-satellite-reload",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",
         ]
@@ -4865,5 +4868,108 @@ async fn registry_denylist_reads_local_rows_without_a_source_and_reuses_them() {
     let (status, _, body) = call(&app, "HEAD", path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_empty());
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notifications() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let reader = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let replica = node_with_db(settings, reader).await;
+    let jobs = Jobs::new();
+    replica
+        .state
+        .spawn_projection_reload(&jobs, Duration::from_millis(20));
+    feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", true)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.satellite_region(cx, cy, variant, blob_cid, byte_size, width, height, fetched_at, checked_at) VALUES (0,0,'full','region-one',1,1,1,now(),now())")
+        .execute(&db.pool).await.unwrap();
+    let body = bytes::Bytes::from_static(b"{\"occupied\":[[0,0]],\"roads\":[],\"empty\":[]}");
+    let cid = crate::auth::hash::hash_bytes_v1(&body);
+    replica
+        .state
+        .content
+        .storage
+        .store(&cid, body.clone())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id, blob_cid, byte_size, occupied_count, roads_count, empty_count, fetched_at, checked_at) VALUES (1,$1,$2,1,0,0,now(),now())")
+        .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if replica.state.flags.document()["flags"]["fleet-test"] == true
+                && replica.state.satellite.region_count() == 1
+                && replica
+                    .state
+                    .world_manifest
+                    .snapshot()
+                    .is_some_and(|held| held.cid == cid)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("all local jobs follow SQL even without a mirror lease");
+    let generation = replica.state.satellite.generation();
+    feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", false)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore.satellite_region SET blob_cid='region-two'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let missing_body = bytes::Bytes::from_static(b"{\"occupied\":[[1,1]]}");
+    let missing = crate::auth::hash::hash_bytes_v1(&missing_body);
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1, fetched_at=now()")
+        .bind(&missing)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if replica.state.flags.document()["flags"]["fleet-test"] == false
+                && replica.state.satellite.generation() > generation
+                && replica.state.world_manifest.snapshot().is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("missing replacement bytes must not leave a falsely current manifest");
+    replica
+        .state
+        .content
+        .storage
+        .store(&missing, missing_body)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !replica
+            .state
+            .world_manifest
+            .snapshot()
+            .is_some_and(|held| held.cid == missing)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a failed load retries without another write or wakeup");
+    jobs.shutdown(Duration::from_secs(2)).await;
+    replica.state.pool.close().await;
+    drop(replica);
     db.teardown().await;
 }

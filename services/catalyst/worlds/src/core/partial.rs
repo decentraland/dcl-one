@@ -607,7 +607,11 @@ async fn stage_batch_on(
         None => {
             // Only the upload's own signer resumes without the manifest: anyone can sign an id.
             let stored = match own_upload {
-                Some(_) => state.storage.retrieve(entity_id).await.map_err(db_error)?,
+                Some(_) => state
+                    .storage
+                    .retrieve_on(&mut *conn, entity_id)
+                    .await
+                    .map_err(db_error)?,
                 None => None,
             };
             match stored {
@@ -676,7 +680,12 @@ async fn stage_batch_on(
         worlds_metrics::partial_metadata_checks(content.len());
         let mut in_storage = Vec::new();
         for hash in &content {
-            if let Some(info) = state.storage.file_info(hash).await.map_err(db_error)? {
+            if let Some(info) = state
+                .storage
+                .file_info_on(&mut *conn, hash)
+                .await
+                .map_err(db_error)?
+            {
                 in_storage.push((hash.clone(), saturating_i64(info.size)));
             }
         }
@@ -1437,6 +1446,8 @@ enum ReclaimError {
     Deferred,
     #[error("{0}")]
     Failed(String),
+    #[error("{0}")]
+    Authority(String),
 }
 
 /// Reclaims every upload expired (database clock) when the run starts: the files it stored
@@ -1527,7 +1538,7 @@ async fn run_cleanup(
                     };
                     return Ok(report);
                 }
-                Err(ReclaimError::Failed(error)) => {
+                Err(ReclaimError::Failed(error) | ReclaimError::Authority(error)) => {
                     report.failed += ids.len() as u64;
                     for _ in &ids {
                         worlds_metrics::partial_cleanup_failed();
@@ -1547,12 +1558,22 @@ async fn run_cleanup(
 }
 
 /// Whether the stored file at `key` is at least `floor` old.
-async fn aged(state: &CoreState, key: &str, floor: Duration) -> Result<bool, ReclaimError> {
-    let path = state
-        .storage
-        .file_path(key)
-        .await
-        .map_err(|e| ReclaimError::Failed(e.to_string()))?;
+async fn aged(
+    state: &CoreState,
+    key: &str,
+    floor: Duration,
+    conn: Option<&mut PgConnection>,
+) -> Result<bool, ReclaimError> {
+    let path = match conn {
+        Some(conn) => state.storage.file_path_on(conn, key).await,
+        None => state.storage.file_path(key).await,
+    }
+    .map_err(|e| match e {
+        catalyst_storage::StorageError::Authority(error) => {
+            ReclaimError::Authority(error.to_string())
+        }
+        other => ReclaimError::Failed(other.to_string()),
+    })?;
     let Some(path) = path else { return Ok(false) };
     Ok(tokio::fs::metadata(&path)
         .await
@@ -1589,7 +1610,7 @@ async fn reclaim(
     // Candidates are found before the lock; under it only references, a re-stat and unlinks remain.
     let mut candidates: Vec<(String, String)> = Vec::new();
     for (entity_id, key) in written {
-        if !fixed.contains(&key) && aged(state, &key, floor).await? {
+        if !fixed.contains(&key) && aged(state, &key, floor, None).await? {
             candidates.push((entity_id, key));
         }
     }
@@ -1633,7 +1654,8 @@ async fn reclaim(
             Some(ok) => *ok,
             None => {
                 // Stored again since the scan, it is young again: keep it.
-                let ok = match aged(state, key, floor).await {
+                let ok = match aged(state, key, floor, Some(&mut *lock)).await {
+                    Err(error @ ReclaimError::Authority(_)) => return Err(error),
                     Ok(false) => true,
                     Ok(true) => match state.storage.delete_strict(key).await {
                         Ok(()) => true,

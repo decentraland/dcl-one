@@ -928,3 +928,258 @@ async fn touch_needs_no_write_permission_on_an_owned_blob() {
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+#[tokio::test]
+async fn committed_moderation_controls_independent_replica_byte_reads() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let (tmp, storage) = fresh("fleet-moderation").await;
+    storage.denylist().bind_authority(reader.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"photo"))
+        .await
+        .unwrap();
+    assert!(storage.retrieve(HASH).await.unwrap().is_some());
+    let image = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash, image_id, reason, withheld_at) VALUES ($1, $2, 'rejected', timezone('UTC', now()))")
+        .bind(HASH).bind(image).execute(&writer).await.unwrap();
+    assert!(storage.retrieve(HASH).await.unwrap().is_none());
+    assert!(storage.open(HASH).await.unwrap().is_none());
+    assert!(storage.read_range(HASH, 0, 1).await.unwrap().is_none());
+    assert!(storage.file_info(HASH).await.unwrap().is_none());
+    assert!(storage.file_path(HASH).await.unwrap().is_none());
+    assert!(
+        storage.exist(HASH).await.unwrap(),
+        "moderation retains the stored bytes"
+    );
+
+    sqlx::query("INSERT INTO content.denylist(id, added_by) VALUES ($1, 'test')")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM camera_reel.withheld_blobs WHERE hash = $1")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_none(),
+        "release preserves operator denial"
+    );
+    storage
+        .denylist()
+        .set_remote("test-source", [HASH.to_owned()]);
+    sqlx::query("DELETE FROM content.denylist WHERE id = $1")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_none(),
+        "operator release preserves remote denial"
+    );
+    storage.denylist().set_remote("test-source", []);
+    assert!(storage.retrieve(HASH).await.unwrap().is_some());
+
+    let mut rolled_back = writer.begin().await.unwrap();
+    sqlx::query("INSERT INTO content.denylist(id, added_by) VALUES ($1, 'test')")
+        .bind(HASH)
+        .execute(&mut *rolled_back)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_some(),
+        "uncommitted moderation is invisible"
+    );
+    rolled_back.rollback().await.unwrap();
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash, image_id, reason, withheld_at) VALUES ($1, $2, 'deleted', timezone('UTC', now()))")
+        .bind(HASH).bind(image).execute(&writer).await.unwrap();
+    let restarted = Storage::from_config(&tmp).await.unwrap();
+    restarted.denylist().bind_authority(reader.clone());
+    assert!(
+        restarted.retrieve(HASH).await.unwrap().is_none(),
+        "restart needs no notification replay"
+    );
+    reader.close().await;
+    assert!(
+        storage.retrieve(HASH).await.is_err(),
+        "SQL failure is never permission to read bytes"
+    );
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn moderation_reuses_the_only_checked_out_database_connection() {
+    let Some(pool) = crate::db::scratch::pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("held-connection").await;
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(OTHER, Bytes::from_static(b"held"))
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        assert!(
+            storage
+                .retrieve_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .file_info_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .file_path_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    })
+    .await
+    .expect("internal readers must not wait for a second pool connection");
+    drop(conn);
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn moderation_budget_recovers_a_saturated_pool_and_a_dropped_locked_query() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let denylist = std::sync::Arc::new(crate::Denylist::default());
+    denylist.bind_authority(reader.clone());
+    let held = reader.acquire().await.unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        denylist.contains_authoritative("missing").await,
+        Err(sqlx::Error::PoolTimedOut)
+    ));
+    assert!(started.elapsed() < std::time::Duration::from_secs(7));
+    drop(held);
+    let mut lock = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let reading = {
+        let denylist = denylist.clone();
+        tokio::spawn(async move { denylist.contains_authoritative("missing").await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='content.denylist'::regclass AND NOT granted)")
+                .fetch_one(&writer).await.unwrap();
+            if waiting { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    reading.abort();
+    let _ = reading.await;
+    // The lock is still held. PostgreSQL's statement budget must finish the
+    // dropped read and queued rollback, allowing this same one-slot pool back.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        sqlx::query("SELECT 1").execute(&reader),
+    )
+    .await
+    .expect("dropped moderation must not pin the pool for its default timeout")
+    .unwrap();
+    lock.rollback().await.unwrap();
+    assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    let direct_started = std::time::Instant::now();
+    for _ in 0..100 {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM content.denylist WHERE id='missing') OR EXISTS(SELECT 1 FROM camera_reel.withheld_blobs WHERE hash='missing')")
+            .fetch_one(&reader).await.unwrap();
+    }
+    let direct = direct_started.elapsed();
+    let bounded_started = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    }
+    eprintln!(
+        "local sequential authority sample: 100 direct={direct:?}; 100 transaction-bounded={:?}; existing connection pool, empty moderation tables",
+        bounded_started.elapsed()
+    );
+    reader.close().await;
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let denylist = crate::Denylist::default();
+    denylist.bind_authority(reader.clone());
+    let mut tx = reader.begin().await.unwrap();
+    sqlx::query("SET LOCAL statement_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !denylist
+            .contains_authoritative_on(&mut tx, "missing")
+            .await
+            .unwrap()
+    );
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(timeout, "100ms");
+    tx.rollback().await.unwrap();
+    let mut lock = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut tx = reader.begin().await.unwrap();
+    sqlx::query("SET LOCAL statement_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = denylist
+        .contains_authoritative_on(&mut tx, "missing")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("57014")
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(
+        sqlx::query("SELECT 1").execute(&mut *tx).await.is_err(),
+        "caller must roll back the aborted transaction"
+    );
+    tx.rollback().await.unwrap();
+    lock.rollback().await.unwrap();
+    assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    reader.close().await;
+    writer.close().await;
+}

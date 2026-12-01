@@ -635,3 +635,21 @@ CREATE TABLE camera_reel.imported_images (
         REFERENCES camera_reel.images (id) ON DELETE CASCADE
 );
 -- ==== end section: camera_reel ====
+
+-- The retained withholding overlay changes only with committed source writes.
+CREATE TABLE camera_reel.withheld_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION camera_reel.advance_withheld_revision() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO camera_reel.withheld_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = camera_reel.withheld_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER camera_withheld_revision
+AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON camera_reel.withheld_blobs
+FOR EACH STATEMENT EXECUTE FUNCTION camera_reel.advance_withheld_revision();

@@ -773,3 +773,24 @@ CREATE TABLE worlds.quota_blocks (
 -- GET /world/{name}/limits and GET /wallet/{wallet}/stats (core::quota::wallet_usage).
 CREATE INDEX worlds_owner_idx ON worlds.worlds (owner) WHERE owner IS NOT NULL;
 -- ==== end section: world-quota ====
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE worlds.index_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION worlds.advance_index_revision() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO worlds.index_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = worlds.index_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER worlds_index_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON worlds.worlds
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision();
+CREATE TRIGGER world_scenes_index_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON worlds.world_scenes
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision();

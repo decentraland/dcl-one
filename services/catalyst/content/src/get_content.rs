@@ -215,7 +215,12 @@ async fn serve(
     headers: HeaderMap,
     mount: Mount,
 ) -> AppResult<Response> {
-    if state.denylist.contains(&hash_id) {
+    if state
+        .denylist
+        .contains_authoritative(&hash_id)
+        .await
+        .unwrap_or(true)
+    {
         return Err(missing(&hash_id));
     }
     // `key` names the blob on disk; `hash_id` stays the client's ETag.
@@ -226,7 +231,12 @@ async fn serve(
         .then(|| crate::auth::raw_cid_v1_from_sha256_hex(&hash_id))
         .flatten()
     {
-        if state.denylist.contains(&cid) {
+        if state
+            .denylist
+            .contains_authoritative(&cid)
+            .await
+            .unwrap_or(true)
+        {
             return Err(missing(&hash_id));
         }
         if state.storage.exist(&cid).await? {
@@ -243,7 +253,12 @@ async fn serve(
     } else {
         return Err(missing(&hash_id));
     };
-    if state.denylist.contains(&key) {
+    if state
+        .denylist
+        .contains_authoritative(&key)
+        .await
+        .unwrap_or(true)
+    {
         return Err(missing(&hash_id));
     }
 

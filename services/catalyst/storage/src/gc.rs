@@ -686,7 +686,7 @@ pub async fn fixed_references(
 ) -> Result<HashSet<String>, GcError> {
     let mut keys = catalogue_references(conn).await?;
     for entity_id in global_scene_entity_ids(pins.global_scenes_urn) {
-        if let Some(bytes) = pins.storage.retrieve(&entity_id).await? {
+        if let Some(bytes) = pins.storage.retrieve_on(&mut *conn, &entity_id).await? {
             let entity: Value = serde_json::from_slice(&bytes).map_err(|e| {
                 GcError::Unreadable(format!(
                     "global scene entity {entity_id} does not parse: {e}"

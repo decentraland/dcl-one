@@ -154,9 +154,25 @@ impl Storage {
     }
 
     pub async fn retrieve(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
-        if self.withholds(hash) {
+        if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
+        self.retrieve_checked(hash).await
+    }
+
+    /// Read with the caller's held database session, without another pool checkout.
+    pub async fn retrieve_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        hash: &str,
+    ) -> Result<Option<Bytes>, StorageError> {
+        if self.denylist.contains_authoritative_on(conn, hash).await? {
+            return Ok(None);
+        }
+        self.retrieve_checked(hash).await
+    }
+
+    async fn retrieve_checked(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
 
         if stat_for_read(&self.known_shards, &path).await?.is_some() {
@@ -174,7 +190,7 @@ impl Storage {
         entity_id: &str,
         hash: &str,
     ) -> Result<Option<Bytes>, StorageError> {
-        if self.withholds(entity_id) {
+        if self.denylist.contains_authoritative(entity_id).await? {
             return Ok(None);
         }
         self.retrieve(hash).await
@@ -272,7 +288,7 @@ impl Storage {
     /// A non-canonical id is a miss here (the HTTP layer answers 404 for it), where the point
     /// methods above reject it as [`StorageError::InvalidId`].
     pub async fn open(&self, hash: &str) -> Result<Option<OpenedContent>, StorageError> {
-        if self.withholds(hash) {
+        if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
         let path = match resolve_file_path(&self.root, hash) {
@@ -301,7 +317,7 @@ impl Storage {
         start: u64,
         end: u64,
     ) -> Result<Option<Bytes>, StorageError> {
-        if self.withholds(hash) {
+        if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
         let path = resolve_file_path(&self.root, hash)?;
@@ -319,9 +335,25 @@ impl Storage {
     }
 
     pub async fn file_info(&self, hash: &str) -> Result<Option<FileInfo>, StorageError> {
-        if self.withholds(hash) {
+        if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
+        self.file_info_checked(hash).await
+    }
+
+    /// Read with the caller's held database session, without another pool checkout.
+    pub async fn file_info_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        hash: &str,
+    ) -> Result<Option<FileInfo>, StorageError> {
+        if self.denylist.contains_authoritative_on(conn, hash).await? {
+            return Ok(None);
+        }
+        self.file_info_checked(hash).await
+    }
+
+    async fn file_info_checked(&self, hash: &str) -> Result<Option<FileInfo>, StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
 
         Ok(stat_for_read(&self.known_shards, &path)
@@ -331,9 +363,25 @@ impl Storage {
 
     /// The on-disk path of a present id, under the same miss-vs-fault rules as [`exist`](Self::exist).
     pub async fn file_path(&self, hash: &str) -> Result<Option<PathBuf>, StorageError> {
-        if self.withholds(hash) {
+        if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
+        self.file_path_checked(hash).await
+    }
+
+    /// Read with the caller's held database session, without another pool checkout.
+    pub async fn file_path_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        hash: &str,
+    ) -> Result<Option<PathBuf>, StorageError> {
+        if self.denylist.contains_authoritative_on(conn, hash).await? {
+            return Ok(None);
+        }
+        self.file_path_checked(hash).await
+    }
+
+    async fn file_path_checked(&self, hash: &str) -> Result<Option<PathBuf>, StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
 
         Ok(stat_for_read(&self.known_shards, &path)

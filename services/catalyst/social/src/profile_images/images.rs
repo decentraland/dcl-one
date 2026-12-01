@@ -28,7 +28,13 @@ async fn serve(state: &SharedState, entity: &str, kind: ImageKind) -> Response {
     if !is_canonical_cid(entity) {
         return (StatusCode::BAD_REQUEST, "invalid entity id").into_response();
     }
-    if state.storage.withholds(entity) {
+    if state
+        .storage
+        .denylist()
+        .contains_authoritative(entity)
+        .await
+        .unwrap_or(true)
+    {
         return (StatusCode::NOT_FOUND, "image not available").into_response();
     }
     match state.image(entity, kind).await {

@@ -56,6 +56,9 @@ use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
+    #[error("blob authority read failed: {0}")]
+    Authority(#[from] sqlx::Error),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

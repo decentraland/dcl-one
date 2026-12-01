@@ -437,7 +437,10 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, Arc<Vec<PickStats>>>,
+    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
+    picks_reload: tokio::sync::Mutex<()>,
+    picks_generation: parking_lot::Mutex<u64>,
+    picks_revision: std::sync::atomic::AtomicI64,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -453,6 +456,9 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            picks_reload: tokio::sync::Mutex::new(()),
+            picks_generation: parking_lot::Mutex::new(0),
+            picks_revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
@@ -463,6 +469,8 @@ impl Cache {
     /// A local pick write happened: every cached page's counts are stale.
     pub fn invalidate(&self) {
         self.pages.clear();
+        let mut generation = self.picks_generation.lock();
+        *generation = generation.wrapping_add(1);
         self.picks.clear();
     }
 
@@ -497,8 +505,75 @@ impl Cache {
         if !self.enabled {
             return fetch().await;
         }
-        self.picks.get_or_fetch(ids, fetch).await
+        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
+            && revision
+                == self
+                    .picks_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(hit);
+        }
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            let _reload = self.picks_reload.lock().await;
+            if let Some((revision, hit)) = self.picks.get_fresh(&ids)
+                && revision
+                    == self
+                        .picks_revision
+                        .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Ok(hit);
+            }
+            let generation = *self.picks_generation.lock();
+            let revision = self
+                .picks_revision
+                .load(std::sync::atomic::Ordering::Acquire);
+            let value = fetch().await?;
+            let current = self.picks_generation.lock();
+            if *current == generation {
+                self.picks.insert(ids.clone(), (revision, value.clone()));
+            }
+            Ok(value)
+        })
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")));
+        match refreshed {
+            Ok(value) => Ok(value),
+            Err(error) => self
+                .picks
+                .get_stale(&ids)
+                .map(|(_, value)| value)
+                .ok_or(error),
+        }
     }
+
+    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let revision: i64 = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar(
+                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+            )
+            .fetch_one(pool),
+        )
+        .await??;
+        self.picks_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
+    let state = state.clone();
+    jobs.spawn_periodic(
+        "catalogue-picks-reload",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = state.clone();
+            async move { state.catalog_cache.reload_picks(&state.pool).await }
+        },
+    );
 }
 
 pub struct Builder {
@@ -2439,6 +2514,109 @@ pub async fn get_catalog_v2(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let ids = vec!["urn:fixture".to_owned()];
+        let old = Arc::new(Vec::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let filling = {
+            let cache = cache.clone();
+            let ids = ids.clone();
+            let old = old.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(ids, || async {
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        Ok(old)
+                    })
+                    .await
+                    .unwrap()
+            })
+        };
+        started_rx.await.unwrap();
+        cache
+            .picks_revision
+            .store(1, std::sync::atomic::Ordering::Release);
+        release_tx.send(()).unwrap();
+        filling.await.unwrap();
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), || async {
+                Err(ApiError::bad_request("database unavailable"))
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let new = Arc::new(Vec::new());
+        let current = cache
+            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &current));
+        let hit = cache
+            .picks_or_fetch(ids, || async {
+                panic!("hot display hit must not query SQL")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &hit));
+    }
+
+    #[tokio::test]
+    async fn pick_local_invalidation_rejects_an_inflight_fill() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["urn:fixture".to_owned()];
+        cache
+            .picks_or_fetch(ids.clone(), || async {
+                cache.invalidate();
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        assert!(cache.picks.get_stale(&ids).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_pick_refills_do_not_hold_other_misses_past_the_budget() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["stale".to_owned()];
+        let old = Arc::new(Vec::new());
+        cache.picks.insert(ids.clone(), (0, old.clone()));
+        cache
+            .picks_revision
+            .store(1, std::sync::atomic::Ordering::Release);
+        let _slow_other_key = cache.picks_reload.lock().await;
+        let started = tokio::time::Instant::now();
+        let fallback = cache
+            .picks_or_fetch(ids, || async {
+                panic!("waiter must not take a second fill")
+            })
+            .await
+            .unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let hot = vec!["hot".to_owned()];
+        cache.picks.insert(hot.clone(), (1, old.clone()));
+        let started = tokio::time::Instant::now();
+        assert!(
+            cache
+                .picks_or_fetch(hot, || async { panic!("hot hit must not wait") })
+                .await
+                .is_ok()
+        );
+        assert!(started.elapsed().is_zero());
+        assert!(
+            cache
+                .picks_or_fetch(vec!["cold".to_owned()], || async {
+                    Ok(Arc::new(Vec::new()))
+                })
+                .await
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn the_book_memo_key_changes_at_the_exact_expiry_boundary() {

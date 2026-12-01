@@ -104,7 +104,12 @@ pub async fn get_entity_thumbnail(
     let entity = entity_by_pointer(&state, &pointer).await?;
     let hash = file_hash(&entity, "thumbnail")
         .ok_or_else(|| AppError::not_found("Entity has no thumbnail."))?;
-    if state.denylist.contains(&hash) {
+    if state
+        .denylist
+        .contains_authoritative(&hash)
+        .await
+        .unwrap_or(true)
+    {
         return Err(AppError::not_found("Entity has no thumbnail."));
     }
     if let Some(width) = width {
@@ -126,7 +131,12 @@ pub async fn get_entity_image(
     let entity = entity_by_pointer(&state, &pointer).await?;
     let hash =
         file_hash(&entity, "image").ok_or_else(|| AppError::not_found("Entity has no image."))?;
-    if state.denylist.contains(&hash) {
+    if state
+        .denylist
+        .contains_authoritative(&hash)
+        .await
+        .unwrap_or(true)
+    {
         return Err(AppError::not_found("Entity has no image."));
     }
     if let Some(h) = check_not_modified(&headers, &hash) {

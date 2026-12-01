@@ -84,6 +84,7 @@ pub struct Held {
 #[derive(Default)]
 pub struct WorldManifestState {
     current: RwLock<Option<Arc<Held>>>,
+    reload: tokio::sync::Mutex<()>,
 }
 
 impl WorldManifestState {
@@ -98,6 +99,7 @@ impl WorldManifestState {
     /// The persisted copy, if a pass ever stored one and the store still
     /// holds its bytes (a lost blob is refetched unconditionally by the next pass).
     pub async fn load(&self, pool: &PgPool, storage: &Storage) -> anyhow::Result<()> {
+        let _reload = self.reload.lock().await;
         let row: Option<(String, i32, i32, i32, NaiveDateTime)> = sqlx::query_as(
             "SELECT blob_cid, occupied_count, roads_count, empty_count, fetched_at FROM explore.world_manifest WHERE id = 1",
         )
@@ -105,8 +107,15 @@ impl WorldManifestState {
         .await
         .context("reading explore.world_manifest")?;
         let Some((cid, occupied, roads, empty, fetched_at)) = row else {
+            *self.current.write() = None;
             return Ok(());
         };
+        if self
+            .snapshot()
+            .is_some_and(|held| held.cid == cid && held.fetched_at == fetched_at)
+        {
+            return Ok(());
+        }
         match storage
             .retrieve(&cid)
             .await
@@ -123,7 +132,8 @@ impl WorldManifestState {
                 fetched_at,
             }),
             None => {
-                tracing::warn!(blob = %cid, "the world manifest blob is missing from the store; the next pass fetches it again")
+                *self.current.write() = None;
+                anyhow::bail!("world manifest blob {cid} is unavailable")
             }
         }
         Ok(())
@@ -212,7 +222,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                     .await
                     .context("storing the manifest blob")?;
             }
-            let (fetched_at,): (NaiveDateTime,) = sqlx::query_as(
+            let (_fetched_at,): (NaiveDateTime,) = sqlx::query_as(
                 "INSERT INTO explore.world_manifest
                      (id, blob_cid, byte_size, occupied_count, roads_count, empty_count, etag, last_modified, fetched_at, checked_at)
                  VALUES (1, $1, $2, $3, $4, $5, $6, $7, timezone('UTC', now()), timezone('UTC', now()))
@@ -241,12 +251,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                 bytes = body.len(),
                 "world-manifest.json mirrored"
             );
-            state.world_manifest.set(Held {
-                body,
-                cid,
-                counts,
-                fetched_at,
-            });
+            state.world_manifest.load(&state.pool, storage).await?;
             Ok(counts)
         }
     }

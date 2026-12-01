@@ -973,3 +973,21 @@ CREATE TRIGGER goal_grants_balance_notify
 CREATE TRIGGER usages_balance_notify
     AFTER INSERT ON credits.usages
     FOR EACH ROW EXECUTE FUNCTION credits.notify_balance_of_sender();
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE credits.packs_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION credits.advance_packs_revision() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO credits.packs_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = credits.packs_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER packs_packs_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision();
