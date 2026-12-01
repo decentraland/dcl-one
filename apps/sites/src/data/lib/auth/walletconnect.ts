@@ -30,7 +30,10 @@ export type WalletConnectAccount = {
 export type WalletConnectPairing = {
   uri: string;
   qrDataUrl: string;
-  /** The paired account, or null when the pairing was cancelled; rejects when the wallet refused or failed. */
+  /**
+   * The paired account, or null when the pairing was cancelled; rejects when the wallet refused or failed, or didn't
+   * pair within the session's five minutes (a `TimeoutError`).
+   */
   account: Promise<WalletConnectAccount | null>;
   cancel: () => void;
 };
@@ -43,7 +46,7 @@ export type WalletConnectPairing = {
  */
 export async function pairWalletConnectForApproval(
   method: string,
-  opts: { signal?: AbortSignal; chainId?: number } = {},
+  opts: { signal?: AbortSignal; chainId?: number; account?: string } = {},
 ): Promise<WalletConnectPairing> {
   let deliver!: (account: WalletConnectAccount) => void;
   const delivered = new Promise<WalletConnectAccount>((resolve) => {
@@ -58,7 +61,16 @@ export async function pairWalletConnectForApproval(
       }),
     opts,
   );
-  // Whichever comes first: the paired account, or the session ending without one (cancelled, refused, failed).
-  const account = Promise.race([delivered, session.connected.then(() => null)]);
+  // Whichever comes first: the paired account, or the session ending without one (cancelled, refused, failed). A session
+  // that timed out says so, rather than read as a cancel.
+  const account = Promise.race([
+    delivered,
+    session.connected.then(() => {
+      if (session.ended.aborted && (session.ended.reason as Error | undefined)?.name === "TimeoutError") {
+        throw session.ended.reason as Error;
+      }
+      return null;
+    }),
+  ]);
   return { uri: session.uri, qrDataUrl: session.qrDataUrl, account, cancel: session.cancel };
 }

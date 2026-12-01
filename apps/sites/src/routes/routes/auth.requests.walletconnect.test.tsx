@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
-import { stringToHex } from "viem";
+import { encodeFunctionData, parseAbi, stringToHex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setIdentity } from "@/data/lib/auth/session";
@@ -48,6 +48,9 @@ function serve(request: { method: string; params: unknown[] }) {
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) return json({});
+      // The node's RPC: no contract here is one of Decentraland's collections.
+      if (url.startsWith("/rpc/")) return json({ jsonrpc: "2.0", id: (body as { id?: number } | null)?.id ?? 1, result: `0x${"0".repeat(64)}` });
+      if (url.startsWith("/places/")) return json({ ok: true, data: [] });
       return json({ error: "unexpected" }, 500);
     }),
   );
@@ -84,7 +87,7 @@ function open(loginMethod = "") {
 }
 
 /** A pairing the test settles: the phone wallet approves `address`, or it is cancelled or refused. */
-function pairing(send: WalletConnectAccount["send"] = vi.fn(async () => SIGNATURE)) {
+function pairing(send: WalletConnectAccount["send"] = vi.fn(async () => SIGNATURE), onCancel: () => void = () => {}) {
   let settle!: (account: WalletConnectAccount | null) => void;
   let fail!: (error: Error) => void;
   const account = new Promise<WalletConnectAccount | null>((resolve, reject) => {
@@ -92,7 +95,10 @@ function pairing(send: WalletConnectAccount["send"] = vi.fn(async () => SIGNATUR
     fail = reject;
   });
   const close = vi.fn();
-  const cancel = vi.fn(() => settle(null));
+  const cancel = vi.fn(() => {
+    settle(null);
+    onCancel();
+  });
   const value: WalletConnectPairing = { uri: URI, qrDataUrl: QR, account, cancel };
   walletConnect.pairWalletConnectForApproval.mockResolvedValue(value);
   return { approve: (address = ACCOUNT) => settle({ address, send, close }), fail, send, close, cancel };
@@ -130,7 +136,10 @@ describe("a wallet account with no wallet in this browser approves through Walle
     expect(await screen.findByRole("img", { name: "WalletConnect pairing code" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open in your wallet app" }).getAttribute("href")).toBe(URI);
     // A message is signed on mainnet, as the sign-in is.
-    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith("personal_sign", expect.objectContaining({ chainId: 1 }));
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith(
+      "personal_sign",
+      expect.objectContaining({ chainId: 1, account: ACCOUNT }),
+    );
 
     wc.approve();
     expect(await screen.findByText("Approved")).toBeTruthy();
@@ -156,7 +165,7 @@ describe("a wallet account with no wallet in this browser approves through Walle
     const calls = serve(signMessage);
     open();
     await approve();
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel WalletConnect" }));
     expect(wc.cancel).toHaveBeenCalled();
     expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
     expect(screen.queryByRole("img", { name: "WalletConnect pairing code" })).toBeNull();
@@ -302,5 +311,96 @@ describe("which wallet approves", () => {
     open();
     expect(await screen.findByRole("button", { name: "Approve in wallet" })).toBeTruthy();
     expect(screen.getByText(/No wallet detected/)).toBeTruthy();
+  });
+});
+
+describe("giving up on a phone wallet that paired", () => {
+  /** A request the wallet holds until the session is cancelled, and one refused at once on a cancelled session. */
+  function heldRequest() {
+    const cancelled = Object.assign(new Error("The WalletConnect session was cancelled."), { name: "AbortError" });
+    let ended = false;
+    let reject: ((error: Error) => void) | null = null;
+    const send = vi.fn(() =>
+      ended ? Promise.reject(cancelled) : new Promise<unknown>((_resolve, fail) => (reject = fail)),
+    );
+    const wc = pairing(send, () => {
+      ended = true;
+      reject?.(cancelled);
+    });
+    return { wc, send };
+  }
+
+  it("keeps a Cancel once the wallet paired, and goes back to the request on it, answering nothing", async () => {
+    const { wc, send } = heldRequest();
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(screen.queryByRole("img", { name: "WalletConnect pairing code" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel WalletConnect" }));
+    expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back to the request on a Cancel clicked just as the wallet pairs", async () => {
+    const { wc } = heldRequest();
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    const cancelButton = await screen.findByRole("button", { name: "Cancel WalletConnect" });
+    // The account arrives, and the reader clicks the Cancel still on screen before the page moves on.
+    wc.approve();
+    fireEvent.click(cancelButton);
+    expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
+    expect(screen.queryByText("Waiting for your wallet\u{2026}")).toBeNull();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+});
+
+describe("what a phone wallet approves when the browser has its own wallet", () => {
+  it("sends a transaction through this browser's wallet, even when the app asked for WalletConnect", async () => {
+    const request = vi.fn(async ({ method }: { method: string }) =>
+      method === "eth_sendTransaction" ? `0x${"cd".repeat(32)}` : method === "eth_chainId" ? "0x1" : [ACCOUNT],
+    );
+    (window as { ethereum?: unknown }).ethereum = { request };
+    pairing();
+    const calls = serve({
+      method: "eth_sendTransaction",
+      params: [{ from: ACCOUNT, to: "0xfef5c99885c3036e591b6e6db52482891834a5f4", value: "0x0", data: "0x" }],
+    });
+    open("walletconnect");
+    await approve("Approve in wallet");
+    await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "eth_sendTransaction" })));
+    expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: `0x${"cd".repeat(32)}` }),
+    );
+  });
+});
+
+describe("a tip relayed through Decentraland", () => {
+  it("pairs the phone wallet for the relay's signature on the relay's network, with the code under the tip", async () => {
+    const wc = pairing();
+    const tip = encodeFunctionData({
+      abi: parseAbi(["function transfer(address to, uint256 value) returns (bool)"]),
+      functionName: "transfer",
+      args: [OTHER, 10n ** 19n],
+    });
+    serve({ method: "eth_sendTransaction", params: [{ from: ACCOUNT, to: "0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4", data: tip }] });
+    open();
+    const confirm = await screen.findByRole("button", { name: /Confirm/ });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("img", { name: "WalletConnect pairing code" })).toBeTruthy();
+    // The relay asks for a MetaTransaction signature, on Polygon, where it relays.
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith(
+      "eth_signTypedData_v4",
+      expect.objectContaining({ chainId: 137, account: ACCOUNT }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel WalletConnect" }));
+    expect(wc.cancel).toHaveBeenCalled();
   });
 });
