@@ -167,6 +167,48 @@ class BevyMtimesTest(unittest.TestCase):
         self.assertEqual(self.mtime(engine), now)
         self.assertEqual(self.mtime(proto), now)
 
+    def test_a_changed_proto_stays_newer_than_every_target_that_compiled_other_bytes(self):
+        # Two targets, two manifests: the preview's was recorded before a protocol change, the engine's after it.
+        # The branch has the old bytes, so only the preview's manifest matches; the engine's generated code is
+        # stale, so the file must stay newer than the engine's build.
+        proto = 'library/protocol/proto/decentraland/sdk/components/common/explorer_ui.proto'
+        preview = self.root / 'rendering/avatar-preview/target'
+        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True)
+        self.write(proto, 'enum ExplorerUi { EU_MAP = 0; }\n')
+        self.commit()
+        old = self.git('rev-parse', 'HEAD')
+        self.set_mtime(proto, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, preview)
+        self.write(proto, 'enum ExplorerUi { EU_MAP = 0; EU_SHOP = 1; }\n')
+        self.commit()
+        self.set_mtime(proto, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        self.git('checkout', '-q', old)
+        now = self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 1))
+        self.assertEqual(self.mtime(proto), now)
+        # A restore per target is what rewound the file below the engine's build.
+        mtimes.restore(self.root, preview)
+        self.assertLess(self.mtime(proto), 1_700_000_100 * SECOND)
+
+    def test_inputs_every_manifest_records_unchanged_take_the_newest_time(self):
+        preview = self.root / 'rendering/avatar-preview/target'
+        (preview / 'wasm32-unknown-unknown/debug/.fingerprint').mkdir(parents=True)
+        self.set_mtime(DUI, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, preview)
+        self.set_mtime(DUI, 1_700_000_100 * SECOND)
+        mtimes.record(self.root, self.target)
+        self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, preview), (4, 0))
+        self.assertEqual(self.mtime(DUI), 1_700_000_100 * SECOND)
+
+    def test_a_target_without_a_manifest_leaves_the_others_in_charge(self):
+        self.set_mtime(DUI, 1_700_000_000 * SECOND)
+        mtimes.record(self.root, self.target)
+        self.checkout_now()
+        self.assertEqual(mtimes.restore(self.root, self.target, self.root / 'rendering/avatar-preview/target'), (4, 0))
+        self.assertEqual(self.mtime(DUI), 1_700_000_000 * SECOND)
+
     def materialise(self):
         """What `tooling/patched-sources.py materialise bevy` leaves for the Bevy crate tests: an ignored tree and its stamp."""
         (self.root / mtimes.TREE / 'crates/bevy_image/src').mkdir(parents=True)

@@ -563,7 +563,11 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(f"      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16\n"
                       f"        if: {either}\n", job)
         restore = job.index('Restore the avatar preview target cache')
-        times = job.index("bevy-mtimes.py\" restore ../../avatar-preview/target")
+        # One restore for the engine and the preview targets: a manifest of one cannot rewind an input that the
+        # other target's build compiled with different bytes.
+        times = job.index('bevy-mtimes.py" restore target ../../avatar-preview/target')
+        self.assertEqual(job.count('bevy-mtimes.py" restore'), 1)
+        self.assertLess(job.index('      - name: Restore the pull request wasm target cache'), times)
         build = job.index('      - name: Build and test the local web app')
         record = job.index("bevy-mtimes.py\" record ../../avatar-preview/target")
         save = job.index('      - name: Save the avatar preview target cache\n'
@@ -617,10 +621,12 @@ class WorkflowTest(unittest.TestCase):
                       "          github.event.pull_request.head.repo.full_name == github.repository\n", save)
         self.assertIn('          key: ${{ steps.wasm-own-cache.outputs.cache-primary-key }}', save)
         # Cargo compares file times in both modes.
-        for name, verb in (("Restore the path dependencies' cached file times", 'restore'),
-                           ("Record the path dependencies' file times for the cache", 'record')):
-            self.assertEqual(step(web, name), "        if: steps.engine-cache.outputs.cache-matched-key == ''\n"
-                             f'        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" {verb} target')
+        self.assertTrue(step(web, "Restore the path dependencies' cached file times").startswith(
+            "        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')\n"
+            '        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target'))
+        self.assertEqual(step(web, "Record the path dependencies' file times for the cache"),
+                         "        if: steps.engine-cache.outputs.cache-matched-key == ''\n"
+                         '        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target')
         order = [web.index(f'      - name: {name}\n') for name in (
             'Identify the wasm dependencies', 'Restore the pull request wasm target cache',
             "Restore the pull request's own wasm target cache",

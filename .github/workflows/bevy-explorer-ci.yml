@@ -1138,9 +1138,6 @@ jobs:
           key: bevy-explorer-web-${{ hashFiles('rendering/bevy-explorer/source/Cargo.lock', 'rendering/bevy-explorer/source/Cargo.toml',
             'rendering/bevy-explorer/source/.cargo/config.toml', 'rendering/bevy-explorer/vendor/**') }}
           restore-keys: bevy-explorer-web-
-      - name: Restore the path dependencies' cached file times
-        if: steps.engine-cache.outputs.cache-matched-key == ''
-        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
       - name: Install the web build tools from the flake
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         uses: ./.github/actions/bevy-explorer-tools
@@ -1164,9 +1161,12 @@ jobs:
           key: avatar-preview-target-v1-${{ hashFiles('rendering/avatar-preview/Cargo.lock', 'rendering/avatar-preview/Cargo.toml',
             'rendering/avatar-preview/.cargo/config.toml', 'rendering/bevy-explorer/vendor/**') }}
           restore-keys: avatar-preview-target-v1-
-      - name: Restore the avatar preview's path dependencies' cached file times
-        if: steps.preview-cache.outputs.cache-matched-key == ''
-        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore ../../avatar-preview/target
+      # One restore for both targets: a file gets a cached time only when both manifests record it
+      # unchanged, so a manifest older than the other target's build cannot hide a changed input.
+      # A target whose cache was not restored holds no manifest.
+      - name: Restore the path dependencies' cached file times
+        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
+        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target
       # The pnpm store is kept between runs, keyed on the two lockfiles; only main saves it.
       - name: Restore the pnpm store
         id: pnpm-cache

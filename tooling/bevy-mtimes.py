@@ -11,10 +11,17 @@ tests build and that `common`'s tests read.
                         directory's mtime with the id of the input names it holds, into every
                         profile's .fingerprint directory, so the manifest travels in the same
                         cache archive as the artifacts it vouches for
-  restore <target-dir>  after the checkout and the cache restore, before Cargo runs: each file
+  restore <target-dir>...
+                        after the checkout and the cache restores, before Cargo runs: each file
                         whose blob id still matches gets its recorded mtime back, and so does each
                         directory that holds the same input names; a changed or new file keeps
-                        the checkout's time, so Cargo rebuilds what depends on it
+                        the checkout's time, so Cargo rebuilds what depends on it. A job that
+                        builds several targets names them all in one restore: a file or directory
+                        gets a time only when every manifest records it unchanged, and then the
+                        newest of their times. A restore per target would let an older manifest
+                        that matches the checkout give a file a time older than the build of
+                        another target that compiled different bytes, and that target would
+                        keep its stale output.
 
 A tracked file's blob id comes from the index. The Bevy tree that `tooling/patched-sources.py` writes for
 the Bevy crate tests and `common`'s tests is not tracked, so its blob ids are those of the bytes on disk, stamp included.
@@ -108,37 +115,51 @@ def record(root, target):
     return len(profiles)
 
 
-def restore(root, target):
+def restore(root, *targets):
     """Give unchanged files, and directories that hold the same names, their recorded mtime; returns the files
     (restored, left with the checkout's time)."""
-    manifests = [d / MANIFEST for d in fingerprint_dirs(target) if (d / MANIFEST).is_file()]
-    manifest = json.loads(manifests[0].read_text()) if manifests else {}
+    manifests = []
+    for target in targets:
+        found = [d / MANIFEST for d in fingerprint_dirs(target) if (d / MANIFEST).is_file()]
+        if found:
+            manifests.append(json.loads(found[0].read_text()))
+
+    def agreed(group, path, name):
+        """The newest recorded time when every manifest records `path` as `name`; otherwise None."""
+        entries = [manifest.get(group, {}).get(path) for manifest in manifests]
+        if not entries or any(not entry or entry[0] != name for entry in entries):
+            return None
+        return max(entry[1] for entry in entries)
+
     inputs = blobs(root)
     restored = left = 0
     for path, blob in inputs.items():
-        entry = manifest.get('files', {}).get(path)
-        if entry and entry[0] == blob and (Path(root) / path).exists():
-            os.utime(Path(root) / path, ns=(entry[1], entry[1]))
+        mtime = agreed('files', path, blob)
+        if mtime is not None and (Path(root) / path).exists():
+            os.utime(Path(root) / path, ns=(mtime, mtime))
             restored += 1
         else:
             left += 1
     # A manifest from before directories were recorded has none: they keep the checkout's time.
     for path, names in directories(inputs).items():
-        entry = manifest.get('directories', {}).get(path)
-        if entry and entry[0] == names and (Path(root) / path).is_dir():
-            os.utime(Path(root) / path, ns=(entry[1], entry[1]))
+        mtime = agreed('directories', path, names)
+        if mtime is not None and (Path(root) / path).is_dir():
+            os.utime(Path(root) / path, ns=(mtime, mtime))
     return restored, left
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=('record', 'restore'))
-    parser.add_argument('target', help="the explorer's Cargo target directory")
+    parser.add_argument('targets', nargs='+', metavar='target',
+                        help="a Cargo target directory; restore takes every target the job builds")
     args = parser.parse_args()
     if args.command == 'record':
-        print(f'{", ".join(TREES)}: mtimes recorded in {record(ROOT, args.target)} profile(s) of {args.target}')
+        if len(args.targets) != 1:
+            parser.error('record takes one target')
+        print(f'{", ".join(TREES)}: mtimes recorded in {record(ROOT, args.targets[0])} profile(s) of {args.targets[0]}')
     else:
-        restored, left = restore(ROOT, args.target)
+        restored, left = restore(ROOT, *args.targets)
         print(f'{", ".join(TREES)}: {restored} unchanged input(s) and the directories with the same names keep their cached mtime; {left} changed or unrecorded')
     return 0
 
