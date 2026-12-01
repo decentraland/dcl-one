@@ -840,3 +840,80 @@ fn deleting_a_list_s_last_entry_leaves_what_v8_leaves() {
     );
     compare_with_v8(&as_a_scene(script), Engine::default, 4, true);
 }
+
+/// Float and mixed int/float comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`, `===`, `!==`) and
+/// `+=` match V8 on both interpreted (cold) and JIT-compiled (hot) code, including `NaN`,
+/// `-0`, `±Infinity`, strings, booleans, `null`/`undefined`, `BigInt`, and `valueOf` objects.
+#[test]
+#[ignore = "needs the guest built: see scene-runtime/README.md"]
+fn float_comparisons_match_v8() {
+    let script = r#"
+        function cmpAll(a, b) {
+            return (
+                (a < b ? 1 : 0) |
+                (a <= b ? 2 : 0) |
+                (a > b ? 4 : 0) |
+                (a >= b ? 8 : 0) |
+                (a == b ? 16 : 0) |
+                (a != b ? 32 : 0) |
+                (a === b ? 64 : 0) |
+                (a !== b ? 128 : 0)
+            );
+        }
+        function addLocOnce(init, delta) {
+            let x = init;
+            x += delta;
+            return Object.is(x, -0) ? '-0' : String(x);
+        }
+        async function run() {
+            const vals = [
+                0, -0, 1, -1, 0.5, -0.5, 1.5, 2147483647, -2147483648, 2147483648,
+                NaN, Infinity, -Infinity, '1.5', '0', '', true, false, null, undefined,
+                1n, 0n, { valueOf() { return 1.5; } },
+            ];
+            let cold = 0x811c9dc5;
+            for (let i = 0; i < vals.length; i++) {
+                for (let j = 0; j < vals.length; j++) {
+                    const a = vals[i], b = vals[j];
+                    const mask =
+                        (a < b ? 1 : 0) |
+                        (a <= b ? 2 : 0) |
+                        (a > b ? 4 : 0) |
+                        (a >= b ? 8 : 0) |
+                        (a == b ? 16 : 0) |
+                        (a != b ? 32 : 0) |
+                        (a === b ? 64 : 0) |
+                        (a !== b ? 128 : 0);
+                    cold = Math.imul(cold ^ mask, 0x01000193);
+                }
+            }
+            let hot = 0x811c9dc5;
+            for (let i = 0; i < vals.length; i++) {
+                for (let j = 0; j < vals.length; j++) {
+                    hot = Math.imul(hot ^ cmpAll(vals[i], vals[j]), 0x01000193);
+                }
+            }
+            const adds = [
+                addLocOnce(0.5, 1.25),
+                addLocOnce(1, 0.5),
+                addLocOnce(0.5, 1),
+                addLocOnce(-0, -0),
+                addLocOnce(-0, 0),
+                addLocOnce(0.5, NaN),
+                addLocOnce('v=', 1.5),
+                addLocOnce(1.5, 'x'),
+                addLocOnce(0.5, { valueOf() { return 2.5; } }),
+            ];
+            let hotAdd = 0.5;
+            for (let i = 0; i < 40; i++) hotAdd += (i & 1) ? 0.25 : 1;
+            console.log(`cmp cold=${cold >>> 0} hot=${hot >>> 0} eq=${cold === hot}`);
+            console.log(`add ${adds.join(',')} hot=${hotAdd}`);
+        }
+    "#;
+    let logs = run_script(script, Engine::default(), None, 4);
+    assert!(
+        logs.iter().any(|l| l.contains("eq=true")),
+        "cold and hot comparisons diverged: {logs:#?}"
+    );
+    compare_with_v8(&as_a_scene(script), Engine::default, 4, true);
+}

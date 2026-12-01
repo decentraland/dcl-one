@@ -3764,7 +3764,7 @@ fn emit_fn_body(
                 }
 
                 // Comparisons
-                OP_lt | OP_lte | OP_gt | OP_gte | OP_strict_eq | OP_strict_neq => {
+                OP_lt | OP_lte | OP_gt | OP_gte | OP_eq | OP_neq | OP_strict_eq | OP_strict_neq => {
                     let s_a = w.slot(depth - 2);
                     let s_b = w.slot(depth - 1);
                     depth -= 1;
@@ -3785,8 +3785,8 @@ fn emit_fn_body(
                                 OP_lte => w.op(0x65),
                                 OP_gt => w.op(0x64),
                                 OP_gte => w.op(0x66),
-                                OP_strict_eq => w.op(0x61),
-                                OP_strict_neq => w.op(0x62),
+                                OP_eq | OP_strict_eq => w.op(0x61),
+                                OP_neq | OP_strict_neq => w.op(0x62),
                                 _ => unreachable!(),
                             }
                             w.emit_box_bool_from_top();
@@ -3820,7 +3820,7 @@ fn emit_fn_body(
                     }
                     w.end();
                 }
-                OP_eq | OP_neq | OP_in | OP_instanceof => {
+                OP_in | OP_instanceof => {
                     let s_a = w.slot(depth - 2);
                     let s_b = w.slot(depth - 1);
                     depth -= 1;

@@ -1,6 +1,28 @@
 --- a/quickjs/quickjs.c
 +++ b/quickjs/quickjs.c
-@@ -51453,13 +51453,43 @@
+@@ -14587,6 +14587,10 @@
+ }
+ 
+ /*---- floating point number to string conversions ----*/
++
++/* dcl: exact shortest-representation f64 formatter (ECMA-262 Number::toString) from the
++   embedder (`js-guest/src/number.rs`). `buf` has room for at least 32 bytes. */
++extern size_t dcl_f64_to_string(double d, char *buf);
+ 
+ static JSValue js_dtoa2(JSContext *ctx,
+                         double d, int radix, int n_digits, int flags)
+@@ -14595,6 +14599,10 @@
+     int len, len_max;
+     JSValue res;
+     JSDTOATempMem dtoa_mem;
++    if (radix == 10 && flags == JS_DTOA_FORMAT_FREE && isfinite(d)) {
++        len = (int)dcl_f64_to_string(d, static_buf);
++        return js_new_string8_len(ctx, static_buf, len);
++    }
+     len_max = js_dtoa_max_len(d, radix, n_digits, flags);
+ 
+     /* longer buffer may be used if radix != 10 */
+@@ -51553,12 +51561,42 @@
  
  typedef struct JSONStringifyContext {
      JSValueConst replacer_func;
@@ -18,7 +40,7 @@
 +    /* dcl: goes up whenever something was done that may have run the script's own code */
 +    uint32_t ran;
  } JSONStringifyContext;
- 
++
 +/* dcl: an object is about to be written: an error if it is being written already */
 +static int js_json_enter(JSContext *ctx, JSONStringifyContext *jsc, JSObject *p)
 +{
@@ -41,18 +63,13 @@
 +    jsc->stack[jsc->stack_len++] = p;
 +    return 0;
 +}
-+
+ 
  static JSValue JS_ToQuotedStringFree(JSContext *ctx, JSValue val) {
      JSValue r = JS_ToQuotedString(ctx, val);
-     JS_FreeValue(ctx, val);
-@@ -51521,8 +51551,328 @@
- exception:
-     JS_FreeValue(ctx, val);
-     return JS_EXCEPTION;
-+}
-+
-+static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
-+                          JSValueConst holder, JSValue val,
+@@ -51625,6 +51663,313 @@
+ 
+ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
+                           JSValueConst holder, JSValue val,
 +                          JSValueConst indent);
 +
 +/* dcl: JSON.stringify with one argument, or with nothing for a replacer and a gap, which is
@@ -191,18 +208,11 @@
 +    return string_buffer_concat_value_free(b, quoted);
 +}
 +
-+/* dcl: a number of few digits as JS_ToString writes it, from the embedder, which finds the
-+   digits in a few divisions where js_dtoa looks for them by trying: `buf` has room for 32
-+   bytes, and the answer is how many were written, none for a number that is js_dtoa's. */
-+extern size_t dcl_few_digits_to_string(double d, char *buf);
-+
 +/* A value that js_json_check_plain answered with, and not undefined. It is freed. */
 +static int js_json_write_plain(JSContext *ctx, JSONStringifyContext *jsc, JSValue val)
 +{
-+    char buf[128];
-+    JSDTOATempMem dtoa_mem;
++    char buf[32];
 +    double d;
-+    size_t len;
 +    int ret;
 +
 +    switch (JS_VALUE_GET_NORM_TAG(val)) {
@@ -216,13 +226,7 @@
 +        /* a whole number is its digits, whatever it is kept as */
 +        if (d > -9007199254740992.0 && d < 9007199254740992.0 && d == (double)(int64_t)d)
 +            return string_buffer_write8(jsc->b, (uint8_t *)buf, i64toa(buf, (int64_t)d));
-+        len = dcl_few_digits_to_string(d, buf);
-+        if (len > 0)
-+            return string_buffer_write8(jsc->b, (uint8_t *)buf, len);
-+        if (js_dtoa_max_len(d, 10, 0, JS_DTOA_FORMAT_FREE) > (int)sizeof(buf) - 1)
-+            break;
-+        return string_buffer_write8(jsc->b, (uint8_t *)buf,
-+                                    js_dtoa(buf, d, 10, 0, JS_DTOA_FORMAT_FREE, &dtoa_mem));
++        return string_buffer_write8(jsc->b, (uint8_t *)buf, dcl_f64_to_string(d, buf));
 +    case JS_TAG_BOOL:
 +        return string_buffer_puts8(jsc->b, JS_VALUE_GET_BOOL(val) ? "true" : "false");
 +    case JS_TAG_NULL:
@@ -235,8 +239,8 @@
 +        break;
 +    }
 +    return js_json_to_str(ctx, jsc, JS_UNDEFINED, val, jsc->empty);
- }
- 
++}
++
 +typedef struct JSONPlainKey {
 +    JSAtom atom;
 +    int at; /* where it is in the object's list */
@@ -371,10 +375,12 @@
 +    return ret;
 +}
 +
- static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
-                           JSValueConst holder, JSValue val,
++static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
++                          JSValueConst holder, JSValue val,
                            JSValueConst indent)
-@@ -51545,6 +51895,16 @@
+ {
+     JSValue indent1, sep, sep1, tab, v, prop;
+@@ -51645,6 +51990,16 @@
      }
  
      if (JS_IsObject(val)) {
@@ -391,7 +397,7 @@
          p = JS_VALUE_GET_OBJ(val);
          cl = p->class_id;
          if (cl == JS_CLASS_STRING) {
-@@ -51569,13 +51929,8 @@
+@@ -51669,13 +52024,8 @@
              val = val1;
              goto concat_value;
          }
@@ -406,7 +412,7 @@
          indent1 = JS_ConcatString(ctx, js_dup(indent), js_dup(jsc->gap));
          if (JS_IsException(indent1))
              goto exception;
-@@ -51590,9 +51945,6 @@
+@@ -51690,9 +52040,6 @@
              sep = js_dup(jsc->empty);
              sep1 = js_dup(jsc->empty);
          }
@@ -416,7 +422,7 @@
          ret = js_is_array(ctx, val);
          if (ret < 0)
              goto exception;
-@@ -51672,8 +52024,7 @@
+@@ -51772,8 +52119,7 @@
              }
              string_buffer_putc8(jsc->b, '}');
          }
@@ -426,7 +432,7 @@
          JS_FreeValue(ctx, val);
          JS_FreeValue(ctx, tab);
          JS_FreeValue(ctx, sep);
-@@ -51729,7 +52080,11 @@
+@@ -51829,7 +52175,11 @@
      int64_t i, j, n;
  
      jsc->replacer_func = JS_UNDEFINED;
@@ -439,7 +445,7 @@
      jsc->property_list = JS_UNDEFINED;
      jsc->gap = JS_UNDEFINED;
      jsc->b = &b_s;
-@@ -51738,9 +52093,6 @@
+@@ -51838,9 +52188,6 @@
      wrapper = JS_UNDEFINED;
  
      string_buffer_init(ctx, jsc->b, 0);
@@ -449,7 +455,7 @@
      if (JS_IsFunction(ctx, replacer)) {
          jsc->replacer_func = replacer;
      } else {
-@@ -51822,23 +52174,33 @@
+@@ -51922,23 +52269,33 @@
      }
      JS_FreeValue(ctx, space);
      if (JS_IsException(jsc->gap))
@@ -491,7 +497,7 @@
          goto exception;
  
      ret = string_buffer_end(jsc->b);
-@@ -51853,7 +52215,7 @@
+@@ -51953,7 +52310,7 @@
      JS_FreeValue(ctx, jsc->empty);
      JS_FreeValue(ctx, jsc->gap);
      JS_FreeValue(ctx, jsc->property_list);

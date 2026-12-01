@@ -17,9 +17,12 @@
 # object's fields, and a list's entries, by where the interpreter keeps them, and tell
 # whether two objects were made alike (`quickjs-plain-places.patch`, for `src/places.rs`),
 # and with `JSON.stringify` made quicker where it has no replacer and no gap, writing what it
-# wrote before: ordinary objects and arrays from how the interpreter keeps them, and a number
-# of few digits by the guest (`quickjs-json-plain.patch`, which calls `src/number.rs`). An
-# SDK 6 scene writes every component every frame to see whether it changed.
+# wrote before: ordinary objects and arrays from how the interpreter keeps them, and finite
+# numbers formatted by the guest's exact Ryu formatter (`quickjs-json-plain.patch`, which calls
+# `src/number.rs` for both `JSON.stringify` and base-10 `Number::toString`). An SDK 6 scene
+# writes every component every frame to see whether it changed.
+# And with inline float and mixed int/float fast paths in QuickJS's comparison opcodes and
+# `OP_add_loc` (`quickjs-float-cmp.patch`).
 # So is `Array.prototype.fill`, leaving what it left before: the entries an array holds are
 # set in place, and so are those of an array that keeps them as properties, having been
 # written past its end, where every one of the range is there
