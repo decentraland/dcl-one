@@ -37,7 +37,7 @@ use system_bridge::{
 };
 
 use crate::{
-    explorer_ui::{recent_user_gesture, write_event},
+    explorer_ui::{recent_user_gesture, spend_user_gesture, write_event},
     hud_streams::HudStreams,
 };
 
@@ -488,9 +488,8 @@ fn apply(commands: &mut Commands, scenes: &mut Query<&mut RendererSceneContext>,
     match change {
         Change::Opened(request) => {
             if let Ok(mut context) = scenes.get_mut(request.scene) {
-                // the player action that opened the confirmation is spent: the scene cannot
-                // open another on it once this one closes
-                context.last_action_event = None;
+                // the scene cannot open another on the same player action once this one closes
+                spend_user_gesture(&mut context);
                 write_event(
                     &mut context,
                     ui,

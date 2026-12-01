@@ -3290,6 +3290,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
+  // Shows one exclusive panel, closing chat + the rest; with none, closes them all. Never a toggle.
+  const showOnly = useCallback(
+    (setSelf: React.Dispatch<React.SetStateAction<boolean>> | null, onOpen?: () => void) => {
+      setChatOpen(false)
+      panelSetters.forEach((set) => {
+        if (set !== setSelf) set(false)
+      })
+      setSelf?.((o) => {
+        if (!o && onOpen) onOpen()
+        return true
+      })
+    },
+    // panelSetters are stable useState setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
   const send = useCallback(
     (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getWearables' | 'getCommunities' | 'getMap') => {
       driverRef.current?.send({ kind })
@@ -3573,28 +3589,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   // Opens the Shop for a scene's request. Never a toggle: a press of the Shop's own button handled
   // between the decision and this update must not turn the opening into a close.
-  const showShop = useCallback(() => {
-    setChatOpen(false)
-    panelSetters.forEach((set) => {
-      if (set !== setShopOpen) set(false)
-    })
-    setShopOpen((open) => {
-      if (!open && IN_WORLD_SHOP && playerReadyRef.current) ensure('getWearables')
-      return true
-    })
-    // panelSetters are stable useState setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensure])
+  const showShop = useCallback(
+    () =>
+      showOnly(setShopOpen, () => {
+        if (IN_WORLD_SHOP && playerReadyRef.current) ensure('getWearables')
+      }),
+    [showOnly, ensure]
+  )
   // the section a scene asked for lasts as long as the Shop it opened
   useEffect(() => {
     if (!shopOpen) setShopRequest(null)
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
-  const showCreate = useCallback((open: boolean) => {
-    setChatOpen(false)
-    panelSetters.forEach((set) => set(open && set === setCreateOpen))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 

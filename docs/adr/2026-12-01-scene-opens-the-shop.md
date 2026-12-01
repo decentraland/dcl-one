@@ -60,11 +60,13 @@ The engine owns admission and the HUD owns availability, as for a scene's
   nothing for that request. A request is `REJECTED_FEATURE_DISABLED` as soon as no HUD is
   listening any more.
 - The player action a request was admitted on is spent when its page opens, for the Shop and
-  for the pages a key toggles alike: the scene needs a new one to open another, so it cannot
-  reopen a page the player just closed on the same click. Signature requests and clipboard
+  for the pages a key toggles alike, by the one rule the item purchase's confirmation follows
+  (`spend_user_gesture`): the scene needs a new one to open another, so it cannot reopen a
+  page the player just closed on the same click. Every action that reached the scene before
+  the page opened is spent with it: the release of a click is an action later than its press,
+  and it reaches the scene while the HUD is opening the page. Signature requests and clipboard
   copies are admitted on the same action, so after a page opened the scene needs a new action
-  for those too. A refused request leaves the action as it was, and an action that reached the
-  scene after the request was made is kept.
+  for those too. A refused request leaves the action as it was.
 - The scene is told the Shop opened and closed, never what the player browsed or bought.
 - The section is where the Shop opens; the player moves between sections freely afterwards and
   the Shop stays the one page for the engine. A real NAME claim continues on the web Shop

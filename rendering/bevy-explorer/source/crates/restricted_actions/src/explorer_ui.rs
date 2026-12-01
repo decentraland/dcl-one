@@ -117,6 +117,15 @@ pub(crate) fn recent_user_gesture(context: &RendererSceneContext, time: &Time) -
         .is_some_and(|at| at >= time.elapsed_secs_f64() - USER_GESTURE_WINDOW_SECS)
 }
 
+/// Spends the player action a scene holds, once what a request admitted on it opened: the scene
+/// cannot open something else on that action afterwards. Every action that reached the scene
+/// until now goes with it, because the release of a click is an action later than its press and
+/// reaches the scene while the HUD is still opening what the press asked for. A signature
+/// request and a clipboard copy read the same field, so they need a new action too.
+pub(crate) fn spend_user_gesture(context: &mut RendererSceneContext) {
+    context.last_action_event = None;
+}
+
 pub struct SceneOpen {
     scene: Entity,
     /// raw `ExplorerUi` value, echoed into the events
@@ -125,8 +134,6 @@ pub struct SceneOpen {
     request_id: u32,
     panel: HudPanel,
     ask: Ask,
-    /// when the player action the request was admitted on reached the scene
-    action_at: f64,
 }
 
 /// An accepted request the HUD has been asked for: unanswered until the HUD reports the page,
@@ -220,7 +227,7 @@ impl ExplorerUiState {
         self.open = open;
     }
 
-    fn snapshot(&self, key_listeners: bool, scene_hash: impl Fn(Entity) -> Value) -> Value {
+    fn snapshot(&self, key_listeners: usize, scene_hash: impl Fn(Entity) -> Value) -> Value {
         let request = |open: &SceneOpen| {
             json!({
                 "ui": ui_name(open.ui),
@@ -253,7 +260,7 @@ impl ExplorerUiState {
         let last = or_reason(
             "last",
             self.last.map(
-                |(ui, verdict)| json!({ "ui": ui_name(ui), "verdict": verdict_name(verdict) }),
+                |(ui, verdict)| json!({ "ui": ui_name(ui), "verdict": format!("{verdict:?}") }),
             ),
             "No scene has asked for a menu page this session",
         );
@@ -272,17 +279,6 @@ impl ExplorerUiState {
 /// The protocol name of an `ExplorerUi` value, or the number of one this client does not know.
 fn ui_name(ui: i32) -> String {
     ExplorerUi::from_i32(ui).map_or_else(|| ui.to_string(), |ui| ui.as_str_name().to_owned())
-}
-
-fn verdict_name(verdict: OpenExplorerUiResult) -> &'static str {
-    match verdict {
-        OpenExplorerUiResult::Unspecified => "UNSPECIFIED",
-        OpenExplorerUiResult::Opened => "OPENED",
-        OpenExplorerUiResult::WasAlreadyOpen => "WAS_ALREADY_OPEN",
-        OpenExplorerUiResult::RejectedNotCurrentScene => "REJECTED_NOT_CURRENT_SCENE",
-        OpenExplorerUiResult::RejectedFeatureDisabled => "REJECTED_FEATURE_DISABLED",
-        OpenExplorerUiResult::RejectedNoUserGesture => "REJECTED_NO_USER_GESTURE",
-    }
 }
 
 pub type OpenRequest = (SceneOpen, RpcResultSender<OpenExplorerUiResult>);
@@ -320,15 +316,13 @@ pub fn open_explorer_ui(
             state.answer(&response, ui, OpenExplorerUiResult::RejectedNotCurrentScene);
             continue;
         }
-        let Some(action_at) = scenes
+        if !scenes
             .get(scene)
-            .ok()
-            .filter(|context| recent_user_gesture(context, &time))
-            .and_then(|context| context.last_action_event)
-        else {
+            .is_ok_and(|context| recent_user_gesture(context, &time))
+        {
             state.answer(&response, ui, OpenExplorerUiResult::RejectedNoUserGesture);
             continue;
-        };
+        }
         let Some((panel, ask)) = ExplorerUi::from_i32(ui).and_then(target) else {
             state.answer(&response, ui, OpenExplorerUiResult::RejectedFeatureDisabled);
             continue;
@@ -352,7 +346,6 @@ pub fn open_explorer_ui(
                     request_id,
                     panel,
                     ask,
-                    action_at,
                 },
                 response,
             ),
@@ -448,14 +441,10 @@ pub fn track_explorer_ui(
 
 impl SceneOpen {
     /// The page opened: the scene is told, and the player action the request was admitted on is
-    /// spent, so the scene cannot open another page on it once this one closes. The same action
-    /// no longer admits a signature request or a clipboard copy either: they read the same field.
-    /// An action that reached the scene after the request was made is a new one and is kept.
+    /// spent, so the scene cannot open another page on it once this one closes.
     fn opened(&self, scenes: &mut Query<&mut RendererSceneContext>) {
         if let Ok(mut context) = scenes.get_mut(self.scene) {
-            if context.last_action_event == Some(self.action_at) {
-                context.last_action_event = None;
-            }
+            spend_user_gesture(&mut context);
             write_event(
                 &mut context,
                 self.ui,
@@ -515,7 +504,7 @@ fn explorer_ui_state(
             Ok(context) => json!(context.hash.to_string()),
             Err(_) => json!("unloaded"),
         };
-        input.reply_ok(state.snapshot(!streams.is_empty(), scene_hash).to_string());
+        input.reply_ok(state.snapshot(streams.len(), scene_hash).to_string());
     }
 }
 
@@ -740,25 +729,34 @@ mod tests {
     }
 
     #[test]
-    fn a_player_action_after_the_request_is_kept_when_the_page_opens() {
+    fn the_release_of_the_click_is_spent_with_its_press() {
         let (mut app, scene) = app();
-        let _hud = listen(&mut app);
+        let mut hud = listen(&mut app);
+        // the scene asks on the press
         let mut response = ask(&mut app, scene, ExplorerUi::EuShop, 1);
+        assert!(hud.try_recv().is_ok());
 
-        // the player clicks again while the HUD is opening the page
+        // the release reaches the scene while the HUD is opening the page
         app.world_mut()
             .get_mut::<RendererSceneContext>(scene)
             .unwrap()
-            .last_action_event = Some(0.5);
+            .last_action_event = Some(0.05);
         shows(&mut app, Some(HudPanel::Shop));
         assert_eq!(response.try_recv(), Ok(OpenExplorerUiResult::Opened));
+
+        // so the scene cannot ask again on that click, while the page shows or once it closes
+        let mut while_open = ask(&mut app, scene, ExplorerUi::EuShop, 2);
         assert_eq!(
-            app.world()
-                .get::<RendererSceneContext>(scene)
-                .unwrap()
-                .last_action_event,
-            Some(0.5)
+            while_open.try_recv(),
+            Ok(OpenExplorerUiResult::RejectedNoUserGesture)
         );
+        shows(&mut app, None);
+        let mut after = ask(&mut app, scene, ExplorerUi::EuShop, 3);
+        assert_eq!(
+            after.try_recv(),
+            Ok(OpenExplorerUiResult::RejectedNoUserGesture)
+        );
+        assert!(hud.try_recv().is_err());
     }
 
     #[test]
@@ -928,8 +926,11 @@ mod tests {
         let waiting = app
             .world_mut()
             .resource_mut::<ExplorerUiState>()
-            .snapshot(false, hash);
-        assert_eq!(waiting["shopListeners"], 1);
+            .snapshot(0, hash);
+        assert_eq!(
+            (&waiting["keyListeners"], &waiting["shopListeners"]),
+            (&json!(0), &json!(1))
+        );
         assert_eq!(
             waiting["pending"],
             json!({ "ui": "EU_SHOP_NAMES", "scene": HASH, "requestId": 7 })
@@ -941,11 +942,11 @@ mod tests {
         let refused = app
             .world_mut()
             .resource_mut::<ExplorerUiState>()
-            .snapshot(false, hash);
+            .snapshot(0, hash);
         assert!(refused["pending"].is_null());
         assert_eq!(
             refused["last"],
-            json!({ "ui": "EU_SHOP_NAMES", "verdict": "REJECTED_FEATURE_DISABLED" })
+            json!({ "ui": "EU_SHOP_NAMES", "verdict": "RejectedFeatureDisabled" })
         );
     }
 }
