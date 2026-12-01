@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   spawnsMultiplayerServer: vi.fn(async () => false),
   previewRunsServer: vi.fn(() => false),
   watchers: [] as FakeWatcher[],
+  files: new Map<string, string>(),
 }));
 
 type FakeWatcher = {
@@ -45,6 +46,13 @@ vi.mock('chokidar', () => ({
   }),
 }));
 
+vi.mock('node:fs/promises', () => ({
+  readFile: vi.fn(async (file: string) => {
+    const content = mocks.files.get(file);
+    if (content === undefined) throw new Error(`ENOENT: ${file}`);
+    return content;
+  }),
+}));
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/bin', () => ({ run: vi.fn(() => mocks.child) }));
 vi.mock('../src/modules/port', () => ({ getAvailablePort: vi.fn(async () => 8004) }));
@@ -897,14 +905,24 @@ describe('bevy-realm dependency changes', () => {
   let next: FakeChild;
 
   const watcher = () => mocks.watchers[mocks.watchers.length - 1];
+  let installs = 0;
+  const rewrite = (name: string, content = JSON.stringify({ install: ++installs })) => {
+    mocks.files.set(`${path}/${name}`, content);
+    watcher().emit('change', `${path}/${name}`);
+  };
   const install = async () => {
-    watcher().emit('change', `${path}/package-lock.json`);
+    rewrite('package-lock.json');
     await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
   };
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     mocks.watchers.length = 0;
+    mocks.files.clear();
+    mocks.files.set(
+      `${path}/package.json`,
+      '{\n  "devDependencies": { "@dcl/sdk": "7.35.0" }\n}\n',
+    );
     fake = createFakeChild();
     mocks.child = fake.child;
     await start(path);
@@ -930,7 +948,7 @@ describe('bevy-realm dependency changes', () => {
 
   describe('when an install rewrites package-lock.json', () => {
     beforeEach(async () => {
-      watcher().emit('change', `${path}/package-lock.json`);
+      rewrite('package-lock.json');
       await flush();
     });
 
@@ -980,14 +998,38 @@ describe('bevy-realm dependency changes', () => {
 
   describe('when package.json and package-lock.json change a moment apart', () => {
     beforeEach(async () => {
-      watcher().emit('change', `${path}/package.json`);
+      rewrite('package.json');
       await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS / 2);
-      watcher().emit('change', `${path}/package-lock.json`);
+      rewrite('package-lock.json');
       await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
     });
 
     it('should restart the realm once', () => {
       expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('when the realm rewrites package.json with the same dependencies', () => {
+    beforeEach(async () => {
+      rewrite('package.json', '{"devDependencies":{"@dcl/sdk":"7.35.0"}}');
+      await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+    });
+
+    it('should not restart the realm', () => {
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the realm rewrites package.json and a change is read half written', () => {
+    beforeEach(async () => {
+      rewrite('package.json', '');
+      await flush();
+      rewrite('package.json', '{"devDependencies":{"@dcl/sdk":"7.35.0"}}');
+      await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+    });
+
+    it('should not restart the realm', () => {
+      expect(run).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1035,7 +1077,7 @@ describe('bevy-realm dependency changes', () => {
     beforeEach(async () => {
       fake.exit();
       await flush();
-      watcher().emit('change', `${path}/package-lock.json`);
+      rewrite('package-lock.json');
       await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
     });
 
@@ -1087,7 +1129,7 @@ describe('bevy-realm dependency changes', () => {
 
   describe('when the editor leaves the scene before the changes settle', () => {
     beforeEach(async () => {
-      watcher().emit('change', `${path}/package-lock.json`);
+      rewrite('package-lock.json');
       await kill(path);
       await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
     });
