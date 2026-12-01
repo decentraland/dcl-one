@@ -1299,23 +1299,39 @@ table.
 The builder derives a collection's chain state on read and never stores it
 as a flag (`services/catalyst/builder/src/chain_state.rs`, decided in
 [the builder chain state ADR](docs/adr/2026-11-19-builder-derives-collection-chain-state.md)).
-It reads the shop's copy of the Polygon collections subgraph by shared SQL
-and never writes it: `shop.collections` (`network`, `contract_address`,
-`name`, `is_approved`, `creator`, `owner`, `managers`, `minters`,
-`created_at`, `updated_at`, `reviewed_at`, `mirrored_at`), `shop.items`
-(`network`, `contract_address`, `item_id`, `urn`, `item_type`, `price`,
-`beneficiary`, `rarity`, `total_supply`, `content_hash`, by network, contract
-and item id: a minted item's body; by network and contract: what a changes
-submission compares each item's content with, "Builder validation requests
-workload") and `shop.mirror_state` (`last_complete_pass_at`,
-`pass_started_at` and `cursor_id` of `('collections', 'matic')`). The shop's
-`collections-mirror` and items mirror jobs write them; the builder reads
-`network = 'matic'` only, as upstream reads only the Polygon subgraph. The
-mirror stores Amoy's rows under `matic` too, so the predicate holds on the
-builder's chain either way (`ETH_NETWORK`, `services/catalyst/docs/builder.md`
-"Network"). Which chain the copy holds is the subgraph
-`MATIC_COLLECTIONS_SUBGRAPH_URL` names: `shop.mirror_state` binds no chain
-id, so the builder can't refuse a copy of another chain.
+It reads the shop's Polygon catalogue by shared SQL and never writes it:
+`shop.collections` (`network`, `contract_address`, `name`, `is_approved`,
+`creator`, `owner`, `managers`, `minters`, `created_at`, `updated_at`,
+`reviewed_at`, `mirrored_at`) and `shop.items` (`network`,
+`contract_address`, `item_id`, `urn`, `item_type`, `price`, `beneficiary`,
+`rarity`, `total_supply`, `content_hash`, by network, contract and item id: a
+minted item's body; by network and contract: what a changes submission
+compares each item's content with, "Builder validation requests workload").
+The builder reads `network = 'matic'` only, as upstream reads only the
+Polygon subgraph. The catalogue stores Amoy's rows under `matic` too, so the
+predicate holds on the builder's chain either way (`ETH_NETWORK`,
+`services/catalyst/docs/builder.md` "Network").
+
+One source writes those rows at a time, and which one it is comes from the
+shared readiness rule every reader of the catalogue follows
+(`chain_index::catalogue`, "Collections index" below): the collections
+index once the operator hands it `matic`
+(`shop.collection_projection.owned_at`), else the shop's `collections-mirror`
+job. The builder selects that rule's state columns in the same statement
+that reads its mirror pass, so one snapshot decides both:
+`shop.collection_projection` (`network`, `owned_at`, `projected_through`,
+`pending`, `generation`), `shop.chain_cursor` (`indexer`, `network`,
+`last_block`, `chain_id`, `quarantined_at`, `diverged_at`, `full_history`,
+`folded_block`, `folded_at` of the `collections` cursor),
+`shop.collection_event` (`network`, `block_number`), `shop.collections` and
+`shop.items` (`network`, for the rule's "the catalogue holds rows here") and
+`shop.mirror_state` (`last_complete_pass_at` and `chain_id` of the
+`collections` and `items` mirrors on `matic`, with `pass_started_at` and
+`cursor_id` of the `collections` one). It asks the rule for its own Polygon
+chain (`builder::network`: 137 on mainnet, Amoy's 80002 on sepolia), so an
+index bound to another chain answers nothing here; the mirror binds no chain
+id, so a mirror-served copy of another chain is still one the builder can't
+refuse.
 
 The builder's own rows: a `builder.collections` row is a creator's draft.
 
@@ -1331,66 +1347,86 @@ The builder's own rows: a `builder.collections` row is a creator's draft.
 - `publication_pending` freezes the draft and its items while the standard
   publication row is in flight.
 
-The collection body and the collection listings read the copy
+The collection body and the collection listings read the catalogue
 ("Builder collection listings workload" below), and so do the item bodies and
 listings ("Builder items workload" below).
 
-Deployment: the node that serves the builder needs that copy, either by
-running the collections mirror (`MARKETPLACE_MIRRORS_ENABLED=true` with
+Deployment: the node that serves the builder needs one of the two sources on
+its database. Either the collections index owns `matic`
+(`MARKETPLACE_COLLECTIONS_INDEX_OWNS`), which is mainnet's posture and the
+reason `MARKETPLACE_MIRRORS_ENABLED` defaults off there, or the collections
+mirror runs (`MARKETPLACE_MIRRORS_ENABLED=true` with
 `MATIC_COLLECTIONS_SUBGRAPH_URL`; `MARKETPLACE_MIRROR_INTERVAL_SECS` sets its
-period) or by sharing a database a mirroring node fills. Without a complete
-pass every builder route that reads published or approved state answers 503:
-the collection read, the draft listings and searches, every draft write and
-the publication preparations. Nodes under the `island` and `journey`
-postures, and the `offline` development profile, run no mirror, so those
-routes answer 503 there. The builder logs the condition (no complete pass,
-or a stale one) once each time it changes, with the settings above.
+period), on this node or on one sharing its database. While the serving
+source cannot answer, every builder route that reads published or approved
+state answers 503: the collection read, the draft listings and searches,
+every draft write and the publication preparations. Nodes under the `island`
+and `journey` postures, and the `offline` development profile, have neither
+source, so those routes answer 503 there. The builder logs the condition once
+each time it changes, naming the source that serves the catalogue and, for
+the index, the reason it gives.
 
 Invariants:
 
-- Readiness first. Every request that reads derived state reads the copy's
-  last pass in the same connection. No complete pass: 503 in the builder's
-  envelope, with the write gate's kind of message and nothing more. A last
-  complete pass older than 30 minutes (`chain_state::STALE_AFTER`, twice the
-  collections mirror's default period): listings and bodies are served from
-  the copy. Every decision that grants access or allows a write answers 503,
-  and so does the standard publication's preparation, which refuses a
-  published collection.
-- A decision also dates what it read. A row older than 30 minutes by its own
-  `mirrored_at` (every pass rewrites every row it walks) answers 503 when its
-  facts are asked for. An absence is dated by the start of the pass that saw
+- Readiness first. Every request that reads derived state reads the serving
+  source's readiness in the same connection, for its own purpose: what a page
+  shows for a read, what a write is allowed by for a decision (the catalogue
+  rule's `Describe` and `Authorize`). A source that cannot describe the
+  catalogue at all: 503 in the builder's envelope, with the write gate's kind
+  of message and nothing more. Under the mirror that is "no complete pass";
+  under the index it is any refusal of the shared rule (no cursor, bound to
+  another chain, quarantined, diverged, no published fold, a catalogue behind
+  that fold, or collections still awaiting their creation read).
+- A decision needs more than a read. Under the mirror: a last complete pass
+  older than 30 minutes (`chain_state::STALE_AFTER`, twice the collections
+  mirror's default period) still serves listings and bodies, but every
+  decision that grants access or allows a write answers 503, and so does the
+  standard publication's preparation, which refuses a published collection.
+  Under the index: the same ages, because `STALE_AFTER` is the rule's
+  `READY_WINDOW`; a publication older than that still describes but decides
+  nothing, and a decision also refuses while the walk has read catalogue
+  events past the fold it published.
+- A decision also dates what it read, by the source that served it. Under the
+  mirror a row is as old as its own `mirrored_at` (every pass rewrites every
+  row it walks), and an absence is dated by the start of the pass that saw
   it: the start of the last complete pass, or of the pass in progress once
   its cursor is past the contract. The cursor comparison is a string
   comparison of lowercase `0x` contract addresses of one length, the order
   the subgraph walks them in (`orderBy: id`). An absence older than 30
   minutes, or one whose pass start was overwritten by the next pass, answers
-  503. A guard reads no copy row for a collection without a contract address.
+  503. Under the index both date from the published fold (`folded_at`): a
+  fold stamps `mirrored_at` only on the rows it changes, so a row untouched
+  for months is as fresh as the publication that stands behind it, and a
+  contract the published catalogue lacks is absent as of that fold. A guard
+  reads no catalogue row for a collection without a contract address.
 - Clocks: the mirror stamps `last_complete_pass_at`, `pass_started_at` and
   `mirrored_at` with its own host's clock, and the builder measures their age
   with its own host's clock. The hosts that run the mirror and the builder
   keep synchronized clocks: a mirror clock ahead of the builder's by some
   amount lets a decision accept data that much older than 30 minutes, and
-  one behind refuses data that much younger.
+  one behind refuses data that much younger. `folded_at` is the database's
+  clock, and the shared rule allows it the `MAX_CLOCK_SKEW` ahead of the
+  caller's that every other reader of the catalogue allows it.
 - Published is any of: a `shop.collections` row for `('matic',
   lower(builder.collections.contract_address))`; a `published`
   `builder.collection_publications` row; an item of the collection
   with a `blockchain_item_id`; an item of the collection with an item
   curation (`builder.item_curations`). The node's own records close the window
-  between a deployment and the copy's next pass. `publication_pending` stays
+  between a deployment and the catalogue's next write. `publication_pending` stays
   a stored state of the node's flow, not a published flag.
 - `builder.collections.contract_address` is stored lowercase
   (`collections_contract_address_lowercase_check`; step
   `0095_builder_collection_contract_lowercase` sets it on an applied
   database), so its unique key holds for the lowercased address every read
   joins on.
-- Approved is the copy's `is_approved` for a standard collection. A
+- Approved is the catalogue's `is_approved` for a standard collection. A
   third-party collection, which has no contract, is never approved.
 - A published collection begins no publication and takes no draft write.
   The standard publication refuses it when it prepares and when it begins
   (`chain_state::published`, after the collection row is locked); every draft
   write refuses it after the same lock. A collection may hold its contract
   address before deployment.
-- Addresses: the copy stores contract, creator and owner lowercase and the
+- Addresses: the catalogue stores contract, creator and owner lowercase and the
   role lists as the subgraph sends them; the builder compares
   `lower(contract_address)` and lowercases the role lists it returns.
 - A write guard takes the collection row `FOR UPDATE` first and reads the

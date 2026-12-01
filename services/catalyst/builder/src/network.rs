@@ -9,8 +9,9 @@
 /// One Polygon chain's collection contracts and names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Network {
-    /// The `eth_chainId` its RPC answers.
-    pub chain_id: u64,
+    /// The `eth_chainId` its RPC answers, as the database and the shared
+    /// catalogue readiness rule hold a chain id.
+    pub chain_id: i64,
     /// The network segment of its collection and item URNs.
     pub urn_protocol: &'static str,
     pub collection_manager: &'static str,
@@ -90,7 +91,7 @@ impl Network {
 
     /// Whether an `eth_chainId` answer (hex quantity) names this chain.
     pub fn answers(&self, chain_id: &str) -> bool {
-        u64::from_str_radix(chain_id.trim_start_matches("0x"), 16).ok() == Some(self.chain_id)
+        i64::from_str_radix(chain_id.trim_start_matches("0x"), 16).ok() == Some(self.chain_id)
     }
 
     /// What an RPC answering another chain is told.

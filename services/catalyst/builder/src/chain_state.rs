@@ -1,28 +1,39 @@
 //! Chain facts of a standard collection, read by shared SQL from the shop's
-//! copy of the Polygon collections subgraph (`shop.collections`, kept by the
-//! shop's `collections-mirror` job; never written here), and the published
-//! and approved state of a builder collection derived from that copy and the
-//! node's own publication records.
+//! Polygon catalogue (`shop.collections`; never written here), and the
+//! published and approved state of a builder collection derived from that
+//! catalogue and the node's own publication records.
+//!
+//! One source serves that catalogue at a time, and which one is the shared
+//! readiness rule's answer ([`crate::chain_index::catalogue`], the rule the
+//! shop's gate and Social's badges follow): the collections index once the
+//! operator hands it the network (`shop.collection_projection.owned_at`),
+//! else the shop's `collections-mirror` job. The builder asks it for its own
+//! Polygon chain ([`crate::network`]), so an index bound to another chain
+//! answers nothing here.
 //!
 //! Every read starts from a view that only this module builds. [`for_read`]
-//! answers 503 while the copy has no complete pass; its [`ReadView`] hands out
-//! the SQL that fills listings and response bodies. [`for_decision`] also
-//! answers 503 once that pass is older than [`STALE_AFTER`]; only its
-//! [`DecisionView`] reaches the facts ([`collection`]) and the write guard
-//! ([`published`]), which also refuse a row, or an absence, older than the
-//! bound.
+//! answers 503 while the serving source can't describe the catalogue at all;
+//! its [`ReadView`] hands out the SQL that fills listings and response
+//! bodies. [`for_decision`] asks the question a write is allowed by
+//! ([`Purpose::Authorize`] under the index, a pass no older than
+//! [`STALE_AFTER`] under the mirror); only its [`DecisionView`] reaches the
+//! facts ([`collection`]) and the write guard ([`published`]), which also
+//! refuse a row, or an absence, older than the bound. Under the index both
+//! date from its published fold, which the rule already held inside
+//! [`READY_WINDOW`](catalogue::READY_WINDOW); under the mirror, from the
+//! row's own `mirrored_at` and the pass that walked past the absence.
 //!
 //! A view can't be built outside this module:
 //!
 //! ```compile_fail
-//! let forged = catalyst_builder::chain_state::ReadView { pass: todo!() };
+//! let forged = catalyst_builder::chain_state::ReadView { source: todo!() };
 //! ```
 //!
 //! The facts and the guard take a decision view, never a read view:
 //!
 //! ```no_run
 //! async fn grant(conn: &mut sqlx::PgConnection) {
-//!     let view = catalyst_builder::chain_state::for_decision(conn).await.unwrap();
+//!     let view = catalyst_builder::chain_state::for_decision(conn, 137).await.unwrap();
 //!     let _ = catalyst_builder::chain_state::collection(conn, &view, "0x").await;
 //!     let _ = catalyst_builder::chain_state::published(conn, &view, uuid::Uuid::nil()).await;
 //! }
@@ -30,31 +41,41 @@
 //!
 //! ```compile_fail
 //! async fn grant(conn: &mut sqlx::PgConnection) {
-//!     let view = catalyst_builder::chain_state::for_read(conn).await.unwrap();
+//!     let view = catalyst_builder::chain_state::for_read(conn, 137).await.unwrap();
 //!     let _ = catalyst_builder::chain_state::collection(conn, &view, "0x").await;
 //! }
 //! ```
 //!
 //! ```compile_fail
 //! async fn guard(conn: &mut sqlx::PgConnection) {
-//!     let view = catalyst_builder::chain_state::for_read(conn).await.unwrap();
+//!     let view = catalyst_builder::chain_state::for_read(conn, 137).await.unwrap();
 //!     let _ = catalyst_builder::chain_state::published(conn, &view, uuid::Uuid::nil()).await;
 //! }
 //! ```
 
 use std::ops::Deref;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 
+use crate::chain_index::catalogue::{
+    self, NetworkState, Publication, Purpose, STATE_COLUMNS, STATE_JOINS,
+};
 use crate::http::ApiError;
 
-/// How old the copy's data may be for a decision that grants access or
-/// allows a write: the last complete pass, a row's own `mirrored_at`, and the
-/// start of the pass an absence comes from (twice the collections mirror's
-/// default period).
-pub const STALE_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(30);
+/// How old the collections mirror's copy may be for a decision that grants
+/// access or allows a write: the last complete pass, a row's own
+/// `mirrored_at`, and the start of the pass an absence comes from (twice the
+/// collections mirror's default period). It is the index's
+/// [`READY_WINDOW`](catalogue::READY_WINDOW), so both sources let a decision
+/// read the same age.
+pub const STALE_AFTER: chrono::TimeDelta = catalogue::READY_WINDOW;
+
+/// The network the builder's catalogue rows carry, Amoy's under it too
+/// (`services/catalyst/docs/builder.md`, "Network").
+const CATALOGUE_NETWORK: &str = "matic";
 
 #[derive(Debug, Clone)]
 struct Pass {
@@ -80,15 +101,51 @@ impl Pass {
     }
 }
 
-/// The copy had a complete pass: enough to read derived state into a
-/// listing or a response body.
+/// What serves this node's Polygon catalogue, and what it can date.
 #[derive(Debug, Clone)]
-pub struct ReadView {
-    pass: Pass,
+enum Source {
+    /// The collections mirror, by its last complete pass.
+    Mirror(Pass),
+    /// The collections index, by its published fold.
+    Index(Publication),
 }
 
-/// A [`ReadView`] whose pass is at most [`STALE_AFTER`] old: the only view
-/// the facts and the write guard take.
+impl Source {
+    fn as_of(&self) -> DateTime<Utc> {
+        match self {
+            Source::Mirror(pass) => pass.completed_at,
+            Source::Index(published) => published.folded_at.and_utc(),
+        }
+    }
+
+    /// When this source last saw `contract` absent from the catalogue.
+    fn absent_since(&self, contract: &str) -> Option<DateTime<Utc>> {
+        match self {
+            Source::Mirror(pass) => pass.absent_since(contract),
+            Source::Index(published) => Some(published.folded_at.and_utc()),
+        }
+    }
+
+    /// When this source last stood behind the row it just read: the mirror
+    /// stamps every row of every pass, so the row's own `mirrored_at`; the
+    /// index stamps only the rows a fold changed, so its publication.
+    fn row_as_of(&self, mirrored_at: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Source::Mirror(_) => mirrored_at,
+            Source::Index(published) => published.folded_at.and_utc(),
+        }
+    }
+}
+
+/// The serving source can describe the catalogue: enough to read derived
+/// state into a listing or a response body.
+#[derive(Debug, Clone)]
+pub struct ReadView {
+    source: Source,
+}
+
+/// A [`ReadView`] its source also allows a write by: the only view the facts
+/// and the write guard take.
 #[derive(Debug, Clone)]
 pub struct DecisionView {
     read: ReadView,
@@ -158,9 +215,10 @@ const PUBLISHED_SUBQUERY: &str = concat!(
 );
 
 impl ReadView {
-    /// When the copy's last pass completed.
+    /// What the serving source's answer dates from: the mirror's last
+    /// complete pass, or the index's published fold.
     pub fn as_of(&self) -> DateTime<Utc> {
-        self.pass.completed_at
+        self.source.as_of()
     }
 
     /// The `FROM` items the next two expressions need: `builder.collections
@@ -199,13 +257,27 @@ pub(crate) fn published_by_any_pass() -> (&'static str, &'static str) {
     (CHAIN_JOIN, PUBLISHED)
 }
 
-/// What the copy can tell, logged when it changes.
+/// What the serving source can tell, logged when it changes. Every line
+/// names the source that serves this node's Polygon catalogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum Condition {
-    Fresh = 0,
-    NoPass = 1,
-    Stale = 2,
+pub(crate) enum Condition<'a> {
+    Fresh,
+    NoPass,
+    Stale,
+    Published,
+    CannotTell(&'a str),
+}
+
+impl Condition<'_> {
+    const fn key(self) -> u8 {
+        match self {
+            Condition::Fresh => 0,
+            Condition::NoPass => 1,
+            Condition::Stale => 2,
+            Condition::Published => 3,
+            Condition::CannotTell(_) => 4,
+        }
+    }
 }
 
 /// The last [`Condition`] logged, so a log line marks each change and no
@@ -214,31 +286,39 @@ pub(crate) enum Condition {
 pub(crate) struct ConditionLog(AtomicU8);
 
 impl ConditionLog {
-    pub(crate) fn changed(&self, condition: Condition) -> bool {
-        self.0.swap(condition as u8, Ordering::Relaxed) != condition as u8
+    pub(crate) fn changed(&self, condition: Condition<'_>) -> bool {
+        self.0.swap(condition.key(), Ordering::Relaxed) != condition.key()
     }
 }
 
-static CONDITION: ConditionLog = ConditionLog(AtomicU8::new(Condition::Fresh as u8));
+static CONDITION: ConditionLog = ConditionLog(AtomicU8::new(Condition::Fresh.key()));
 
-fn note(condition: Condition) {
+fn note(condition: Condition<'_>) {
     if !CONDITION.changed(condition) {
         return;
     }
     match condition {
-        Condition::Fresh => {
-            tracing::info!("builder chain state: the Polygon collections copy is fresh")
-        }
+        Condition::Fresh => tracing::info!(
+            "builder chain state: the collections mirror serves the Polygon catalogue and its copy is fresh"
+        ),
+        Condition::Published => tracing::info!(
+            "builder chain state: the collections index serves the Polygon catalogue at its published fold"
+        ),
         Condition::NoPass => tracing::warn!(
-            "builder chain state: shop.mirror_state has no complete pass of the collections mirror on matic; \
-             builder routes that read published or approved state answer 503. Run the collections mirror \
-             (MARKETPLACE_MIRRORS_ENABLED=true, MATIC_COLLECTIONS_SUBGRAPH_URL) on this database"
+            "builder chain state: the collections mirror serves the Polygon catalogue and shop.mirror_state has no \
+             complete pass of it on matic; builder routes that read published or approved state answer 503. Run the \
+             collections mirror (MARKETPLACE_MIRRORS_ENABLED=true, MATIC_COLLECTIONS_SUBGRAPH_URL) on this database, \
+             or hand matic to the collections index (MARKETPLACE_COLLECTIONS_INDEX_OWNS)"
         ),
         Condition::Stale => tracing::warn!(
-            "builder chain state: the last complete pass of the collections mirror on matic is older than 30 minutes; \
-             builder writes answer 503 until the next pass. Check the collections mirror \
-             (MARKETPLACE_MIRRORS_ENABLED, MATIC_COLLECTIONS_SUBGRAPH_URL, MARKETPLACE_MIRROR_INTERVAL_SECS) \
+            "builder chain state: the collections mirror serves the Polygon catalogue and its last complete pass on \
+             matic is older than 30 minutes; builder writes answer 503 until the next pass. Check the collections \
+             mirror (MARKETPLACE_MIRRORS_ENABLED, MATIC_COLLECTIONS_SUBGRAPH_URL, MARKETPLACE_MIRROR_INTERVAL_SECS) \
              and shop.mirror_state.last_error"
+        ),
+        Condition::CannotTell(why) => tracing::warn!(
+            "builder chain state: the collections index serves the Polygon catalogue and cannot answer: {why}. \
+             Builder routes that read published or approved state answer 503 until it can"
         ),
     }
 }
@@ -251,35 +331,68 @@ fn too_old(at: DateTime<Utc>) -> bool {
     Utc::now() - at > STALE_AFTER
 }
 
-type PassRow = (Option<NaiveDateTime>, Option<NaiveDateTime>, Option<String>);
-
-/// A view for a read; 503 while the copy has no complete pass.
-pub async fn for_read(conn: &mut PgConnection) -> Result<ReadView, ApiError> {
-    let row: Option<PassRow> = sqlx::query_as(
-        "SELECT last_complete_pass_at, pass_started_at, cursor_id FROM shop.mirror_state \
-         WHERE mirror = 'collections' AND network = 'matic'",
+/// The shared readiness columns of the builder's network, with the two
+/// mirror-pass columns they leave out, so one snapshot decides both.
+static STATE_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT {STATE_COLUMNS}, st_mc.pass_started_at, st_mc.cursor_id \
+         FROM (SELECT $1::text AS network) AS n {}",
+        *STATE_JOINS
     )
-    .fetch_optional(conn)
-    .await?;
-    let Some((Some(completed), started, cursor)) = row else {
-        note(Condition::NoPass);
-        return Err(unavailable());
-    };
-    let pass = Pass {
-        completed_at: completed.and_utc(),
-        started_at: started.map(|s| s.and_utc()),
-        cursor,
-    };
-    note(if too_old(pass.completed_at) {
-        Condition::Stale
-    } else {
-        Condition::Fresh
-    });
-    Ok(ReadView { pass })
+});
+
+/// What serves the catalogue of the builder's Polygon `chain`, for a read
+/// that answers `purpose`; 503 while it can't.
+async fn serving(
+    conn: &mut PgConnection,
+    chain: i64,
+    purpose: Purpose,
+) -> Result<Source, ApiError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(STATE_SQL.as_str()))
+        .bind(CATALOGUE_NETWORK)
+        .fetch_one(conn)
+        .await?;
+    let state = NetworkState::from_row(&row)?;
+    match state.owned_verdict(chain, purpose, Utc::now()) {
+        Some(Ok(published)) => {
+            note(Condition::Published);
+            Ok(Source::Index(published))
+        }
+        Some(Err(why)) => {
+            note(Condition::CannotTell(&why));
+            Err(unavailable())
+        }
+        None => {
+            let Some(completed) = state.collections_pass else {
+                note(Condition::NoPass);
+                return Err(unavailable());
+            };
+            let pass = Pass {
+                completed_at: completed.and_utc(),
+                started_at: row
+                    .try_get::<Option<NaiveDateTime>, _>("pass_started_at")?
+                    .map(|started| started.and_utc()),
+                cursor: row.try_get("cursor_id")?,
+            };
+            note(if too_old(pass.completed_at) {
+                Condition::Stale
+            } else {
+                Condition::Fresh
+            });
+            Ok(Source::Mirror(pass))
+        }
+    }
 }
 
-/// Whether the copy holds `contract` on Polygon, by its last complete pass
-/// of any age: for a read whose answer that fact alone decides.
+/// A view for a read; 503 while the serving source can't describe the
+/// catalogue.
+pub async fn for_read(conn: &mut PgConnection, chain: i64) -> Result<ReadView, ApiError> {
+    let source = serving(conn, chain, Purpose::Describe).await?;
+    Ok(ReadView { source })
+}
+
+/// Whether the catalogue holds `contract` on Polygon, by an answer of any
+/// age: for a read whose answer that fact alone decides.
 pub async fn holds(
     conn: &mut PgConnection,
     _view: &ReadView,
@@ -293,17 +406,20 @@ pub async fn holds(
     .await?)
 }
 
-/// A view for a decision; 503 also while the last pass is stale.
-pub async fn for_decision(conn: &mut PgConnection) -> Result<DecisionView, ApiError> {
-    let read = for_read(conn).await?;
-    if too_old(read.pass.completed_at) {
+/// A view for a decision; 503 also while the mirror's last pass is stale or
+/// the index has walked catalogue events past the fold it published.
+pub async fn for_decision(conn: &mut PgConnection, chain: i64) -> Result<DecisionView, ApiError> {
+    let source = serving(conn, chain, Purpose::Authorize).await?;
+    if matches!(&source, Source::Mirror(pass) if too_old(pass.completed_at)) {
         return Err(unavailable());
     }
-    Ok(DecisionView { read })
+    Ok(DecisionView {
+        read: ReadView { source },
+    })
 }
 
 fn absence(view: &DecisionView, contract: &str) -> Result<(), ApiError> {
-    match view.pass.absent_since(contract) {
+    match view.source.absent_since(contract) {
         Some(since) if !too_old(since) => Ok(()),
         _ => Err(unavailable()),
     }
@@ -327,8 +443,9 @@ fn lowercase(addresses: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The copy's row for `contract` on Polygon; `None` is "not on chain". 503
-/// when the row, or the absence, is older than [`STALE_AFTER`].
+/// The catalogue's row for `contract` on Polygon; `None` is "not on chain".
+/// 503 when the row, or the absence, dates from more than [`STALE_AFTER`]
+/// ago by its source's reckoning.
 pub async fn collection(
     conn: &mut PgConnection,
     view: &DecisionView,
@@ -346,7 +463,7 @@ pub async fn collection(
         return Ok(None);
     };
     let mirrored_at = r.mirrored_at.and_utc();
-    if too_old(mirrored_at) {
+    if too_old(view.source.row_as_of(mirrored_at)) {
         return Err(unavailable());
     }
     Ok(Some(CollectionFacts {
@@ -361,8 +478,8 @@ pub async fn collection(
 }
 
 /// Whether the builder collection `id` is published, for a guard; `false`
-/// when no such row exists. A collection the copy doesn't hold yet answers
-/// 503 when that absence is older than [`STALE_AFTER`].
+/// when no such row exists. A collection the catalogue doesn't hold yet
+/// answers 503 when that absence is older than [`STALE_AFTER`].
 pub async fn published(
     conn: &mut PgConnection,
     view: &DecisionView,

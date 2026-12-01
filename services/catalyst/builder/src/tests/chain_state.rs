@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::chain_state::{self, CollectionFacts, STALE_AFTER};
 use crate::shared::signed_fetch::test_support::signed_headers_by;
 
-use super::support::{OWNER_KEY, temp_storage, wallet};
+use super::support::{CHAIN, OWNER_KEY, temp_storage, wallet};
 
 fn random_address() -> String {
     format!("0x{}", Uuid::new_v4().simple().to_string()[..20].repeat(2))
@@ -103,7 +103,7 @@ async fn the_copy_answers_approval_and_roles_of_a_polygon_collection() {
     .await;
     copy_row(&mut tx, "matic", &unapproved, false, &[]).await;
     copy_row(&mut tx, "ethereum", &ethereum, true, &[]).await;
-    let view = chain_state::for_decision(&mut tx).await.unwrap();
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     let facts =
         chain_state::collection(&mut tx, &view, &approved.to_uppercase().replace("0X", "0x"))
             .await
@@ -154,12 +154,15 @@ async fn the_copy_cannot_tell_without_a_complete_pass_and_a_decision_needs_a_fre
     let mut tx = pool.begin().await.unwrap();
     set_pass(&mut tx, None).await;
     assert_eq!(
-        chain_state::for_read(&mut tx).await.unwrap_err().status(),
+        chain_state::for_read(&mut tx, CHAIN)
+            .await
+            .unwrap_err()
+            .status(),
         503,
         "a pass that never completed"
     );
     assert_eq!(
-        chain_state::for_decision(&mut tx)
+        chain_state::for_decision(&mut tx, CHAIN)
             .await
             .unwrap_err()
             .status(),
@@ -170,7 +173,10 @@ async fn the_copy_cannot_tell_without_a_complete_pass_and_a_decision_needs_a_fre
         .await
         .unwrap();
     assert_eq!(
-        chain_state::for_read(&mut tx).await.unwrap_err().status(),
+        chain_state::for_read(&mut tx, CHAIN)
+            .await
+            .unwrap_err()
+            .status(),
         503,
         "no mirror state at all"
     );
@@ -184,18 +190,21 @@ async fn the_copy_cannot_tell_without_a_complete_pass_and_a_decision_needs_a_fre
     .await
     .unwrap();
     assert_eq!(
-        chain_state::for_read(&mut tx).await.unwrap_err().status(),
+        chain_state::for_read(&mut tx, CHAIN)
+            .await
+            .unwrap_err()
+            .status(),
         503,
         "another mirror's or network's pass says nothing about Polygon collections"
     );
     let stale = (Utc::now().naive_utc() - STALE_AFTER - TimeDelta::minutes(1)).trunc_subsecs(6);
     set_pass(&mut tx, Some(stale)).await;
-    let view = chain_state::for_read(&mut tx)
+    let view = chain_state::for_read(&mut tx, CHAIN)
         .await
         .expect("a stale copy still serves reads");
     assert_eq!(view.as_of().naive_utc(), stale);
     assert_eq!(
-        chain_state::for_decision(&mut tx)
+        chain_state::for_decision(&mut tx, CHAIN)
             .await
             .unwrap_err()
             .status(),
@@ -207,7 +216,7 @@ async fn the_copy_cannot_tell_without_a_complete_pass_and_a_decision_needs_a_fre
         Some(Utc::now().naive_utc() - STALE_AFTER + TimeDelta::minutes(1)),
     )
     .await;
-    chain_state::for_decision(&mut tx)
+    chain_state::for_decision(&mut tx, CHAIN)
         .await
         .expect("a pass inside the bound decides");
     tx.rollback().await.unwrap();
@@ -294,7 +303,7 @@ async fn submitted(conn: &mut PgConnection, c: &Collection) {
 }
 
 async fn derived(conn: &mut PgConnection, id: Uuid) -> (bool, bool) {
-    let view = chain_state::for_read(&mut *conn).await.unwrap();
+    let view = chain_state::for_read(&mut *conn, CHAIN).await.unwrap();
     let listed: (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {}, {} FROM {} WHERE c.id = $1",
         view.published(),
@@ -305,7 +314,7 @@ async fn derived(conn: &mut PgConnection, id: Uuid) -> (bool, bool) {
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    let decision = chain_state::for_decision(&mut *conn).await.unwrap();
+    let decision = chain_state::for_decision(&mut *conn, CHAIN).await.unwrap();
     assert_eq!(
         chain_state::published(&mut *conn, &decision, id)
             .await
@@ -660,7 +669,7 @@ async fn a_decision_needs_the_row_or_the_absence_it_read_to_be_recent() {
     let published_by_old_row = builder_collection(&mut tx, false, Some(&old_row)).await;
 
     set_window(&mut tx, Some(ago(0)), Some(ago(1)), None).await;
-    let view = chain_state::for_decision(&mut tx).await.unwrap();
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     assert_eq!(
         chain_state::collection(&mut tx, &view, &old_row)
             .await
@@ -688,7 +697,7 @@ async fn a_decision_needs_the_row_or_the_absence_it_read_to_be_recent() {
     );
 
     set_window(&mut tx, Some(ago(0)), Some(ago(31)), None).await;
-    let view = chain_state::for_decision(&mut tx).await.unwrap();
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     assert_eq!(
         chain_state::collection(&mut tx, &view, &absent)
             .await
@@ -719,7 +728,7 @@ async fn a_decision_needs_the_row_or_the_absence_it_read_to_be_recent() {
     );
     let cursor = format!("0x8{}", &absent[3..]);
     set_window(&mut tx, Some(ago(20)), Some(ago(1)), Some(&cursor)).await;
-    let view = chain_state::for_decision(&mut tx).await.unwrap();
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     assert_eq!(
         chain_state::collection(&mut tx, &view, &below)
             .await
@@ -737,7 +746,7 @@ async fn a_decision_needs_the_row_or_the_absence_it_read_to_be_recent() {
     );
 
     set_window(&mut tx, Some(ago(0)), None, None).await;
-    let view = chain_state::for_decision(&mut tx).await.unwrap();
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     assert_eq!(
         chain_state::collection(&mut tx, &view, &absent)
             .await
@@ -765,7 +774,7 @@ async fn facts_and_guards_need_a_decision_view_and_listings_a_read_view() {
     let collection = builder_collection(&mut tx, false, Some(&contract)).await;
 
     set_pass(&mut tx, Some(ago(0))).await;
-    let decision = chain_state::for_decision(&mut tx).await.unwrap();
+    let decision = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
     assert!(
         chain_state::collection(&mut tx, &decision, &contract)
             .await
@@ -780,14 +789,14 @@ async fn facts_and_guards_need_a_decision_view_and_listings_a_read_view() {
 
     set_pass(&mut tx, Some(ago(31))).await;
     assert_eq!(
-        chain_state::for_decision(&mut tx)
+        chain_state::for_decision(&mut tx, CHAIN)
             .await
             .unwrap_err()
             .status(),
         503,
         "no decision view, so neither the facts nor the guard answer"
     );
-    let read = chain_state::for_read(&mut tx).await.unwrap();
+    let read = chain_state::for_read(&mut tx, CHAIN).await.unwrap();
     let listed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} WHERE c.id = $1",
         read.published(),
@@ -812,11 +821,185 @@ fn the_unavailable_condition_is_logged_once_per_change() {
         chain_state::Condition::Fresh,
         chain_state::Condition::Fresh,
         chain_state::Condition::NoPass,
+        chain_state::Condition::Published,
+        chain_state::Condition::Published,
+        chain_state::Condition::CannotTell("quarantined"),
+        chain_state::Condition::CannotTell("recovering"),
+        chain_state::Condition::Published,
     ]
     .into_iter()
     .map(|condition| log.changed(condition))
     .collect();
-    assert_eq!(seen, [true, false, true, false, true, false, true]);
+    assert_eq!(
+        seen,
+        [
+            true, false, true, false, true, false, true, true, false, true, false, true
+        ],
+        "each source's condition is its own, and one refusal does not repeat"
+    );
+}
+
+/// Hands the catalogue of the builder's network to the collections index,
+/// published at `block` `age_secs` ago, in the test's own transaction.
+async fn index_owns(conn: &mut PgConnection, chain: i64, block: i64, age_secs: i64) {
+    crate::chain_index::catalogue::owning::own_on(conn, "matic", chain, block, age_secs).await;
+}
+
+async fn no_mirror_state(conn: &mut PgConnection) {
+    sqlx::query("DELETE FROM shop.mirror_state WHERE mirror = 'collections' AND network = 'matic'")
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// On mainnet's posture the collections index owns the catalogue and the
+/// mirrors are off, so nothing writes a collections pass. The builder reads
+/// and decides from the index's published fold, and dates a row and an
+/// absence by that fold: a copy row the fold left untouched for half an hour
+/// still grants, and a contract the catalogue lacks is absent as of the
+/// fold, with no mirror pass to date it by.
+#[tokio::test]
+async fn the_collections_index_serves_the_catalogue_with_no_mirror_pass() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    no_mirror_state(&mut tx).await;
+    assert_eq!(
+        chain_state::for_read(&mut tx, CHAIN)
+            .await
+            .unwrap_err()
+            .status(),
+        503,
+        "with neither source serving it, the catalogue tells nothing"
+    );
+
+    let (held, absent) = (random_address(), random_address());
+    copy_row(
+        &mut tx,
+        "matic",
+        &held,
+        true,
+        &["0x00000000000000000000000000000000000000aa"],
+    )
+    .await;
+    age_row(&mut tx, &held, 31).await;
+    let published = builder_collection(&mut tx, false, Some(&held)).await;
+    let draft = builder_collection(&mut tx, false, Some(&absent)).await;
+    index_owns(&mut tx, CHAIN, 100, 0).await;
+
+    let read = chain_state::for_read(&mut tx, CHAIN).await.unwrap();
+    assert!(
+        Utc::now() - read.as_of() < TimeDelta::minutes(1),
+        "the view dates from the index's published fold"
+    );
+    let view = chain_state::for_decision(&mut tx, CHAIN).await.unwrap();
+    let facts = chain_state::collection(&mut tx, &view, &held)
+        .await
+        .unwrap()
+        .expect("the catalogue holds the contract");
+    assert!(facts.is_approved);
+    assert_eq!(
+        chain_state::collection(&mut tx, &view, &absent)
+            .await
+            .unwrap(),
+        None,
+        "an absence from the published catalogue dates from the fold"
+    );
+    assert!(
+        chain_state::published(&mut tx, &view, published.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !chain_state::published(&mut tx, &view, draft.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(derived(&mut tx, published.id).await, (true, true));
+    assert_eq!(derived(&mut tx, draft.id).await, (false, false));
+    tx.rollback().await.unwrap();
+}
+
+/// What the index owes before the builder answers from it, and that a fresh
+/// mirror pass never stands in for it once the index owns the network.
+#[tokio::test]
+async fn an_index_that_cannot_tell_refuses_every_derived_answer() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let window = crate::chain_index::catalogue::READY_WINDOW.num_seconds();
+    for (why, refuse_reads) in [
+        ("rewound", true),
+        ("quarantined", true),
+        ("another chain", true),
+        ("stale fold", false),
+        ("walked past the fold", false),
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        fresh_pass(&mut tx).await;
+        let chain = if why == "another chain" {
+            crate::network::AMOY.chain_id
+        } else {
+            CHAIN
+        };
+        let age = if why == "stale fold" { window + 60 } else { 0 };
+        index_owns(&mut tx, chain, 100, age).await;
+        match why {
+            "rewound" => {
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL \
+                     WHERE indexer = 'collections' AND network = 'matic'",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            "quarantined" => {
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET quarantined_at = timezone('UTC', now()), \
+                         quarantine_reason = 'a test' \
+                     WHERE indexer = 'collections' AND network = 'matic'",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            "walked past the fold" => {
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET last_block = 101 \
+                     WHERE indexer = 'collections' AND network = 'matic'",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO shop.collection_event (network, block_number, log_index, block_time, kind, contract_address) \
+                     VALUES ('matic', 101, 0, 0, 'set_approved', $1)",
+                )
+                .bind(random_address())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            _ => {}
+        }
+        assert_eq!(
+            chain_state::for_decision(&mut tx, CHAIN)
+                .await
+                .unwrap_err()
+                .status(),
+            503,
+            "{why}: a fresh collections pass never decides for an index-owned network"
+        );
+        let read = chain_state::for_read(&mut tx, CHAIN).await;
+        assert_eq!(
+            read.is_err(),
+            refuse_reads,
+            "{why}: what the index can still describe"
+        );
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]

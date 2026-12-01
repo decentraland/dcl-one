@@ -27,6 +27,10 @@ use crate::storage::Storage;
 /// fixtures' key.
 pub const OWNER_KEY: &str = "0x1111111111111111111111111111111111111111111111111111111111111111";
 
+/// The Polygon chain the fixtures' node serves ([`crate::network::POLYGON`]),
+/// which its chain-state reads are bound to.
+pub const CHAIN: i64 = crate::network::POLYGON.chain_id;
+
 pub async fn temp_storage() -> Arc<Storage> {
     let dir = std::env::temp_dir().join(format!("catalyst-builder-test-{}", Uuid::new_v4()));
     tokio::fs::create_dir_all(&dir).await.unwrap();
