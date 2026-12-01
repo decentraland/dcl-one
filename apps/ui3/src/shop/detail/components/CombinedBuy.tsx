@@ -15,7 +15,9 @@
 // hands it to its sale, so no other window's purchase starts between them.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 
 import { Button } from "@dcl/one-ui";
 import Modal from "../../../components/Modal";
@@ -279,12 +281,11 @@ export function useCombinedBuy({
       handedGrant.current = null;
     };
   }, []);
-  // Whether the listing the buyer reviewed is still the page's, as it last said: read again after every wait (a read, the
-  // wallet), before anything new is authorized or sent. Set as soon as the page commits, so a wallet answering at once sees it.
-  const reviewed = useRef(!changed);
-  useLayoutEffect(() => {
-    reviewed.current = !changed;
-  }, [changed]);
+  // Each Pay press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
+  // change of the listing (`changed`), on a decline, and when the dialog goes. Every approval, credit and sale it starts
+  // reads it right before starting and after every wait on the wallet; a later press takes a new one.
+  const attempts = useReviewAttempts(changed);
+  const confirmed = useRef<ReviewToken>(NO_REVIEW);
   // The signed-in account and the wallet as last drawn: a step that waited reads them again, never what its click saw.
   const walletNow = useRef(wallet);
   useEffect(() => {
@@ -303,7 +304,7 @@ export function useCombinedBuy({
    */
   const stillAgreed = (agreed: Terms) => () => {
     const buyer = agreed.buyer.toLowerCase();
-    return mounted.current && reviewed.current && terms.current === agreed && walletNow.current.account?.toLowerCase() === buyer && activeAccount.current?.toLowerCase() === buyer;
+    return mounted.current && terms.current === agreed && walletNow.current.account?.toLowerCase() === buyer && activeAccount.current?.toLowerCase() === buyer;
   };
   // The hold's key: the item, whatever listing this dialog buys it through (another surface may use another).
   const lineId = splitHoldLine(line.asset);
@@ -386,9 +387,11 @@ export function useCombinedBuy({
   const busy = phase.kind === "working";
   const blocked = !provider || !wallet.account ? NO_WALLET_ACCOUNT : wallet.accountMismatch ? OTHER_WALLET_ACCOUNT : null;
 
-  function context(): RailContext | null {
+  /** The rail context of the confirmation `review`. */
+  function context(review: ReviewToken): RailContext | null {
     if (!provider || !wallet.account) return null;
     return {
+      review,
       buyer: wallet.account,
       provider,
       reader: services.reader,
@@ -428,8 +431,12 @@ export function useCombinedBuy({
   }
 
   async function start() {
-    const ctx = context();
-    if (!ctx || blocked || !offer || !mixed || busy) return;
+    if (busy) return;
+    // This press's token: the one before (if any) is revoked.
+    const review = attempts.begin();
+    confirmed.current = review;
+    const ctx = context(review);
+    if (!ctx || blocked || !offer || !mixed) return;
     // Sent from another tab since this screen opened: shown confirming, never a second one beside it.
     const earlier = readSplitHold(ctx.buyer, lineId);
     if (earlier) {
@@ -517,7 +524,7 @@ export function useCombinedBuy({
       if (handedGrant.current === held) handedGrant.current = null;
       // Let go already (the dialog closed while the listing was read: another window may hold it now), another manager than
       // the one approved, or terms or account changed: nothing is reserved or sent.
-      if (held.released() || held.name !== grantName || !stillAgreed(agreedTerms)()) {
+      if (held.released() || held.name !== grantName || !stillAgreed(agreedTerms)() || !ctx.review.live()) {
         held.release();
         // Said to a dialog still on this purchase (its account changed, or another manager); a closed one shows nothing.
         if (mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: FALLBACK });
@@ -554,7 +561,7 @@ export function useCombinedBuy({
         return;
       }
       try {
-        await payHeld({ ...ctx, grantLockHeld: true, live: stillAgreed(agreedTerms) }, agreedTerms, target, claim.attempt);
+        await payHeld({ ...ctx, grantLockHeld: true, review: liveWhile(ctx.review, stillAgreed(agreedTerms)) }, agreedTerms, target, claim.attempt);
       } finally {
         claim.release();
       }
@@ -616,7 +623,7 @@ export function useCombinedBuy({
       if (price === null) throw new Error("This listing is priced in USD, so it can't be paid with Credits and MANA together.");
       const item = line.asset.token.kind === "item" ? { contractAddress: line.asset.contract, itemId: line.asset.token.itemId } : undefined;
       // Still the purchase the buyer reviewed and agreed, after the reads and the approval before it: else no credit is asked for.
-      if (ctx.live?.() === false) throw new SaleCancelledError();
+      if (!ctx.review.live()) throw new SaleCancelledError();
       // The whole price is what the node checks against its quote; the credit it signs is for the Credits part alone.
       const authorized = await authorizeUsdCredit(
         mixed.priceCents,
@@ -628,6 +635,7 @@ export function useCombinedBuy({
           session: { walletKind: wallet.session.kind === "web3" ? "web3" : "web2" },
         },
         ctx.client,
+        ctx.review,
       );
       creditId = authorized.credit.id;
       creditExpiresAt = authorized.credit.expiresAt;
@@ -810,7 +818,7 @@ export function useCombinedBuy({
     blocked,
     start,
     grant: async () => {
-      const ctx = context();
+      const ctx = context(confirmed.current);
       if (phase.kind !== "approve") return;
       if (!ctx) throw new Error("Connect your wallet again to approve.");
       const agreedTerms = terms.current;
@@ -833,7 +841,7 @@ export function useCombinedBuy({
         // Under it, before the wallet is asked: a dialog closed, terms changed, or the session or the wallet's account changed
         // while those reads ran; a hold of this item, another item's split that may still spend the allowance, or purchases
         // this browser can't read.
-        if (!stillAgreed(agreedTerms)()) throw new GrantCancelledError();
+        if (!stillAgreed(agreedTerms)() || !ctx.review.live()) throw new GrantCancelledError();
         const blocked = splitBlock(ctx.buyer, true);
         if (blocked) throw new GrantCancelledError(blocked.message);
         // Exactly the MANA the buyer agreed to pay, never an unlimited allowance to the CreditsManager.
@@ -852,19 +860,22 @@ export function useCombinedBuy({
           // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's lock:
           // a dialog closed or terms changed meanwhile leave no grant, and neither does a hold of this item by another
           // purchase, nor another item's split that may still spend the allowance (this approve would set it from under it).
-          live: () => {
-            heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
-            return heldBack === null && stillAgreed(agreedTerms)();
+          // Read before the wallet is asked, and once it has signed: the press's token, and the terms and account it agreed.
+          review: {
+            live: () => {
+              heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
+              return heldBack === null && ctx.review.live() && stillAgreed(agreedTerms)();
+            },
           },
         });
       } catch (e) {
         release?.();
-        throw e instanceof GrantCancelledError && heldBack ? new GrantCancelledError(heldBack) : e;
+        throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);
     },
     approved: () => {
-      const ctx = context();
+      const ctx = context(confirmed.current);
       // The lock stays where the unmount finds it until the sale takes it over, after reading the listing again (`pay`).
       const handed = handedGrant.current;
       if (mounted.current && ctx && terms.current && (!handed || handed.terms === terms.current)) void pay(ctx, terms.current, undefined, handed ?? undefined);
@@ -873,7 +884,11 @@ export function useCombinedBuy({
         handed?.release();
       }
     },
-    declined: () => setPhase({ kind: "error", message: "MANA spending was not approved, so nothing was bought." }),
+    declined: () => {
+      // The press's token goes with it: nothing it started (an approval the wallet still holds) goes any further.
+      attempts.end();
+      setPhase({ kind: "error", message: "MANA spending was not approved, so nothing was bought." });
+    },
     reset: () => {
       if (!busy) setPhase({ kind: "review" });
     },

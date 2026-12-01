@@ -324,8 +324,6 @@ export default function ItemDetail() {
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const ownedQ = useShopQuery(isTokenRoute && validContract && account ? ["owned-token", contractAddress, routeTokenId, account] : null, (signal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const collectionQ = useShopQuery(validContract ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress, shopReads(signal)), { staleMs: 5 * 60_000 });
-  const resalesQ = useShopQuery(marketplace && validContract && pageItemId ? ["item-resales", contractAddress, pageItemId] : null, (signal) => fetchItemResales(contractAddress, pageItemId!, shopReads(signal)), { staleMs: 0 });
-  const classicQ = useShopQuery(marketplace && validContract && pageItemId ? ["classic-orders", contractAddress, pageItemId] : null, (signal) => fetchClassicItemOrders(contractAddress, pageItemId!, shopReads(signal)), { staleMs: 0 });
   const ownedCountQ = useShopQuery(!isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null, (signal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)), { staleMs: 30_000 });
 
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
@@ -335,8 +333,22 @@ export default function ItemDetail() {
   // only one on the token's chain (or any, when the read found no token).
   // Settled is this read's own answer: a cached empty one while the read is out again doesn't count.
   const tokenSettledEmpty = isTokenRoute && !token && !tokenQ.isLoading && !tokenQ.isFetching && !tokenQ.error;
+  // The catalogue item whose sales (resales, classic orders) are read: an item route's own; a token's from its own row once
+  // read. A Polygon collections-v2 token ID carries its item, and LAND's sales are listed by that same decoding; an
+  // Ethereum collections-v1 token ID doesn't, so without its row's item its sales aren't read under the one it would shift
+  // to. With no token row (the read settled empty), the decoded item, whose resales count only on Polygon (below).
+  const tokenIsLand = !!token && (token.category === "parcel" || token.category === "estate");
+  const saleItemId = isTokenRoute
+    ? token
+      ? (token.itemId ?? (isPolygon(token.chainId) || tokenIsLand ? pageItemId : null))
+      : tokenSettledEmpty
+        ? pageItemId
+        : null
+    : routeItemId;
+  const resalesQ = useShopQuery(marketplace && validContract && saleItemId ? ["item-resales", contractAddress, saleItemId] : null, (signal) => fetchItemResales(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
+  const classicQ = useShopQuery(marketplace && validContract && saleItemId ? ["classic-orders", contractAddress, saleItemId] : null, (signal) => fetchClassicItemOrders(contractAddress, saleItemId!, shopReads(signal)), { staleMs: 0 });
   const tokenResale: UnifiedListing | null =
-    isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (!token || r.chainId === token.chainId)) ?? null) : null;
+    isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (token ? r.chainId === token.chainId : isPolygon(r.chainId))) ?? null) : null;
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
@@ -601,7 +613,9 @@ export default function ItemDetail() {
     recordViewed(current);
   }, [current]);
 
-  const identityError = isTokenRoute ? tokenQ.error : listingQ.error && metaQ.error ? metaQ.error : null;
+  // The identifying read's failure comes first until it succeeds: metadata that answered (even empty) can't establish the
+  // item is gone while the listing couldn't be read.
+  const identityError = isTokenRoute ? tokenQ.error : (listingQ.error ?? null);
   const unavailable = indexUnavailable(identityError) ?? indexUnavailable(listingQ.error);
   const stillResolving = (isTokenRoute ? tokenQ.isLoading : listingQ.isLoading || metaQ.isLoading) && !current.name;
   const notFound = !validContract || (!current.name && !stillResolving && !identityError);
@@ -687,7 +701,8 @@ export default function ItemDetail() {
     launch({ line: cartInput, method, offer, intent: "add" }, (to) => navigate(to));
   };
 
-  const favItemId = pageItemId && current.name && !["parcel", "estate"].includes(current.category) ? pageItemId : null;
+  // The item a favorite names: the page's own item (a token's from its row, never an Ethereum v1 ID's decoding).
+  const favItemId = detailItemId && current.name && !["parcel", "estate"].includes(current.category) ? detailItemId : null;
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;

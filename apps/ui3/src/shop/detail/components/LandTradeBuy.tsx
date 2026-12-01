@@ -2,6 +2,7 @@
 //       webapp/src/modules/order/sagas.ts (EXECUTE_ORDER for an order with a tradeId: accept the signed trade)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -48,6 +49,8 @@ export default function LandTradeBuy({ name, tradeId, quoted, onClose, onDone, o
   const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
+  // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`), ended when the dialog goes.
+  const attempts = useReviewAttempts();
   const [trade, setTrade] = useState<{ value: Trade | null; failed: boolean }>({ value: null, failed: false });
   useEffect(() => {
     let live = true;
@@ -89,6 +92,7 @@ export default function LandTradeBuy({ name, tradeId, quoted, onClose, onDone, o
     try {
       const hash = await buyTradeWithMana({
         provider,
+        review: attempts.begin(),
         trade: trade.value,
         onPhase: (step) => setPhase({ kind: "working", step }),
         onSubmitted: (h) => {

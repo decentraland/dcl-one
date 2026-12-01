@@ -265,15 +265,17 @@ export function tradeManaPrice(trade: SignedTrade, coupon: ListingCoupon | undef
 /**
  * Whether the signed trade's price is the one `quote` priced. A USD-pegged listing's MANA is only fixed at settlement, so
  * on the MANA rail its signed USD price is held to the offer's Credits quote instead (`usdQuote`, that very USD price),
- * whenever the offer has one: paid either way, it settles at the price the buyer reviewed.
+ * whenever the offer has one: paid either way, it settles at the price the buyer reviewed. With none, only the trade the
+ * line names (`named`) settles: one found for a line that names no trade is stale.
  */
-function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null): boolean {
+function tradePriceMatches(trade: SignedTrade, coupon: ListingCoupon | undefined, quote: Quote, usdQuote: Quote | null, named: boolean): boolean {
   const price = trade.received[0];
   const amount = price?.amount ?? price?.value;
   if (!price || !amount) return false;
   if (price.assetType === ASSET_TYPE.USD_PEGGED_MANA) {
     const usd = quote.method === "credits" ? quote : usdQuote;
-    if (usd?.method !== "credits") return quote.method !== "credits";
+    // Nothing to hold its signed price to: only the very trade the buyer reviewed (`named`, its own id) can be its price.
+    if (usd?.method !== "credits") return quote.method !== "credits" && named;
     const list = usdWeiToCents(amount);
     const expected = coupon ? discountedCents(usdCents(list), coupon.discount) : usdCents(list);
     return expected === usd.quoted;
@@ -335,7 +337,7 @@ export async function resolveLine(
     // coupon swapped or lowered since the offer would otherwise settle at a price the buyer never saw.
     if (!sameCoupon(coupon, offer.coupon)) return { status: "stale", lineId: line.id, detail: "the sale changed" };
   }
-  if (!tradePriceMatches(trade, coupon, quote, offerQuote(offer, "credits"))) return { status: "stale", lineId: line.id, detail: "price moved" };
+  if (!tradePriceMatches(trade, coupon, quote, offerQuote(offer, "credits"), !!line.listing.tradeId)) return { status: "stale", lineId: line.id, detail: "price moved" };
   return { status: "buyable", resolved: { ...base, acquisition: "trade", trade, ...(coupon ? { coupon } : {}) } };
 }
 

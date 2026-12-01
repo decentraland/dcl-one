@@ -1,5 +1,7 @@
 // from: shop@94584a5c:app/src/pages/Cart.tsx (checkout, confirmPurchase, chargeOrTopUp, the sign-in and
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
+import { NO_REVIEW, type ReviewToken } from "@shop/model/review";
+import { useReviewAttempts } from "./useReviewAttempts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -159,10 +161,11 @@ export function useCheckout(
     /** False for a checkout that is not the cart's (Buy now's one-line one): it never takes the cart's resume hand-off. */
     claimsCartResume?: boolean;
     /**
-     * Whether what is being bought is still what the buyer reviewed (Buy now's listing): read before each credit is asked
-     * for and after every wallet wait, before an approval is recorded or a sale goes out. False stops it there.
+     * The page has moved from what the buyer reviewed (Buy now's listing). Each confirmation begins a review token
+     * (`useReviewAttempts`) that every approval, credit and sale of its run reads; this revokes it at once, and it stays
+     * revoked, so nothing more of that run is signed for or sent. The token also ends when the checkout goes.
      */
-    live?: () => boolean;
+    changed?: boolean;
   } = {},
 ): CheckoutView {
   const services = useShopServices();
@@ -268,10 +271,8 @@ export function useCheckout(
   const guard = useRef(createSpendGuard());
 
   const provider = useMemo(() => wallet.host?.provider?.() ?? null, [wallet.host]);
-  // The caller's check as it is when read, never the one a click saw.
-  const liveNow = useRef(opts.live);
-  liveNow.current = opts.live;
-  const hasLive = !!opts.live;
+  // One token per confirmation: revoked on the first change of what was reviewed, and when the checkout goes.
+  const attempts = useReviewAttempts(!!opts.changed);
   const walletKind = wallet.host?.walletKind ?? null;
 
   const walletNeededKeys = useMemo(
@@ -311,7 +312,7 @@ export function useCheckout(
   const canResume =
     review.kind === "current" && !wallet.accountMismatch && blocks.every((b) => b.kind === "inFlight" || b.kind === "running") && payableGroups.length > 0;
 
-  const railContext = useCallback((): RailContext | null => {
+  const railContext = useCallback((review: ReviewToken): RailContext | null => {
     if (!account || !provider) return null;
     return {
       buyer: account,
@@ -323,18 +324,17 @@ export function useCheckout(
       fetchImpl: services.fetchImpl,
       gasless: services.gasless,
       wait: services.wait,
-      ...(hasLive ? { live: () => liveNow.current?.() !== false } : {}),
+      review,
     };
-  }, [account, provider, services, walletKind, hasLive]);
+  }, [account, provider, services, walletKind]);
 
+  // The approval step for the run of `ctx`: its grant reads that run's token, before the wallet is asked and once it signed.
   const requestApproval = useCallback(
-    (request: ApprovalRequest) =>
+    (request: ApprovalRequest, ctx: RailContext) =>
       new Promise<boolean>((resolve) => {
-        const ctx = railContext();
         setApproval({
           request,
           grant: async () => {
-            if (!ctx) throw new Error("Connect your wallet again to approve.");
             await setAuthorization({
               auth: request.auth as ShopAuthorization,
               active: true,
@@ -345,7 +345,7 @@ export function useCheckout(
               relayerUrl: ctx.relayerUrl,
               fetchImpl: ctx.fetchImpl,
               // Signed after the purchase stopped being the caller's: neither recorded nor sent.
-              live: ctx.live,
+              review: ctx.review,
             });
           },
           resolve: (granted) => {
@@ -354,13 +354,17 @@ export function useCheckout(
           },
         });
       }),
-    [railContext],
+    [],
   );
 
-  const deps = useCallback((): CheckoutDeps | null => {
-    const ctx = railContext();
-    return ctx ? { ctx, store: services.cart, requestApproval, guard: guard.current } : null;
-  }, [railContext, services.cart, requestApproval]);
+  /** What a run needs, for the confirmation `review` (a read that starts nothing takes `NO_REVIEW`). */
+  const deps = useCallback(
+    (review: ReviewToken): CheckoutDeps | null => {
+      const ctx = railContext(review);
+      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current } : null;
+    },
+    [railContext, services.cart, requestApproval],
+  );
 
   const settle = useCallback(
     async (groups: CartGroup[]): Promise<Map<string, ResolvedLine> | null> => {
@@ -411,7 +415,8 @@ export function useCheckout(
       return;
     }
     if (!canConfirm || !partition || confirming.current) return;
-    const d = deps();
+    // This confirmation's token: what it starts goes no further once the review it was given for ends.
+    const d = deps(attempts.begin());
     if (!d) return;
     confirming.current = true;
     setRunning(true);
@@ -462,7 +467,7 @@ export function useCheckout(
    */
   const checkAgain = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
-    const d = deps();
+    const d = deps(NO_REVIEW);
     if (!state || !d) return;
     setRunning(true);
     try {
@@ -474,7 +479,8 @@ export function useCheckout(
 
   const resume = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
-    const d = deps();
+    // The buyer's Resume is a confirmation of its own: a new token.
+    const d = deps(attempts.begin());
     if (!state || !d) return;
     setRunning(true);
     try {
@@ -504,7 +510,8 @@ export function useCheckout(
 
   const watched = useRef(new Set<string>());
   useEffect(() => {
-    const d = deps();
+    // Following what was sent starts nothing.
+    const d = deps(NO_REVIEW);
     if (!checkout || !d) return;
     for (const g of checkout.groups) {
       if ((g.status !== "submitted" && g.status !== "pending") || watched.current.has(`${g.keyId}:${g.attempts}`)) continue;

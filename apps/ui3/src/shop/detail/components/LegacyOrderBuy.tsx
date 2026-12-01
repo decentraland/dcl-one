@@ -9,6 +9,7 @@
 // marketplace, then `executeOrder` at the order's exact price. A price that moved since the page's
 // quote is shown and must be accepted; a broadcast that has not confirmed is pending, never re-sent.
 
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { Hex } from "viem";
@@ -60,6 +61,9 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
   const qc = useQueryClient();
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [accepted, setAccepted] = useState(false);
+  // Each Buy press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
+  // change of the listing, and when the dialog goes. The approval and the sale each read it right before the wallet is asked.
+  const attempts = useReviewAttempts(changed);
   // An Estate is bought bound to the composition reviewed now: its registry fingerprint, read on open.
   const estate = landCategoryOf(contractAddress)?.category === "estate";
   const [fingerprint, setFingerprint] = useState<{ value: Hex | null; failed: boolean }>({ value: null, failed: false });
@@ -105,6 +109,7 @@ export default function LegacyOrderBuy({ name, contractAddress, tokenId, order, 
     try {
       const hash = await executeLegacyOrder({
         provider,
+        review: attempts.begin(),
         order: { contractAddress, tokenId, price: order.price, chainId: order.chainId, marketplaceAddress: order.marketplaceAddress },
         ...(estate && fingerprint.value ? { fingerprint: fingerprint.value } : {}),
         onPhase: (step) => setPhase({ kind: "working", step }),

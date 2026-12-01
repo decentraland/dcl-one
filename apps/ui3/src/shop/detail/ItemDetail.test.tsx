@@ -1107,7 +1107,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(quoted).toEqual(quoted.map(() => asset));
   });
 
-  it("a token route quotes nothing while the token's own read is out, even with its item's resales already read", async () => {
+  it("a token route reads its item's resales and quotes only once the token's own read answers, by its item and on its chain", async () => {
     onTestFinished(marketplaceOn());
     let releaseToken = (): void => undefined;
     const tokenHeld = new Promise<void>((r) => (releaseToken = r));
@@ -1130,15 +1130,18 @@ describe("the purchase is bound to the displayed listing's network", () => {
     });
     const { quoted, source } = quoting();
     purchasePage(`/shop/token/${COLLECTION}/${TOKEN_ID}`, client, source);
-    await waitFor(() => expect(resaleReads.length).toBeGreaterThan(0));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
+    // Which item's sales to read is the token row's to say: nothing is read, or quoted, before it answers.
+    expect(resaleReads).toEqual([]);
     expect(quoted).toEqual([]);
     expect(screen.queryByTestId("cta-buy")).toBeNull();
     expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     await act(async () => releaseToken());
     await waitFor(() => expect(quoted.length).toBeGreaterThan(0));
+    expect(resaleReads.length).toBeGreaterThan(0);
+    expect(resaleReads).toEqual(resaleReads.map(() => ethereumToken.nft.itemId));
     expect(quoted).toEqual(quoted.map(() => ({ chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } })));
   });
 
@@ -1255,6 +1258,53 @@ describe("the purchase is bound to the displayed listing's network", () => {
     failing = false;
     fireEvent.click(within(outage).getByRole("button"));
     expect(await screen.findByTestId("cta-add-to-cart")).toBeTruthy();
+  });
+
+  it("an Ethereum collections-v1 token's signed resale is found under its own item, never the one its ID would shift to", async () => {
+    onTestFinished(marketplaceOn());
+    // Token 42 of item 7 on Ethereum: its ID would shift to item 0.
+    const row = catalogFixtures.tokenNft();
+    const ethereumToken = { ...row, nft: { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: ITEM_ID, network: "ETHEREUM", chainId: 1 }, order: null };
+    const resale = { ...RESALE_WEARABLE, tokenId: "42", chainId: 1, network: "ETHEREUM", tradeId: "trade-ethereum-42" };
+    const asked: string[] = [];
+    const answers = defaultAnswers();
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [ethereumToken], total: 1 } : { data: [], total: 0 }),
+      "/v3/catalog/unified": (url: URL) => {
+        const itemId = url.searchParams.get("itemId");
+        if (!itemId) return answers["/v3/catalog/unified"]!(url);
+        asked.push(itemId);
+        return itemId === ITEM_ID ? { data: [resale], total: 1 } : { data: [], total: 0 };
+      },
+    });
+    const { quoted, source } = quoting();
+    purchasePage(`/shop/token/${COLLECTION}/42`, client, source);
+    expect(await screen.findByTestId("cta-buy")).toBeTruthy();
+    expect(asked).toContain(ITEM_ID);
+    expect(asked).not.toContain("0");
+    expect(quoted.length).toBeGreaterThan(0);
+    expect(quoted).toEqual(quoted.map(() => ({ chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: "42" } })));
+  });
+
+  it("a direct item link whose listing read fails and whose metadata answers empty shows the failed read and its retry, not a missing item", async () => {
+    const answers = defaultAnswers();
+    let failing = true;
+    itemPage({
+      offers: { kind: "storeMint" },
+      overrides: {
+        "/v3/catalog/unified": (url: URL) => {
+          if (url.searchParams.get("itemId") && failing) throw new Error("the listings read failed");
+          return answers["/v3/catalog/unified"]!(url);
+        },
+        "/v1/items": (url: URL) => (url.searchParams.get("itemId") ? { data: [], total: 0 } : answers["/v1/items"]!(url)),
+      },
+    });
+    const failed = await screen.findByTestId("item-error");
+    expect(screen.queryByTestId("item-not-found")).toBeNull();
+    failing = false;
+    fireEvent.click(within(failed).getByRole("button"));
+    expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+    expect(screen.queryByTestId("item-not-found")).toBeNull();
   });
 
   it("a token on Ethereum whose item's resales list the Polygon twin's copy of the same token ID: the page sells the Ethereum token", async () => {

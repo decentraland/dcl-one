@@ -14,7 +14,7 @@
 //   - "Buy Item" when the Credits cover it; a buyer holding MANA chooses how to pay first;
 //   - the approval a self-custody wallet grants, the progress, a purchase still being confirmed, "Purchase complete!"
 //     and the error.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
@@ -38,6 +38,7 @@ import {
   useDialog,
 } from "../../checkout/components/CheckoutDialog";
 import { EnsureQueryClient, ShopServicesProvider, useShopServices } from "../../checkout/services";
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 import { useCheckout, type Blocker, type BlockerKind, type PurchasedLine } from "../../checkout/useCheckout";
 import { isIapMode } from "../../credits/iap";
 import { bindBuyNowTopUp, dropBuyNowTopUp, stashBuyNowTopUp, type BuyNowReturn } from "../../credits/returns";
@@ -209,14 +210,12 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const navigate = useNavigate();
   const services = useShopServices();
   const [purchased, setPurchased] = useState<PurchasedLine[] | null>(null);
-  // Whether the listing the buyer reviewed is still the page's, as it last said: the checkout reads it again before each
-  // credit is asked for and after every wallet wait, so a change while the wallet was open sends nothing new.
-  const reviewed = useRef(!changed);
-  useLayoutEffect(() => {
-    reviewed.current = !changed;
-  }, [changed]);
   // The resume confirms on its own (below), once and only at the agreed price: never the hook's standing auto-confirm.
-  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, live: () => reviewed.current });
+  // Each confirmation runs on a review token of its own, revoked for good by the first change of the listing (`changed`)
+  // and when the dialog goes: nothing more of it is signed for or sent, even if the page comes back to the same listing.
+  const co = useCheckout({ onComplete: (lines) => setPurchased(lines), claimsCartResume: false, changed });
+  // The pack checkout's own confirmation, on the same terms.
+  const packs = useReviewAttempts(changed);
   const display: CartLineDisplay = line.display;
 
   const cartLine = co.lines[0] ?? null;
@@ -487,6 +486,8 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
                 </DialogWarning>
               ) : null
             }
+            // Begun at the click; read before the order is created and once it is (a late answer included).
+            review={() => packs.begin()}
             onLeave={() => {
               // No top-up is started for a listing the page has moved from.
               if (changed || !co.account || !cartLine) return null;
@@ -500,7 +501,6 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             }}
             onCancel={close}
             onCheckout={(session) => {
-              if (changed) return;
               // Only this order's grant may bring the buyer back to finish: an abandoned top-up never is.
               if (attempt.current) bindBuyNowTopUp(attempt.current, session.orderId);
               leaving.current = true;

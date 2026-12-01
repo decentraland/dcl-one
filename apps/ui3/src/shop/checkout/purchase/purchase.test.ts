@@ -1,4 +1,5 @@
 import { decodeFunctionData, type Hex } from "viem";
+import { reviewAttempt } from "@shop/model/review";
 import { CREDITS_MANAGER_ABI, OFFCHAIN_META_TX_ABI } from "@shop/checkout/chain/abi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -254,6 +255,17 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
       expect(transport.calls.some((c) => c.url.includes(`/v1/trades/${replacement.id}`))).toBe(true);
     });
 
+    it("a line naming no trade, paid in MANA, whose offer has no Credits quote to hold a USD-pegged price to, is stale", async () => {
+      const offer = creatorOrder(session);
+      const manaOnly: PurchaseOffer = { ...offer, quotes: offer.quotes.filter((q) => q.method === "mana") };
+      const { lines } = cartWith([{ offer: manaOnly, name: "Order" }]);
+      const line = { ...lines[0]!, method: "mana" as const };
+      expect(await resolveLine(line, manaOnly, session, BOOK.buyer, resolvers({ trade: async () => creatorTrade() }))).toEqual({ status: "stale", lineId: line.id, detail: "price moved" });
+      // The line that names its trade settles it: its signed price is the one reviewed.
+      const { lines: named } = cartWith([{ offer: manaOnly, tradeId: "trade-creator-1", name: "Order" }]);
+      expect(await resolveLine({ ...named[0]!, method: "mana" }, manaOnly, session, BOOK.buyer, resolvers())).toMatchObject({ status: "buyable" });
+    });
+
     it("a USD-pegged trade paid in MANA is held to the USD price the offer was quoted at", async () => {
       // A line naming no trade takes the one found for its item: its signed price must still be the quoted one.
       const { lines } = cartWith([{ offer: creatorOrder(session), name: "Order" }]);
@@ -392,6 +404,7 @@ async function harness(
   const wallet = createFakeWallet();
   let clock = 0;
   const ctx: RailContext = {
+    review: reviewAttempt(),
     buyer: BOOK.buyer,
     provider: wallet,
     reader: chain,
@@ -617,6 +630,7 @@ async function pairHarness(opts: { confirm?: "success" | "none" } = {}) {
   });
   let clock = 0;
   const ctx: RailContext = {
+    review: reviewAttempt(),
     buyer: BOOK.buyer,
     provider: createFakeWallet(),
     reader: chain,
@@ -1090,6 +1104,23 @@ describe("a relayed MANA group the relay answers", () => {
     expect(await runGroup(web3Wallet.deps, web3Wallet.group, web3Wallet.resolved)).toMatchObject({ status: "confirmed" });
     expect(web3Wallet.relay.posts).toHaveLength(1);
     expect(web3Wallet.wallet.sent).toHaveLength(1);
+  });
+
+  it("a managed wallet's approval signed after the review ended is never relayed, and neither is the sale", async () => {
+    const h = await harness({ method: "mana", session: web2() });
+    // No allowance: the in-app wallet signs the approve itself, with no step of ours.
+    const review = reviewAttempt();
+    const deps = { ...h.deps, ctx: { ...h.deps.ctx, review } };
+    h.wallet.next = "hold";
+    const run = runGroup(deps, h.group, h.resolved);
+    await vi.waitFor(() => expect(h.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true));
+    review.revoke();
+    h.wallet.release();
+    const result = await run;
+    expect(result).toMatchObject({ status: "failed" });
+    // Zero approval posts as well as zero sales.
+    expect(h.relay.posts).toHaveLength(0);
+    expect(h.wallet.sent).toHaveLength(0);
   });
 
   it("an answer after a send attempt (504): it stays pending, and nothing is sent from the wallet", async () => {
