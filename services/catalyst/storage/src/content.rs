@@ -515,7 +515,7 @@ async fn refresh_stored(path: &Path) -> bool {
 
 /// Creates `dst` holding the bytes of `src`: a hard link, or a copy where a link cannot work
 /// ([`link_unsupported`]). Either way `dst` must not exist yet, so a name another writer holds
-/// fails with `AlreadyExists` and its file is left untouched. A copy that fails part-way is removed.
+/// fails with `AlreadyExists` and its file is left untouched.
 fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
     let Err(error) = std::fs::hard_link(src, dst) else {
         return Ok(());
@@ -530,6 +530,12 @@ fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
         warn!(%error, src = %src.display(), "store_file: hard link unsupported, copying instead (is the upload spool on another filesystem, or does the store's filesystem lack hard links?)");
     }
     crate::COPY_FALLBACKS.handle([]).increment(1);
+    copy_new(src, dst)
+}
+
+/// Copies `src` into a new file `dst`: `AlreadyExists`, with that file untouched, when `dst` is
+/// taken. A copy that fails part-way is removed.
+fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
     let mut from = std::fs::File::open(src)?;
     let mut to = std::fs::OpenOptions::new()
         .write(true)

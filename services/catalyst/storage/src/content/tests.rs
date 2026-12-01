@@ -985,6 +985,15 @@ fn link_or_copy_never_replaces_an_existing_file() {
         "no copy over an existing file"
     );
 
+    // The copy a store without hard links takes: a fresh name gets the bytes, a taken one is
+    // refused and keeps its own.
+    let fresh = dir.join("fresh");
+    copy_new(&src, &fresh).unwrap();
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"mine");
+    let error = copy_new(&src, &dst).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"theirs");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
