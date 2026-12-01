@@ -190,6 +190,38 @@ macro_rules! same_event {
     };
 }
 
+/// The write's candidate `u` (`u.b`, `u.l`, its checked identity `u.d`) is
+/// covered by the scan (placeholder `$scan`) as it was judged
+/// ([`covered`]). Every write for an event carries it, in its own statement.
+macro_rules! covered_as_judged {
+    ($scan:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM shop.curation_attestation_covered v WHERE v.network = $1 AND v.scan_id = ",
+            $scan,
+            " AND v.block_number = u.b AND v.log_index = u.l AND v.event_digest = u.d)"
+        )
+    };
+}
+
+/// The scan (placeholder `$scan`) has not disputed the write's candidate
+/// `u`: within a scan a dispute is final.
+macro_rules! not_disputed_by {
+    ($scan:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s WHERE s.network = $1 AND s.scan_id = ",
+            $scan,
+            " AND s.block_number = u.b AND s.log_index = u.l)"
+        )
+    };
+}
+
+/// The write's candidate `u` has no row: a row stands, as a dispute does.
+macro_rules! without_row {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l)"
+    };
+}
+
 /// Whether any of the candidates at positions `$2`/`$3`, with checked
 /// identities `$5`, has no row and is unaccounted for by scan `$4`: not
 /// covered by it as it is ([`covered`]), or covered but neither staged,
@@ -2392,17 +2424,15 @@ async fn stage(
         return Ok(None);
     };
     if !staged.is_empty() {
-        sqlx::query(
+        sqlx::query(concat!(
             "INSERT INTO shop.curation_attestation_staged \
                  (network, block_number, log_index, curation_id, tx_hash, curator, block_time, is_approved) \
              SELECT $1, u.b, u.l, u.id, u.h, u.c, u.t, u.a \
              FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::bool[], \
                          $9::text[]) AS u(b, l, id, h, c, t, a, d) \
-             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                           WHERE v.network = $1 AND v.scan_id = $10 AND v.block_number = u.b \
-                             AND v.log_index = u.l AND v.event_digest = u.d) \
-             ON CONFLICT (network, block_number, log_index, curation_id) DO NOTHING",
-        )
+             WHERE ", covered_as_judged!("$10"), " \
+             ON CONFLICT (network, block_number, log_index, curation_id) DO NOTHING"
+        ))
         .bind(net)
         .bind(staged.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
         .bind(staged.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
@@ -2468,23 +2498,20 @@ async fn record_disagreements<'c>(
     if disagreed.is_empty() {
         return Ok(disagreed);
     }
-    let recorded: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(
+    let recorded: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(concat!(
         "WITH recorded AS ( \
              INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
              SELECT $1, u.b, u.l, u.r, $5 FROM UNNEST($2::bigint[], $3::int[], $4::text[], $6::text[]) AS u(b, l, r, d) \
-             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
-                             AND v.log_index = u.l AND v.event_digest = u.d) \
-               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
+             WHERE ", covered_as_judged!("$5"), " \
+               AND ", without_row!(), " \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET reason = EXCLUDED.reason, \
                  scan_id = EXCLUDED.scan_id, seen_at = timezone('UTC', now()) \
              RETURNING block_number, log_index), \
          undeferred AS ( \
              DELETE FROM shop.curation_attestation_retry r USING recorded w \
              WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index) \
-         SELECT block_number, log_index FROM recorded",
-    )
+         SELECT block_number, log_index FROM recorded"
+    ))
     .bind(ChainNet::Matic.db_name())
     .bind(disagreed.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
     .bind(disagreed.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
@@ -2575,20 +2602,15 @@ async fn save(
     let mut reached: BTreeSet<(i64, i32)> = BTreeSet::new();
     let mut pending: BTreeSet<(i64, i32)> = BTreeSet::new();
     if !absent.is_empty() {
-        let runs: Vec<(i64, i32, i32)> = sqlx::query_as(
+        let runs: Vec<(i64, i32, i32)> = sqlx::query_as(concat!(
             "INSERT INTO shop.curation_attestation_absent AS a (network, block_number, log_index, reads) \
              SELECT $1, u.b, u.l, 1 FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, d) \
-             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
-                             AND v.log_index = u.l AND v.event_digest = u.d) \
-               AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
-                               WHERE s.network = $1 AND s.scan_id = $5 AND s.block_number = u.b \
-                                 AND s.log_index = u.l) \
-               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
+             WHERE ", covered_as_judged!("$5"), " \
+               AND ", not_disputed_by!("$5"), " \
+               AND ", without_row!(), " \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET reads = a.reads + 1 \
-             RETURNING block_number, log_index, reads",
-        )
+             RETURNING block_number, log_index, reads"
+        ))
         .bind(net)
         .bind(absent.keys().map(|(b, _)| *b).collect::<Vec<_>>())
         .bind(absent.keys().map(|(_, l)| *l).collect::<Vec<_>>())
@@ -2655,12 +2677,8 @@ async fn save(
                    AND (NOT u.kept OR EXISTS (SELECT 1 FROM shop.curation_attestation_log g \
                                               WHERE g.network = $1 AND g.block_number = u.b AND g.log_index = u.l \
                                                 AND g.tx_hash = u.h AND g.tx_index = u.t AND g.event_digest = u.d)) \
-                   AND EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                               WHERE v.network = $1 AND v.scan_id = $16 AND v.block_number = u.b \
-                                 AND v.log_index = u.l AND v.event_digest = u.d) \
-                   AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
-                                   WHERE s.network = $1 AND s.scan_id = $16 AND s.block_number = u.b \
-                                     AND s.log_index = u.l) \
+                   AND ", covered_as_judged!("$16"), " \
+                   AND ", not_disputed_by!("$16"), " \
                  ON CONFLICT (network, block_number, log_index) DO NOTHING \
                  RETURNING block_number, log_index), \
              cleared AS ( \
@@ -2692,31 +2710,24 @@ async fn save(
         written = usize::try_from(count)?;
     }
     let disputed = record_disagreements(&mut tx, scan, &verdicts).await?;
+    // An absent event another attempt settled meanwhile, or no longer
+    // covered, is left out by the deferral's own clauses, as by the run's.
     let deferred: BTreeMap<(i64, i32), String> = verdicts
         .iter()
-        .filter(|(c, v)| match v {
-            Verdict::Unsettled => true,
-            Verdict::Absent => pending.contains(&(c.block_number, c.log_index)),
-            _ => false,
-        })
+        .filter(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Absent))
         .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
         .collect();
     if !deferred.is_empty() {
-        sqlx::query(
+        sqlx::query(concat!(
             "INSERT INTO shop.curation_attestation_retry AS r (network, block_number, log_index, attempts, retry_after) \
              SELECT $1, u.b, u.l, 1, timezone('UTC', now()) + interval '30 seconds' \
              FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, d) \
-             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
-                             AND v.log_index = u.l AND v.event_digest = u.d) \
-               AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
-                               WHERE s.network = $1 AND s.scan_id = $5 AND s.block_number = u.b \
-                                 AND s.log_index = u.l) \
-               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
-                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
+             WHERE ", covered_as_judged!("$5"), " \
+               AND ", not_disputed_by!("$5"), " \
+               AND ", without_row!(), " \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET attempts = r.attempts + 1, \
-                 retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(r.attempts, 10)), interval '1 hour')",
-        )
+                 retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(r.attempts, 10)), interval '1 hour')"
+        ))
         .bind(net)
         .bind(deferred.keys().map(|(b, _)| *b).collect::<Vec<_>>())
         .bind(deferred.keys().map(|(_, l)| *l).collect::<Vec<_>>())
@@ -2728,7 +2739,10 @@ async fn save(
     // A read with any other outcome ends the run: a verdict other than
     // absent or not read ([`Verdict::Untried`]), and a log read this attempt,
     // forgotten here or kept below (in the statement that keeps it), whatever
-    // its transaction read gave. One not read at all leaves it.
+    // its transaction read gave. One not read at all leaves it. An absent
+    // event left out of its run because another attempt settled it meanwhile
+    // (disputed it, or gave it its row) keeps the run row it had until the
+    // next pin: nothing reads it while the dispute or the row stands.
     let ended: Vec<(i64, i32)> = verdicts
         .iter()
         .filter(|(_, v)| !matches!(v, Verdict::Absent | Verdict::Untried))
@@ -2778,9 +2792,7 @@ async fn save(
                   AS u(b, l, h, t, k, c, i, f, ch, m, bt, d) \
              JOIN shop.collection_event e ON e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ",
             same_event!(),
-            " WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
-                           WHERE v.network = $1 AND v.scan_id = $14 AND v.block_number = u.b \
-                             AND v.log_index = u.l AND v.event_digest = u.d) \
+            " WHERE ", covered_as_judged!("$14"), " \
              ON CONFLICT (network, block_number, log_index) DO UPDATE \
              SET tx_hash = EXCLUDED.tx_hash, tx_index = EXCLUDED.tx_index, event_digest = EXCLUDED.event_digest \
              RETURNING block_number, log_index) \
@@ -2839,10 +2851,29 @@ type StatusSlot = std::sync::Arc<tokio::sync::Mutex<Option<(Instant, Duration, V
 static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The repair's state for `/v1/indexes` ([`read_status_or_unknown`]), read
-/// at most once every [`STATUS_FOR`] per database (a read that failed, once
-/// every [`STATUS_FAILED_FOR`]).
+/// The repair's state for `/v1/indexes`: the gate's summary
+/// (`shop.curation_status`, [`summary`]), one row, within [`STATUS_WITHIN`].
+/// Only a node with no summary yet reads the history itself
+/// ([`read_status_or_unknown`]), at most once every [`STATUS_FOR`] per
+/// database (a read that failed, once every [`STATUS_FAILED_FOR`]).
 pub async fn status(pool: &PgPool) -> Value {
+    match tokio::time::timeout(STATUS_WITHIN, summary(pool)).await {
+        Ok(Ok(Some(status))) => return status,
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "collections matic: the curation repair's status summary could not be read"
+            );
+            return unknown_status();
+        }
+        Err(_) => {
+            tracing::warn!(
+                "collections matic: the curation repair's status summary was not read within {STATUS_WITHIN:?}"
+            );
+            return unknown_status();
+        }
+    }
     let slot = STATUS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2904,14 +2935,18 @@ async fn read_status_or_unknown(pool: &PgPool) -> (Value, bool) {
                 error = %format!("{e:#}"),
                 "collections matic: the curation repair's status could not be read"
             );
-            let unknown = json!({
-                "through": null, "rowless": null, "unresolved": null, "unchecked": null,
-                "unknownCollections": null, "reasons": null, "recheck": null,
-                "disagreed": null, "deferred": null, "scan": null,
-            });
-            (unknown, false)
+            (unknown_status(), false)
         }
     }
+}
+
+/// The status with every count unknown.
+fn unknown_status() -> Value {
+    json!({
+        "through": null, "rowless": null, "unresolved": null, "unchecked": null,
+        "unknownCollections": null, "reasons": null, "recheck": null,
+        "disagreed": null, "deferred": null, "scan": null,
+    })
 }
 
 async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
@@ -2922,6 +2957,25 @@ async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
     sqlx::query("SET LOCAL statement_timeout = '2s'")
         .execute(&mut *tx)
         .await?;
+    let counted = count(&mut tx).await?;
+    tx.commit().await?;
+    Ok(counted.json())
+}
+
+/// Everything the status counts, read on one snapshot: the collections
+/// cursor (`through`), the [`curations::RepairCounts`] at or below it, the
+/// disagreements, the deferred events (none with a dispute standing), the
+/// scan, and the gate's check of curations resolved before the strict rule.
+struct Counted {
+    through: Option<i64>,
+    counts: Option<curations::RepairCounts>,
+    disagreed: i64,
+    deferred: i64,
+    scan: Option<Value>,
+    settlement: Value,
+}
+
+async fn count(tx: &mut PgConnection) -> anyhow::Result<Counted> {
     let through: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT last_block FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
     )
@@ -2930,7 +2984,7 @@ async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
     .flatten();
     let counts = match through {
         Some(through) => {
-            Some(curations::repair_counts(&mut tx, ChainNet::Matic.chain_id(), through).await?)
+            Some(curations::repair_counts(&mut *tx, ChainNet::Matic.chain_id(), through).await?)
         }
         None => None,
     };
@@ -2942,24 +2996,182 @@ async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
     )
     .fetch_one(&mut *tx)
     .await?;
-    let scan = load_scan(&mut tx).await?;
-    let settlement = super::collections_index::curation_settlement(&mut tx).await?;
-    tx.commit().await?;
-    Ok(json!({
-        "through": through,
-        "rowless": counts.map(|c| c.rowless),
-        "unresolved": counts.map(|c| c.unresolved),
-        "unchecked": counts.map(|c| c.unchecked),
-        "unknownCollections": counts.map(|c| c.unknown_collections),
-        "reasons": through.map(|_| settlement["reasons"].clone()),
-        "recheck": through.map(|_| settlement["recheck"].clone()),
-        "disagreed": through.map(|_| disagreed),
-        "deferred": through.map(|_| deferred),
-        "scan": scan.map(|s| json!({
+    let scan = load_scan(&mut *tx).await?.map(|s| {
+        json!({
             "id": s.id, "deployment": s.deployment, "block": s.block_number, "finished": s.finished,
             "negativesChecked": s.negatives_done,
-        })),
-    }))
+        })
+    });
+    let settlement = super::collections_index::curation_settlement(&mut *tx).await?;
+    Ok(Counted {
+        through,
+        counts,
+        disagreed,
+        deferred,
+        scan,
+        settlement,
+    })
+}
+
+impl Counted {
+    /// The status `/v1/indexes` serves: every count unknown (null) while the
+    /// walk has no cursor.
+    fn json(&self) -> Value {
+        let (through, counts) = (self.through, self.counts);
+        json!({
+            "through": through,
+            "rowless": counts.map(|c| c.rowless),
+            "unresolved": counts.map(|c| c.unresolved),
+            "unchecked": counts.map(|c| c.unchecked),
+            "unknownCollections": counts.map(|c| c.unknown_collections),
+            "reasons": through.map(|_| self.settlement["reasons"].clone()),
+            "recheck": through.map(|_| self.settlement["recheck"].clone()),
+            "disagreed": through.map(|_| self.disagreed),
+            "deferred": through.map(|_| self.deferred),
+            "scan": self.scan,
+        })
+    }
+}
+
+/// How often the gate rewrites the status summary, at most.
+const SUMMARY_EVERY: Duration = Duration::from_secs(30);
+
+/// How old a summary may be and still be served: past it, every count is
+/// unknown, with the summary's time and age.
+const SUMMARY_STALE: Duration = Duration::from_secs(5 * 60);
+
+/// The status summary of the walk as it stands, served as the status with
+/// when it was counted (`computedAt`) and its age (`ageSeconds`), and every
+/// count unknown (`stale`) once older than [`SUMMARY_STALE`] or counted on
+/// another walk (a rewind, a new owner). `None` with no summary. It is
+/// served for display only, as JSON: no decision reads it, and step B's
+/// refusal ([`curations::RepairCounts::complete`]) counts live.
+async fn summary(pool: &PgPool) -> anyhow::Result<Option<Value>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let walk = reads_token(&mut *tx, ChainNet::Matic).await?;
+    let row = sqlx::query(
+        "SELECT walk_owner, walk_epoch, \
+                to_char(computed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS computed_at, \
+                extract(epoch FROM timezone('UTC', now()) - computed_at)::bigint AS age, \
+                through, rowless, unresolved, unchecked, unknown_collections, disagreed, deferred, \
+                reasons, recheck, scan \
+         FROM shop.curation_status WHERE network = $1",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let counted_on: (i64, i64) = (row.try_get("walk_owner")?, row.try_get("walk_epoch")?);
+    let age: i64 = row.try_get("age")?;
+    let computed_at: String = row.try_get("computed_at")?;
+    let stale =
+        walk != Some(counted_on) || u64::try_from(age).unwrap_or(0) > SUMMARY_STALE.as_secs();
+    let mut status = if stale {
+        unknown_status()
+    } else {
+        json!({
+            "through": row.try_get::<Option<i64>, _>("through")?,
+            "rowless": row.try_get::<Option<i64>, _>("rowless")?,
+            "unresolved": row.try_get::<Option<i64>, _>("unresolved")?,
+            "unchecked": row.try_get::<Option<i64>, _>("unchecked")?,
+            "unknownCollections": row.try_get::<Option<i64>, _>("unknown_collections")?,
+            "reasons": row.try_get::<Option<Value>, _>("reasons")?,
+            "recheck": row.try_get::<Option<Value>, _>("recheck")?,
+            "disagreed": row.try_get::<Option<i64>, _>("disagreed")?,
+            "deferred": row.try_get::<Option<i64>, _>("deferred")?,
+            "scan": row.try_get::<Option<Value>, _>("scan")?,
+        })
+    };
+    status["computedAt"] = json!(computed_at);
+    status["ageSeconds"] = json!(age);
+    status["stale"] = json!(stale);
+    Ok(Some(status))
+}
+
+/// Rewrites the status summary (`shop.curation_status`), at most every
+/// [`SUMMARY_EVERY`]: the gate calls it after its curation stage, on the node
+/// that walks the Polygon collections. Everything is counted ([`count`]) and
+/// written in one transaction on one snapshot, with the walk it was counted
+/// on; one counting the whole history may take its time here (ten seconds at
+/// most), off the public route. Whether it wrote: not when the summary is
+/// recent, when the walk has no cursor row, or when another worker rewrote it
+/// meanwhile (that refresh stands).
+pub async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
+    let net = ChainNet::Matic.db_name();
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '10s'")
+        .execute(&mut *tx)
+        .await?;
+    let recent: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.curation_status \
+                        WHERE network = $1 AND computed_at > timezone('UTC', now()) - make_interval(secs => $2))",
+    )
+    .bind(net)
+    .bind(SUMMARY_EVERY.as_secs_f64())
+    .fetch_one(&mut *tx)
+    .await?;
+    let Some(walk) = (if recent {
+        None
+    } else {
+        reads_token(&mut *tx, ChainNet::Matic).await?
+    }) else {
+        tx.rollback().await?;
+        return Ok(false);
+    };
+    let counted = count(&mut tx).await?;
+    let counts = counted.counts;
+    let through = counted.through;
+    let written = sqlx::query(
+        "INSERT INTO shop.curation_status AS s (network, walk_owner, walk_epoch, computed_at, through, \
+             rowless, unresolved, unchecked, unknown_collections, disagreed, deferred, reasons, recheck, scan) \
+         VALUES ($1, $2, $3, timezone('UTC', now()), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+         ON CONFLICT (network) DO UPDATE SET walk_owner = EXCLUDED.walk_owner, walk_epoch = EXCLUDED.walk_epoch, \
+             computed_at = EXCLUDED.computed_at, through = EXCLUDED.through, rowless = EXCLUDED.rowless, \
+             unresolved = EXCLUDED.unresolved, unchecked = EXCLUDED.unchecked, \
+             unknown_collections = EXCLUDED.unknown_collections, disagreed = EXCLUDED.disagreed, \
+             deferred = EXCLUDED.deferred, reasons = EXCLUDED.reasons, recheck = EXCLUDED.recheck, \
+             scan = EXCLUDED.scan",
+    )
+    .bind(net)
+    .bind(walk.0)
+    .bind(walk.1)
+    .bind(through)
+    .bind(counts.map(|c| c.rowless))
+    .bind(counts.map(|c| c.unresolved))
+    .bind(counts.map(|c| c.unchecked))
+    .bind(counts.map(|c| c.unknown_collections))
+    .bind(through.map(|_| counted.disagreed))
+    .bind(through.map(|_| counted.deferred))
+    .bind(through.map(|_| counted.settlement["reasons"].clone()))
+    .bind(through.map(|_| counted.settlement["recheck"].clone()))
+    .bind(&counted.scan)
+    .execute(&mut *tx)
+    .await;
+    // Another worker's refresh committed since this snapshot: it stands.
+    let serialization = |e: &sqlx::Error| {
+        e.as_database_error()
+            .and_then(|d| d.code())
+            .is_some_and(|code| code == "40001")
+    };
+    match written {
+        Ok(_) => {}
+        Err(e) if serialization(&e) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    match tx.commit().await {
+        Ok(()) => Ok(true),
+        Err(e) if serialization(&e) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Whether a node must warn at startup that nothing repairs pre-upgrade

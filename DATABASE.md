@@ -4224,8 +4224,10 @@ correctly indexed view of the same Polygon deployment.
   (#2806 step B, with the Builder queue's move to the native curation read)
   must refuse while `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
-  below all 0).
-- **Counts.** `/v1/indexes` reports `curations`, read in one snapshot:
+  below all 0). That refusal counts live (`repair_counts`), or reads the
+  status summary below only while it is fresh and counted on the current
+  walk: a stale, foreign or absent summary never satisfies it.
+- **Counts.** `/v1/indexes` reports `curations`, counted in one snapshot:
   - `rowless`: candidates with no row;
   - `unresolved`: candidates with a row not resolved;
   - `unchecked`: candidates resolved with a NULL curator before the strict
@@ -4239,13 +4241,23 @@ correctly indexed view of the same Polygon deployment.
   - `deferred`;
   - the scan.
 
+  The gate counts them, after its curation stage and at most every thirty
+  seconds, into one row (`shop.curation_status`), counted and written on one
+  snapshot with the walk it counted (owner generation, epoch) and when. The
+  public route never reads the history: `/v1/indexes` reads that row within
+  two seconds and adds `computedAt`, `ageSeconds` and `stale`. A summary
+  older than five minutes, or counted on another walk, is served with
+  every count unknown and `stale` set. The summary is for display: no
+  decision reads it.
+
   A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor. One read serves the `/v1/indexes` calls of
-  thirty seconds for its database (host, port, socket and name, which is
-  the user's own when the connection names none); a call
-  waits only on the read in flight for its own database. A read that takes
-  more than two seconds, the wait for a connection included, answers null
-  counts, and serves only five seconds.
+  collections walk has no cursor. Only a node with no summary yet reads the
+  history itself. That read serves the `/v1/indexes` calls of thirty
+  seconds for its database (host, port, socket and name, which is the
+  user's own when the connection names none), and a call waits only on the
+  read in flight for its own database. A read that takes more than two
+  seconds, the wait for a connection included, answers null counts and
+  serves only five seconds.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:
@@ -4253,9 +4265,11 @@ correctly indexed view of the same Polygon deployment.
   run the shared candidates rule: every pre-start `set_approved` event, and a
   window over every `add_item` and `rescue_item` event, by item.
   - **Where they run.** `rowless_candidates` runs once per gate attempt that
-    has work; the negatives check reuses its rows. `repair_counts` runs once
-    per `/v1/indexes` read (shared for thirty seconds, cut at two) and once at
-    startup on an owner without a subgraph.
+    has work; the negatives check reuses its rows. `repair_counts` runs in
+    the gate's status summary, at most every thirty seconds (cut at ten), and
+    once at startup on an owner without a subgraph. It runs on a
+    `/v1/indexes` read only on a node with no summary yet (shared for thirty
+    seconds, cut at two).
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
     (`debt_checked_at`), this one reads nothing else. Otherwise it checks
@@ -4280,7 +4294,11 @@ correctly indexed view of the same Polygon deployment.
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
     160 ms. They read about 66,000 rows through
     `collection_event_replay_idx` (`kind <> 'issue'`) and sort them for the
-    window.
+    window. Re-measured with the strict rule's counts, `repair_counts` takes
+    90 to 101 ms. Carrying only each candidate's position and collection
+    through the rule measured the same: the planner already drops the
+    columns the counts don't read. So the rule keeps one shape for every
+    reader.
   - **No new index.** A partial index on `(network, contract_address,
     item_id, block_number, log_index) WHERE kind IN ('add_item',
     'rescue_item')` measured no gain: 100 to 110 ms with it, because the

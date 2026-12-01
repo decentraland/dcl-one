@@ -1602,6 +1602,14 @@ pub async fn gate(
             "collections matic: reading curation transactions failed; the next attempt retries"
         ),
     }
+    // What `/v1/indexes` serves of the curation repair, counted here rather
+    // than on the public route.
+    if let Err(e) = super::curation_attestation::refresh_status(pool).await {
+        tracing::warn!(
+            error = %format!("{e:#}"),
+            "collections matic: the curation status summary was not refreshed; /v1/indexes serves it older"
+        );
+    }
     Ok(None)
 }
 
@@ -4374,6 +4382,11 @@ mod tests {
         };
         assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
         assert_eq!(seeds().await, vec![], "nothing walked to read yet");
+        let summaries: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_status")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(summaries, 1, "the gate counted the curation status");
         pass(97_895_000).await;
         project().await;
         assert_eq!(
@@ -9592,6 +9605,111 @@ mod tests {
         );
     }
 
+    /// `/v1/indexes` serves the gate's summary of the curation repair: one
+    /// row, counted on one snapshot, with when (`computedAt`) and its age, so
+    /// it answers at once with the history's tables locked. The gate rewrites
+    /// it at most every thirty seconds.
+    #[tokio::test]
+    async fn the_status_is_served_from_the_gates_summary() {
+        use super::super::curation_attestation::{refresh_status, status};
+        use std::time::{Duration, Instant};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(refresh_status(&pool).await.unwrap(), "written");
+        assert!(
+            !refresh_status(&pool).await.unwrap(),
+            "not again within the half minute"
+        );
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let served = status(&pool).await;
+        let took = started.elapsed();
+        lock.rollback().await.unwrap();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        assert_eq!(
+            (
+                served["rowless"].clone(),
+                served["through"].clone(),
+                served["stale"].clone()
+            ),
+            (json!(3), json!(97_895_000), json!(false)),
+            "{served}"
+        );
+        assert!(served["computedAt"].is_string(), "{served}");
+        assert!(
+            served["ageSeconds"]
+                .as_i64()
+                .is_some_and(|age| (0..5).contains(&age)),
+            "{served}"
+        );
+    }
+
+    /// A summary older than five minutes, or counted on another walk (here a
+    /// rewind's raised epoch), is served as every count unknown, with its
+    /// time and age and `stale` set; a node with no summary reads the history
+    /// itself.
+    #[tokio::test]
+    async fn a_stale_or_foreign_summary_reads_as_unknown() {
+        use super::super::curation_attestation::{refresh_status, status};
+        let fixture = curation_fixture();
+        for case in [
+            "older than five minutes",
+            "counted on another walk",
+            "no summary",
+        ] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            match case {
+                "older than five minutes" => {
+                    assert!(refresh_status(&pool).await.unwrap());
+                    sqlx::query(
+                        "UPDATE shop.curation_status SET computed_at = computed_at - interval '6 minutes'",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+                "counted on another walk" => {
+                    assert!(refresh_status(&pool).await.unwrap());
+                    sqlx::query(RAISE_EPOCH).execute(&pool).await.unwrap();
+                }
+                _ => {}
+            }
+            let served = status(&pool).await;
+            if case == "no summary" {
+                assert_eq!(served["rowless"], json!(3), "{case}: read live: {served}");
+                assert!(served.get("computedAt").is_none(), "{case}: {served}");
+            } else {
+                assert_eq!(
+                    (served["rowless"].clone(), served["stale"].clone()),
+                    (Value::Null, json!(true)),
+                    "{case}: {served}"
+                );
+                assert!(served["computedAt"].is_string(), "{case}: {served}");
+            }
+        }
+    }
+
     /// `/v1/indexes` reads the repair's status at most once every thirty
     /// seconds (the calls in between get that read), and a read that can't
     /// finish within two seconds (here, the events table locked) answers
@@ -9831,7 +9949,8 @@ mod tests {
                     "failed" => {
                         chain.poison.lock().unwrap().insert(97_780_435);
                     }
-                    _ => graph.refuse_height.store(97_780_435, Ordering::SeqCst),
+                    "refused" => graph.refuse_height.store(97_780_435, Ordering::SeqCst),
+                    other => unreachable!("no script word {other}"),
                 }
                 sqlx::query(due).execute(&pool).await.unwrap();
                 repair(&pool, &rpc_url, &graph_url, 1000).await;
@@ -9952,10 +10071,17 @@ mod tests {
         first.await.unwrap();
         second.await.unwrap();
         let left: Option<i32> = sqlx::query_scalar(run).fetch_optional(&pool).await.unwrap();
+        let deferred: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.curation_attestation_retry \
+             WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(
-            (disagreements(&pool).await, left),
-            (vec![(97_780_435, 8)], None),
-            "disputed on the tenth, its run ended"
+            (disagreements(&pool).await, left, deferred),
+            (vec![(97_780_435, 8)], None, 0),
+            "disputed on the tenth, its run ended, no deferral left"
         );
     }
 
@@ -10105,7 +10231,59 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(left, (0, 0), "{case}: (run, deferral) written for it");
+            // And the other attempt's settlement stands.
+            let stands: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM shop.curation_disagreement d JOIN shop.curation_attestation a \
+                           ON a.network = d.network AND a.scan_id = d.scan_id \
+                         WHERE d.block_number = 97780435 AND d.log_index = 8), \
+                        (SELECT count(*) FROM shop.collection_event_tx \
+                         WHERE block_number = 97780435 AND log_index = 8 AND resolved)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if case.ends_with("disputed meanwhile") {
+                (1, 0)
+            } else {
+                (0, 1)
+            };
+            assert_eq!(stands, expected, "{case}: (this scan's dispute, row)");
         }
+    }
+
+    /// The scan's negatives are checked in the attempt that settles the
+    /// last of them, though an empty answer for another event came back
+    /// meanwhile settled by another attempt: only an absent event still
+    /// deferred (its run written short of the threshold) keeps the
+    /// negatives open.
+    #[tokio::test]
+    async fn an_absent_event_settled_meanwhile_holds_back_no_negatives_check() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (rpc_url, chain, graph_url, _) = all_negatives(&pool, false).await;
+        chain.empty_logs.lock().unwrap().insert(97_780_435);
+        *chain.meanwhile.lock().unwrap() = Some((
+            pool.clone(),
+            vec![
+                "INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
+                 SELECT 'matic', 97780435, 8, 'contradicts: another attempt', scan_id \
+                 FROM shop.curation_attestation"
+                    .into(),
+            ],
+        ));
+        let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
+        assert!(
+            chain.meanwhile.lock().unwrap().is_none(),
+            "settled meanwhile"
+        );
+        assert_eq!(done.negatives, 2, "{done:?}");
+        let checked: bool =
+            sqlx::query_scalar("SELECT negatives_at IS NOT NULL FROM shop.curation_attestation")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(checked, "the negatives are checked in this attempt");
     }
 
     /// A settlement in flight does not undo another attempt's of the same
@@ -11976,9 +12154,10 @@ mod tests {
             "the waiting read answers null counts within its two seconds"
         );
 
-        // A failed read serves briefly (a second in tests), not for the
-        // whole thirty seconds.
-        let Some(stalled) = crate::db::scratch::isolated_pool(1).await else {
+        // On a node with no summary, a failed read of the history (here,
+        // its events table locked past the two seconds) serves briefly (a
+        // second in tests), not for the whole thirty seconds.
+        let Some(stalled) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         pre_upgrade(&stalled, &curation_fixture()).await;
@@ -11988,9 +12167,13 @@ mod tests {
         .execute(&stalled)
         .await
         .unwrap();
-        let held = stalled.acquire().await.unwrap();
+        let mut held = stalled.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
         assert!(status(&stalled).await["rowless"].is_null());
-        drop(held);
+        held.rollback().await.unwrap();
         assert!(
             status(&stalled).await["rowless"].is_null(),
             "served as read"
