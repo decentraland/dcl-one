@@ -18113,8 +18113,10 @@ CREATE TABLE shop.curation_attestation_log (
 -- page, so every page of the scan is read while each remaining one is owed
 -- as it was, and the scan stages, confirms and checks as negatives these
 -- alone. Every write the scan makes for an event (its row, a dispute, a
--- deferral, its staging, its kept log) requires its row here, in the same
--- statement. An event stored, changed or dropped since the pin may have its
+-- deferral, its staging, its kept log) requires its row here, with the
+-- identity it was judged as, in the same statement: a replaced event's row
+-- went with the old event, and one changed in place is dropped by the next
+-- attempt. An event stored, changed or dropped since the pin may have its
 -- curation on a page read without it, so it waits for the next scan, pinned
 -- once this one is done. Cleared when a new scan is pinned; it goes with
 -- its event.

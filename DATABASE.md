@@ -4003,8 +4003,14 @@ correctly indexed view of the same Polygon deployment.
   still covered, and only for these can it tell a unique curation, or
   none. Every write for an event (its row, a negative's included, a
   dispute, a deferral, its staging, its kept log) requires the scan's
-  coverage of it, as it was judged, in the same statement, so an event
-  replaced during a read gets nothing from the old scan. An event the walk
+  coverage of it, as it was judged (its pinned checked identity), in the
+  same statement, so an event replaced during a read gets nothing from the
+  old scan: the replacement's coverage went with the old event. Coverage is
+  per checked identity as judged, not the stored event's fields at the
+  moment of a write: an event changed in place after an attempt drops
+  coverage is caught by the next attempt's drop. The row and the kept log
+  also require the stored event to be the one judged; nothing in production
+  changes an event in place. An event the walk
   stores, changes or drops out of the rule during a scan may have its
   curation on a page read without it: whether before its curation's page,
   after it, or after the last page but before the negatives, that scan
@@ -4042,7 +4048,8 @@ correctly indexed view of the same Polygon deployment.
   and kept so, until a refused height is asked alone. That height's events
   then wait their own backoff, unproven, while the other heights go on; the
   repair itself does not back off for it, unless every height an attempt
-  asked alone was refused and none proven (an outage). The event and its transaction are
+  asked alone was refused and the subgraph has proven no height of the scan,
+  in that attempt or an earlier one (an outage). The event and its transaction are
   then confirmed as above. Only a well-formed transaction calling no committee
   function is resolved with no curator. A committee call contradicts the
   subgraph, whether the rule can read its curator or not, and a sender or
@@ -4058,6 +4065,11 @@ correctly indexed view of the same Polygon deployment.
   deferred on its own backoff (`shop.curation_attestation_retry`, 30 seconds
   doubling, at most an hour). The confirmation takes the least tried events
   first, so one deferred event holds back no other, positive or negative.
+  The one exception is a block the chain answers with no log at all ten
+  reads in a row, about three hours of backoff: that is recorded as a
+  `missing:` disagreement, so an event that is not on the chain as stored
+  (or a backend that lacks the block) shows in the counts instead of being
+  deferred for good. The next scan reads it again.
 - **Fences.** A scan belongs to the walk it was pinned on: its owner
   generation and epoch are stored with the pin, and once either moves a new
   scan is pinned, in one transaction that drops the old scan's staging,

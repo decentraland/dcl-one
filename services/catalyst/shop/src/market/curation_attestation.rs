@@ -56,8 +56,9 @@
 //!   once proven). A query of several heights the subgraph refuses proves
 //!   none: the round is halved, and kept so, until a refused height is asked
 //!   alone, and that height's events wait their own backoff, unknown, while
-//!   the rest go on (unless every height an attempt asked alone was refused,
-//!   an outage, which backs the repair off). The event and its transaction are then confirmed as
+//!   the rest go on (unless every height an attempt asked alone was refused
+//!   and the subgraph has proven none of the scan's, an outage, which backs
+//!   the repair off). The event and its transaction are then confirmed as
 //!   above. Only a well-formed transaction calling no committee function is
 //!   resolved with no curator; a committee call, whether the rule can read
 //!   its curator or not, contradicts the subgraph, and an answer not
@@ -70,7 +71,9 @@
 //! - **Missing evidence is no disagreement.** An event whose evidence a
 //!   request did not give (no log at all for its block included) is
 //!   deferred on its own backoff
-//!   (`shop.curation_attestation_retry`), so it holds back no other.
+//!   (`shop.curation_attestation_retry`), so it holds back no other. A
+//!   block the chain answers with no log at all [`ABSENT_AFTER`] reads in a
+//!   row is a `missing:` disagreement, read again by the next scan.
 //! - **Atomic and fenced.** An attempt reads its candidates and the walk on
 //!   one snapshot, and pins only on that walk. A scan belongs to the walk it
 //!   was pinned on (its owner generation and epoch): once the walk moves, a
@@ -157,6 +160,14 @@ const META_BATCH: usize = 50;
 /// its end while some negative was never proven, so a disputed event is
 /// always read again.
 const RESCAN_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// Reads in a row after which an event whose block the chain answers with no
+/// log at all is a `missing:` disagreement, not evidence missing: with the
+/// deferral's backoff between them (30 seconds, doubling, at most an hour),
+/// about three hours of the chain not having it. A backend that lags that
+/// long, or has pruned the block, is reported too; the next scan reads the
+/// event again.
+const ABSENT_AFTER: i32 = 10;
 
 /// One page of the pinned view, with its `_meta`.
 const PAGE_QUERY: &str = "query($h: Bytes!, $last: ID!, $n: Int!) { \
@@ -284,6 +295,12 @@ enum Verdict {
     /// Evidence missing: a request failed, or answered without what the
     /// check needs. The event is deferred on its own backoff.
     Unsettled,
+    /// The chain answered no log at all for the event's block (its
+    /// collections). A backend that lags or has pruned the block answers so
+    /// too, so it is evidence missing until [`ABSENT_AFTER`] reads in a row
+    /// ([`absent_for_long`]), which turns it into one of the others before
+    /// anything else reads the verdicts.
+    Absent,
     /// Not read: the attempt's budget ran out first.
     Untried,
 }
@@ -1092,17 +1109,14 @@ async fn covered(
     .bind(&digests)
     .execute(&mut *tx)
     .await?;
+    // What is left is owed by this attempt as it was pinned, each at its
+    // position.
     let covered: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(
-        "SELECT v.block_number, v.log_index FROM shop.curation_attestation_covered v \
-         JOIN UNNEST($3::bigint[], $4::int[], $5::text[]) AS o(b, l, d) \
-           ON v.block_number = o.b AND v.log_index = o.l AND v.event_digest = o.d \
-         WHERE v.network = $1 AND v.scan_id = $2",
+        "SELECT block_number, log_index FROM shop.curation_attestation_covered \
+         WHERE network = $1 AND scan_id = $2",
     )
     .bind(net)
     .bind(scan.id)
-    .bind(&positions)
-    .bind(&indexes)
-    .bind(&digests)
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
@@ -1543,6 +1557,7 @@ async fn confirm_staged(
         )
         .await;
         verdicts.extend(read);
+        let verdicts = absent_for_long(db, verdicts).await?;
         let next = next_chunk(*chunk, pending.len(), &verdicts);
         let Some(saved) = save(db, scan, &verdicts, next, &evidence).await? else {
             return Ok(false);
@@ -1552,6 +1567,62 @@ async fn confirm_staged(
         done.confirmed += saved.written;
         done.disagreed += saved.disputed;
     }
+}
+
+/// `verdicts` with each [`Verdict::Absent`] settled: a `missing:`
+/// disagreement once the event has been read [`ABSENT_AFTER`] times in a row
+/// (its deferral's attempts, this read included), else evidence missing,
+/// deferred.
+async fn absent_for_long<'c>(
+    db: Db<'_>,
+    verdicts: Vec<(&'c Candidate, Verdict)>,
+) -> anyhow::Result<Vec<(&'c Candidate, Verdict)>> {
+    let absent: Vec<(i64, i32)> = verdicts
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Absent))
+        .map(|(c, _)| (c.block_number, c.log_index))
+        .collect();
+    if absent.is_empty() {
+        return Ok(verdicts);
+    }
+    let mut tx = db.begin().await?;
+    let read: HashMap<(i64, i32), i32> = sqlx::query_as::<_, (i64, i32, i32)>(
+        "SELECT r.block_number, r.log_index, r.attempts FROM shop.curation_attestation_retry r \
+         JOIN UNNEST($2::bigint[], $3::int[]) AS u(b, l) ON r.block_number = u.b AND r.log_index = u.l \
+         WHERE r.network = $1",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(absent.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+    .bind(absent.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|(b, l, attempts)| ((b, l), attempts))
+    .collect();
+    tx.commit().await?;
+    Ok(verdicts
+        .into_iter()
+        .map(|(c, v)| match v {
+            Verdict::Absent
+                if read
+                    .get(&(c.block_number, c.log_index))
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    >= ABSENT_AFTER =>
+            {
+                (
+                    c,
+                    Verdict::Disagreed(format!(
+                        "missing: the chain answered no log for block {}'s collections in {ABSENT_AFTER} reads in a row; the event is not on the chain as stored, or the backend lacks the block",
+                        c.block_number
+                    )),
+                )
+            }
+            Verdict::Absent => (c, Verdict::Unsettled),
+            other => (c, other),
+        })
+        .collect())
 }
 
 /// The requests a send of a round of size `chunk` carries at most.
@@ -1856,7 +1927,7 @@ async fn confirm<'c>(
             // or has pruned the block gives this too, so evidence missing,
             // not a contradiction (a block whose logs come without this one
             // is a `missing:` disagreement).
-            Some(Reply::Answer(Value::Array(list))) if list.is_empty() => Err(Verdict::Unsettled),
+            Some(Reply::Answer(Value::Array(list))) if list.is_empty() => Err(Verdict::Absent),
             Some(Reply::Answer(Value::Array(list))) => {
                 match log_of_candidate(c, list, *block_hash) {
                     Ok(log) => {
@@ -2045,12 +2116,15 @@ async fn negatives(
     let mut at = 0;
     // Heights refused alone, and heights proven, this attempt: a subgraph
     // that refuses every height it is asked alone is down (a gateway
-    // outage answers errors too), not missing those heights.
+    // outage answers errors too), not missing those heights, unless it has
+    // proven heights of this scan before (kept, `proven` as read): then the
+    // refused ones are its own, each waiting its events' backoff.
+    let proven_before = proven.len();
     let (mut refused_alone, mut proven_now) = (0, 0);
     let outage = |refused_alone: usize, proven_now: usize| {
         anyhow::ensure!(
-            refused_alone < 2 || proven_now > 0,
-            "the subgraph refused all {refused_alone} heights it was asked alone"
+            refused_alone < 2 || proven_now > 0 || proven_before > 0,
+            "the subgraph refused all {refused_alone} heights it was asked alone, and has proven none for this scan"
         );
         Ok(())
     };
@@ -2171,6 +2245,7 @@ async fn negatives(
             };
             (*c, verdict)
         }));
+        let verdicts = absent_for_long(db, verdicts).await?;
         if verdicts
             .iter()
             .any(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Untried))
