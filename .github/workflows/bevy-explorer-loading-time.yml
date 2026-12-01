@@ -29,8 +29,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      # `nvidia` once the probe found the NVIDIA adapter, `default` when the browser fell back;
-      # empty when the probe did not finish
+      # `nvidia` once the probe verified that WebGPU runs on the NVIDIA adapter's hardware,
+      # `default` otherwise (no NVIDIA adapter, or the browser stayed on another or the fallback
+      # one); empty when the probe did not finish
       adapter: ${{ steps.gpu.outputs.adapter }}
     defaults:
       run:
@@ -89,9 +90,12 @@ jobs:
           if ($luid) {
             $value = $luid.Matches[0].Groups[1].Value
             Add-Content -Path $env:GITHUB_ENV -Value "CHROME_EXTRA_ARGS=$env:WEBGPU_FLAGS --use-adapter-luid=$value"
+          }
+          # `adapter-luid` names the adapter asked for; only `adapter-verified` says WebGPU runs on it
+          if ($lines | Select-String -Pattern '^adapter-verified: 0x10de$' -Quiet) {
             Add-Content -Path $env:GITHUB_OUTPUT -Value 'adapter=nvidia'
           } else {
-            Write-Output "::warning title=GPU probe::no NVIDIA adapter LUID; the browser starts on its default adapter"
+            Write-Output "::warning title=GPU probe::WebGPU does not run on the NVIDIA adapter's hardware; a slow reading is not judged"
             Add-Content -Path $env:GITHUB_OUTPUT -Value 'adapter=default'
           }
       - name: Measure the live web client
@@ -195,7 +199,7 @@ jobs:
             printf '\nThe measuring job ended with `%s`: readings after the last one above were not taken.\n' "$MEASURE_RESULT" >> body.md
           fi
           if [ "$slow" != 0 ] && [ "$GPU_ADAPTER" != nvidia ]; then
-            printf '\nThe GPU probe did not find the NVIDIA adapter (adapter: `%s`), so a slow reading is not judged.\n' "${GPU_ADAPTER:-none}" >> body.md
+            printf '\nThe GPU probe did not verify WebGPU on the NVIDIA adapter (adapter: `%s`), so a slow reading is not judged.\n' "${GPU_ADAPTER:-none}" >> body.md
           fi
           # only this workflow's own issue: one anybody else titles the same is not commented on
           number=$(gh issue list --state open --author app/github-actions --search "\"$TITLE\" in:title" --json number,title \

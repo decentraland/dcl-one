@@ -33,6 +33,7 @@ pnpm run e2e --visual                  # the Visual suite (build the scenes firs
 pnpm run e2e --filter 'opens the Backpack'              # a scenario-name pattern, not a file name
 pnpm run gpu-probe                     # the GPU the browser gives, started as the scenarios start it (chrome://gpu to report/)
 pnpm run gpu-probe --adapter nvidia    # and once more on that adapter when the browser runs on another (Windows)
+                                       # prints adapter-luid, then adapter-verified once WebGPU runs on its hardware
 pnpm run avatar-sweep                  # frame time by avatar count, one JSON line per step (see below)
 ```
 
@@ -242,7 +243,8 @@ only report that it could not measure. A run with a `slow` reading
 taken on the NVIDIA adapter opens one issue, *the live web client is over its threshold*, or
 comments on the open one; its unmeasured readings go in the same issue. Any other run does the same
 on *the measurement could not run* when it has an `unmeasured` reading, a `slow` one on the
-fallback adapter (the GPU probe found no NVIDIA adapter), no readable `results.json`, or a
+fallback adapter (the GPU probe did not print `adapter-verified`: on the launch whose flags the measurement
+uses, WebGPU does not run on the NVIDIA adapter's hardware), no readable `results.json`, or a
 measuring job that did not succeed (a run cut short leaves only the readings it finished; a
 scheduled run cancelled, past the job's timeout, or still queued after 150 minutes, when a
 watchdog job cancels it, counts).
