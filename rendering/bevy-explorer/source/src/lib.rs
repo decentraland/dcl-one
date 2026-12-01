@@ -630,6 +630,7 @@ impl DecentralandApp {
             && !arguments.launch.preview
             && !arguments.test_mode()
             && !arguments.client.autopilot
+            && !startup_scenes.is_empty()
         {
             app.add_systems(Update, add_flagged_portables);
         }

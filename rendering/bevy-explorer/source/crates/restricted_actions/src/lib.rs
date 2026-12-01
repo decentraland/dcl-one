@@ -2733,6 +2733,7 @@ fn flagged_portables(flags: &FeatureFlags) -> Vec<String> {
     }
     flags
         .payload(GLOBAL_PORTABLES_FLAG, GLOBAL_PORTABLES_VARIANT)
+        .filter(|payload| payload.kind == "csv")
         .map(|payload| portable_names(&payload.value))
         .unwrap_or_default()
 }
@@ -2744,15 +2745,7 @@ fn portable_names(csv: &str) -> Vec<String> {
         .unwrap_or("")
         .split(',')
         .map(|name| name.trim().to_lowercase())
-        .filter(|name| {
-            name.ends_with(".eth")
-                && name.split('.').all(|label| {
-                    !label.is_empty()
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-        })
+        .filter(|name| world_access::is_world_name(name))
         .collect()
 }
 
