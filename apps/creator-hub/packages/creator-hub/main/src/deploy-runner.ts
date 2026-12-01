@@ -2,6 +2,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
+  deployRunnerArgs,
   formatDeployRunnerFailure,
   formatDeployRunnerReady,
 } from './modules/deploy-runner-protocol';
@@ -27,7 +28,7 @@ async function main(): Promise<void> {
   const { initComponents } = await load('components/index.js');
   const { runSdkCommand } = await load('run-command.js');
   const components = await initComponents();
-  await runSdkCommand(components, 'deploy', process.argv.slice(2));
+  await runSdkCommand(components, 'deploy', deployRunnerArgs(process.argv.slice(2), process.env));
   process.stdout.write(formatDeployRunnerReady());
 }
 

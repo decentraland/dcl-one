@@ -24,7 +24,11 @@ import { getLanIp } from './network';
 import { realmProvidesServer } from './bevy-realm';
 import { createLineBuffer } from './bevy-realm-build-events';
 import { ensureWorkerPackage } from './downloaded-tools';
-import { parseDeployRunnerLine, type DeployRunnerFailure } from './deploy-runner-protocol';
+import {
+  DEPLOY_TOKEN_ENV,
+  parseDeployRunnerLine,
+  type DeployRunnerFailure,
+} from './deploy-runner-protocol';
 import {
   NO_SERVER_FLAG,
   setPreviewServer,
@@ -683,6 +687,7 @@ function deployRunnerError({ name, message }: DeployRunnerFailure): Error {
 async function runDeployCommand(
   path: string,
   args: string[],
+  deployToken?: string,
 ): Promise<{ stop: () => Promise<void> }> {
   const workspace = join(app.getPath('userData'), 'deploy-runner');
   await ensureWorkerPackage({
@@ -695,7 +700,8 @@ async function runDeployCommand(
     args,
     cwd: path,
     workspace,
-    env: await getEnv(path),
+    // The runner adds `--deploy-token` itself: the spawned command line is logged in full.
+    env: { ...(await getEnv(path)), ...(deployToken ? { [DEPLOY_TOKEN_ENV]: deployToken } : {}) },
   });
 
   const started = new Promise<void>((resolve, reject) => {
@@ -763,20 +769,23 @@ async function startDeploy({
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
-  const { stop } = await runDeployCommand(path, [
-    '--dir',
+  const { stop } = await runDeployCommand(
     path,
-    '--no-browser',
-    '--port',
-    port.toString(),
-    ...(target ? ['--target', target] : []),
-    ...(targetContent ? ['--target-content', targetContent] : []),
-    '--programmatic',
-    '--yes',
-    ...(support.multiScene ? ['--multi-scene'] : []),
-    ...(language ? ['--language', language] : []),
-    ...(deployToken ? ['--deploy-token', deployToken] : []),
-  ]);
+    [
+      '--dir',
+      path,
+      '--no-browser',
+      '--port',
+      port.toString(),
+      ...(target ? ['--target', target] : []),
+      ...(targetContent ? ['--target-content', targetContent] : []),
+      '--programmatic',
+      '--yes',
+      ...(support.multiScene ? ['--multi-scene'] : []),
+      ...(language ? ['--language', language] : []),
+    ],
+    deployToken,
+  );
 
   deployServer = { stop };
 

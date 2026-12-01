@@ -1,3 +1,5 @@
+import nodePath from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BEVY_REALM_SUPERVISION_EVENT } from '/shared/types/ipc';
@@ -15,16 +17,18 @@ const mocks = vi.hoisted(() => ({
 
 type FakeWatcher = {
   root: string;
+  ignored: (file: string) => boolean;
   handlers: Map<string, (file: string) => void>;
   close: ReturnType<typeof vi.fn>;
   emit: (event: string, file: string) => void;
 };
 
 vi.mock('chokidar', () => ({
-  watch: vi.fn((root: string) => {
+  watch: vi.fn((root: string, options: { ignored: (file: string) => boolean }) => {
     const handlers = new Map<string, (file: string) => void>();
     const fake: FakeWatcher = {
       root,
+      ignored: options.ignored,
       handlers,
       close: vi.fn(async () => undefined),
       emit: (event, file) => handlers.get(event)?.(file),
@@ -63,6 +67,7 @@ import {
   MAX_RESTARTS,
   RESTART_WINDOW_MS,
   ensure,
+  ignoresAllButDependencies,
   kill,
   killAllRealms,
   planRestart,
@@ -849,12 +854,53 @@ describe('bevy-realm restarts', () => {
   });
 });
 
+describe('ignoresAllButDependencies', () => {
+  // chokidar hands `ignored` forward-slash paths, the watched root included, on every platform.
+  describe('on Windows, with the root given with backslashes', () => {
+    const ignored = ignoresAllButDependencies('C:\\scenes\\deps', nodePath.win32);
+
+    it('should keep the scene folder itself', () => {
+      expect(ignored('C:/scenes/deps')).toBe(false);
+    });
+
+    it('should keep its dependency files', () => {
+      expect([
+        ignored('C:/scenes/deps/package.json'),
+        ignored('C:/scenes/deps/package-lock.json'),
+      ]).toEqual([false, false]);
+    });
+
+    it('should skip anything else', () => {
+      expect([ignored('C:/scenes/deps/src'), ignored('C:/scenes/deps/scene.json')]).toEqual([
+        true,
+        true,
+      ]);
+    });
+  });
+
+  describe('on macOS and Linux', () => {
+    const ignored = ignoresAllButDependencies('/scenes/deps', nodePath.posix);
+
+    it('should keep the scene folder and its dependency files, and skip anything else', () => {
+      expect([
+        ignored('/scenes/deps'),
+        ignored('/scenes/deps/package-lock.json'),
+        ignored('/scenes/deps/node_modules'),
+      ]).toEqual([false, false, true]);
+    });
+  });
+});
+
 describe('bevy-realm dependency changes', () => {
   const path = '/scenes/deps';
   let fake: FakeChild;
   let next: FakeChild;
 
   const watcher = () => mocks.watchers[mocks.watchers.length - 1];
+  const install = async () => {
+    watcher().emit('change', `${path}/package-lock.json`);
+    await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+  };
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -874,8 +920,12 @@ describe('bevy-realm dependency changes', () => {
     vi.mocked(run).mockClear();
   });
 
-  it('should watch the scene folder once the realm serves', () => {
+  it('should watch the scene folder from its first start', () => {
     expect(watcher().root).toBe(path);
+  });
+
+  it('should hand the watcher a filter that keeps the scene folder itself', () => {
+    expect(watcher().ignored(path)).toBe(false);
   });
 
   describe('when an install rewrites package-lock.json', () => {
@@ -916,12 +966,14 @@ describe('bevy-realm dependency changes', () => {
         ]);
       });
 
-      it('should stop watching through the old realm', () => {
-        expect(mocks.watchers[0].close).toHaveBeenCalled();
-      });
-
-      it('should watch again through the new realm', () => {
-        expect(mocks.watchers).toHaveLength(2);
+      it('should keep the one watcher of the scene across the restart', () => {
+        expect({
+          watchers: mocks.watchers.length,
+          closed: watcher().close.mock.calls.length,
+        }).toEqual({
+          watchers: 1,
+          closed: 0,
+        });
       });
     });
   });
@@ -947,6 +999,89 @@ describe('bevy-realm dependency changes', () => {
 
     it('should not restart the realm', () => {
       expect(run).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when an install lands while a restart after a crash is still booting', () => {
+    let booting: FakeChild;
+    let last: FakeChild;
+
+    beforeEach(async () => {
+      booting = createFakeChild({ holdReady: true });
+      mocks.child = booting.child;
+      fake.exit();
+      await vi.advanceTimersByTimeAsync(planRestart([], 0)!.delayMs);
+      last = createFakeChild();
+      mocks.child = last.child;
+      await install();
+      booting.release();
+      await flush();
+      await flush();
+    });
+
+    it('should replace the restarted realm once it serves, as it read the old files', () => {
+      expect({
+        spawned: vi.mocked(run).mock.calls.length,
+        bootingKilled: vi.mocked(booting.child.kill).mock.calls.length,
+      }).toEqual({ spawned: 3, bootingKilled: 1 });
+    });
+
+    it('should end on a restarted event', () => {
+      expect(supervisionEvents().at(-1)?.kind).toBe('restarted');
+    });
+  });
+
+  describe('when an install lands while a restart waits for its backoff', () => {
+    beforeEach(async () => {
+      fake.exit();
+      await flush();
+      watcher().emit('change', `${path}/package-lock.json`);
+      await vi.advanceTimersByTimeAsync(DEPENDENCY_SETTLE_MS);
+    });
+
+    it('should leave it to that restart, which reads the new files', () => {
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe(`when the realm gave up after exiting ${MAX_RESTARTS + 1} times`, () => {
+    beforeEach(async () => {
+      let current = fake;
+      for (let i = 0; i < MAX_RESTARTS; i++) {
+        const following = createFakeChild();
+        mocks.child = following.child;
+        current.exit();
+        await vi.advanceTimersByTimeAsync(10_000);
+        current = following;
+      }
+      current.exit();
+      await flush();
+      mocks.send.mockClear();
+      mocks.child = createFakeChild().child;
+    });
+
+    it('should have spawned no realm after giving up', () => {
+      expect(run).toHaveBeenCalledTimes(MAX_RESTARTS + 1);
+    });
+
+    describe('and an install lands', () => {
+      beforeEach(async () => {
+        await install();
+      });
+
+      it('should start a realm on the new files and tell the editor', () => {
+        expect(supervisionEvents().map(event => event.kind)).toEqual(['restarting', 'restarted']);
+      });
+    });
+
+    describe('and the app quits', () => {
+      beforeEach(async () => {
+        await killAllRealms();
+      });
+
+      it('should stop watching', () => {
+        expect(watcher().close).toHaveBeenCalled();
+      });
     });
   });
 

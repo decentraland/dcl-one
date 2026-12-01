@@ -1,4 +1,4 @@
-import { basename } from 'node:path';
+import nodePath from 'node:path';
 
 import { watch, type FSWatcher } from 'chokidar';
 import log from 'electron-log/main';
@@ -56,8 +56,8 @@ import {
  * that cannot run on this machine is not restarted: the realm goes on without it.
  *
  * A realm also restarts when the scene's `package.json` or `package-lock.json` changes on disk
- * (an install from a terminal, an agent, the Hub's own SDK update). `sdk-commands start` works
- * out where `@dcl/sdk` and `@dcl/ecs` live once, when it starts, and its file watcher skips
+ * (an install from a terminal or an agent, an edit by hand). `sdk-commands start` works out
+ * where `@dcl/sdk` and `@dcl/ecs` live once, when it starts, and its file watcher skips
  * `node_modules`, so after an install moved or removed a package every rebuild failed with
  * "Could not resolve" until the scene was reopened. See {@link watchDependencies}.
  */
@@ -75,8 +75,8 @@ type Realm = {
   serverDown: boolean;
   /** It printed its ready line: the editor can load from it. False while it boots. */
   ready: boolean;
-  /** Watches the scene's dependency files once it serves; see {@link watchDependencies}. */
-  dependencies?: { watcher: FSWatcher; timer?: ReturnType<typeof setTimeout> };
+  /** When it was spawned: it reads the scene's dependencies as they were then. */
+  spawnedAt: number;
 };
 
 // The files an install writes when it is done with `node_modules`. npm writes both at the end
@@ -86,6 +86,20 @@ export const DEPENDENCY_FILES = ['package.json', 'package-lock.json'];
 // Quiet time after the last change before the realm restarts, so the two writes of one install
 // (and a burst of installs, as when an agent adds packages one by one) cost one restart.
 export const DEPENDENCY_SETTLE_MS = 2_000;
+
+/**
+ * The `ignored` filter of a scene's dependency watcher: everything but the scene folder itself
+ * and its {@link DEPENDENCY_FILES}. chokidar hands it paths with forward slashes, the watched
+ * root included, so on Windows `C:/…/scene` must still match a root given as `C:\…\scene`:
+ * the comparison goes through `relative`, which reads both separators there.
+ */
+export function ignoresAllButDependencies(
+  root: string,
+  paths: Pick<typeof nodePath, 'relative' | 'basename'> = nodePath,
+): (file: string) => boolean {
+  return file =>
+    paths.relative(root, file) !== '' && !DEPENDENCY_FILES.includes(paths.basename(file));
+}
 
 export const MAX_RESTARTS = 3;
 export const RESTART_WINDOW_MS = 60_000;
@@ -128,6 +142,19 @@ type Supervisor = {
 const supervisors: Map<string, Supervisor> = new Map();
 
 const realms: Map<string, Realm> = new Map();
+
+// The dependency watcher of each scene whose realm the editor wants: opened by its first start,
+// closed only by kill() and killAllRealms(), so it also sees installs that land while the realm
+// restarts or after its restarts gave up. See watchDependencies.
+type DependencyWatch = {
+  watcher: FSWatcher;
+  timer?: ReturnType<typeof setTimeout>;
+  /** When the last dependency file changed. */
+  changedAt: number;
+  /** The restart this watch runs, so a later change waits for it instead of overlapping it. */
+  restart?: Promise<void>;
+};
+const dependencyWatches: Map<string, DependencyWatch> = new Map();
 // In-flight start() per path. Serializes concurrent starts (a rapid renderer
 // toggle) so a second caller reuses the first's pending server instead of
 // spawning a duplicate, and lets kill() cancel a start that hasn't resolved yet.
@@ -213,6 +240,7 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
   const spawnsServer = await spawnsMultiplayerServer(path);
   const env = await getEnv(path);
   if ((deliberateStops.get(path) ?? 0) !== stopsBefore) throw new StartCancelled();
+  watchDependencies(path);
   // A preview that already runs its own server keeps it; a second one would lose the room.
   const leavesServer = spawnsServer && (previewRunsServer(path) || serverUnavailable.has(path));
 
@@ -246,6 +274,7 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
     servesMultiplayer: spawnsServer && !leavesServer,
     serverDown: false,
     ready: false,
+    spawnedAt: Date.now(),
   };
   realms.set(path, realm);
 
@@ -275,7 +304,6 @@ async function startInternal(path: string): Promise<{ url: string; wsUrl: string
   log.info(`[BevyRealm] Serving ${path} at ${url}`);
   clearRealmDown(path);
   watchExit(path, child);
-  watchDependencies(path, realm);
   if (realm.servesMultiplayer) watchServer(path, realm);
 
   // Usage analytics (fire-and-forget): a realm only starts when the Bevy renderer is the
@@ -313,22 +341,30 @@ function relayBuildEvents(path: string, child: Child): void {
 /**
  * Restarts the realm when the scene's dependencies change on disk, once they settle. The new
  * realm reads `node_modules` as it is now; the editor reloads on it like after any restart.
+ * One watcher per scene, whatever realm currently serves it; opening it again does nothing.
  */
-function watchDependencies(path: string, realm: Realm): void {
+function watchDependencies(path: string): void {
+  if (dependencyWatches.has(path)) return;
   const watcher = watch(path, {
     depth: 0,
     ignoreInitial: true,
     // Only the project folder itself and its dependency files; nothing below it is walked.
-    ignored: file => file !== path && !DEPENDENCY_FILES.includes(basename(file)),
+    ignored: ignoresAllButDependencies(path),
   });
-  const dependencies: NonNullable<Realm['dependencies']> = { watcher };
-  realm.dependencies = dependencies;
+  const dependencies: DependencyWatch = { watcher, changedAt: 0 };
+  dependencyWatches.set(path, dependencies);
   const onChange = (file: string) => {
-    if (!DEPENDENCY_FILES.includes(basename(file))) return;
+    if (!DEPENDENCY_FILES.includes(nodePath.basename(file))) return;
+    dependencies.changedAt = Date.now();
     if (dependencies.timer) clearTimeout(dependencies.timer);
     dependencies.timer = setTimeout(() => {
       dependencies.timer = undefined;
-      void restartForDependencies(path, realm);
+      const previous = dependencies.restart ?? Promise.resolve();
+      const restart = previous.then(() => restartForDependencies(path, dependencies));
+      dependencies.restart = restart;
+      void restart.finally(() => {
+        if (dependencies.restart === restart) dependencies.restart = undefined;
+      });
     }, DEPENDENCY_SETTLE_MS);
   };
   watcher
@@ -338,20 +374,26 @@ function watchDependencies(path: string, realm: Realm): void {
     .on('error', err => log.warn(`[BevyRealm] Watching the dependencies of ${path}:`, err));
 }
 
-function unwatchDependencies(realm: Realm | undefined): void {
-  const dependencies = realm?.dependencies;
+function unwatchDependencies(path: string): void {
+  const dependencies = dependencyWatches.get(path);
   if (!dependencies) return;
-  realm.dependencies = undefined;
+  dependencyWatches.delete(path);
   if (dependencies.timer) clearTimeout(dependencies.timer);
   void dependencies.watcher.close().catch(() => {});
 }
 
-async function restartForDependencies(path: string, realm: Realm): Promise<void> {
-  // A realm that was replaced, stopped or is already being restarted starts from the files as
-  // they are now anyway.
-  if (shuttingDown || realms.get(path) !== realm || !isRealmRunning(realm)) return;
-  if (restartPending(path) || starting.has(path)) return;
+async function restartForDependencies(path: string, dependencies: DependencyWatch): Promise<void> {
+  // A start in flight may have read the files before they changed: wait for it, then look.
+  await starting.get(path)?.catch(() => {});
+  if (shuttingDown || dependencyWatches.get(path) !== dependencies) return;
+  // A realm spawned after the last change, or a restart still waiting for its backoff, reads
+  // the files as they are now.
+  const realm = realms.get(path);
+  if (realm?.child.alive() && realm.spawnedAt > dependencies.changedAt) return;
+  if (supervisors.get(path)?.timer) return;
   log.info(`[BevyRealm] The dependencies of ${path} changed: restarting its server`);
+  // Changed files deserve a fresh restart count, even after the backoff gave up.
+  dropSupervisor(path);
   notify({ kind: 'restarting', path });
   try {
     await stopRealm(path, REALM_SERVER_RESTARTING);
@@ -379,7 +421,6 @@ function watchExit(path: string, child: Child): void {
     const realm = realms.get(path);
     if (shuttingDown || realm?.child !== child) return;
     realms.delete(path);
-    unwatchDependencies(realm);
     markRealmDown(path);
     // The pending restart replaces this realm; its stop was reported with the server's.
     if (restartPending(path)) return;
@@ -524,7 +565,6 @@ async function stopRealm(path: string, hint = REALM_SERVER_PREVIEW_HINT): Promis
   const realm = realms.get(path);
   const promise = realm?.child.kill().catch(() => {});
   realms.delete(path);
-  unwatchDependencies(realm);
   if (realm?.servesMultiplayer && !realm.serverDown && !shuttingDown) {
     realmServerStopped(path, hint);
   }
@@ -559,6 +599,7 @@ export async function kill(path: string): Promise<void> {
   dropSupervisor(path);
   deliberateStops.set(path, (deliberateStops.get(path) ?? 0) + 1);
   serverUnavailable.delete(path);
+  unwatchDependencies(path);
   await stopRealm(path);
   clearRealmDown(path);
 }
@@ -567,7 +608,11 @@ export async function killAllRealms(): Promise<void> {
   shuttingDown = true;
   try {
     for (const path of [...supervisors.keys()]) dropSupervisor(path);
-    for (const path of new Set([...starting.keys(), ...realms.keys()])) {
+    for (const path of new Set([
+      ...starting.keys(),
+      ...realms.keys(),
+      ...dependencyWatches.keys(),
+    ])) {
       await kill(path);
     }
     realms.clear();

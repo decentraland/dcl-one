@@ -61,6 +61,7 @@ import {
 } from '../src/modules/cli';
 import { previewRunsServer } from '../src/modules/realm-server-logs';
 import {
+  DEPLOY_TOKEN_ENV,
   formatDeployRunnerFailure,
   formatDeployRunnerReady,
 } from '../src/modules/deploy-runner-protocol';
@@ -1196,6 +1197,7 @@ describe('deploy', () => {
   let files: Record<string, string>;
   let result: Awaited<ReturnType<typeof deploy>>;
   let args: string[];
+  let env: Record<string, string>;
   let path: string;
 
   beforeEach(() => {
@@ -1218,6 +1220,7 @@ describe('deploy', () => {
     path = `/scenes/scene-${++sceneCount}`;
     result = await deploy({ path, chainId: 1, wallet: '0xabc' });
     args = mocks.run.mock.calls[0][2].args;
+    env = mocks.run.mock.calls[0][2].env;
   };
 
   describe('when the CLI serves the deploy resource and takes a deploy token', () => {
@@ -1236,11 +1239,13 @@ describe('deploy', () => {
       expect(result.deployToken).toMatch(/^[0-9a-f-]{36}$/);
     });
 
-    it('should pass the token to the CLI', () => {
-      expect(args.slice(args.indexOf('--deploy-token'))).toEqual([
-        '--deploy-token',
-        result.deployToken,
-      ]);
+    it('should hand the token to the runner through its environment', () => {
+      expect(env[DEPLOY_TOKEN_ENV]).toBe(result.deployToken);
+    });
+
+    // The spawned command line goes to the Electron log in full.
+    it('should keep the token off the command line', () => {
+      expect(args.join(' ')).not.toContain(result.deployToken);
     });
 
     it('should return the port the CLI serves', () => {
@@ -1365,8 +1370,8 @@ describe('deploy', () => {
       expect(result).toEqual({ port: 4000, supportsDeployResource: true, deployToken: undefined });
     });
 
-    it('should not pass a token to the CLI', () => {
-      expect(args).not.toContain('--deploy-token');
+    it('should not pass a token to the runner', () => {
+      expect(env).not.toHaveProperty(DEPLOY_TOKEN_ENV);
     });
   });
 
@@ -1411,8 +1416,8 @@ describe('deploy', () => {
       expect(result).toEqual({ port: 4000, supportsDeployResource: false, deployToken: undefined });
     });
 
-    it('should not pass a token to the CLI', () => {
-      expect(args).not.toContain('--deploy-token');
+    it('should not pass a token to the runner', () => {
+      expect(env).not.toHaveProperty(DEPLOY_TOKEN_ENV);
     });
   });
 });

@@ -7,6 +7,19 @@
 const READY = '[deploy-runner] ready';
 const FAILED = '[deploy-runner] failed ';
 
+/**
+ * The variable that carries the deploy token to the runner, which hands it to the CLI as
+ * `--deploy-token`. It stays off the runner's command line because the Hub logs that line in
+ * full, to the log users attach to issue reports.
+ */
+export const DEPLOY_TOKEN_ENV = 'DCL_DEPLOY_TOKEN';
+
+/** The deploy command's arguments: the runner's own, plus the token when the Hub sent one. */
+export function deployRunnerArgs(argv: string[], env: NodeJS.ProcessEnv): string[] {
+  const token = env[DEPLOY_TOKEN_ENV];
+  return token ? [...argv, '--deploy-token', token] : argv;
+}
+
 export type DeployRunnerFailure = { name: string; message: string };
 
 export type DeployRunnerEvent = { kind: 'ready' } | { kind: 'failed'; error: DeployRunnerFailure };
