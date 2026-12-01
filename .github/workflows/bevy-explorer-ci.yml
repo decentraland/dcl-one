@@ -80,12 +80,13 @@ jobs:
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
-      - name: Reject a custom dist-tag from main, and next or latest anywhere
+      - name: Reject a custom dist-tag from main or master, and next or latest anywhere
         if: >-
           github.event_name == 'workflow_dispatch' && inputs.publish-tag != '' &&
-          (github.ref == 'refs/heads/main' || inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ||
+          inputs.publish-tag == 'next' || inputs.publish-tag == 'latest')
         run: |
-          echo 'publish-tag is for branches and cannot be next or latest; main publishes next on push' >&2
+          echo 'publish-tag is for branches other than main or master and cannot be next or latest; main publishes next on push' >&2
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check publication and selection guards
