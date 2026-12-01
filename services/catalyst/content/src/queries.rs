@@ -873,9 +873,11 @@ const POINTER_CHANGES_SELECT: &str = r#"
 /// The page's SQL and the binds that precede the `entity_types`, limit and
 /// offset ones. Rows stamped after `horizon_ms` are left out whatever the sort
 /// field: a transaction still open may commit a row stamped before them, and a
-/// reader that pages past them would never see it ([`crate::read_horizon`]).
-/// The cap is a condition of its own, so `filters.to` echoes the request and
-/// the `lastId` keyset keeps its bound.
+/// reader paging by `local_timestamp` past them would never see it
+/// ([`crate::read_horizon`]). Paging by `entity_timestamp` has no such
+/// guarantee, as the signer sets that timestamp. The cap is a condition of its
+/// own, so `filters.to` echoes the request and the `lastId` keyset keeps its
+/// bound.
 fn pointer_changes_sql(
     options: &PointerChangesQueryOptions,
     horizon_ms: i64,

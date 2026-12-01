@@ -42,7 +42,11 @@ pub enum Scope {
 /// statements of `BEGIN` (`SET LOCAL lock_timeout`, then the lock), and the
 /// pool's `idle_in_transaction_session_timeout` (30 s) ends a session that
 /// sits between statements longer than that, so a writer is younger than 60 s
-/// until its lock request shows in `pg_locks`.
+/// until its lock request shows in `pg_locks`. Before that request nothing
+/// tells a writer apart (one pool and role for every area, no
+/// `application_name`, a last statement of `BEGIN` or `SET LOCAL`), so every
+/// young transaction counts, and the feed trails by up to this much while one
+/// is open.
 pub const WRITER_GRACE: Duration = Duration::from_secs(120);
 
 /// The furthest the writer horizon trails the database clock. A writer open
@@ -291,5 +295,82 @@ mod tests {
         .unwrap();
         assert!(held.lag_ms >= 750, "{held:?}");
         writer.rollback().await.unwrap();
+    }
+
+    /// Needs Postgres. Within the grace a transaction counts with no lock at
+    /// all: a writer between `BEGIN` and its store lock request looks like
+    /// that.
+    #[tokio::test]
+    async fn a_young_transaction_without_locks_holds_the_horizon() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let before = db_now_ms(&pool).await;
+        let young = open(&pool).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let held = read_horizon(&pool, WRITERS).await.unwrap();
+        assert!(
+            held.ms < before + 200 && held.lag_ms >= 350,
+            "{held:?} from {before}"
+        );
+        assert!(!held.clamped);
+        young.rollback().await.unwrap();
+    }
+
+    /// Needs Postgres. A writer queued behind an unlink batch (its store lock
+    /// request not yet granted) counts past the grace; the batch itself,
+    /// holding the exclusive side, does not.
+    #[tokio::test]
+    async fn a_writer_waiting_for_the_store_lock_counts() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+            return;
+        };
+        let batch = crate::storage::gc::lock_store_exclusive(&pool)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = db_now_ms(&pool).await;
+        let mut writer = open(&pool).await;
+        let waiting = tokio::spawn(async move {
+            crate::storage::gc::lock_store_shared(&mut writer)
+                .await
+                .unwrap();
+            writer
+        });
+        for _ in 0..50 {
+            if !crate::tests::support::store_lock_waiters(&pool, "ShareLock")
+                .await
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            crate::tests::support::store_lock_waiters(&pool, "ShareLock")
+                .await
+                .len(),
+            1,
+            "the writer queues behind the batch"
+        );
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let held = read_horizon(
+            &pool,
+            Scope::DeploymentWriters {
+                grace: Duration::from_millis(500),
+                max_lag: Duration::from_secs(60),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            held.ms > started - 150 && held.ms < started + 200 && held.lag_ms >= 750,
+            "the waiting writer holds it, the batch does not: {held:?} from {started}"
+        );
+
+        batch.rollback().await.unwrap();
+        waiting.await.unwrap().rollback().await.unwrap();
     }
 }
