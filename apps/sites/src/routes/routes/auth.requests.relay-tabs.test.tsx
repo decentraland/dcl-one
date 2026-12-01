@@ -92,6 +92,7 @@ function node() {
   let status: "pending" | "signed" | "fulfilled" = "pending";
   let accepted: unknown = null;
   let outcomeDown = false;
+  let failedLookups = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -102,6 +103,10 @@ function node() {
         new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
       const fulfilled = () => json({ error: `Request with id "${REQUEST_ID}" has already been fulfilled` }, 410);
       if (url.endsWith(`/v2/requests/${REQUEST_ID}`)) {
+        if (failedLookups > 0) {
+          failedLookups -= 1;
+          return json({ error: "The sign-in server is restarting." }, 503);
+        }
         if (status === "fulfilled") return fulfilled();
         return json({ expiration: new Date(Date.now() + 120_000).toISOString(), code: 7, sender: ACCOUNT, ...tipRequest });
       }
@@ -137,6 +142,10 @@ function node() {
     /** Another device answered the request, and the app read that answer. */
     answerElsewhere: () => {
       status = "fulfilled";
+    },
+    /** The next `count` lookups of the request fail (503). */
+    failLookups: (count = 1) => {
+      failedLookups = count;
     },
     /** The auth API refuses outcomes (503) while down. */
     setOutcomeDown: (down: boolean) => {
@@ -645,6 +654,22 @@ describe("a relayed tip declined in storage that holds a claim but not the answe
     expect(relay.relayPosts()).toHaveLength(0);
     expect(relay.outcomes()).toHaveLength(0);
     expect(locks.isHeld(LOCK)).toBe(false);
+  });
+});
+
+describe("a relayed tip whose request can't be looked up again right before the signature", () => {
+  it("asks for no signature, says why, and goes back to the request", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await page.findByRole("button", { name: "Confirm & send" });
+    relay.failLookups();
+    await confirm(page);
+    expect(await page.findByText("The sign-in server is restarting.")).toBeTruthy();
+    expect(page.getByRole("button", { name: "Confirm & send" })).toBeTruthy();
+    expect(wallet.signatures()).toBe(0);
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(relay.outcomes()).toHaveLength(0);
   });
 });
 

@@ -1086,14 +1086,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             void notifyTip(identity, result);
           }
           if (submission.owner) return;
-          const res = await authApi.postOutcome(loaded.id, { sender, result });
-          if (res.ok) authApi.discardBody(res);
-          if (!res.ok) {
-            const body = (await res.json().catch(() => null)) as { error?: string } | null;
-            const message = body?.error ?? "";
-            if (!/already been fulfilled|already has a response/.test(message)) {
-              throw new Error(message || `The approval couldn't be recorded (${res.status}).`);
-            }
+          // The app is told the wallet's answer; one the auth API already holds counts as told.
+          if (!(await authApi.deliverOutcome(loaded.id, { sender, result }))) {
+            throw new Error("The approval couldn't be recorded.");
           }
           setDelivery("delivered");
         } catch (err) {

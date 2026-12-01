@@ -245,6 +245,43 @@ describe("a wallet account with no wallet in this browser approves through Walle
   });
 });
 
+describe("outcome answers the page doesn't read", () => {
+  /** The auth API takes the outcome; its answer's body stays open until read or cancelled. */
+  function openAnswer() {
+    const cancelled = vi.fn();
+    const outcome = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{}"));
+          },
+          cancel: cancelled,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    return { cancelled, outcome };
+  }
+
+  it("lets go of the answer to a decline it posts itself", async () => {
+    const answer = openAnswer();
+    const calls = serve(signMessage, undefined, answer.outcome);
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    expect(await screen.findByText("You declined the request")).toBeTruthy();
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(true));
+    await waitFor(() => expect(answer.cancelled).toHaveBeenCalled());
+  });
+
+  it("lets go of the answer to a refusal it posts while reading the request", async () => {
+    const answer = openAnswer();
+    // A method no account approves from this page: refused, and the app is told, as the page loads.
+    const calls = serve({ method: "eth_sign", params: [ACCOUNT, "0x6869"] }, undefined, answer.outcome);
+    open();
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(true));
+    await waitFor(() => expect(answer.cancelled).toHaveBeenCalled());
+  });
+});
+
 describe("a WalletConnect approval the page stops waiting for", () => {
   it("ends the session when the page is left while the wallet has the request, and delivers no late answer", async () => {
     let answer!: (signature: string) => void;
