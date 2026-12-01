@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { collection, upperBody, wearable } from './fixtures'
 import { launchApp, type App } from './helpers/app'
 import { byTestId, check, clickTestId, waitForEnabled, waitForTestId } from './helpers/dom'
+import { CREDITS_MANAGER } from './helpers/env'
 import { decodeTransaction } from './helpers/rpc'
 
 let app: App | undefined
@@ -47,8 +48,6 @@ async function publishThroughWizard({ page }: App, method: 'mana' | 'credits' = 
   await waitForTestId(page, 'publish-success-modal', 30_000)
 }
 
-/** CreditsManager on Amoy: what a credits payment calls, with the publish as its external call. */
-const CREDITS_MANAGER = '0xb65fd692d15c30c3adcacdd5ccf80e1facecfc7c'
 const COLLECTION_MANAGER = '0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849'
 const CREATE_COLLECTION_SELECTOR = '0x35a629c2'
 
