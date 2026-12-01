@@ -1,0 +1,51 @@
+--- a/quickjs/quickjs.c
++++ b/quickjs/quickjs.c
+@@ -3707,6 +3707,8 @@
+ {
+     JSRuntime *rt = ctx->rt;
+     uint32_t n;
++    if (p->atom_type == JS_ATOM_TYPE_STRING)
++        return __JS_NewAtom(rt, p, JS_ATOM_TYPE_STRING);
+     if (is_num_string(&n, p)) {
+         if (n <= JS_ATOM_MAX_INT) {
+             js_free_string(rt, p);
+@@ -9935,6 +9937,16 @@
+         (uint32_t)JS_VALUE_GET_INT(val) <= JS_ATOM_MAX_INT) {
+         /* fast path for integer values */
+         atom = __JS_AtomFromUInt32(JS_VALUE_GET_INT(val));
++    } else if (tag == JS_TAG_STRING) {
++        JSString *p = JS_VALUE_GET_STRING(val);
++        if (p->atom_type == JS_ATOM_TYPE_STRING) {
++            atom = js_get_atom_index(ctx->rt, p);
++            if (!__JS_AtomIsConst(atom))
++                JS_REF_COUNT(p)++;
++            return atom;
++        }
++        JS_REF_COUNT(p)++;
++        atom = JS_NewAtomStr(ctx, p);
+     } else if (tag == JS_TAG_SYMBOL) {
+         JSAtomStruct *p = JS_VALUE_GET_PTR(val);
+         atom = JS_DupAtom(ctx, js_get_atom_index(ctx->rt, p));
+@@ -41772,6 +41784,22 @@
+     JSAtom atom;
+     JSObject *p;
+     int ret;
++
++    if (likely(JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT && argc >= 1 &&
++               JS_VALUE_GET_TAG(argv[0]) == JS_TAG_STRING)) {
++        JSString *s = JS_VALUE_GET_STRING(argv[0]);
++        p = JS_VALUE_GET_OBJ(this_val);
++        if (likely(!p->is_exotic && s->atom_type == JS_ATOM_TYPE_STRING)) {
++            JSProperty *pr;
++            JSShapeProperty *prs;
++            atom = js_get_atom_index(ctx->rt, s);
++            prs = find_own_property(&pr, p, atom);
++            if (!prs)
++                return JS_FALSE;
++            if (likely((prs->flags & JS_PROP_TMASK) != JS_PROP_VARREF))
++                return JS_TRUE;
++        }
++    }
+ 
+     atom = JS_ValueToAtom(ctx, argv[0]); /* must be done first */
+     if (unlikely(atom == JS_ATOM_NULL))

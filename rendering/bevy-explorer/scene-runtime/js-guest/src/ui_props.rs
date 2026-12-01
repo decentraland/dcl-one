@@ -24,8 +24,10 @@
 use std::cell::Cell;
 
 use prost_reflect::MessageDescriptor;
-use rquickjs::{convert::Coerced, Atom, CString, Ctx, Object, Result, Value};
+use rquickjs::{convert::Coerced, qjs, Atom, CString, Ctx, Object, Result, Value};
 use ui_nodes::props::*;
+
+use crate::places;
 
 /// The SDK's own components, in the order it hands them over (`start`).
 #[derive(Clone, Copy, PartialEq)]
@@ -164,24 +166,25 @@ enum Behind {
     VideoTexture,
 }
 
-type Table<'js, T> = Vec<(Atom<'js>, T)>;
+type Table<T> = Vec<(qjs::JSAtom, T)>;
 
-fn find<'js, T: Copy>(table: &Table<'js, T>, key: &Atom<'js>) -> Option<T> {
+fn find<T: Copy>(table: &Table<T>, key: qjs::JSAtom) -> Option<T> {
     table
         .iter()
-        .find(|(name, _)| name == key)
+        .find(|(name, _)| *name == key)
         .map(|(_, what)| *what)
 }
 
 /// The names props are read by, made once a rendering.
 pub(crate) struct Keys<'js> {
     ctx: Ctx<'js>,
-    props: Table<'js, Prop>,
-    layout: Table<'js, Layout>,
-    behind: Table<'js, Behind>,
+    props: Table<Prop>,
+    layout: Table<Layout>,
+    behind: Table<Behind>,
     sides: [Atom<'js>; 4],
     corners: [Atom<'js>; 4],
     channels: [Atom<'js>; 4],
+    color_places: places::Kind<'js, 4>,
     src: Atom<'js>,
     user_id: Atom<'js>,
     video_player: Atom<'js>,
@@ -195,12 +198,30 @@ pub(crate) struct Keys<'js> {
     x: Atom<'js>,
     y: Atom<'js>,
     // the `UiTransform` component's own field names that are not also props
-    own: Vec<Atom<'js>>,
+    own: Vec<qjs::JSAtom>,
     // The props being read have something in them that the SDK's own component does not take
     // for what it plainly says: the component is to be asked instead (`read`).
     strange: Cell<bool>,
     // A text read since this was last cleared is not text (`text`).
     not_text: Cell<bool>,
+}
+
+impl Drop for Keys<'_> {
+    fn drop(&mut self) {
+        let raw = self.ctx.as_raw().as_ptr();
+        for &(atom, _) in &self.props {
+            unsafe { qjs::JS_FreeAtom(raw, atom) };
+        }
+        for &(atom, _) in &self.layout {
+            unsafe { qjs::JS_FreeAtom(raw, atom) };
+        }
+        for &(atom, _) in &self.behind {
+            unsafe { qjs::JS_FreeAtom(raw, atom) };
+        }
+        for &atom in &self.own {
+            unsafe { qjs::JS_FreeAtom(raw, atom) };
+        }
+    }
 }
 
 /// A `uiTransform`, with the texts it borrows.
@@ -587,18 +608,19 @@ fn texture_filter(name: &str) -> Option<TextureFilter> {
 impl<'js> Keys<'js> {
     /// `transform` is the `UiTransform` component, for the names of its fields.
     pub fn new(ctx: &Ctx<'js>, transform: &MessageDescriptor) -> Result<Self> {
+        let raw_ctx = ctx.as_raw().as_ptr();
         let atom = |name: &str| Atom::from_str(ctx.clone(), name);
-        fn table<'js, T: Copy>(
-            atom: impl Fn(&str) -> Result<Atom<'js>>,
-            names: &[(&str, T)],
-        ) -> Result<Table<'js, T>> {
+        let raw_atom = |name: &str| -> qjs::JSAtom {
+            unsafe { qjs::JS_NewAtomLen(raw_ctx, name.as_ptr().cast(), name.len() as _) }
+        };
+        fn table<T: Copy>(raw_atom: impl Fn(&str) -> qjs::JSAtom, names: &[(&str, T)]) -> Table<T> {
             names
                 .iter()
-                .map(|(name, what)| Ok((atom(name)?, *what)))
+                .map(|(name, what)| (raw_atom(name), *what))
                 .collect()
         }
         let layout = table(
-            atom,
+            raw_atom,
             &[
                 ("width", Layout::Width),
                 ("height", Layout::Height),
@@ -631,12 +653,14 @@ impl<'js> Keys<'js> {
                 ("scrollPosition", Layout::ScrollPosition),
                 ("scrollVisible", Layout::ScrollVisible),
             ],
-        )?;
+        );
         let mut own = Vec::new();
         for field in transform.fields() {
-            let name = atom(field.json_name())?;
-            if find(&layout, &name).is_none() {
+            let name = raw_atom(field.json_name());
+            if find(&layout, name).is_none() {
                 own.push(name);
+            } else {
+                unsafe { qjs::JS_FreeAtom(raw_ctx, name) };
             }
         }
         Ok(Self {
@@ -646,7 +670,7 @@ impl<'js> Keys<'js> {
             not_text: Cell::new(false),
             layout,
             props: table(
-                atom,
+                raw_atom,
                 &[
                     ("uiTransform", Prop::Transform),
                     ("uiBackground", Prop::Background),
@@ -684,9 +708,9 @@ impl<'js> Keys<'js> {
                     ("uiDropdown", Prop::Raw(1)),
                     ("uiInputBinding", Prop::Raw(2)),
                 ],
-            )?,
+            ),
             behind: table(
-                atom,
+                raw_atom,
                 &[
                     ("color", Behind::Color),
                     ("texture", Behind::Texture),
@@ -696,7 +720,7 @@ impl<'js> Keys<'js> {
                     ("avatarTexture", Behind::AvatarTexture),
                     ("videoTexture", Behind::VideoTexture),
                 ],
-            )?,
+            ),
             sides: [atom("top")?, atom("right")?, atom("bottom")?, atom("left")?],
             corners: [
                 atom("topLeft")?,
@@ -705,6 +729,7 @@ impl<'js> Keys<'js> {
                 atom("bottomRight")?,
             ],
             channels: [atom("r")?, atom("g")?, atom("b")?, atom("a")?],
+            color_places: places::Kind::new(ctx, ["r", "g", "b", "a"]),
             src: atom("src")?,
             user_id: atom("userId")?,
             video_player: atom("videoPlayerEntity")?,
@@ -841,11 +866,16 @@ impl<'js> Keys<'js> {
         let Some(object) = value.as_object() else {
             return Ok(None);
         };
+        let raw = object.as_raw();
         let mut channels = [0.0; 4];
-        for (channel, name) in channels.iter_mut().zip(&self.channels) {
-            let given: Value = object.get(name.clone())?;
-            if !absent(&given) {
-                *channel = number(&given)? as f32;
+        for (idx, channel) in channels.iter_mut().enumerate() {
+            if let Some(n) = self.color_places.number(raw, idx) {
+                *channel = n as f32;
+            } else {
+                let given: Value = object.get(self.channels[idx].clone())?;
+                if !absent(&given) {
+                    *channel = number(&given)? as f32;
+                }
             }
         }
         let [r, g, b, a] = channels;
@@ -1029,16 +1059,16 @@ impl<'js> Keys<'js> {
             return Ok(());
         };
         let transform = &mut read.rest;
-        for entry in object.props::<Atom, Value>() {
-            let (key, value) = entry?;
-            let Some(prop) = find(&self.layout, &key) else {
+        places::for_each_own_prop(&self.ctx, object, |key, get_val| {
+            let Some(prop) = find(&self.layout, key) else {
                 // one of the component's own fields, which the SDK's components pass on as it
                 // is, under what the props say of the same field
                 if self.own.contains(&key) {
                     self.strange.set(true);
                 }
-                continue;
+                return Ok(());
             };
+            let value = get_val()?;
             // `undefined` is no length, none of a prop's choices, and no text, to the
             // functions that read those. A number has to be there to be read.
             let nothing = absent(&value);
@@ -1113,7 +1143,8 @@ impl<'js> Keys<'js> {
                     })
                 }
             }
-        }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -1153,25 +1184,27 @@ impl<'js> Keys<'js> {
         let mut read = before.unwrap_or_default();
         let mut portrait = None;
         let mut video = None;
-        for entry in object.props::<Atom, Value>() {
-            let (key, value) = entry?;
+        places::for_each_own_prop(&self.ctx, object, |key, get_val| {
             any = true;
-            let prop = find(&self.behind, &key);
+            let Some(prop) = find(&self.behind, key) else {
+                return Ok(());
+            };
+            let value = get_val()?;
             if absent(&value) {
                 // a colour given as nothing is no colour
-                if let Some(Behind::Color) = prop {
+                if let Behind::Color = prop {
                     read.rest.color = None;
                 }
-                continue;
+                return Ok(());
             }
             match prop {
-                Some(Behind::Color) => read.rest.color = self.color(&value)?,
-                Some(Behind::TextureMode) => {
+                Behind::Color => read.rest.color = self.color(&value)?,
+                Behind::TextureMode => {
                     read.rest.texture_mode = self
                         .choice(&value, texture_mode)?
                         .unwrap_or(TextureMode::Center)
                 }
-                Some(Behind::TextureSlices) => {
+                Behind::TextureSlices => {
                     if let Some(slices) = value.as_object() {
                         let [top, right, bottom, left] =
                             self.four(slices, &self.sides, |side| Ok(number(side)? as f32))?;
@@ -1183,20 +1216,20 @@ impl<'js> Keys<'js> {
                         });
                     }
                 }
-                Some(Behind::Uvs) => {
+                Behind::Uvs => {
                     if let Some(uvs) = value.as_array() {
                         for uv in uvs.iter::<Value>() {
                             read.uvs.push(number(&uv?)? as f32);
                         }
                     }
                 }
-                Some(Behind::Texture) => {
+                Behind::Texture => {
                     if let Some((of, wrap, filter)) = self.texture(&value, &self.src)? {
                         read.texture = Some((false, of, wrap, filter));
                     }
                 }
-                Some(Behind::AvatarTexture) => portrait = self.texture(&value, &self.user_id)?,
-                Some(Behind::VideoTexture) => {
+                Behind::AvatarTexture => portrait = self.texture(&value, &self.user_id)?,
+                Behind::VideoTexture => {
                     if let Some(object) = value.as_object() {
                         let player: Value = object.get(self.video_player.clone())?;
                         let player = if absent(&player) {
@@ -1211,9 +1244,9 @@ impl<'js> Keys<'js> {
                         video = Some((player, wrap, filter));
                     }
                 }
-                None => (),
             }
-        }
+            Ok(())
+        })?;
         // a portrait only where there is no texture, and a video only where there is neither
         if let (None, Some((of, wrap, filter))) = (&read.texture, portrait) {
             read.texture = Some((true, of, wrap, filter));
@@ -1288,12 +1321,12 @@ impl<'js> Keys<'js> {
             });
         }
         let mut at = 0;
-        for entry in props.props::<Atom, Value>() {
-            let (key, value) = entry?;
+        places::for_each_own_prop(&self.ctx, props, |key, get_val| {
             at += 1;
-            let Some(prop) = find(&self.props, &key) else {
-                continue;
+            let Some(prop) = find(&self.props, key) else {
+                return Ok(());
             };
+            let value = get_val()?;
             // what counts for being there at all, whatever it is
             match prop {
                 Prop::Listener(listener) => {
@@ -1301,18 +1334,18 @@ impl<'js> Keys<'js> {
                     if truthy(&value) {
                         element.listeners |= 1 << listener;
                     }
-                    continue;
+                    return Ok(());
                 }
                 Prop::Result if matches!(which, Sdk::Input | Sdk::Dropdown) => {
                     element.results = true;
-                    continue;
+                    return Ok(());
                 }
                 Prop::Value if which == Sdk::Input => {
                     element.typed = Some(match absent(&value) {
                         true => None,
                         false => Some(self.text(&value)?.as_str().to_owned()),
                     });
-                    continue;
+                    return Ok(());
                 }
                 _ => (),
             }
@@ -1325,7 +1358,7 @@ impl<'js> Keys<'js> {
                     }
                     _ => (),
                 }
-                continue;
+                return Ok(());
             }
             match prop {
                 Prop::Transform => {
@@ -1343,11 +1376,12 @@ impl<'js> Keys<'js> {
                     Prop::Text => {
                         if let Some(object) = value.as_object() {
                             element.has_text = true;
-                            for entry in object.props::<Atom, Value>() {
-                                let (key, value) = entry?;
-                                if let (false, Some(prop)) =
-                                    (absent(&value), find(&self.props, &key))
-                                {
+                            places::for_each_own_prop(&self.ctx, object, |key, get_val| {
+                                let Some(prop) = find(&self.props, key) else {
+                                    return Ok(());
+                                };
+                                let value = get_val()?;
+                                if !absent(&value) {
                                     // one of these that JavaScript counts as false is left in
                                     // the text by `UiEntity`, where the others take it out
                                     let lettering = matches!(
@@ -1359,7 +1393,8 @@ impl<'js> Keys<'js> {
                                     }
                                     self.text_prop(&mut element, prop, &value)?;
                                 }
-                            }
+                                Ok(())
+                            })?;
                         }
                     }
                     Prop::Raw(part) => element.raw[part] = Some(value),
@@ -1392,7 +1427,8 @@ impl<'js> Keys<'js> {
                 }
                 _ => (),
             }
-        }
+            Ok(())
+        })?;
         element.not_text = self.not_text.get();
         Ok((!self.strange.get()).then_some(element))
     }

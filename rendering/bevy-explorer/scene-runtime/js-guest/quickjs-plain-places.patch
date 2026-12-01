@@ -1,6 +1,6 @@
 --- a/quickjs/quickjs.c
 +++ b/quickjs/quickjs.c
-@@ -65477,8 +65477,216 @@
+@@ -65509,8 +65509,277 @@
         memcmp here goes a byte at a time) */
      return same_half_words(get_shape_prop(sh), names, count * 2)
          && same_words(p->prop, values, count * (sizeof(JSProperty) / sizeof(uint64_t)));
@@ -79,8 +79,8 @@
 +    JSValue *pv = dcl_field(obj, place, name);
 +
 +    return pv && dcl_number(*pv, number);
-+}
-+
+ }
+ 
 +/* What the object keeps there. It stays the object's: not to be freed, and not to be kept
 +   past the next thing that could change the object. */
 +bool JS_FieldValue(JSValueConst obj, int place, JSAtom name, JSValue *value)
@@ -134,8 +134,8 @@
 +        }
 +    }
 +    return false;
- }
- 
++}
++
 +/* Whether two objects were made alike: each answers for its properties in the usual way,
 +   and they keep properties of the same names, of the same kinds, at the same places, and
 +   inherit from the same object. So what JS_InheritedValue answers for a name that is not a
@@ -212,6 +212,67 @@
 +        return false;
 +    *pv = js_float64(number);
 +    return true;
++}
++
++/* dcl: Enumerable own data string properties of an ordinary object, read directly from its
++   shape without allocating a JSPropertyEnum list or doing hash lookups. Returns the count
++   written to `atoms`/`slots` (up to `cap`), or -1 if the object is exotic, has any enumerable
++   getter/setter or array-index property, or exceeds `cap`. */
++int JS_PlainOwnProps(JSContext *ctx, JSValueConst obj,
++                     JSAtom *atoms, int *slots, int cap, void **shape_out)
++{
++    JSObject *p;
++    JSShape *sh;
++    JSShapeProperty *prs;
++    uint32_t idx;
++    int i, count = 0;
++
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return -1;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic)
++        return -1;
++    sh = p->shape;
++    prs = get_shape_prop(sh);
++    for (i = 0; i < sh->prop_count; i++, prs++) {
++        JSAtomStruct *as;
++        if (prs->atom == JS_ATOM_NULL || !(prs->flags & JS_PROP_ENUMERABLE))
++            continue;
++        if ((prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
++            return -1;
++        if (__JS_AtomIsTaggedInt(prs->atom))
++            return -1;
++        as = ctx->rt->atom_array[prs->atom];
++        if (as->atom_type != JS_ATOM_TYPE_STRING)
++            continue;
++        if (unlikely(as->len > 0 && !as->is_wide_char &&
++                     (uint8_t)(str8(as)[0] - '0') <= 9)) {
++            if (JS_AtomIsArrayIndex(ctx, &idx, prs->atom))
++                return -1;
++        }
++        if (count >= cap)
++            return -1;
++        atoms[count] = prs->atom;
++        slots[count] = i;
++        count++;
++    }
++    *shape_out = sh;
++    return count;
++}
++
++/* Reads slot `slot` directly if `obj` still holds `expected_shape` with `atom` as a plain
++   data property at `slot`; otherwise falls back to JS_GetProperty. Returns an owned JSValue. */
++JSValue JS_PlainPropValue(JSContext *ctx, JSValueConst obj, void *expected_shape,
++                          int slot, JSAtom atom)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(obj);
++    JSShape *sh = p->shape;
++    if (likely(sh == (JSShape *)expected_shape && (unsigned)slot < (unsigned)sh->prop_count)) {
++        JSShapeProperty *prs = get_shape_prop(sh) + slot;
++        if (likely(prs->atom == atom && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL))
++            return js_dup(p->prop[slot].u.value);
++    }
++    return JS_GetProperty(ctx, obj, atom);
 +}
 +
  #undef malloc

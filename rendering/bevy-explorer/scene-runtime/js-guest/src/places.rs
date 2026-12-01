@@ -17,9 +17,12 @@
 //! still: it is good until a script's code next runs or the caller lets go of a value, and
 //! is to be used before either.
 
-use std::{cell::Cell, ffi::c_int};
+use std::{
+    cell::Cell,
+    ffi::{c_int, c_void},
+};
 
-use rquickjs::{qjs, Ctx, Value};
+use rquickjs::{qjs, Atom, Ctx, Error, Object, Result, Value};
 
 pub(crate) type Raw = qjs::JSValue;
 
@@ -35,6 +38,21 @@ extern "C" {
     fn JS_RowNumber(list: Raw, at: u32, number: *mut f64) -> bool;
     fn JS_RowValue(list: Raw, at: u32, value: *mut Raw) -> bool;
     fn JS_PutRowNumber(list: Raw, at: u32, number: f64) -> bool;
+    fn JS_PlainOwnProps(
+        ctx: *mut qjs::JSContext,
+        object: Raw,
+        atoms: *mut qjs::JSAtom,
+        slots: *mut c_int,
+        cap: c_int,
+        shape_out: *mut *mut c_void,
+    ) -> c_int;
+    fn JS_PlainPropValue(
+        ctx: *mut qjs::JSContext,
+        object: Raw,
+        expected_shape: *mut c_void,
+        slot: c_int,
+        atom: qjs::JSAtom,
+    ) -> Raw;
 }
 
 /// One kind of object that is read: the names of the fields of it that are, each asked for
@@ -166,4 +184,57 @@ pub(crate) fn entry(list: Raw, at: usize) -> Option<Raw> {
 /// Puts a number where an entry of a list is a number: false, with nothing put, otherwise.
 pub(crate) fn put_entry(list: Raw, at: usize, number: f64) -> bool {
     at <= u32::MAX as usize && unsafe { JS_PutRowNumber(list, at as u32, number) }
+}
+
+/// Visits every own enumerable string property of `object` in order, reading directly from the
+/// object's shape and property slots for ordinary objects and falling back to
+/// `Object::props::<Atom, Value>()` otherwise. The value closure is only called when the caller
+/// actually needs the property's value.
+pub(crate) fn for_each_own_prop<'js>(
+    ctx: &Ctx<'js>,
+    object: &Object<'js>,
+    mut visit: impl FnMut(qjs::JSAtom, &mut dyn FnMut() -> Result<Value<'js>>) -> Result<()>,
+) -> Result<()> {
+    const CAP: usize = 48;
+    let mut atoms = [0 as qjs::JSAtom; CAP];
+    let mut slots = [0 as c_int; CAP];
+    let mut shape: *mut c_void = std::ptr::null_mut();
+    let raw_ctx = ctx.as_raw().as_ptr();
+    let raw_obj = object.as_raw();
+    let count = unsafe {
+        JS_PlainOwnProps(
+            raw_ctx,
+            raw_obj,
+            atoms.as_mut_ptr(),
+            slots.as_mut_ptr(),
+            CAP as c_int,
+            &mut shape,
+        )
+    };
+    if count >= 0 {
+        for i in 0..(count as usize) {
+            let atom = atoms[i];
+            let slot = slots[i];
+            let mut get = || -> Result<Value<'js>> {
+                let raw = unsafe { JS_PlainPropValue(raw_ctx, raw_obj, shape, slot, atom) };
+                if unsafe { qjs::JS_VALUE_GET_TAG(raw) } == qjs::JS_TAG_EXCEPTION {
+                    return Err(Error::Exception);
+                }
+                Ok(unsafe { Value::from_raw(ctx.clone(), raw) })
+            };
+            visit(atom, &mut get)?;
+        }
+        return Ok(());
+    }
+    for entry in object.props::<Atom, Value>() {
+        let (key, value) = entry?;
+        let name = key.to_string()?;
+        let atom = unsafe { qjs::JS_NewAtomLen(raw_ctx, name.as_ptr().cast(), name.len() as _) };
+        let mut slot = Some(value);
+        let mut get = || Ok(slot.take().unwrap());
+        let res = visit(atom, &mut get);
+        unsafe { qjs::JS_FreeAtom(raw_ctx, atom) };
+        res?;
+    }
+    Ok(())
 }

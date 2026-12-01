@@ -166,7 +166,9 @@ that tells whether two objects were made alike, for `src/places.rs`),
 replacer and no gap writes ordinary objects and arrays from how the interpreter keeps them, and
 uses `src/number.rs`'s exact Ryu formatter for finite numbers in `JSON.stringify` and base-10
 `Number::toString`), `quickjs-float-cmp.patch` (inline float and mixed int/float fast paths in
-comparison opcodes and `OP_add_loc`), `quickjs-fill-in-place.patch` (`Array.prototype.fill` sets the entries an array holds in
+comparison opcodes and `OP_add_loc`), `quickjs-atom-fast.patch` (short-circuits already-interned
+string atoms in `JS_NewAtomStr`, `JS_ValueToAtomInternal`, and `hasOwnProperty`),
+`quickjs-fill-in-place.patch` (`Array.prototype.fill` sets the entries an array holds in
 place, whether it keeps them in a row or as properties), `quickjs-trim-last.patch` (an
 array whose last entry is deleted, as `splice` deletes, goes on keeping its entries in a
 row) and `quickjs-wasm-jit.patch` (runtime hooks, inline-cache helpers and hot-function

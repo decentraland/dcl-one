@@ -42,7 +42,7 @@ use ui_nodes::{
 };
 
 use crate::{
-    component_bytes, ecs,
+    component_bytes, ecs, places,
     ui_props::{self, truthy as given, Keys, Sdk, RAW, SDK},
 };
 
@@ -301,6 +301,7 @@ fn without_place(mut bytes: &[u8]) -> &[u8] {
 struct Pass<'a, 'js> {
     ctx: &'a Ctx<'js>,
     names: Names<'js>,
+    elem_fields: places::Kind<'js, 4>,
     keys: Keys<'js>,
     sdk: Vec<Value<'js>>,
     messages: &'a [MessageDescriptor; PARTS],
@@ -336,7 +337,14 @@ impl<'js> Pass<'_, 'js> {
         if value.is_function() {
             return Ok(Child::Nothing);
         }
-        let mark: Value = object.get(self.names.type_of.clone())?;
+        let raw_obj = object.as_raw();
+        let field = |slot: usize, name: &Atom<'js>| -> Result<Value<'js>> {
+            match self.elem_fields.value(raw_obj, slot) {
+                Some(raw) => Ok(places::held(self.ctx, raw)),
+                None => object.get(name.clone()),
+            }
+        };
+        let mark: Value = field(0, &self.names.type_of)?;
         if mark != self.names.element {
             if mark.is_symbol() {
                 return Err(unsupported(self.ctx, &described(&mark)));
@@ -347,7 +355,7 @@ impl<'js> Pass<'_, 'js> {
             }
             return Err(throw(self.ctx, "Objects are not valid as a React child"));
         }
-        let kind: Value = object.get(self.names.kind.clone())?;
+        let kind: Value = field(1, &self.names.kind)?;
         let kind = if kind.is_string() {
             Type::Entity
         } else if kind == self.names.fragment {
@@ -371,10 +379,12 @@ impl<'js> Pass<'_, 'js> {
                 "an element whose type is nothing a UI can render",
             ));
         };
+        let key_val = field(2, &self.names.key)?;
+        let props: Object = field(3, &self.names.props)?.get()?;
         Ok(Child::Element(Element {
             kind,
-            key: text(&object.get(self.names.key.clone())?)?,
-            props: object.get(self.names.props.clone())?,
+            key: text(&key_val)?,
+            props,
         }))
     }
 
@@ -1101,6 +1111,7 @@ impl Ui {
         let mut pass = Pass {
             ctx,
             names: Names::new(ctx)?,
+            elem_fields: places::Kind::new(ctx, ["$$typeof", "type", "key", "props"]),
             keys: Keys::new(ctx, &self.messages[Part::Transform as usize])?,
             sdk: sdk.collect::<Result<_>>()?,
             messages: &self.messages,

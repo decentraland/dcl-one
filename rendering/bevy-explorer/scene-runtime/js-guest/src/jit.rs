@@ -8,7 +8,7 @@
 
 #![allow(dead_code, non_upper_case_globals)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::jit_ops::*;
 
@@ -189,9 +189,20 @@ extern "C" {
     fn qjs_jit_post_inc_dec(ctx: u32, val: u64, is_dec: i32, out_pair: u32) -> i32;
     fn qjs_jit_free_val(ctx: u32, v: u64);
     fn qjs_jit_exc_close_iter(ctx: u32, sf: u32, pc: u32, iter: u64, next: u64);
+    fn qjs_jit_make_template_shape(
+        ctx: *mut std::ffi::c_void,
+        b: *mut std::ffi::c_void,
+        atoms: *const u32,
+        count: u32,
+    ) -> u32;
+    fn qjs_jit_new_object_shape(ctx: u32, sh: u32) -> u64;
 }
 
 // Exported thin wrappers from `js_guest.wasm` so the host passes them to JIT chunks under `"e"`.
+#[no_mangle]
+pub extern "C" fn jit_new_object_shape(ctx: u32, sh: u32) -> u64 {
+    unsafe { qjs_jit_new_object_shape(ctx, sh) }
+}
 #[no_mangle]
 pub extern "C" fn jit_exc_close_iter(ctx: u32, sf: u32, pc: u32, iter: u64, next: u64) {
     unsafe { qjs_jit_exc_close_iter(ctx, sf, pc, iter, next) }
@@ -560,7 +571,8 @@ const FN_THROW_REF_ERR: u32 = 46;
 const FN_POST_INC_DEC: u32 = 47;
 const FN_FREE_VAL: u32 = 48;
 const FN_EXC_CLOSE_ITER: u32 = 49;
-const NUM_IMPORTS: u32 = 50;
+const FN_NEW_OBJECT_SHAPE: u32 = 50;
+const NUM_IMPORTS: u32 = 51;
 
 const SIG_FAST_BASE: u32 = 27; // 27..=31 for fast_0..=fast_4
 
@@ -656,6 +668,7 @@ const IMPORTS: &[(&str, u32)] = &[
     ("jit_post_inc_dec", 34),
     ("jit_free_val", 1),
     ("jit_exc_close_iter", 36),
+    ("jit_new_object_shape", 18),
 ];
 
 struct WasmBuf {
@@ -2009,6 +2022,156 @@ fn plan_stackify(
     })
 }
 
+struct ObjTemplates {
+    /// `OP_object` PC -> shared QuickJS `JSShape*` pointer owned by `b->jit_shapes`.
+    obj_shape: HashMap<usize, u32>,
+    /// `OP_define_field` PC -> direct property slot index in the template shape.
+    define_slot: HashMap<usize, u32>,
+}
+
+fn op_lowest_touched(bc: &[u8], pc: usize, op: u8, depth: usize) -> usize {
+    let (pop, _) = stack_effect(bc, pc, op);
+    let mut low = depth.saturating_sub(pop);
+    match op {
+        OP_define_field | OP_define_method | OP_set_proto | OP_put_field | OP_check_brand
+        | OP_get_field2 => {
+            low = low.min(depth.saturating_sub(2));
+        }
+        OP_define_array_el | OP_define_method_computed | OP_append => {
+            low = low.min(depth.saturating_sub(3));
+        }
+        OP_copy_data_properties => {
+            let mask = bc[pc + 1] as usize;
+            let max_off = (mask & 3).max((mask >> 2) & 7).max((mask >> 5) & 7);
+            low = low.min(depth.saturating_sub(max_off + 1));
+        }
+        OP_for_in_next => {
+            low = low.min(depth.saturating_sub(1));
+        }
+        OP_for_of_next => {
+            let off = bc[pc + 1] as usize;
+            low = low.min(depth.saturating_sub(3 + off));
+        }
+        _ => {}
+    }
+    low
+}
+
+/// Identifies object literals (`OP_object` followed by one or more `OP_define_field`s on that
+/// unaliased stack slot) and builds shared QuickJS `JSShape` templates once at compile time.
+fn plan_object_templates(
+    ctx: *mut std::ffi::c_void,
+    b: *mut std::ffi::c_void,
+    bc: &[u8],
+    depth_at: &[i32],
+) -> ObjTemplates {
+    let mut obj_shape = HashMap::new();
+    let mut define_slot = HashMap::new();
+    let len = bc.len();
+
+    let mut jumps: Vec<(usize, usize)> = Vec::new();
+    let mut jpc = 0usize;
+    while jpc < len {
+        let op = bc[jpc];
+        let sz = OP_INFO[op as usize].size as usize;
+        if sz == 0 {
+            break;
+        }
+        if depth_at[jpc] >= 0 {
+            if let Some(dst) = branch_target(bc, jpc, op) {
+                jumps.push((jpc, dst));
+            }
+        }
+        jpc += sz;
+    }
+
+    let mut pc_obj = 0usize;
+    while pc_obj < len {
+        let op0 = bc[pc_obj];
+        let sz0 = OP_INFO[op0 as usize].size as usize;
+        if sz0 == 0 {
+            break;
+        }
+        if op0 == OP_object && depth_at[pc_obj] >= 0 {
+            let d_obj = depth_at[pc_obj] as usize;
+            let mut fields: Vec<(usize, u32)> = Vec::new();
+            let mut p = pc_obj + sz0;
+            while p < len {
+                if depth_at[p] < 0 {
+                    break;
+                }
+                let d = depth_at[p] as usize;
+                if d <= d_obj {
+                    break;
+                }
+                let op = bc[p];
+                let sz = OP_INFO[op as usize].size as usize;
+                if sz == 0 {
+                    break;
+                }
+                if op == OP_define_field && d == d_obj + 2 {
+                    let atom = read_u32(bc, p + 1);
+                    if fields.len() >= 32 || fields.iter().any(|&(_, a)| a == atom) {
+                        break;
+                    }
+                    fields.push((p, atom));
+                    p += sz;
+                    continue;
+                }
+                if op_lowest_touched(bc, p, op, d) <= d_obj || is_term_op(op) {
+                    break;
+                }
+                p += sz;
+            }
+            if !fields.is_empty() {
+                let pc_end = fields.last().unwrap().0;
+                let mut cf_ok = true;
+                for &(src, dst) in &jumps {
+                    let src_in = src >= pc_obj && src <= pc_end;
+                    let dst_strict_in = dst > pc_obj && dst <= pc_end;
+                    if !src_in && dst_strict_in {
+                        cf_ok = false;
+                        break;
+                    }
+                    if src_in && (dst < pc_obj || dst > pc_end) {
+                        cf_ok = false;
+                        break;
+                    }
+                    if src_in {
+                        if dst > src {
+                            if fields.iter().any(|&(df, _)| src < df && df < dst) {
+                                cf_ok = false;
+                                break;
+                            }
+                        } else if fields.iter().any(|&(df, _)| dst <= df && df <= src) {
+                            cf_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if cf_ok {
+                    let atoms: Vec<u32> = fields.iter().map(|&(_, a)| a).collect();
+                    let sh = unsafe {
+                        qjs_jit_make_template_shape(ctx, b, atoms.as_ptr(), atoms.len() as u32)
+                    };
+                    if sh != 0 {
+                        obj_shape.insert(pc_obj, sh);
+                        for (slot, &(df_pc, _)) in fields.iter().enumerate() {
+                            define_slot.insert(df_pc, slot as u32);
+                        }
+                    }
+                }
+            }
+        }
+        pc_obj += sz0;
+    }
+
+    ObjTemplates {
+        obj_shape,
+        define_slot,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_fn_body(
     ctx: *mut std::ffi::c_void,
@@ -2023,6 +2186,7 @@ fn emit_fn_body(
     ic_pcs: &[usize],
     ic_base: u32,
     for_of_depths: &[usize],
+    obj_templates: &ObjTemplates,
     is_fast: bool,
 ) -> Vec<u8> {
     let len = bc.len();
@@ -2588,7 +2752,12 @@ fn emit_fn_body(
                 }
                 OP_object => {
                     w.local_get(w.l_ctx);
-                    w.call(FN_NEW_OBJECT);
+                    if let Some(&sh) = obj_templates.obj_shape.get(&pc) {
+                        w.u32_const(sh);
+                        w.call(FN_NEW_OBJECT_SHAPE);
+                    } else {
+                        w.call(FN_NEW_OBJECT);
+                    }
                     w.local_set(w.l_v0);
                     w.emit_check_exc(w.l_v0, pc_after, depth);
                     w.local_get(w.l_v0);
@@ -3080,14 +3249,22 @@ fn emit_fn_body(
                     let s_obj = w.slot(depth - 2);
                     let s_val = w.slot(depth - 1);
                     depth -= 1;
-                    w.local_get(w.l_ctx);
-                    w.local_get(s_obj);
-                    w.local_get(s_val);
-                    w.u32_const(atom);
-                    w.call(FN_DEFINE_FIELD);
-                    w.if_(VOID);
-                    w.emit_exception(pc_after, depth);
-                    w.end();
+                    if let Some(&slot) = obj_templates.define_slot.get(&pc) {
+                        w.local_get(s_obj);
+                        w.op(0xa7); // i32.wrap_i64 -> JSObject*
+                        w.i32_load(layout.off_obj_prop);
+                        w.local_get(s_val);
+                        w.i64_store(slot * 8);
+                    } else {
+                        w.local_get(w.l_ctx);
+                        w.local_get(s_obj);
+                        w.local_get(s_val);
+                        w.u32_const(atom);
+                        w.call(FN_DEFINE_FIELD);
+                        w.if_(VOID);
+                        w.emit_exception(pc_after, depth);
+                        w.end();
+                    }
                 }
 
                 // Array length & element access
@@ -4823,6 +5000,7 @@ fn compile_bytecode(
         0
     };
 
+    let obj_templates = plan_object_templates(ctx, b, bc, &depth_at);
     let for_of_depths: Vec<usize> = for_of_depth_set.into_iter().collect();
     let (f_body, g_body) = if can_fast {
         let gb = emit_fn_body(
@@ -4838,6 +5016,7 @@ fn compile_bytecode(
             &ic_pcs,
             ic_base,
             &for_of_depths,
+            &obj_templates,
             true,
         );
         (emit_f_trampoline(layout, info), Some(gb))
@@ -4855,6 +5034,7 @@ fn compile_bytecode(
             &ic_pcs,
             ic_base,
             &for_of_depths,
+            &obj_templates,
             false,
         );
         (fb, None)
