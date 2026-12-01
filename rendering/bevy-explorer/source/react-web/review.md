@@ -369,7 +369,7 @@ from HUD-side key matching. The rules:
   fire), and every key the menu takes stops propagating, its keyup included, so the web engine page
   forwards neither half to the canvas (`boot.js`). Escape is still the engine's Cancel on the
   cancel-layer stack. On native, the engine reads every key itself and CEF also forwards it to
-  the page (`crates/cef_offscreen/src/keyboard.rs`), so propagation withholds nothing there: an arrow in a
+  the page (`crates/cef_offscreen/src/keyboard.rs` and `src/core/browser_process/browsers/keyboard.rs`), so propagation withholds nothing there: an arrow in a
   menu the HUD does not declare as `ui` focus (the chat's) also reaches the camera bindings, as an
   arrow in the HUD's other arrow-key widgets (`lib/arrowKeys.ts`: the lobby's profile menu, radio
   groups) already does; it still resolves no HUD action twice. Menu code adds no

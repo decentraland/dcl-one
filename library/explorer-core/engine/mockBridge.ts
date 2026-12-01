@@ -799,8 +799,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     const hit = mockBindings.find(([action, inputs]) => 'System' in action && inputs.includes(code))
     return hit != null && 'System' in hit[0] ? hit[0].System : null
   }
-  // As the engine page forwards keys to the engine (deploy/web/engine/boot.js): Tab off the canvas is focus
-  // navigation, and Space or Enter pressed on a control press it, keyup included, not Jump or Chat.
+  // As the engine page forwards keys to the engine (deploy/web/engine/boot.js), where the HUD's focus is never the
+  // canvas (the mock has none): Tab is focus navigation, and Space or Enter pressed on a control press it, keyup
+  // included, not Jump or Chat.
   const pressedControl = new Set<string>()
   const onKeyEdge = (e: KeyboardEvent, pressed: boolean): void => {
     if (e.repeat) return
