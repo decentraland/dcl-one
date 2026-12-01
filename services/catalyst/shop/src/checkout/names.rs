@@ -13,6 +13,9 @@ use crate::checkout::calls::{
 use crate::checkout::claims::{
     BrokerPurchaseClaim, Claim, NameTransferClaim, claim_broker_purchase, claim_name_transfer,
 };
+use crate::checkout::recorded::{
+    self, DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS, Ledger, Recheck,
+};
 use crate::evm::SharedState;
 use crate::evm::contracts_addrs::NameContracts;
 use crate::evm::errors::ApiError;
@@ -390,6 +393,8 @@ pub async fn transfer(
         ));
     };
 
+    // The claim time fences this caller's record and failure mark.
+    let claimed_at = crate::evm::now();
     let claim = claim_name_transfer(
         &state.pool,
         &NameTransferClaim {
@@ -400,7 +405,7 @@ pub async fn transfer(
             to_address: &format!("{to:#x}"),
             chain_id: chain_id_column(chain_id)?,
         },
-        crate::evm::now(),
+        claimed_at,
     )
     .await?;
 
@@ -411,19 +416,15 @@ pub async fn transfer(
     }
 
     let call = build_name_transfer(registrar, relayer, to, token_id);
-    let tx = match signer.send_direct_call(call.to, call.data).await {
-        Ok(h) => h,
-        Err(e) => {
-            set_transfer_status_if(&state, &key, "pending", "error").await;
-            return Err(e);
-        }
-    };
-    sqlx::query(
-        "UPDATE shop.name_transfers SET tx_hash = $2, status = 'sent', updated_at = timezone('UTC', now()) WHERE idempotency_key = $1",
+    let id = recorded::id_of(&state.pool, Ledger::NameTransfers, &key).await?;
+    let tx = recorded::send_recorded(
+        &state.pool,
+        signer,
+        Ledger::NameTransfers,
+        id,
+        claimed_at,
+        call,
     )
-    .bind(&key)
-    .bind(&tx)
-    .execute(&state.pool)
     .await?;
 
     settle_transfer(&state, signer, &key, &tx).await?;
@@ -456,6 +457,7 @@ async fn resume_transfer(
             let tx = tx_hash.ok_or_else(|| {
                 ApiError::Internal(format!("name transfer {key:?} is 'sent' without a tx_hash"))
             })?;
+            recheck_transfer(state, signer, key, &tx).await?;
             settle_transfer(state, signer, key, &tx).await?;
             Ok(Some(tx))
         }
@@ -465,7 +467,7 @@ async fn resume_transfer(
                     "name transfer {key:?} changed state concurrently; retry"
                 )));
             }
-            tracing::info!(idempotency_key = %key, "re-arming errored name transfer for re-broadcast (prior attempt failed pre-broadcast; no NFT moved)");
+            tracing::info!(idempotency_key = %key, "re-arming errored name transfer (its prior transaction failed before its record or was released as dead)");
             Ok(None)
         }
         "pending" => Err(ApiError::Conflict(format!(
@@ -473,6 +475,47 @@ async fn resume_transfer(
         ))),
         other => Err(ApiError::Conflict(format!(
             "name transfer {key:?} has unexpected status {other:?}; reconcile manually"
+        ))),
+    }
+}
+
+/// Re-sends a recorded transfer's bytes (a transfer recorded without them
+/// is left to its receipt). One that can never mine is released after two
+/// dead looks, and this call answers 409: the next request with the key
+/// transfers again.
+async fn recheck_transfer(
+    state: &SharedState,
+    signer: &DirectSigner,
+    key: &str,
+    tx: &str,
+) -> Result<(), ApiError> {
+    let row: Option<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT id, signed_tx FROM shop.name_transfers WHERE idempotency_key = $1 AND tx_hash = $2",
+    )
+    .bind(key)
+    .bind(tx)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((id, Some(raw))) = row else {
+        return Ok(());
+    };
+    match recorded::recheck(&state.pool, signer, Ledger::NameTransfers, id, tx, &raw).await? {
+        Recheck::Alive => Ok(()),
+        Recheck::FirstDeadLook => Err(ApiError::RelayerTimeout(format!(
+            "name transfer {key:?}'s recorded transaction {tx} looks dead; a retry at least \
+             {DEAD_CONFIRM_SECS} s later confirms it before anything is released"
+        ))),
+        Recheck::Released => Err(ApiError::Conflict(format!(
+            "name transfer {key:?}'s recorded transaction {tx} can never mine (a finalized \
+             transaction holds its nonce); nothing moved, and the next request with this key \
+             transfers again"
+        ))),
+        Recheck::TooOld => Err(ApiError::Conflict(format!(
+            "name transfer {key:?}'s recorded transaction {tx} looks dead, but the claim is \
+             older than {DEAD_RELEASE_MAX_AGE_DAYS} days \u{2014} reconcile manually"
+        ))),
+        Recheck::Moved => Err(ApiError::Conflict(format!(
+            "name transfer {key:?} changed state concurrently; retry"
         ))),
     }
 }
@@ -485,11 +528,11 @@ async fn settle_transfer(
 ) -> Result<(), ApiError> {
     match signer.await_receipt(tx).await? {
         ReceiptOutcome::Confirmed => {
-            set_transfer_status_if(state, key, "sent", "confirmed").await;
+            set_transfer_status_if(state, key, tx, "confirmed").await;
             Ok(())
         }
         ReceiptOutcome::Reverted => {
-            set_transfer_status_if(state, key, "sent", "reverted").await;
+            set_transfer_status_if(state, key, tx, "reverted").await;
             Err(ApiError::RelayReverted(format!(
                 "name transfer tx {tx} reverted on-chain (NAME still in relayer custody)"
             )))
@@ -500,13 +543,17 @@ async fn settle_transfer(
     }
 }
 
-async fn set_transfer_status_if(state: &SharedState, key: &str, from: &str, to: &str) {
+/// Settles the `sent` transfer recorded under `key` with transaction `tx`;
+/// a row since released and sent again with another transaction is left
+/// alone.
+async fn set_transfer_status_if(state: &SharedState, key: &str, tx: &str, to: &str) {
     if let Err(e) = sqlx::query(
-        "UPDATE shop.name_transfers SET status = $3, updated_at = timezone('UTC', now()) \
-         WHERE idempotency_key = $1 AND status = $2",
+        "UPDATE shop.name_transfers SET status = $3, dead_seen_at = NULL, \
+         updated_at = timezone('UTC', now()) \
+         WHERE idempotency_key = $1 AND status = 'sent' AND tx_hash = $2",
     )
     .bind(key)
-    .bind(from)
+    .bind(tx)
     .bind(to)
     .execute(&state.pool)
     .await
