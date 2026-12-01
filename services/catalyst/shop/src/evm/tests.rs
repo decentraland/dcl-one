@@ -2980,6 +2980,18 @@ enum RpcFault {
     /// The relayer's own gas estimation reverts (the buyer's simulation passes): the relay has
     /// reserved the slot and refuses before it signs or sends anything.
     RevertTheRelayersEstimate,
+    /// The node refuses the send ("nonce too low") without taking it, and the lookups of its hash
+    /// answer an explicit `null`.
+    RefuseTheSend,
+    /// The node refuses the send ("nonce too low"), and a lookup of its hash answers neither a
+    /// result nor an error.
+    RefuseTheSendAndBlankTheLookup,
+    /// The send reaches the node, and the caller gets "nonce too low", as from a gateway whose
+    /// retry reached the node after the first copy mined; the lookup finds the transaction.
+    RefuseASendTheNodeTook,
+    /// The send reaches the node, and the caller gets "already known", as from a gateway that
+    /// retried it.
+    AnswerAlreadyKnown,
 }
 
 async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) -> String {
@@ -3003,6 +3015,33 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             .as_str()
             .unwrap_or("")
             .to_lowercase();
+        let rpc_error = |message: &str| {
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32000, "message": message }
+            }))
+            .into_response()
+        };
+        let result = |value: Value| {
+            Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": value })).into_response()
+        };
+        match (fault, method) {
+            (
+                RpcFault::RefuseTheSend | RpcFault::RefuseTheSendAndBlankTheLookup,
+                "eth_sendRawTransaction",
+            ) => return rpc_error("nonce too low: next nonce 6, tx nonce 5"),
+            (RpcFault::RefuseTheSend, "eth_getTransactionByHash" | "eth_getTransactionReceipt") => {
+                return result(Value::Null);
+            }
+            (RpcFault::RefuseTheSendAndBlankTheLookup, "eth_getTransactionByHash") => {
+                return Json(json!({ "jsonrpc": "2.0", "id": req["id"] })).into_response();
+            }
+            (RpcFault::RefuseASendTheNodeTook, "eth_getTransactionByHash") => {
+                return result(json!({ "hash": req["params"][0] }));
+            }
+            _ => {}
+        }
         if method == "eth_estimateGas"
             && matches!(fault, RpcFault::RevertTheRelayersEstimate)
             && from == relayer
@@ -3023,7 +3062,13 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                         .into_response();
                 }
                 RpcFault::AnswerTheSendWithARevert => return revert.into_response(),
-                RpcFault::RevertTheRelayersEstimate => {}
+                RpcFault::RefuseASendTheNodeTook => {
+                    return rpc_error("nonce too low: next nonce 6, tx nonce 5");
+                }
+                RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
+                RpcFault::RevertTheRelayersEstimate
+                | RpcFault::RefuseTheSend
+                | RpcFault::RefuseTheSendAndBlankTheLookup => {}
             }
         }
         let status = StatusCode::from_u16(answer.status().as_u16()).unwrap();
@@ -3136,6 +3181,66 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     assert_eq!(body["ok"], false, "{body}");
     assert_eq!(body["not_sent"], true, "{body}");
     assert_eq!(rows, 0, "the slot is released");
+}
+
+/// The node refused the send ("nonce too low", as when another transaction took the relayer's
+/// nonce) and holds neither the transaction nor a receipt for it: nothing went out, so the relay
+/// answers `not_sent` and releases the buyer's quota slot.
+#[tokio::test]
+async fn a_send_the_node_refused_and_does_not_hold_frees_the_slot() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, _) = relay_through(RpcFault::RefuseTheSend).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    assert_eq!(rows, 0, "the slot is released");
+}
+
+/// The same refusal, but the lookup of the hash says nothing explicit: the refusal alone is no
+/// evidence, so the relay answers 504 and keeps the slot.
+#[tokio::test]
+async fn a_refused_send_whose_lookup_is_unclear_keeps_the_slot() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, hash) =
+        relay_through(RpcFault::RefuseTheSendAndBlankTheLookup).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 504, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(rows, 1, "the reservation still counts against the quota");
+    assert_eq!(hash, None, "no hash was observed");
+}
+
+/// A refusal that is about a copy the node already took (the lookup finds it), or "already
+/// known": the transaction is out, so the relay answers its hash and records it on the slot.
+#[tokio::test]
+async fn a_refusal_of_a_send_the_node_holds_answers_its_hash() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    for fault in [RpcFault::RefuseASendTheNodeTook, RpcFault::AnswerAlreadyKnown] {
+        let ((status, body), sent, rows, hash) = relay_through(fault).await;
+        assert_eq!(sent, 1, "the node holds the transaction");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        let tx_hash = body["txHash"].as_str().expect("the answer carries the hash");
+        assert_eq!(rows, 1, "the reservation counts against the quota");
+        assert_eq!(hash.as_deref(), Some(tx_hash), "the hash is recorded");
+    }
 }
 
 /// A real read over a real endpoint, only when `ECONOMY_LIVE_RPC_URL` names
