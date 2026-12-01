@@ -650,8 +650,7 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
 - **What the read costs the shell:** the lobby reads at every start, so before the Shop's code is loaded the shell
   answers `shop.balance` without it (`apps/ui3/src/play/shell/shop/balance.ts`: no purchase code, dialog or wallet),
   and nobody and a guest get their answer with nothing loaded at all (`shell/mount.ts`). Once the Shop is loaded it
-  answers, with the same read, and adds the buyer's MANA for one shown MANA. The answer before it names no MANA;
-  the Shop page asks only once it knows the buyer from `shop.capabilities`, which loads the Shop.
+  answers, with the same read.
 - **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
   buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
   site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
