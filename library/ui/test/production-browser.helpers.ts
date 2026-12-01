@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { build } from 'vite'
 import { afterAll, beforeAll } from 'vitest'
 import { releaseHarness } from './release-harness'
-import { HOST_PACKAGES, hudAliases, noHostPackages } from '../gallery/vite.config'
+import { HOST_PACKAGES, hudAliases, noHostPackages } from '../gallery/hudBuild'
 import { findBrowser, openSession } from '../figma/review/scripts/capture-browser.mjs'
 
 type FixtureHooks = {
