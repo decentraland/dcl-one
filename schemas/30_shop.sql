@@ -18107,12 +18107,17 @@ CREATE TABLE shop.curation_attestation_log (
 
 -- The candidate events the current scan covers: those owed when it was
 -- pinned, at or below its block, each with the checked identity it had
--- then (`event_digest`, as in `shop.curation_attestation_log`). Every page of
--- the scan is read while each of them is owed as it was, so the scan
--- stages, confirms and checks as negatives these alone: an event stored or
--- changed since may have its curation on a page read before it, so it
--- waits for the next scan, pinned once this one is done. Cleared when a
--- new scan is pinned; it goes with its event.
+-- then (`event_digest`, as in `shop.curation_attestation_log`). An attempt
+-- drops the row of each one it does not owe as it was pinned (resolved,
+-- out of the candidates rule for now, changed, or gone) before it reads a
+-- page, so every page of the scan is read while each remaining one is owed
+-- as it was, and the scan stages, confirms and checks as negatives these
+-- alone. Every write the scan makes for an event (its row, a dispute, a
+-- deferral, its staging, its kept log) requires its row here, in the same
+-- statement. An event stored, changed or dropped since the pin may have its
+-- curation on a page read without it, so it waits for the next scan, pinned
+-- once this one is done. Cleared when a new scan is pinned; it goes with
+-- its event.
 CREATE TABLE shop.curation_attestation_covered (
     network text NOT NULL,
     scan_id bigint NOT NULL,

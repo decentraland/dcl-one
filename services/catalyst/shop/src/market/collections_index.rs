@@ -9130,6 +9130,295 @@ mod tests {
         assert_eq!(scan_id(&pool).await, scan, "the same scan went on");
     }
 
+    /// A covered event the scan does not owe as it was pinned while its
+    /// curation's page is read is matched against that page by no attempt,
+    /// so the scan drops its coverage before reading it, and never judges
+    /// it again, even once it is owed as it was. Two cases with the target
+    /// (block 97,732,792, log 9: page 3 at one curation a page) unchanged
+    /// in the end: out of the candidates rule for a while (an earlier
+    /// rescue of its item with the same content hash, then one with
+    /// another), and changed in place and back. Never disputed, it is
+    /// confirmed by the next scan, with the subgraph's and the chain's
+    /// evidence the same throughout.
+    #[tokio::test]
+    async fn a_covered_event_missing_while_its_page_is_read_is_left_to_the_next_scan() {
+        let fixture = curation_fixture();
+        let a_minute_later = "UPDATE shop.curation_attestation \
+                              SET debt_checked_at = debt_checked_at - interval '61 seconds'";
+        for case in ["out of the candidates rule", "changed in place"] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            let logs = curation_logs_of(&fixture);
+            let mut graph = graph_of(&fixture);
+            for log in &logs {
+                graph.hashes.insert(
+                    hex_field(log, "blockNumber").unwrap(),
+                    log["blockHash"].as_str().unwrap().to_string(),
+                );
+            }
+            let (rpc_url, _) = curation_rpc(fixture["transactions"].clone(), logs).await;
+            let (graph_url, _) = graph_rpc(graph).await;
+            let target = curation_rows(&fixture)
+                .into_iter()
+                .find(|r| r.block_number == 97_732_792 && r.log_index == 9)
+                .unwrap();
+            let original: Option<String> = sqlx::query_scalar(
+                "SELECT metadata FROM shop.collection_event WHERE block_number = 97732792 AND log_index = 9",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                repair_pages(&pool, &rpc_url, &graph_url, 1, 1).await.pages,
+                1,
+                "{case}"
+            );
+            let scan = scan_id(&pool).await;
+            // Missing while pages 2 and 3 are read.
+            match case {
+                "out of the candidates rule" => {
+                    let same = CollectionEvent {
+                        block_number: target.block_number - 2,
+                        tx_hash: Some(format!("0x{:064x}", 6001)),
+                        ..target.clone()
+                    };
+                    insert_events(&mut pool.acquire().await.unwrap(), ChainNet::Matic, &[same])
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    sqlx::query(
+                        "UPDATE shop.collection_event SET metadata = 'interim' \
+                         WHERE block_number = 97732792 AND log_index = 9",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
+            assert_eq!(
+                repair_pages(&pool, &rpc_url, &graph_url, 1, 2).await.pages,
+                2,
+                "{case}"
+            );
+            // Owed as it was pinned again.
+            match case {
+                "out of the candidates rule" => {
+                    let other = CollectionEvent {
+                        block_number: target.block_number - 1,
+                        content_hash: Some("another content hash".into()),
+                        tx_hash: Some(format!("0x{:064x}", 6002)),
+                        ..target.clone()
+                    };
+                    insert_events(
+                        &mut pool.acquire().await.unwrap(),
+                        ChainNet::Matic,
+                        &[other],
+                    )
+                    .await
+                    .unwrap();
+                }
+                _ => {
+                    sqlx::query(
+                        "UPDATE shop.collection_event SET metadata = $1 \
+                         WHERE block_number = 97732792 AND log_index = 9",
+                    )
+                    .bind(&original)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
+            assert_eq!(counts(&pool).await.rowless, 3, "{case}: owed again");
+            let mut attempts = 0;
+            while counts(&pool).await.rowless > 0 {
+                attempts += 1;
+                assert!(attempts <= 4, "{case}: unsettled after 4 attempts");
+                sqlx::query(a_minute_later).execute(&pool).await.unwrap();
+                repair(&pool, &rpc_url, &graph_url, 1000).await;
+                assert_eq!(reasons(&pool).await, Vec::<String>::new(), "{case}");
+            }
+            let curator: Option<String> = sqlx::query_scalar(
+                "SELECT curator FROM shop.collection_event_tx \
+                 WHERE resolved AND block_number = 97732792 AND log_index = 9",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(curator.is_some(), "{case}: confirmed on its curation");
+            assert_eq!(scan_id(&pool).await, scan + 1, "{case}: by the next scan");
+        }
+    }
+
+    /// A staged curation of an event the scan no longer covers holds nothing
+    /// back. Block 97,732,792's two events are staged, their transaction
+    /// reads failing at first; log 9 then leaves the candidates rule (an
+    /// earlier rescue of its item with the same content hash), so the next
+    /// attempt drops its coverage and confirms log 10 alone. With only a
+    /// dispute left (block 97,780,435's curator contradicted), the scan has
+    /// nothing to do: the attempt after records it, and the gate is idle,
+    /// though log 9's staged curation is still there.
+    #[tokio::test]
+    async fn a_staged_curation_the_scan_no_longer_covers_holds_nothing_back() {
+        use super::super::curation_attestation::idle_now;
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        pre_upgrade(&pool, &fixture).await;
+        let mut txs = fixture["transactions"].clone();
+        let later = fixture_hash(&fixture, "0x3c860d157e");
+        txs[&later]["input"] = json!(format!("0x81c9308e{}", "00".repeat(32)));
+        txs[&later]["from"] = json!(OLDER);
+        let (rpc_url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+        chain.tx_errors.lock().unwrap().insert(97_732_792);
+        let done = repair(&pool, &rpc_url, &graph_url, 1000).await;
+        assert_eq!((done.confirmed, done.disagreed), (0, 1), "{done:?}");
+        let target = curation_rows(&fixture)
+            .into_iter()
+            .find(|r| r.block_number == 97_732_792 && r.log_index == 9)
+            .unwrap();
+        let same = CollectionEvent {
+            block_number: target.block_number - 2,
+            tx_hash: Some(format!("0x{:064x}", 6001)),
+            ..target
+        };
+        insert_events(&mut pool.acquire().await.unwrap(), ChainNet::Matic, &[same])
+            .await
+            .unwrap();
+        chain.tx_errors.lock().unwrap().clear();
+        let due = "UPDATE shop.curation_attestation_retry \
+                   SET retry_after = timezone('UTC', now()) - interval '1 second'";
+        sqlx::query(due).execute(&pool).await.unwrap();
+        assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 1);
+        let staged: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM shop.curation_attestation_staged \
+             WHERE block_number = 97732792 AND log_index = 9",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(staged, 1, "log 9's staged curation is still there");
+        assert!(!idle_now(&pool).await);
+        sqlx::query(due).execute(&pool).await.unwrap();
+        assert_eq!(
+            repair(&pool, &rpc_url, &graph_url, 1000).await,
+            Default::default()
+        );
+        assert!(idle_now(&pool).await, "nothing to do was recorded");
+        assert_eq!(disagreements(&pool).await, [(97_780_435, 8)]);
+    }
+
+    /// The old scan writes nothing for an event replaced (deleted and
+    /// stored again, the same fields) while the scan reads for it: the
+    /// replacement's coverage went with the old event, and every write the
+    /// scan makes for an event (its row, a dispute, a deferral, its staging,
+    /// kept log evidence) requires the scan to cover it as it was judged.
+    /// Replaced during the RPC read of a confirmation, of a confirmation the
+    /// chain contradicts, or of one whose transaction read fails, or during
+    /// the read of its curation's page, it gets no row, no dispute, no
+    /// deferral and no staging from that scan. The next scan settles it.
+    #[tokio::test]
+    async fn a_replacement_during_a_read_gets_nothing_from_the_old_scan() {
+        const REPLACE: &str = "WITH old AS (DELETE FROM shop.collection_event \
+                                            WHERE network = 'matic' AND block_number = 97780435 AND log_index = 8 RETURNING *) \
+                               INSERT INTO shop.collection_event SELECT * FROM old";
+        let fixture = curation_fixture();
+        let a_minute_later = "UPDATE shop.curation_attestation \
+                              SET debt_checked_at = debt_checked_at - interval '61 seconds'";
+        for case in ["confirmed", "disputed", "deferred", "staged"] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            let mut txs = fixture["transactions"].clone();
+            if case == "disputed" {
+                let later = fixture_hash(&fixture, "0x3c860d157e");
+                txs[&later]["input"] = json!(format!("0x81c9308e{}", "00".repeat(32)));
+                txs[&later]["from"] = json!(OLDER);
+            }
+            let (rpc_url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+            let (graph_url, graph) = graph_rpc(graph_of(&fixture)).await;
+            let first = if case == "staged" {
+                // Pinned, with no page read yet; the replacement comes with
+                // the first page, which holds its curation.
+                assert_eq!(
+                    repair_pages(&pool, &rpc_url, &graph_url, 1, 0).await,
+                    Default::default()
+                );
+                *graph.meanwhile.lock().unwrap() = Some((pool.clone(), vec![REPLACE.into()]));
+                repair_pages(&pool, &rpc_url, &graph_url, 1, 1).await
+            } else {
+                if case == "deferred" {
+                    chain.tx_errors.lock().unwrap().insert(97_780_435);
+                }
+                *chain.meanwhile.lock().unwrap() = Some((pool.clone(), vec![REPLACE.into()]));
+                let first = repair(&pool, &rpc_url, &graph_url, 1000).await;
+                assert!(
+                    chain.meanwhile.lock().unwrap().is_none(),
+                    "{case}: replaced"
+                );
+                first
+            };
+            // Nothing counted for it either.
+            assert_eq!(first.disagreed, 0, "{case}: {first:?}");
+            let scan = scan_id(&pool).await;
+            let attached: (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM shop.collection_event_tx WHERE block_number = 97780435 AND log_index = 8), \
+                        EXISTS (SELECT 1 FROM shop.curation_disagreement WHERE block_number = 97780435 AND log_index = 8), \
+                        EXISTS (SELECT 1 FROM shop.curation_attestation_retry WHERE block_number = 97780435 AND log_index = 8), \
+                        EXISTS (SELECT 1 FROM shop.curation_attestation_staged WHERE block_number = 97780435 AND log_index = 8), \
+                        EXISTS (SELECT 1 FROM shop.curation_attestation_log WHERE block_number = 97780435 AND log_index = 8), \
+                        EXISTS (SELECT 1 FROM shop.curation_attestation_covered WHERE block_number = 97780435 AND log_index = 8)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                attached,
+                (false, false, false, false, false, false),
+                "{case}: (row, dispute, deferral, staging, kept log, coverage) of the replacement"
+            );
+            chain.tx_errors.lock().unwrap().clear();
+            let mut attempts = 0;
+            loop {
+                let settled = match case {
+                    "disputed" => disagreements(&pool).await == [(97_780_435, 8)],
+                    _ => counts(&pool).await.rowless == 0,
+                };
+                if settled {
+                    break;
+                }
+                attempts += 1;
+                assert!(attempts <= 5, "{case}: unsettled after 5 attempts");
+                sqlx::query(a_minute_later).execute(&pool).await.unwrap();
+                sqlx::query(
+                    "UPDATE shop.curation_attestation_retry \
+                     SET retry_after = timezone('UTC', now()) - interval '1 second'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                repair(&pool, &rpc_url, &graph_url, 1000).await;
+            }
+            assert_eq!(scan_id(&pool).await, scan + 1, "{case}: by the next scan");
+            if case == "disputed" {
+                let by: i64 = sqlx::query_scalar(
+                    "SELECT scan_id FROM shop.curation_disagreement WHERE block_number = 97780435",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(by, scan + 1, "{case}: disputed by the next scan");
+            } else {
+                assert!(disagreements(&pool).await.is_empty(), "{case}");
+            }
+        }
+    }
+
     /// Within the minute after an attempt found nothing to do, an attempt
     /// reads the repair's row alone: with the staging locked against it, it
     /// still answers at once.

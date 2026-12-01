@@ -25,12 +25,19 @@
 //!   backs off.
 //! - **Covered by the whole view.** A scan's candidates are those owed
 //!   when it was pinned, as they were then ([`checked_identity`]), at or
-//!   below its block (`shop.curation_attestation_covered`): every page it
-//!   reads is matched against each of them, so only for these can it tell
-//!   a unique curation, or none. An event stored or changed since its pin
-//!   may have its curation on a page read before it: the scan neither
-//!   stages, confirms nor checks it as a negative, and once the scan is
-//!   done, the next one, pinned for it, does.
+//!   below its block (`shop.curation_attestation_covered`), and still owed
+//!   so by every attempt of the scan: an attempt drops the coverage of each
+//!   one it does not owe as pinned (resolved, out of the candidates rule
+//!   for now, changed, or gone) before it reads any page. So every page the
+//!   scan reads is matched against each candidate still covered, and only
+//!   for these can it tell a unique curation, or none. Every write for an
+//!   event (its row, a negative's included, a dispute, a deferral, its
+//!   staging, its kept log) requires, in its own statement, the scan's
+//!   coverage of it as it was judged. Any other event (stored or changed
+//!   since the pin, or dropped) may have its curation on a page read
+//!   without it: the scan neither stages, confirms nor checks it as a
+//!   negative, and once the scan is done, the next one, pinned for it,
+//!   does.
 //! - **Unique across the view.** Every page is staged first
 //!   (`shop.curation_attestation_staged`), with no RPC and no row written;
 //!   only once the whole pinned view is read is an event attested by one
@@ -732,7 +739,9 @@ async fn run(
     }
     // Only what the scan covers: owed, as it is, since its pin, so every page
     // was matched against it. Anything else waits for the next scan.
-    let owed = covered(db, &scan, start.owed).await?;
+    let Some(owed) = covered(db, &scan, start.owed).await? else {
+        return Ok(());
+    };
     if !read_pages(db, graph, page, max_pages, &owed, &mut scan, done).await? {
         return Ok(());
     }
@@ -1045,35 +1054,65 @@ async fn write_pin(
     Ok(Some(scan))
 }
 
-/// The candidates of `owed` that `scan` covers: owed, as they are, when it
-/// was pinned ([`write_pin`]), so that every page it read was matched
+/// The candidates of `owed` (the attempt's, read on its snapshot) that
+/// `scan` covers: owed, as they are, since it was pinned ([`write_pin`]),
+/// by every attempt of the scan, so that every page it read was matched
 /// against each of them. Only these are the scan's to stage, confirm or
-/// check as negatives. Any other (stored since, changed, or above the
-/// pinned block) may have its curation on a page read before it was owed:
-/// it waits, unaccounted for ([`UNACCOUNTED`]), for the next scan, pinned
-/// once this one is done.
-async fn covered(db: Db<'_>, scan: &Scan, owed: Vec<Candidate>) -> anyhow::Result<Vec<Candidate>> {
-    let mut tx = db.begin().await?;
+/// check as negatives. First, the coverage of every candidate this attempt
+/// does not owe as it was pinned (resolved, out of the candidates rule for
+/// now, changed, or gone) is dropped, before the attempt reads any page: it
+/// would be matched against none of them, so the scan never judges it
+/// again, even once it is owed as it was. Any candidate not covered (stored
+/// or changed since the pin, or dropped) may have its curation on a page
+/// read without it: it waits, unaccounted for ([`UNACCOUNTED`]), for the
+/// next scan, pinned once this one is done. In one transaction fenced by
+/// the scan and the walk ([`fenced`]); `None` when either moved.
+async fn covered(
+    db: Db<'_>,
+    scan: &Scan,
+    owed: Vec<Candidate>,
+) -> anyhow::Result<Option<Vec<Candidate>>> {
+    let net = ChainNet::Matic.db_name();
+    let positions = owed.iter().map(|c| c.block_number).collect::<Vec<_>>();
+    let indexes = owed.iter().map(|c| c.log_index).collect::<Vec<_>>();
+    let digests = owed.iter().map(checked_identity).collect::<Vec<_>>();
+    let Some(mut tx) = fenced(db, scan).await? else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "DELETE FROM shop.curation_attestation_covered v \
+         WHERE v.network = $1 AND v.scan_id = $2 \
+           AND NOT EXISTS (SELECT 1 FROM UNNEST($3::bigint[], $4::int[], $5::text[]) AS o(b, l, d) \
+                           WHERE o.b = v.block_number AND o.l = v.log_index AND o.d = v.event_digest)",
+    )
+    .bind(net)
+    .bind(scan.id)
+    .bind(&positions)
+    .bind(&indexes)
+    .bind(&digests)
+    .execute(&mut *tx)
+    .await?;
     let covered: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(
         "SELECT v.block_number, v.log_index FROM shop.curation_attestation_covered v \
          JOIN UNNEST($3::bigint[], $4::int[], $5::text[]) AS o(b, l, d) \
            ON v.block_number = o.b AND v.log_index = o.l AND v.event_digest = o.d \
          WHERE v.network = $1 AND v.scan_id = $2",
     )
-    .bind(ChainNet::Matic.db_name())
+    .bind(net)
     .bind(scan.id)
-    .bind(owed.iter().map(|c| c.block_number).collect::<Vec<_>>())
-    .bind(owed.iter().map(|c| c.log_index).collect::<Vec<_>>())
-    .bind(owed.iter().map(checked_identity).collect::<Vec<_>>())
+    .bind(&positions)
+    .bind(&indexes)
+    .bind(&digests)
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .collect();
     tx.commit().await?;
-    Ok(owed
-        .into_iter()
-        .filter(|c| covered.contains(&(c.block_number, c.log_index)))
-        .collect())
+    Ok(Some(
+        owed.into_iter()
+            .filter(|c| covered.contains(&(c.block_number, c.log_index)))
+            .collect(),
+    ))
 }
 
 /// The subgraph's `_meta` answer must be the pinned block of the pinned
@@ -2247,9 +2286,10 @@ struct StagedAttestation {
 /// What the scan staged for one event.
 type Staged = Vec<StagedAttestation>;
 
-/// The staged events with no row, no disagreement of this scan, and no
-/// deferral still running, but those in `tried`: at most `limit`, the
-/// least tried first, each with every attestation the scan staged for it.
+/// The staged events the scan still covers ([`covered`]) with no row, no
+/// disagreement of this scan, and no deferral still running, but those in
+/// `tried`: at most `limit`, the least tried first, each with every
+/// attestation the scan staged for it.
 async fn staged_due(
     db: Db<'_>,
     scan: &Scan,
@@ -2265,6 +2305,8 @@ async fn staged_due(
          LEFT JOIN shop.curation_attestation_retry r ON r.network = s.network \
               AND r.block_number = s.block_number AND r.log_index = s.log_index \
          WHERE s.network = $1 \
+           AND EXISTS (SELECT 1 FROM shop.curation_attestation_covered v WHERE v.network = s.network \
+                       AND v.scan_id = $2 AND v.block_number = s.block_number AND v.log_index = s.log_index) \
            AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x WHERE x.network = s.network \
                            AND x.block_number = s.block_number AND x.log_index = s.log_index) \
            AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d WHERE d.network = s.network \
@@ -2311,7 +2353,8 @@ async fn staged_due(
 /// Stages a page's attestations, records the disagreements its matching
 /// found and saves the scan's progress (`progress`), in one transaction
 /// fenced by the scan and the walk ([`fenced`]). Staging writes nothing a
-/// reader sees. The disagreements recorded, or `None`, with nothing
+/// reader sees, and only for a candidate the scan still covers as it
+/// matched it. The disagreements recorded, or `None`, with nothing
 /// written, when the scan or the walk moved.
 async fn stage(
     db: Db<'_>,
@@ -2328,10 +2371,11 @@ async fn stage(
             "INSERT INTO shop.curation_attestation_staged \
                  (network, block_number, log_index, curation_id, tx_hash, curator, block_time, is_approved) \
              SELECT $1, u.b, u.l, u.id, u.h, u.c, u.t, u.a \
-             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::bool[]) \
-                  AS u(b, l, id, h, c, t, a) \
-             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::bool[], \
+                         $9::text[]) AS u(b, l, id, h, c, t, a, d) \
+             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                           WHERE v.network = $1 AND v.scan_id = $10 AND v.block_number = u.b \
+                             AND v.log_index = u.l AND v.event_digest = u.d) \
              ON CONFLICT (network, block_number, log_index, curation_id) DO NOTHING",
         )
         .bind(net)
@@ -2342,6 +2386,8 @@ async fn stage(
         .bind(staged.iter().map(|(_, a)| a.curator.as_str()).collect::<Vec<_>>())
         .bind(staged.iter().map(|(_, a)| a.timestamp).collect::<Vec<_>>())
         .bind(staged.iter().map(|(_, a)| a.is_approved).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(c, _)| checked_identity(c)).collect::<Vec<_>>())
+        .bind(progress.id)
         .execute(&mut *tx)
         .await?;
     }
@@ -2384,7 +2430,8 @@ fn by_event<'c>(
 
 /// Records each disagreement of `verdicts` under `scan`, one row per event
 /// (an event seen again keeps one, with its latest reason and scan), and
-/// drops its deferral. The disagreements recorded.
+/// drops its deferral: only for a candidate the scan still covers as it was
+/// judged ([`covered`]). The disagreements recorded.
 async fn record_disagreements<'c>(
     tx: &mut PgConnection,
     scan: &Scan,
@@ -2394,26 +2441,35 @@ async fn record_disagreements<'c>(
     if disagreed.is_empty() {
         return Ok(disagreed);
     }
-    sqlx::query(
+    let recorded: BTreeSet<(i64, i32)> = sqlx::query_as::<_, (i64, i32)>(
         "WITH recorded AS ( \
              INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
-             SELECT $1, u.b, u.l, u.r, $5 FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, r) \
-             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             SELECT $1, u.b, u.l, u.r, $5 FROM UNNEST($2::bigint[], $3::int[], $4::text[], $6::text[]) AS u(b, l, r, d) \
+             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
+                             AND v.log_index = u.l AND v.event_digest = u.d) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET reason = EXCLUDED.reason, \
                  scan_id = EXCLUDED.scan_id, seen_at = timezone('UTC', now()) \
-             RETURNING block_number, log_index) \
-         DELETE FROM shop.curation_attestation_retry r USING recorded w \
-         WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index",
+             RETURNING block_number, log_index), \
+         undeferred AS ( \
+             DELETE FROM shop.curation_attestation_retry r USING recorded w \
+             WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index) \
+         SELECT block_number, log_index FROM recorded",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(disagreed.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
     .bind(disagreed.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
     .bind(disagreed.iter().map(|(_, r)| r.as_str()).collect::<Vec<_>>())
     .bind(scan.id)
-    .execute(&mut *tx)
-    .await?;
-    Ok(disagreed)
+    .bind(disagreed.iter().map(|(c, _)| checked_identity(c)).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(disagreed
+        .into_iter()
+        .filter(|(c, _)| recorded.contains(&(c.block_number, c.log_index)))
+        .collect())
 }
 
 fn log_disagreements(disagreed: &[(&Candidate, String)]) {
@@ -2437,11 +2493,13 @@ struct Saved {
 /// Settles `verdicts` in one transaction fenced by the scan and the walk
 /// ([`fenced`]): each confirmed row written, resolved, if its stored event
 /// is still the one confirmed (every field the confirmation compared, and
-/// its block time) and, when its log came from kept evidence, if that kept
-/// row is still there for this candidate (its position, transaction and
-/// checked identity), with that event's disagreement and deferral cleared
-/// in the same statement; each disagreement recorded; each event whose
-/// evidence was missing deferred (30 seconds, doubling, at most an hour);
+/// its block time), if the scan still covers that candidate ([`covered`]),
+/// and, when its log came from kept evidence, if that kept row is still
+/// there for this candidate (its position, transaction and checked
+/// identity), with that event's disagreement and deferral cleared in the
+/// same statement; each disagreement recorded, and each event whose
+/// evidence was missing deferred (30 seconds, doubling, at most an hour),
+/// for a covered candidate only;
 /// the next round's size, `chunk`; and the log `evidence`: kept, or
 /// forgotten along with that of every event settled. `None`, with nothing
 /// written, when the scan or the walk moved.
@@ -2497,6 +2555,9 @@ async fn save(
                    AND (NOT u.kept OR EXISTS (SELECT 1 FROM shop.curation_attestation_log g \
                                               WHERE g.network = $1 AND g.block_number = u.b AND g.log_index = u.l \
                                                 AND g.tx_hash = u.h AND g.tx_index = u.t AND g.event_digest = u.d)) \
+                   AND EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                               WHERE v.network = $1 AND v.scan_id = $16 AND v.block_number = u.b \
+                                 AND v.log_index = u.l AND v.event_digest = u.d) \
                  ON CONFLICT (network, block_number, log_index) DO NOTHING \
                  RETURNING block_number, log_index), \
              cleared AS ( \
@@ -2522,29 +2583,33 @@ async fn save(
         .bind(confirmed.iter().map(|(c, ..)| c.block_time).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(.., kept)| *kept).collect::<Vec<_>>())
         .bind(confirmed.iter().map(|(c, ..)| checked_identity(c)).collect::<Vec<_>>())
+        .bind(scan.id)
         .fetch_one(&mut *tx)
         .await?;
         written = usize::try_from(count)?;
     }
     let disputed = record_disagreements(&mut tx, scan, verdicts).await?;
-    let deferred: BTreeSet<(i64, i32)> = verdicts
+    let deferred: BTreeMap<(i64, i32), String> = verdicts
         .iter()
         .filter(|(_, v)| matches!(v, Verdict::Unsettled))
-        .map(|(c, _)| (c.block_number, c.log_index))
+        .map(|(c, _)| ((c.block_number, c.log_index), checked_identity(c)))
         .collect();
     if !deferred.is_empty() {
         sqlx::query(
             "INSERT INTO shop.curation_attestation_retry AS r (network, block_number, log_index, attempts, retry_after) \
              SELECT $1, u.b, u.l, 1, timezone('UTC', now()) + interval '30 seconds' \
-             FROM UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
-             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
-                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, d) \
+             WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                           WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
+                             AND v.log_index = u.l AND v.event_digest = u.d) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET attempts = r.attempts + 1, \
                  retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(r.attempts, 10)), interval '1 hour')",
         )
         .bind(net)
-        .bind(deferred.iter().map(|(b, _)| *b).collect::<Vec<_>>())
-        .bind(deferred.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+        .bind(deferred.keys().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(deferred.keys().map(|(_, l)| *l).collect::<Vec<_>>())
+        .bind(deferred.values().collect::<Vec<_>>())
+        .bind(scan.id)
         .execute(&mut *tx)
         .await?;
     }
@@ -2567,7 +2632,8 @@ async fn save(
     }
     if !evidence.keep.is_empty() {
         // Kept only while the stored event is still the candidate its log
-        // was checked against, with that candidate's checked identity.
+        // was checked against, with that candidate's checked identity, and
+        // the scan still covers it.
         let keep = &evidence.keep;
         sqlx::query(concat!(
             "INSERT INTO shop.curation_attestation_log (network, block_number, log_index, tx_hash, tx_index, event_digest) \
@@ -2577,7 +2643,10 @@ async fn save(
                   AS u(b, l, h, t, k, c, i, f, ch, m, bt, d) \
              JOIN shop.collection_event e ON e.network = $1 AND e.block_number = u.b AND e.log_index = u.l AND ",
             same_event!(),
-            " ON CONFLICT (network, block_number, log_index) DO UPDATE \
+            " WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
+                           WHERE v.network = $1 AND v.scan_id = $14 AND v.block_number = u.b \
+                             AND v.log_index = u.l AND v.event_digest = u.d) \
+             ON CONFLICT (network, block_number, log_index) DO UPDATE \
              SET tx_hash = EXCLUDED.tx_hash, tx_index = EXCLUDED.tx_index, event_digest = EXCLUDED.event_digest"
         ))
         .bind(net)
@@ -2593,6 +2662,7 @@ async fn save(
         .bind(keep.iter().map(|(c, _)| c.metadata.as_deref()).collect::<Vec<_>>())
         .bind(keep.iter().map(|(c, _)| c.block_time).collect::<Vec<_>>())
         .bind(keep.iter().map(|(c, _)| checked_identity(c)).collect::<Vec<_>>())
+        .bind(scan.id)
         .execute(&mut *tx)
         .await?;
     }

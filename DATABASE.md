@@ -3996,14 +3996,21 @@ correctly indexed view of the same Polygon deployment.
 - **Covered by the whole view.** A scan's candidates are those owed when it
   was pinned, at or below its block, as they were then: their checked
   identities are kept with the pin (`shop.curation_attestation_covered`).
-  Every page the scan reads is matched against each of them, so only for
-  these can it tell a unique curation, or none. An event the walk stores
-  (or changes) during a scan may have its curation on a page read before
-  it: whether it arrives before its curation's page, after it, or after the
-  last page but before the negatives, that scan neither stages, confirms
-  nor checks it as a negative, so it is never disputed for a curation the
-  scan read without it. Once the scan is done, the next one, pinned for
-  it, reads it.
+  Before an attempt reads any page, it drops the coverage of each candidate
+  it does not owe as pinned: resolved, out of the candidates rule for now
+  (an earlier rescue of its item, say), changed, or gone. Coverage only
+  shrinks, so every page the scan reads is matched against each candidate
+  still covered, and only for these can it tell a unique curation, or
+  none. Every write for an event (its row, a negative's included, a
+  dispute, a deferral, its staging, its kept log) requires the scan's
+  coverage of it, as it was judged, in the same statement, so an event
+  replaced during a read gets nothing from the old scan. An event the walk
+  stores, changes or drops out of the rule during a scan may have its
+  curation on a page read without it: whether before its curation's page,
+  after it, or after the last page but before the negatives, that scan
+  neither stages, confirms nor checks it as a negative, so it is never
+  disputed for a curation the scan read without it. Once the scan is done,
+  the next one, pinned for it, reads it.
 - **Read whole or not at all.** A page must be a list of curations in
   increasing id order past the scan's position. A curation that cannot be
   read (its collection or curator no address, say) but whose id names an
@@ -4148,9 +4155,9 @@ correctly indexed view of the same Polygon deployment.
     nothing to do when:
     - nothing is owed; or
     - the scan pinned on the walk as it stands is finished, its negatives
-      are checked, no staged event is waiting, and every owed candidate is
-      accounted for by it: covered by it, as it is, and staged, disputed by
-      it, or deferred. A residual of disputes counts.
+      are checked, no staged event it still covers is waiting, and every
+      owed candidate is accounted for by it: covered by it, as it is, and
+      staged, disputed by it, or deferred. A residual of disputes counts.
 
     An owed candidate that a finished scan doesn't account for is debt that
     scan did not cover: an event stored or changed since its pin without its
