@@ -196,6 +196,8 @@ export type Events = {
   };
   'Creator Fund Jump In': {
     rank: number;
+    cycle_id: number;
+    location: string;
   };
   'Creator Fund Empty State Action': {
     action: 'create_scene' | 'start_from_template' | 'open_scene';

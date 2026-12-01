@@ -256,7 +256,7 @@ describe('PayoutSetupBanner', () => {
 
     it('should open no dialog when the tab fails to load', async () => {
       await renderPage('my_places');
-      vi.mocked(api.getPlaces).mockResolvedValue(fail(500));
+      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
 
       press(bannerButton(WALLET_STEP, 'Add wallet'));
 
@@ -266,10 +266,10 @@ describe('PayoutSetupBanner', () => {
 
     it('should open no dialog after Retry once the failed request was dropped', async () => {
       await renderPage('my_places');
-      vi.mocked(api.getPlaces).mockResolvedValue(fail(500));
+      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
       press(bannerButton(WALLET_STEP, 'Add wallet'));
       const retry = await screen.findByRole('button', { name: 'Retry' });
-      vi.mocked(api.getPlaces).mockResolvedValue(ok(myPlaces([place('a')])));
+      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(404));
 
       fireEvent.click(retry);
 

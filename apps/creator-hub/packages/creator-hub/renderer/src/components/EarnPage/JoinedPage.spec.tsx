@@ -456,6 +456,20 @@ describe('JoinedPage', () => {
       expect(tracked('Creator Fund Tab Viewed')).toEqual([{ tab: 'home' }]);
     });
 
+    it('should read and report Home, filling the window, while no closed cycle has its leaderboard out', async () => {
+      vi.mocked(api.getCycles).mockResolvedValue(
+        ok({
+          cycles: CYCLES.cycles.map(cycle => ({ ...cycle, leaderboard_published_at: null })),
+        }),
+      );
+      const { container } = await renderPage('my_places');
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Home' }));
+
+      expect(tracked('Creator Fund Tab Viewed')).toEqual([{ tab: 'home' }]);
+      expect(container.querySelector('[data-bottom]')?.getAttribute('data-bottom')).toBe('flush');
+    });
+
     it('should report Read Terms and Contact Support from the menu', async () => {
       await renderPage();
 

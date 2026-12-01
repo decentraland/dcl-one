@@ -583,14 +583,76 @@ describe('creatorFund slice', () => {
       ]);
     });
 
-    it("should fail when a cycle's places fail", async () => {
-      vi.mocked(api.getPlaces).mockImplementation(async id =>
-        id === CLOSED_OLD.id ? (fail(500) as never) : ok(places(CLOSED_NEW, [])),
-      );
+    it('should ask for the cycles once when they are already being fetched', async () => {
+      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(CLOSED_NEW, [place('a')])));
 
-      await store.dispatch(actions.fetchPayouts());
+      await Promise.all([
+        store.dispatch(actions.fetchCycles()),
+        store.dispatch(actions.fetchPayouts()),
+      ]);
 
-      expect(store.getState().creatorFund.payouts.status).toBe('failed');
+      expect(api.getCycles).toHaveBeenCalledTimes(1);
+      expect(store.getState().creatorFund.payouts.data).toHaveLength(2);
+    });
+
+    describe("and one cycle's places fail", () => {
+      beforeEach(async () => {
+        vi.mocked(api.getPlaces).mockImplementation(async id =>
+          id === CLOSED_OLD.id ? (fail(500) as never) : ok(places(CLOSED_NEW, [place('a')])),
+        );
+        await store.dispatch(actions.fetchPayouts());
+        vi.mocked(api.getPlaces).mockClear();
+      });
+
+      it('should keep the cycles that loaded and mark that one as not loaded', () => {
+        const { payouts } = store.getState().creatorFund;
+        expect(payouts.status).toBe('succeeded');
+        expect(payouts.data?.map(entry => ['failed' in entry, entry.cycle.id])).toEqual([
+          [false, CLOSED_NEW.id],
+          [true, CLOSED_OLD.id],
+        ]);
+      });
+
+      it('should load only that cycle again on retry and put its payout in its place', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(
+          ok(places(CLOSED_OLD, [place('b', { payout: PAID })])),
+        );
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(api.getPlaces).toHaveBeenCalledExactlyOnceWith(CLOSED_OLD.id);
+        expect(
+          store
+            .getState()
+            .creatorFund.payouts.data?.map(entry =>
+              'failed' in entry ? 'failed' : [entry.cycle.id, entry.status],
+            ),
+        ).toEqual([
+          [CLOSED_NEW.id, 'not_eligible'],
+          [CLOSED_OLD.id, 'paid'],
+        ]);
+      });
+
+      it('should keep the cycle marked when the retry fails too', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(fail(500) as never);
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(store.getState().creatorFund.payouts.data?.[1]).toEqual({
+          cycle: CLOSED_OLD,
+          failed: true,
+        });
+      });
+
+      it('should drop the cycle when the retry finds none of its places in the program', async () => {
+        vi.mocked(api.getPlaces).mockResolvedValue(ok(places(CLOSED_OLD, [])));
+
+        await store.dispatch(actions.fetchCyclePayout(CLOSED_OLD));
+
+        expect(store.getState().creatorFund.payouts.data?.map(entry => entry.cycle.id)).toEqual([
+          CLOSED_NEW.id,
+        ]);
+      });
     });
 
     it('should fail when the cycles fail', async () => {
@@ -601,6 +663,24 @@ describe('creatorFund slice', () => {
       expect(store.getState().creatorFund.payouts.status).toBe('failed');
       expect(api.getPlaces).not.toHaveBeenCalled();
     });
+  });
+
+  describe('when fetching a leaderboard', () => {
+    it.each([
+      ['as a string', { cycle_id: String(CLOSED_OLD.id) }],
+      ['not at all', {}],
+    ])(
+      'should file it under the cycle asked for when the service sends its id %s',
+      async (_, id) => {
+        vi.mocked(api.getLeaderboard).mockResolvedValue(
+          ok({ ...id, published_at: '2026-10-16T12:00:00Z', places: [] }) as never,
+        );
+
+        await store.dispatch(actions.fetchLeaderboard(CLOSED_OLD.id));
+
+        expect(store.getState().creatorFund.leaderboard.data?.cycle_id).toBe(CLOSED_OLD.id);
+      },
+    );
   });
 
   describe('when fetching the news', () => {

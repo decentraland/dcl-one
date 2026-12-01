@@ -33,7 +33,7 @@ import { accountChanged } from '/@/modules/store/account';
 import { FeatureFlag, getCreatorFundStart } from '/@/modules/store/featureFlags';
 import { createAsyncThunk as createAppAsyncThunk } from '/@/modules/store/thunk';
 
-import { cyclePayout, type CyclePayout } from './payouts';
+import { cyclePayout, type PayoutRow } from './payouts';
 import { formatCycleLabel } from './utils';
 
 /** A failed response, kept whole so the UI can render its status and body. */
@@ -94,13 +94,22 @@ export const fetchEligibility = createAsyncThunk(
   async (_: void, { rejectWithValue }) => settle(await api.getEligibility(), rejectWithValue),
 );
 
-/** `GET /cycles`. */
+const cyclesInFlight = new WeakMap<() => unknown, ReturnType<typeof api.getCycles>>();
+
+/** `GET /cycles`; a fetch while one is in flight shares its answer. */
 export const fetchCycles = createAsyncThunk(
   'creatorFund/fetchCycles',
-  async (_: void, { rejectWithValue }) => settle(await api.getCycles(), rejectWithValue),
+  async (_: void, { getState, rejectWithValue }) => {
+    let request = cyclesInFlight.get(getState);
+    if (!request) {
+      request = api.getCycles().finally(() => cyclesInFlight.delete(getState));
+      cyclesInFlight.set(getState, request);
+    }
+    return settle(await request, rejectWithValue);
+  },
 );
 
-/** `GET /cycles/{id}/leaderboard` for a closed cycle. */
+/** `GET /cycles/{id}/leaderboard` for a closed cycle, filed under that cycle. */
 export const fetchLeaderboard = createAsyncThunk(
   'creatorFund/fetchLeaderboard',
   async (cycle: number, { rejectWithValue }) =>
@@ -172,7 +181,10 @@ export const fetchBanner = createAsyncThunk(
   },
 );
 
-/** Each closed cycle's payout, newest first, from `GET /places?cycle=` for every closed cycle. */
+const payoutOf = (cycle: Cycle, places: MyPlaces) =>
+  cyclePayout(places.cycle ?? cycle, places.places);
+
+/** Each closed cycle's payout row, newest first; rejects only when the cycles fail. */
 export const fetchPayouts = createAsyncThunk(
   'creatorFund/fetchPayouts',
   async (_: void, { dispatch, getState, rejectWithValue }) => {
@@ -185,14 +197,20 @@ export const fetchPayouts = createAsyncThunk(
     }
     const closed = getSortedCycles(getState()).filter(cycle => cycle.status === 'closed');
     const responses = await Promise.all(closed.map(cycle => api.getPlaces(cycle.id)));
-    const failure = responses.find(response => !response.ok);
-    if (failure && !failure.ok) return rejectWithValue(failure);
-    return closed.flatMap((cycle, index) => {
+    return closed.flatMap((cycle, index): PayoutRow[] => {
       const response = responses[index];
-      if (!response.ok) return [];
-      return cyclePayout(response.data.cycle ?? cycle, response.data.places) ?? [];
+      if (!response.ok) return [{ cycle, failed: true }];
+      const payout = payoutOf(cycle, response.data);
+      return payout ? [payout] : [];
     });
   },
+);
+
+/** `GET /places?cycle=` for one closed cycle whose places failed: its payout, or `null` with none. */
+export const fetchCyclePayout = createAsyncThunk(
+  'creatorFund/fetchCyclePayout',
+  async (cycle: Cycle, { rejectWithValue }) =>
+    payoutOf(cycle, settle(await api.getPlaces(cycle.id), rejectWithValue)),
 );
 
 /** `GET /payout-wallet`; a 404 resolves to `null` (no wallet yet). */
@@ -238,7 +256,7 @@ type Resources = {
   placeMetrics: Resource<PlaceMetrics>;
   news: Resource<CreatorFundNews>;
   banner: Resource<CreatorFundBanner>;
-  payouts: Resource<CyclePayout[]>;
+  payouts: Resource<PayoutRow[]>;
   payoutWallet: Resource<PayoutWallet>;
   payoutWalletSave: Resource<PayoutWallet>;
   emailVerification: Resource<EmailVerification & { email?: string }>;
@@ -335,13 +353,22 @@ const slice = createSlice({
     track(builder, 'terms', fetchTerms);
     track(builder, 'eligibility', fetchEligibility);
     track(builder, 'cycles', fetchCycles);
-    track(builder, 'leaderboard', fetchLeaderboard);
+    track(builder, 'leaderboard', fetchLeaderboard, (state, payload, cycleId) => {
+      state.leaderboard.data = { ...payload, cycle_id: cycleId };
+    });
     track(builder, 'places', fetchPlaces);
     track(builder, 'hasActivePlace', fetchHasActivePlace);
     track(builder, 'placeMetrics', fetchPlaceMetrics);
     track(builder, 'news', fetchNews);
     track(builder, 'banner', fetchBanner);
     track(builder, 'payouts', fetchPayouts);
+    builder.addCase(fetchCyclePayout.fulfilled, (state, { payload, meta }) => {
+      const rows = state.payouts.data;
+      const index = rows?.findIndex(row => row.cycle.id === meta.arg.id) ?? -1;
+      if (!rows || index === -1) return;
+      if (payload) rows[index] = payload;
+      else rows.splice(index, 1);
+    });
     track(builder, 'payoutWallet', fetchPayoutWallet);
     track(builder, 'payoutWalletSave', savePayoutWallet, (state, payload) => {
       state.payoutWalletSave.data = payload;
@@ -480,6 +507,7 @@ export const actions = {
   fetchNews,
   fetchBanner,
   fetchPayouts,
+  fetchCyclePayout,
   fetchPayoutWallet,
   savePayoutWallet,
   sendEmailVerification,

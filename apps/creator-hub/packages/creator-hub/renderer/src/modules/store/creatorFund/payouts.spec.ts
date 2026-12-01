@@ -102,6 +102,28 @@ describe('cyclePayout', () => {
       expect(payout?.tx_url).toBeNull();
     });
 
+    it.each(['https://user:pass@etherscan.io/tx/0xa', 'https://etherscan.io:8443/tx/0xa'])(
+      'should drop the link with credentials or a port %s',
+      url => {
+        expect(cyclePayout(PUBLISHED, [card('a', [5, url])])?.places[0].tx_url).toBeNull();
+      },
+    );
+
+    it('should pass on the normalized link, not the text the service sent', () => {
+      const payout = cyclePayout(PUBLISHED, [card('a', [5, 'https://ETHERSCAN.io:443/tx/0xa'])]);
+      expect(payout?.places[0].tx_url).toBe(TX_A);
+      expect(payout?.tx_url).toBe(TX_A);
+    });
+
+    it('should leave the cycle without a link when a paid place has none that is safe', () => {
+      const payout = cyclePayout(PUBLISHED, [
+        card('a', [1, TX_A]),
+        card('b', [2, 'javascript:alert(1)']),
+      ]);
+      expect(payout?.tx_url).toBeNull();
+      expect(payout?.places.map(entry => entry.tx_url)).toEqual([TX_A, null]);
+    });
+
     it('should keep Etherscan and Polygonscan links', () => {
       const polygon = 'https://polygonscan.com/tx/0xa';
       expect(cyclePayout(PUBLISHED, [card('a', [5, polygon])])?.tx_url).toBe(polygon);

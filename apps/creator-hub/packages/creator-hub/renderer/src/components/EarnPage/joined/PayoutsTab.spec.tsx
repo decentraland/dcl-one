@@ -221,8 +221,8 @@ describe('PayoutsTab', () => {
       expect(screen.queryByRole('table')).toBeNull();
     });
 
-    it('should go from the spinner straight to the error block, never showing the cards, when the payouts fail', async () => {
-      cyclePlaces.mockResolvedValue(fail(404));
+    it('should go from the spinner straight to the error block, never showing the cards, when the payout wallet fails', async () => {
+      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
       const cards = watchFor(WALLET_CARD);
 
       try {
@@ -247,7 +247,7 @@ describe('PayoutsTab', () => {
     });
 
     it('should go back to the spinner on Retry', async () => {
-      cyclePlaces.mockResolvedValueOnce(fail(500));
+      vi.mocked(api.getPayoutWallet).mockResolvedValueOnce(fail(500));
       await renderTab();
       fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
 
@@ -257,10 +257,9 @@ describe('PayoutsTab', () => {
     });
   });
 
-  describe('when the tab mounts again after its payouts failed', () => {
+  describe('when the tab mounts again after its payout wallet failed', () => {
     it('should go from the spinner to the error block without ever showing the cards', async () => {
-      cyclePlaces.mockResolvedValue(fail(404));
-      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(404));
+      vi.mocked(api.getPayoutWallet).mockResolvedValue(fail(500));
       const store = await renderTab();
       await screen.findByRole('alert');
       cleanup();
@@ -388,7 +387,7 @@ describe('PayoutsTab', () => {
       const table = await screen.findByRole('table', { name: 'Payouts' });
       const rowOf = (status: string) =>
         within(within(table).getAllByText(status)[0].closest('[role="row"]') as HTMLElement);
-      const etherscan = { name: 'View transaction on Etherscan' };
+      const etherscan = { name: 'View transaction' };
 
       expect(within(table).getAllByRole('button', etherscan)).toHaveLength(1);
       expect(rowOf('Processing').queryByRole('button', etherscan)).toBeNull();
@@ -414,7 +413,7 @@ describe('PayoutsTab', () => {
       const table = await screen.findByRole('table', { name: 'Payouts' });
       const rowOf = (text: string) =>
         within(within(table).getByText(text).closest('[role="row"]') as HTMLElement);
-      const etherscan = { name: 'View transaction on Etherscan' };
+      const etherscan = { name: 'View transaction' };
       expect(rowOf('Oct 16 - Oct 31, 2026').queryByRole('button', etherscan)).toBeNull();
       expect(rowOf('Example Place A').getByRole('button', etherscan)).toBeTruthy();
       fireEvent.click(rowOf('Example Place C').getByRole('button', etherscan));
@@ -451,9 +450,7 @@ describe('PayoutsTab', () => {
       const table = await screen.findByRole('table', { name: 'Payouts' });
       expect(within(table).getAllByText('Processing')).toHaveLength(3);
       expect(within(table).queryByText(/USDC/)).toBeNull();
-      expect(
-        within(table).queryByRole('button', { name: 'View transaction on Etherscan' }),
-      ).toBeNull();
+      expect(within(table).queryByRole('button', { name: 'View transaction' })).toBeNull();
     });
   });
 
@@ -531,14 +528,59 @@ describe('PayoutsTab', () => {
     });
   });
 
-  describe('when the payouts fail to load', () => {
-    it('should offer a retry', async () => {
-      cyclePlaces.mockResolvedValueOnce(fail(500));
+  describe('when the cycles fail to load', () => {
+    it('should keep the contact and wallet cards and offer a retry where the table goes', async () => {
+      vi.mocked(api.getCycles).mockResolvedValueOnce(fail(500));
 
       await renderTab();
-      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      const alert = await screen.findByRole('alert');
+
+      expect(alert.textContent).toBe('Something went wrong while loading your payouts.');
+      expect(document.querySelector(WALLET_CARD)).toBeTruthy();
+      expect(screen.getByTestId('payouts-contact-card')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect(await screen.findByRole('table', { name: 'Payouts' })).toBeTruthy();
+      expect(document.querySelector(WALLET_CARD)).toBeTruthy();
+    });
+  });
+
+  describe("when one cycle's places fail to load", () => {
+    beforeEach(() => {
+      cyclePlaces.mockImplementation(async (cycleId: number) =>
+        cycleId === OLDEST_CLOSED.id ? fail(500) : ok(PAYOUT_PLACES[cycleId]),
+      );
+    });
+
+    it('should keep the cards and the other cycles, and mark that cycle with its own retry', async () => {
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      const failedRow = within(
+        within(table)
+          .getByText(/Oct 1 - Oct 15, 2026/)
+          .closest('[role="row"]') as HTMLElement,
+      );
+
+      expect(document.querySelector(WALLET_CARD)).toBeTruthy();
+      expect(screen.getByTestId('payouts-contact-card')).toBeTruthy();
+      expect(within(table).getByText('Example Place A')).toBeTruthy();
+      expect(failedRow.getByText("Couldn't load this cycle.")).toBeTruthy();
+      expect(failedRow.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    });
+
+    it('should load only that cycle again on Retry and show its places', async () => {
+      await renderTab();
+      const table = await screen.findByRole('table', { name: 'Payouts' });
+      cyclePlaces.mockClear();
+      cyclePlaces.mockResolvedValue(ok(PAYOUT_PLACES[OLDEST_CLOSED.id]));
+
+      fireEvent.click(within(table).getByRole('button', { name: 'Retry' }));
+      fireEvent.click(await within(table).findByRole('button', { name: /Oct 1 - Oct 15, 2026/ }));
+
+      expect(await within(table).findByText('Example Place B')).toBeTruthy();
+      expect(cyclePlaces).toHaveBeenCalledExactlyOnceWith(OLDEST_CLOSED.id);
+      expect(within(table).queryByText("Couldn't load this cycle.")).toBeNull();
     });
   });
 
@@ -1873,7 +1915,7 @@ describe('PayoutsTab', () => {
       await renderTab();
       const table = await screen.findByRole('table', { name: 'Payouts' });
 
-      fireEvent.click(within(table).getByRole('button', { name: 'View transaction on Etherscan' }));
+      fireEvent.click(within(table).getByRole('button', { name: 'View transaction' }));
 
       expect(tracked('Creator Fund Transaction Viewed')).toEqual([undefined]);
       expectNoPrivateValuesTracked();

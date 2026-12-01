@@ -503,12 +503,16 @@ describe('LeaderboardTab', () => {
       ]);
     });
 
-    it('should track a Jump In once with the rank', async () => {
+    it('should track a Jump In once with the rank, the cycle and where the place is', async () => {
       renderTab();
 
       fireEvent.click(await screen.findByRole('button', { name: 'Jump In to Example Place 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Jump In to Example World 2' }));
 
-      expect(tracked('Creator Fund Jump In')).toEqual([{ rank: 1 }]);
+      expect(tracked('Creator Fund Jump In')).toEqual([
+        { rank: 1, cycle_id: LATEST_CLOSED.id, location: '23,-14' },
+        { rank: 2, cycle_id: LATEST_CLOSED.id, location: 'example-world.dcl.eth' },
+      ]);
     });
   });
 });

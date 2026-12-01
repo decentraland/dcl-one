@@ -19,12 +19,19 @@ export type CyclePayout = {
   places: PayoutPlace[];
 };
 
+/** A closed cycle whose places could not be read; it is retried on its own. */
+export type UnloadedCycle = { cycle: Cycle; failed: true };
+
+/** One row of the payouts table. */
+export type PayoutRow = CyclePayout | UnloadedCycle;
+
 const EXPLORER_HOSTS = new Set(['etherscan.io', 'polygonscan.com']);
 
 const explorerUrl = (url: string | undefined): string | null => {
   if (!url || !URL.canParse(url)) return null;
-  const { protocol, hostname } = new URL(url);
-  return protocol === 'https:' && EXPLORER_HOSTS.has(hostname) ? url : null;
+  const { protocol, hostname, port, username, password, href } = new URL(url);
+  const plain = !port && !username && !password;
+  return protocol === 'https:' && plain && EXPLORER_HOSTS.has(hostname) ? href : null;
 };
 
 const placeStatus = (cycle: Cycle, place: CreatorFundPlace): PayoutStatus => {
@@ -49,7 +56,9 @@ export function cyclePayout(cycle: Cycle, cards: CreatorFundPlace[]): CyclePayou
     }));
   if (places.length === 0) return null;
   const statuses = new Set(places.map(entry => entry.status));
-  const txUrls = new Set(places.flatMap(entry => entry.tx_url ?? []));
+  const txUrls = new Set(
+    places.filter(entry => entry.status === 'paid').map(entry => entry.tx_url),
+  );
   const cents = places.reduce((sum, entry) => sum + Math.round((entry.amount_usdc ?? 0) * 100), 0);
   let status: PayoutStatus = 'not_eligible';
   if (statuses.has('processing')) status = 'processing';
@@ -58,7 +67,7 @@ export function cyclePayout(cycle: Cycle, cards: CreatorFundPlace[]): CyclePayou
     cycle,
     status,
     amount_usdc: statuses.has('paid') ? cents / 100 : null,
-    tx_url: txUrls.size === 1 ? [...txUrls][0] : null,
+    tx_url: txUrls.size === 1 ? ([...txUrls][0] ?? null) : null,
     places,
   };
 }

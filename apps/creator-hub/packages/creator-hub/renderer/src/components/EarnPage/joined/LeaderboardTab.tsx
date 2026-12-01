@@ -34,10 +34,12 @@ const NEWS_SHOWN = 4;
 
 function LeaderboardRow({
   entry,
+  cycleId,
   locale,
   scenesInWorld,
 }: {
   entry: LeaderboardEntry;
+  cycleId: number;
   locale: string;
   scenesInWorld?: number;
 }) {
@@ -106,7 +108,13 @@ function LeaderboardRow({
         <JumpInButton
           place={place}
           scenesInWorld={scenesInWorld}
-          onJumpIn={() => void analytics.track('Creator Fund Jump In', { rank: entry.rank })}
+          onJumpIn={() =>
+            void analytics.track('Creator Fund Jump In', {
+              rank: entry.rank,
+              cycle_id: cycleId,
+              location: placeLocation(place),
+            })
+          }
         />
       </span>
     </div>
@@ -318,6 +326,7 @@ export function LeaderboardTab() {
                 <LeaderboardRow
                   key={`${entry.world ?? ''}:${entry.base_position}`}
                   entry={entry}
+                  cycleId={selected}
                   locale={locale}
                   scenesInWorld={sceneCounts[entry.world ?? '']}
                 />

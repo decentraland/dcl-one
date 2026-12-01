@@ -2007,13 +2007,13 @@
           "places": "Places",
           "amount": "Amount",
           "transaction": "Transaction",
-          "pending": "Pending",
           "paid": "Paid",
           "processing": "Processing",
           "not_eligible": "Not Eligible",
           "not_eligible_tooltip": "Not enough activity in the cycle to reach the {amount} USDC minimum payout.",
           "usdc": "{amount} USDC",
-          "view_transaction": "View transaction on Etherscan"
+          "view_transaction": "View transaction",
+          "cycle_error": "Couldn't load this cycle."
         },
         "locked": "Payout Wallet setup unlocks November 25th",
         "empty": {

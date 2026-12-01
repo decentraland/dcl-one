@@ -2,9 +2,14 @@ import { useId, useState } from 'react';
 
 import { Tooltip } from '@dcl/one-ui';
 
+import Button from '@ui/atoms/Button';
+
+import type { Cycle } from '/shared/types/creator-fund';
+
 import { analytics, misc } from '#preload';
-import { useSelector } from '#store';
-import type { CyclePayout, PayoutStatus } from '/@/modules/store/creatorFund/payouts';
+import { useDispatch, useSelector } from '#store';
+import { actions } from '/@/modules/store/creatorFund';
+import type { CyclePayout, PayoutRow, PayoutStatus } from '/@/modules/store/creatorFund/payouts';
 import { MIN_PAYOUT_USDC, formatCycleLabel } from '/@/modules/store/creatorFund/utils';
 import { t } from '/@/modules/store/translation/utils';
 
@@ -14,6 +19,7 @@ import { formatCount, formatUsdc, placeLocation, placeTitle } from './format';
 import { EARN_TOOLTIP } from './parts';
 import { useWorldSceneCounts } from './useWorldSceneCounts';
 import leaderboard from './LeaderboardTab.module.css';
+import parts from './parts.module.css';
 import styles from './PayoutsTab.module.css';
 
 const COLUMNS = ['cycle', 'status', 'places', 'amount', 'transaction'] as const;
@@ -186,11 +192,51 @@ function PayoutRows({
   );
 }
 
+function UnloadedCycleRow({ cycle }: { cycle: Cycle }) {
+  const dispatch = useDispatch();
+  const locale = useSelector(state => state.translation.locale);
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => {
+    setRetrying(true);
+    void dispatch(actions.fetchCyclePayout(cycle)).finally(() => setRetrying(false));
+  };
+  return (
+    <div
+      className={styles.cycleRow}
+      role="row"
+    >
+      <span
+        className={styles.cycleCell}
+        role="cell"
+      >
+        <span className={styles.unloadedLabel}>{formatCycleLabel(cycle, locale)}</span>
+      </span>
+      <span
+        className={styles.unloadedCell}
+        role="cell"
+      >
+        <span className={styles.unloadedText}>{t('earn.joined.payouts.table.cycle_error')}</span>
+        <Button
+          className={parts.retryButton}
+          variant="secondary"
+          size="sm"
+          disabled={retrying}
+          onClick={retry}
+        >
+          {t('earn.errors.retry')}
+        </Button>
+      </span>
+    </div>
+  );
+}
+
+const isLoaded = (row: PayoutRow): row is CyclePayout => !('failed' in row);
+
 /** The payouts, one disclosure row per cycle with its places; the newest starts open. */
-export function PayoutsTable({ payouts }: { payouts: CyclePayout[] }) {
+export function PayoutsTable({ payouts }: { payouts: PayoutRow[] }) {
   const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set([payouts[0]?.cycle.id]));
   const sceneCounts = useWorldSceneCounts(
-    payouts.flatMap(payout => payout.places.map(entry => entry.place)),
+    payouts.filter(isLoaded).flatMap(payout => payout.places.map(entry => entry.place)),
   );
   const toggle = (cycleId: number) =>
     setOpen(current => {
@@ -222,15 +268,22 @@ export function PayoutsTable({ payouts }: { payouts: CyclePayout[] }) {
         </div>
       </div>
       <div role="rowgroup">
-        {payouts.map(payout => (
-          <PayoutRows
-            key={payout.cycle.id}
-            payout={payout}
-            open={open.has(payout.cycle.id)}
-            onToggle={() => toggle(payout.cycle.id)}
-            sceneCounts={sceneCounts}
-          />
-        ))}
+        {payouts.map(payout =>
+          isLoaded(payout) ? (
+            <PayoutRows
+              key={payout.cycle.id}
+              payout={payout}
+              open={open.has(payout.cycle.id)}
+              onToggle={() => toggle(payout.cycle.id)}
+              sceneCounts={sceneCounts}
+            />
+          ) : (
+            <UnloadedCycleRow
+              key={payout.cycle.id}
+              cycle={payout.cycle}
+            />
+          ),
+        )}
       </div>
     </div>
   );

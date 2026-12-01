@@ -1,13 +1,13 @@
 import type { CreatorFundPlace } from '/shared/types/creator-fund';
 
+import type { LocationMetrics } from '/@/lib/metricsApi';
+
 type Located = Pick<CreatorFundPlace, 'world' | 'world_name' | 'base_position'>;
 
 /** A place as the leaderboard and the jump-in button need it. */
 export type PlaceRef = Located & Pick<CreatorFundPlace, 'title' | 'image'>;
 
-import type { LocationMetrics } from '/@/lib/metricsApi';
-
-/** Formats a USDC amount in cents: `22`, `1,842.50`, `0.05`. */
+/** Formats a USDC amount, whole or to the cent: `22`, `1,842.50`, `0.05`. */
 export const formatUsdc = (amount: number, locale: string) =>
   new Intl.NumberFormat(
     locale,
