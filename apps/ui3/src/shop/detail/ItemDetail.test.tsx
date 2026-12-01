@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { GeneralMana, GeneralPolygonMana } from "@dcl/one-ui";
 import { shopCart } from "../cart/store";
 import { invalidateShopQueries } from "../discovery/query";
-import { COLLECTION, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
+import { COLLECTION, CREATOR, ITEM_ID, ITEM_META, L1_MINT, PRIMARY_WEARABLE, RESALE_WEARABLE, tokenNft, RESELLER, ShopHarness, TOKEN_ID, catalogClient, catalogTransport, defaultAnswers, fixtureHost, type CatalogAnswers, type CatalogScenario, type SessionKind } from "../discovery/fixtures";
 import type { TransportRequest } from "@shop/api/signer";
 import { encodeTokenId, itemIdFromTokenId } from "./lib/token-id";
 import { createShopClient, type ShopClient } from "../api";
@@ -51,11 +51,11 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
-      entry={`/shop/token/${COLLECTION}/${opts.tokenId ?? TOKEN_ID}`}
+      entry={{ pathname: `/shop/token/${COLLECTION}/${opts.tokenId ?? TOKEN_ID}`, state: opts.state }}
       session={opts.session ?? "web3"}
       offers={opts.offers ? fixtureOfferSource(opts.offers) : undefined}
       host={opts.host}
@@ -512,6 +512,49 @@ describe("the token route (one existing copy)", () => {
     expect(await within(rail).findByText("Other Boots")).toBeTruthy();
     expect(within(rail).queryByText("Self Boots")).toBeNull();
     expect(asked.length).toBeGreaterThan(0);
+    expect(asked).toEqual(asked.map(() => ({ itemId: ITEM_ID, network: "ETHEREUM" })));
+  });
+
+  /** Ethereum token 42 at the collection's address, whose NFT row names no catalogue item, and the rail's reads. */
+  function itemlessEthereumToken() {
+    const row = tokenNft();
+    const nft = { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: null, network: "ETHEREUM", chainId: 1 };
+    const asked: { itemId: string | null; network: string | null }[] = [];
+    const creatorReads: string[] = [];
+    const answers = defaultAnswers();
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner") ? { data: [{ ...row, nft, order: null }], total: 1 } : { data: [], total: 0 }),
+      "/v3/catalog/items": (url: URL) => {
+        if (url.searchParams.get("creator")) creatorReads.push(url.searchParams.get("creator")!);
+        return answers["/v3/catalog/items"]!(url);
+      },
+      "/v3/catalog/related": (url: URL) => {
+        asked.push({ itemId: url.searchParams.get("itemId"), network: url.searchParams.get("network") });
+        return { data: [] };
+      },
+    });
+    return { client, asked, creatorReads };
+  }
+
+  /** A card's item for token 42 at the collection's address, as the navigation hands it over. */
+  const tokenCard = (network: string, chainId: number, itemId: string) => ({
+    item: { id: `card-${network}-42`, name: "Card Boots", creator: CREATOR, contractAddress: COLLECTION, itemId, tokenId: "42", category: "wearable", rarity: "common", network, chainId, thumbnail: "", priceCredits: 0, gender: null, isSmart: false },
+  });
+
+  it("an Ethereum token with no catalogue item and a Polygon card for the same token ID: the related read waits", async () => {
+    const { client, asked, creatorReads } = itemlessEthereumToken();
+    tokenPage({ tokenId: "42", session: "web2", client, state: tokenCard("MATIC", 137, "9") });
+    await waitFor(() => expect(creatorReads.length).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it("an Ethereum token with no catalogue item and an Ethereum card for it: the rail reads the card's item", async () => {
+    const { client, asked } = itemlessEthereumToken();
+    tokenPage({ tokenId: "42", session: "web2", client, state: tokenCard("ETHEREUM", 1, ITEM_ID) });
+    await waitFor(() => expect(asked.length).toBeGreaterThan(0));
     expect(asked).toEqual(asked.map(() => ({ itemId: ITEM_ID, network: "ETHEREUM" })));
   });
 

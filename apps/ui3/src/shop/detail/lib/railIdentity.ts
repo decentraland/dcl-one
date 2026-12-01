@@ -36,10 +36,13 @@ export function railIdentity({ routeItemId, routeTokenId, shown, passed, meta }:
 }
 
 /**
- * A token's catalogue item ID: the one its own row resolved. Only a collections-v2 token ID carries its item (the item
- * shifted above the issue number), and those are Polygon's; Ethereum's collections-v1 IDs don't, so they wait for a row.
+ * A token's catalogue item ID: the one a row on the anchor's network resolved. A row on the other network, or one that
+ * names none, is another token at a shared address, never this one's item. Only a collections-v2 token ID carries its
+ * item (the item shifted above the issue number), and those are Polygon's; Ethereum's collections-v1 IDs don't, so
+ * without a row they name no item and the read waits.
  */
 function tokenItemId(routeTokenId: string | null, rows: RailRow[], network: CatalogNetwork | undefined): string | null {
-  for (const row of rows) if (row?.itemId) return row.itemId;
+  if (!network) return null;
+  for (const row of rows) if (row?.itemId && catalogNetwork(row) === network) return row.itemId;
   return network === "MATIC" ? itemIdFromTokenId(routeTokenId) : null;
 }
