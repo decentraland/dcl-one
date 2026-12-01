@@ -471,6 +471,7 @@ fn main() -> AppExit {
             unload: 0.0,
             load_imposter: 0.0,
             ring: 0.0,
+            stand_ins: false,
         });
     }
 

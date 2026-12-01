@@ -33,12 +33,12 @@ const PRESET_VALUES: Record<string, [PresetValue, PresetValue, PresetValue]> = {
   Fog: ['On', DEFAULT, 'On'],
   'Sky Reflections': ['High', DEFAULT, 'High'],
   // scene loading: one profile per preset; the Performance tab's Scene Loading rings tune it
-  // further. 150 is the Flat Backdrop's last value, no limit
+  // further. 150 is the Imposter Ring's last value, no limit
   'Distant Scene Rendering': ['Normal', DEFAULT, 'Ultra'],
-  'Running Scenes': [1, DEFAULT, 2],
-  'Full-Detail Scenes': [2, DEFAULT, 4],
-  'Simplified Scenes': [12, DEFAULT, 30],
-  'Flat Backdrop': [50, DEFAULT, 150]
+  'Live Scene Ring': [1, DEFAULT, 2],
+  'Near LOD Ring': [2, DEFAULT, 4],
+  'Far LOD Ring': [12, DEFAULT, 30],
+  'Imposter Ring': [50, DEFAULT, 150]
 }
 
 function resolveValue(setting: Setting, value: PresetValue): number | undefined {

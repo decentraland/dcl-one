@@ -670,11 +670,11 @@ pub fn home_account(address: &Address) -> String {
     format!("{address:#x}")
 }
 
-/// The values the "Running Scenes" setting takes, in parcel rings.
+/// The values the "Live Scene Ring" setting takes, in parcel rings.
 pub const LIVE_SCENE_RINGS: RangeInclusive<u16> = 0..=4;
-/// The values the "Full-Detail Scenes" setting takes, in parcel rings.
+/// The values the "Near LOD Ring" setting takes, in parcel rings.
 pub const NEAR_LOD_RINGS: RangeInclusive<u16> = 1..=8;
-/// The values the "Simplified Scenes" setting takes, in parcel rings.
+/// The values the "Far LOD Ring" setting takes, in parcel rings.
 pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
 /// The largest imposter tile level (tiles of 2^level parcels a side) a far LOD may sit in. The
 /// imposters split any tile with a stand-in's parcel in it down to single parcels; keeping far
@@ -688,12 +688,12 @@ pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
 /// it gives ([`AppConfig::far_lods_cap`]).
 pub const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
 
-/// The values the "Flat Backdrop" setting takes, in parcel rings. The last one is no limit.
+/// The values the "Imposter Ring" setting takes, in parcel rings. The last one is no limit.
 pub const IMPOSTER_RINGS: RangeInclusive<u16> = 20..=150;
 
 /// The streaming bands, in Chebyshev parcel rings of the player's parcel
-/// (`Partition::parcel_distance`; one ring is 16 m), from the "Running Scenes", "Full-Detail Scenes"
-/// and "Simplified Scenes" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
+/// (`Partition::parcel_distance`; one ring is 16 m), from the "Live Scene Ring", "Near LOD Ring"
+/// and "Far LOD Ring" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
 /// so a player walking along an edge does not start and drop a scene or stand-in every few
 /// steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -737,7 +737,7 @@ pub enum SceneRing {
 }
 
 /// The imposter tile distances of Distant Scene Rendering's Normal and Ultra, before the
-/// Flat Backdrop ends them.
+/// Imposter Ring ends them.
 pub const IMPOSTER_DISTANCES_NORMAL: [f32; 6] = [100.0, 200.0, 400.0, 800.0, 1600.0, 99999.0];
 pub const IMPOSTER_DISTANCES_ULTRA: [f32; 5] = [200.0, 400.0, 800.0, 1600.0, 99999.0];
 
@@ -784,7 +784,7 @@ pub struct AppConfig {
     /// [`FAR_LOD_RINGS`].
     pub far_lod_ring: u16,
     /// The ring the imposter tiles end at; the last of [`IMPOSTER_RINGS`] is no limit. The
-    /// "Flat Backdrop" and "Distant Scene Rendering" settings write `scene_imposter_distances`
+    /// "Imposter Ring" and "Distant Scene Rendering" settings write `scene_imposter_distances`
     /// from it ([`Self::set_imposters`]).
     pub imposter_ring: u16,
     pub scene_imposter_distances: Vec<f32>,
@@ -1221,7 +1221,11 @@ impl AppConfig {
             // whose reach along the axes fits inside the distance
             let covering = (self.scene_load_distance / 16.0).floor() as u16;
             let mut ring = self.live_scene_ring;
-            if self.scene_load_distance > default.scene_load_distance {
+            // only a value the removed slider could hold (10 to 150 m): anything else came
+            // from a launch flag an older build saved, not from the player
+            if self.scene_load_distance > default.scene_load_distance
+                && self.scene_load_distance <= 150.0
+            {
                 ring = ring.max(covering);
             }
             // set even when unchanged: a saved config with its rings out of order is put in
@@ -1880,6 +1884,9 @@ pub struct SceneLoadDistance {
     /// How far the rings need scenes resolved ([`AppConfig::ring_range`]); 0 in an app that
     /// loads nothing by ring.
     pub ring: f32,
+    /// Whether this app runs the stand-ins, whose rings the radius then covers too: set once
+    /// where the app is built.
+    pub stand_ins: bool,
 }
 
 impl SceneLoadDistance {
@@ -1887,17 +1894,17 @@ impl SceneLoadDistance {
     /// Distant Scene Rendering call it when they change.
     pub fn set_setting_ranges(&mut self, config: &AppConfig) {
         self.load_imposter = config.imposter_range();
-        self.ring = Self::ring_for(self.load, config);
+        self.set_ring(config);
     }
 
-    /// The ring radius of an app with stand-ins: what the rings need, or 0 while a negative
-    /// load distance (`--distance -1`, `/scene_distance -1`) turns loading by position off.
-    pub fn ring_for(load: f32, config: &AppConfig) -> f32 {
-        if load < 0.0 {
+    /// Write the ring radius: what the rings of this app need, or 0 while a negative load
+    /// distance (`--distance -1`, `/scene_distance -1`) turns loading by position off.
+    pub fn set_ring(&mut self, config: &AppConfig) {
+        self.ring = if self.load < 0.0 {
             0.0
         } else {
-            config.ring_range(true)
-        }
+            config.ring_range(self.stand_ins)
+        };
     }
 }
 
@@ -3683,8 +3690,9 @@ mod tests {
         // Ultra: by 30
         assert_eq!(edge(20, 150, &IMPOSTER_DISTANCES_ULTRA), (20, 233));
         assert_eq!(edge(30, 150, &IMPOSTER_DISTANCES_ULTRA), (30, 400));
-        // an imposter ring that leaves no tile of 4 parcels: the far ring alone
+        // an imposter ring that leaves Ultra no tile of 4 parcels: the far ring alone
         assert_eq!(edge(20, 20, &IMPOSTER_DISTANCES_ULTRA), (20, 233));
+        // Normal still has them from 200 m to that ring, so the tiles end far LODs
         assert_eq!(edge(20, 20, &IMPOSTER_DISTANCES_NORMAL), (18, 200));
         // off: the ring is kept, and no far LOD shows
         assert_eq!(edge(20, 150, &[]), (20, 0));
@@ -3807,7 +3815,9 @@ mod tests {
         // the default distance, and one below it, keep the ring
         assert_eq!(migrated(10.0, 1), (10.0, 1));
         assert_eq!(migrated(0.0, 0), (10.0, 0));
-        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m and 47 m round down
+        // 48 m is 3 parcels; 150 m is past the widest ring; 17 m and 47 m round down; 300 m is
+        // more than the slider allowed, so it was no setting
+        assert_eq!(migrated(300.0, 1), (10.0, 1));
         assert_eq!(migrated(48.0, 1), (10.0, 3));
         assert_eq!(migrated(17.0, 1), (10.0, 1));
         assert_eq!(migrated(47.0, 1), (10.0, 2));

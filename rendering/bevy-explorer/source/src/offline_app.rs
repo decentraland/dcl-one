@@ -89,6 +89,7 @@ pub fn offline_app(config: AppConfig, realm: &str, content_server: String) -> Ap
         // the live keep ring alone, as headless: this app renders avatars and has no use for
         // the stand-ins' rings
         ring: config.ring_range(false),
+        stand_ins: false,
     });
     app.insert_resource(config.audio.clone());
     app.insert_resource(config);

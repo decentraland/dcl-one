@@ -31,10 +31,10 @@ the spawn order was left to this decision.
   is kept until it is past load plus unload, the band the settings describe. The scene the player
   stands in, portables and system scenes are always required and never in the band.
 - **A live ring under the distance.** Whatever the load distance, a scene with a parcel within
-  the live ring ("Running Scenes", default 1) of the player's parcel, at 1 the Chebyshev ring of
+  the live ring ("Live Scene Ring", default 1) of the player's parcel, at 1 the Chebyshev ring of
   the eight parcels around it, is required, and a live scene is kept while a parcel is within one
   ring further (2 by default). At ring 1 and a run that leaves about 1.5 s before the player
-  reaches the scene's edge. The ring is the player's control ("Running Scenes"): no setting
+  reaches the scene's edge. The ring is the player's control ("Live Scene Ring"): no setting
   changes the load distance, which preview mode, the server and `/scene_distance` set, and a
   larger one still widens the live area.
 - **Waves.** Beyond the player's own scene, portables, system scenes and the scene an imposter is
@@ -309,17 +309,12 @@ read each frame, so a change applies on the next one, and are hidden in preview 
 Graphics Preset sets all four with "Distant Scene Rendering", so a preset is one profile (Medium
 is the engine default); changing one shows the preset as Custom.
 
-The four are named for what the player sees: "Running Scenes" is the live ring, "Full-Detail
-Scenes" the near LOD ring, "Simplified Scenes" the far LOD ring and "Flat Backdrop" the imposter
-ring. The panel shows each value in parcels ("No limit" at the backdrop's last value) and the
-first paragraph of its description under the slider.
-
 | Setting | Range | Low | Medium | High | What it sets |
 | --- | --- | --- | --- | --- | --- |
-| Running Scenes | 0 to 4 | 1 | 1 | 2 | scenes within it go live; kept one ring further |
-| Full-Detail Scenes | 1 to 8 | 2 | 3 | 4 | near LODs start within it; kept one ring further |
-| Simplified Scenes | 5 to 30 | 12 | 20 | 30 | far LODs' outer bound; the imposter tiles end them first where nearer: about 13 to 18 parcels out on Normal, where a value above 18 changes nothing, and about 25 to 30 on Ultra |
-| Flat Backdrop | 20 to 150 | 50 | 150 | 150 | where the imposter tiles end; 150 is no limit |
+| Live Scene Ring | 0 to 4 | 1 | 1 | 2 | scenes within it go live; kept one ring further |
+| Near LOD Ring | 1 to 8 | 2 | 3 | 4 | near LODs start within it; kept one ring further |
+| Far LOD Ring | 5 to 30 | 12 | 20 | 30 | far LODs' outer bound; the imposter tiles end them first where nearer: about 13 to 18 parcels out on Normal, where a value above 18 changes nothing, and about 25 to 30 on Ultra |
+| Imposter Ring | 20 to 150 | 50 | 150 | 150 | where the imposter tiles end; 150 is no limit |
 | Distant Scene Rendering (Graphics) | Off, Normal, Ultra | Normal | Normal | Ultra | the imposter tile distances; Off removes imposters and far LODs |
 
 - **One control per band.** The ring is the only setting of its band. The counts follow it, so
@@ -355,7 +350,7 @@ first paragraph of its description under the slider.
   position sets 0.
 - **Off.** "Distant Scene Rendering" Off removes the imposters and turns far LODs off: the far
   LOD count is 0 while there are no imposter distances, and at 0 no far LOD is spawned or kept.
-  "Simplified Scenes" and "Flat Backdrop" keep their values, which the panel shows disabled until it
+  "Far LOD Ring" and "Imposter Ring" keep their values, which the panel shows disabled until it
   is turned on again, as "Unlimited Avatars" does to "Max Avatars". Live scenes and near LODs
   are unchanged.
 

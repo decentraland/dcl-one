@@ -206,7 +206,7 @@ describe('performance tab sections', () => {
   beforeEach(() => resetSettingsTab())
 
   it('groups the rows under General, Avatars and Scene Loading, in that order', async () => {
-    const list = ['Simplified Scenes', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))
+    const list = ['Far LOD Ring', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))
     const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
@@ -214,27 +214,20 @@ describe('performance tab sections', () => {
     expect(within(card).getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['General', 'Avatars', 'Scene Loading'])
     // each row sits in the section under its heading, and only there
     const section = (title: string): HTMLElement => screen.getByRole('heading', { level: 2, name: title }).closest('section') as HTMLElement
-    for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Simplified Scenes']]) {
+    for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Far LOD Ring']]) {
       expect(within(section(title)).getAllByRole('slider')).toEqual([screen.getByRole('slider', { name })])
     }
   })
 
-  it('a scene loading distance counts parcels and says what it does under its slider', async () => {
-    const ring = (name: string, value: number, over: Partial<Setting> = {}): Setting =>
-      base({ name, category: 'performance', value, minValue: 0, maxValue: 150, description: `${name}\n\nWhat ${name} does.\n\nThe long explanation.`, ...over })
-    const list = [ring('Running Scenes', 1), ring('Full-Detail Scenes', 3), ring('Flat Backdrop', 150), ring('Scene Threads', 4)]
+  it('a scene loading ring counts parcels, and the imposter ring\'s last value reads No limit', async () => {
+    const ring = (name: string, value: number): Setting => base({ name, category: 'performance', value, minValue: 0, maxValue: 150 })
+    const list = [ring('Live Scene Ring', 1), ring('Near LOD Ring', 3), ring('Imposter Ring', 150)]
     const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
-    // the unit, singular for one, and the backdrop's last value
     expect(screen.getByText('1 parcel')).toBeTruthy()
     expect(screen.getByText('3 parcels')).toBeTruthy()
     expect(screen.getByText('No limit')).toBeTruthy()
-    // the first paragraph shows under the slider and describes it; another row keeps it to the tooltip
-    const caption = screen.getByText('What Running Scenes does.')
-    expect(caption).toBeVisible()
-    expect(screen.getByRole('slider', { name: 'Running Scenes' })).toHaveAttribute('aria-describedby', caption.id)
-    expect(screen.queryByText('What Scene Threads does.')).toBeNull()
   })
 })
 

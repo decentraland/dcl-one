@@ -520,7 +520,7 @@ impl DecentralandApp {
                         .scene_load_distance
                         .unwrap_or(decentraland_app_config.app_config.scene_load_distance)
                 };
-                SceneLoadDistance {
+                let mut distance = SceneLoadDistance {
                     load,
                     unload: if decentraland_app_config.arguments.launch.preview {
                         0.0
@@ -541,9 +541,11 @@ impl DecentralandApp {
                     } else {
                         decentraland_app_config.app_config.imposter_range()
                     },
-                    // from the same load distance, so the two agree
-                    ring: SceneLoadDistance::ring_for(load, &decentraland_app_config.app_config),
-                }
+                    ring: 0.0,
+                    stand_ins: true,
+                };
+                distance.set_ring(&decentraland_app_config.app_config);
+                distance
             })
             // the host page's analytics session (web), else one per engine run
             .insert_resource(SegmentConfig::new(

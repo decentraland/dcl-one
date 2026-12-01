@@ -28,6 +28,7 @@ fn setup_lifecycle(world: &mut World) {
         unload: 10.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
 
     let mut pointers = ScenePointers::default();
@@ -121,6 +122,7 @@ fn live_scene_is_kept_through_the_unload_margin() {
         unload: 20.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
     let neighbour = spawn_live_neighbour(&mut world);
 
@@ -155,6 +157,7 @@ fn ring_one_goes_live_at_a_zero_load_distance() {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
@@ -173,6 +176,7 @@ fn the_ring_is_off_when_loading_by_position_is() {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 0.0,
+        stand_ins: false,
     });
     spawn_current_scene(&mut world, SceneLoading::Failed);
 
@@ -202,6 +206,7 @@ fn live_scene_is_kept_to_ring_two_at_a_zero_load_distance() {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
     let neighbour = spawn_live_neighbour(&mut world);
 
@@ -226,6 +231,7 @@ fn zero_load_distance(world: &mut World, live_scene_ring: u16) {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
     world.resource_mut::<AppConfig>().live_scene_ring = live_scene_ring;
 }
@@ -294,6 +300,7 @@ fn first_wave_world() -> World {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 48.0,
+        stand_ins: false,
     });
     let mut pointers = ScenePointers::default();
     for k in 1..=9 {
@@ -1672,6 +1679,7 @@ fn a_run_loading_nothing_by_distance_does_not_ask_for_the_scene_list() {
         unload: 0.0,
         load_imposter: 0.0,
         ring: 0.0,
+        stand_ins: false,
     });
     enter_city(&mut app, content, "https://realm.example");
 

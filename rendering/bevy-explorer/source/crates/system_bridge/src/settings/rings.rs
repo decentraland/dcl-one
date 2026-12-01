@@ -48,11 +48,11 @@ impl AppSetting for LiveSceneRingSetting {
     type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
-        "Running Scenes".to_owned()
+        "Live Scene Ring".to_owned()
     }
 
     fn description(&self) -> String {
-        "Running Scenes\n\nScenes this many parcels around you run in full: scripts, animations and video. 0 runs only the one you are in.\n\n1 is your parcel and the eight around it. A scene keeps running until it is one parcel further. Scenes past this distance still show their models (Full-Detail Scenes); they do not run. The Graphics Preset sets it; a larger value runs more scenes at once and uses more memory and CPU. Moving it moves the other distances along where they would cross.".to_string()
+        "Live Scene Ring\n\nHow many parcels around you run their scenes in full: scripts, animations and video. 0 runs only the scene you are in.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -102,11 +102,11 @@ impl AppSetting for NearLodRingSetting {
     type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
-        "Full-Detail Scenes".to_owned()
+        "Near LOD Ring".to_owned()
     }
 
     fn description(&self) -> String {
-        "Full-Detail Scenes\n\nScenes up to this many parcels away show their own models without running, and you can walk on them.\n\nThey are kept one parcel further. A wider distance draws more of them at once (6, 12 and 20 at 2, 3 and 4), the nearest in view first. The Graphics Preset sets it. Moving it moves the other distances along where they would cross.".to_string()
+        "Near LOD Ring\n\nHow many parcels away scenes show their real models without running. You can still walk on them.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -156,11 +156,11 @@ impl AppSetting for FarLodRingSetting {
     type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
-        "Simplified Scenes".to_owned()
+        "Far LOD Ring".to_owned()
     }
 
     fn description(&self) -> String {
-        "Simplified Scenes\n\nScenes up to this many parcels away show one simplified mesh each.\n\nThe flat backdrop takes over first where its tiles are nearer: about 13 to 18 parcels away on Normal, so a value above 18 changes nothing there, and about 25 to 30 on Ultra. A wider distance shows more of them at once, up to where they end (100 at 12 parcels, 200 at 18, 400 at 30), the nearest in view first. The Graphics Preset sets it. While Distant Scene Rendering is off there are none and this value is kept. Moving it moves the other distances along where they would cross.".to_string()
+        "Far LOD Ring\n\nHow many parcels away scenes show a simplified mesh. On Normal, imposters take over at about 18 parcels.\n\nInactive while Distant Scene Rendering is off.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -214,11 +214,11 @@ impl AppSetting for ImposterRingSetting {
     type Param = (SResMut<SceneLoadDistance>, SRes<AppConfig>);
 
     fn title() -> String {
-        "Flat Backdrop".to_owned()
+        "Imposter Ring".to_owned()
     }
 
     fn description(&self) -> String {
-        "Flat Backdrop\n\nPast the simplified scenes, flat pictures of the scenes are drawn up to this many parcels away. The highest value has no limit.\n\nThe Graphics Preset sets it. While Distant Scene Rendering is off there is no backdrop and this value is kept. It is also inactive while the imposter distances were set by a launch option or console command; set Distant Scene Rendering again to give them back to this setting.".to_string()
+        "Imposter Ring\n\nHow far out the flat pictures of distant scenes are drawn. The highest value has no limit.\n\nInactive while Distant Scene Rendering is off, or while a launch option or console command set the imposter distances.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {

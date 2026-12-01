@@ -222,6 +222,7 @@ pub fn assemble(
             unload: 0.0,
             load_imposter: 0.0,
             ring,
+            stand_ins: false,
         })
         // servers must never join realm-wide comms (archipelago / world room) — they would
         // show up as a ghost participant. A non-server headless follows its realm about's

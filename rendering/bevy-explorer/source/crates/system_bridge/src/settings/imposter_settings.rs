@@ -43,12 +43,15 @@ impl AppSetting for ImposterSetting {
     }
 
     fn description(&self) -> String {
-        format!("Distant Scene Rendering\n\nWhat you see past the scenes around you: simplified scenes and, beyond them, a flat backdrop of pictures of the scenes. The Graphics Preset sets it; the Performance tab's Scene Loading distances tune it further.\n\n{}",
-        match self {
-            ImposterSetting::Off => "Off: No simplified scenes and no backdrop; only the scenes around you run or show their models. Simplified Scenes and Flat Backdrop keep their values for when it is turned on.",
-            ImposterSetting::Low => "Normal: Simplified scenes, then the backdrop at normal quality.",
-            ImposterSetting::High => "Ultra: Simplified scenes, then the backdrop at higher quality, which uses more video memory.",
-        })
+        format!(
+            "Distant Scene Rendering\n\nWhat is drawn past the scenes around you.\n\n{}",
+            match self {
+                ImposterSetting::Off => "Off: Nothing: no simplified meshes and no flat pictures.",
+                ImposterSetting::Low => "Normal: Simplified meshes, then flat pictures.",
+                ImposterSetting::High =>
+                    "Ultra: The same, with sharper flat pictures. Uses more video memory.",
+            }
+        )
     }
 
     fn save(&self, config: &mut AppConfig) {
