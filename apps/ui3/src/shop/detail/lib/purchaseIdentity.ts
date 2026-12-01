@@ -4,7 +4,7 @@
 // re-check and the purchase it settles all use this one asset.
 
 import { parseEvmAddress } from "@shop/model/address";
-import { itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
+import { assetKey, itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
 import { isEthereum, isPolygon } from "@shop/model/chain";
 import { normalizeDecimal } from "@shop/model/decimal";
 
@@ -63,4 +63,17 @@ function ready(build: () => AssetId): PurchaseIdentity {
   } catch {
     return { kind: "conflict" };
   }
+}
+
+/** The listing a purchase dialog was reviewed on: its trade, order or store sale, and the prices the listing named. */
+export type ReviewedListing = { tradeId?: string; orderId?: string; acquisition?: string; manaWei?: string | null; orderPrice?: string | null };
+
+/**
+ * What a purchase dialog opens on and is held to: the asset, the listing (trade, legacy order or store sale) and its price.
+ * A trade's price is fixed by its signature, but a store sale's or a legacy order's can move under the same listing, so
+ * they are in it too. Any change of it asks for a fresh review; none without an asset to sell.
+ */
+export function purchaseReviewKey(asset: AssetId | null, listing: ReviewedListing): string | null {
+  if (!asset) return null;
+  return [assetKey(asset), listing.tradeId ?? "", listing.orderId ?? "", listing.acquisition ?? "", listing.manaWei ?? "", listing.orderPrice ?? ""].join("|");
 }

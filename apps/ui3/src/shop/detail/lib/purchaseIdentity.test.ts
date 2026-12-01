@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { purchaseIdentity } from "./purchaseIdentity";
+import type { EvmAddress } from "@shop/model/address";
+import type { AssetId } from "@shop/model/asset";
+import { purchaseIdentity, purchaseReviewKey } from "./purchaseIdentity";
 
 const CONTRACT = "0x00000000000000000000000000000000000000aa";
 const ITEM_ROUTE = { contractAddress: CONTRACT, itemId: "3", tokenId: null };
@@ -44,5 +46,29 @@ describe("what a purchase from the item page buys", () => {
     expect(purchaseIdentity(TOKEN_ROUTE, { tokenResale: tokenRow(137) })).toMatchObject({ kind: "ready", asset: { chainId: 137 } });
     expect(purchaseIdentity(TOKEN_ROUTE, { token: tokenRow(1), tokenResale: tokenRow(137) })).toEqual({ kind: "conflict" });
     expect(purchaseIdentity(TOKEN_ROUTE, { token: tokenRow(1, { tokenId: "43" }) })).toEqual({ kind: "conflict" });
+  });
+});
+
+describe("what a purchase dialog is reviewed on", () => {
+  const asset: AssetId = { chainId: 1, contract: CONTRACT as EvmAddress, token: { kind: "token", tokenId: "42" } };
+  const listing = { tradeId: "trade-1", acquisition: "trade", manaWei: "4000000000000000000" };
+
+  it("the same asset and listing at the same price is the same review", () => {
+    expect(purchaseReviewKey(asset, listing)).toBe(purchaseReviewKey({ ...asset }, { ...listing }));
+  });
+
+  it("another asset, listing (trade, order or kind of sale) or price is another review", () => {
+    const reviewed = purchaseReviewKey(asset, listing);
+    expect(purchaseReviewKey({ ...asset, chainId: 137 }, listing)).not.toBe(reviewed);
+    expect(purchaseReviewKey(asset, { ...listing, tradeId: "trade-2" })).not.toBe(reviewed);
+    expect(purchaseReviewKey(asset, { ...listing, orderId: "order-1" })).not.toBe(reviewed);
+    expect(purchaseReviewKey(asset, { ...listing, acquisition: "store" })).not.toBe(reviewed);
+    expect(purchaseReviewKey(asset, { ...listing, manaWei: "5000000000000000000" })).not.toBe(reviewed);
+    const order = { orderId: "order-1", orderPrice: "4000000000000000000000" };
+    expect(purchaseReviewKey(asset, { ...order, orderPrice: "3000000000000000000000" })).not.toBe(purchaseReviewKey(asset, order));
+  });
+
+  it("nothing is reviewed without an asset to sell", () => {
+    expect(purchaseReviewKey(null, listing)).toBeNull();
   });
 });

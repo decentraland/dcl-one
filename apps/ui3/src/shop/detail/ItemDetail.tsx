@@ -10,7 +10,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Button, EmptyState, ShopBadgeSkeleton, Tooltip } from "@dcl/one-ui";
 import { useCart } from "../cart/store";
-import { assetKey, sameAsset, type AssetId } from "@shop/model/asset";
+import { sameAsset, type AssetId } from "@shop/model/asset";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef, type PurchaseOffer } from "@shop/model/purchase";
@@ -70,7 +70,7 @@ import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { fetchVrmExportBlocked } from "./lib/wearable-rules";
-import { purchaseIdentity } from "./lib/purchaseIdentity";
+import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
 import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { useManaBalance } from "../credits/hooks";
@@ -524,7 +524,7 @@ export default function ItemDetail() {
   // What a purchase dialog opens on, and is held to: the asset and the listing the buyer reviewed. Once the page moves
   // to another asset or listing, an open dialog asks for review again instead of buying (a payment it already sent
   // keeps being tracked).
-  const reviewKey = asset ? [assetKey(asset), listingRef.tradeId ?? "", listingRef.orderId ?? "", listingRef.acquisition ?? ""].join("|") : null;
+  const reviewKey = purchaseReviewKey(asset, { ...listingRef, manaWei: current.manaWei ?? null, orderPrice: legacyOrder?.price ?? null });
   // Buy now's line as the page has it now, with the offer the buyer sees.
   const liveBuyLine = cartInput ? { ...cartInput, seen: offer ?? null } : null;
   const cartLine = cartInput ? cartLines.find((l) => sameAsset(l.asset, cartInput.asset) && (l.listing.tradeId ?? "") === (cartInput.listing.tradeId ?? "")) : undefined;
