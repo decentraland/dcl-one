@@ -1,6 +1,6 @@
 // The page's hold on the preview avatar: a drag turns it and it coasts after, the wheel zooms its camera within
 // its bounds toward the pointer's height, and unmounting gives the turn and the zoom back.
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useLayoutEffect } from 'react'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 import { AvatarDragSurface } from '../features/engine/AvatarDragSurface'
@@ -16,15 +16,6 @@ function surface(box?: () => DOMRect | null) {
 
 const frame = (): Promise<void> => new Promise((r) => setTimeout(r, 40))
 const sum = (calls: unknown[][]): number => calls.reduce((total, [d]) => total + (d as number), 0)
-/** Waits until the avatar has stopped turning: no turn sent over a few frames. */
-async function settled(onRotate: ReturnType<typeof vi.fn>): Promise<void> {
-  let seen = -1
-  while (seen !== onRotate.mock.calls.length) {
-    seen = onRotate.mock.calls.length
-    await frame()
-    await frame()
-  }
-}
 
 describe('AvatarDragSurface', () => {
   describe('when the avatar is dragged', () => {
@@ -38,19 +29,30 @@ describe('AvatarDragSurface', () => {
     })
 
     describe('and the drag ends', () => {
-      it('should keep turning it for a while, then stop', async () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      it('should keep turning it, a little less each frame, then stop', () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
         const { el, onRotate } = surface()
+        const run = (ms: number): void => {
+          for (let t = 0; t < ms; t += 16) vi.advanceTimersByTime(16)
+        }
         fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: 100 })
-        fireEvent.pointerMove(el, { pointerId: 1, clientX: 400 })
-        fireEvent.pointerUp(el, { pointerId: 1, clientX: 400 })
-        await waitFor(() => expect(onRotate).toHaveBeenCalled())
-        const atRelease = onRotate.mock.calls.length
-        await settled(onRotate)
-        expect(onRotate.mock.calls.length).toBeGreaterThan(atRelease)
+        fireEvent.pointerMove(el, { pointerId: 1, clientX: 300 })
+        fireEvent.pointerUp(el, { pointerId: 1, clientX: 300 })
+        // past the drag window (0.1s), where only coasting turns it
+        run(128)
+        const held = onRotate.mock.calls.length
+        run(1000)
+        const coasting = onRotate.mock.calls.slice(held).map(([d]) => Math.abs(d as number))
+        expect(coasting.length).toBeGreaterThan(3)
+        coasting.slice(1).forEach((d, i) => expect(d).toBeLessThan(coasting[i]!))
         // a move after the drag ended turns nothing
         const stopped = onRotate.mock.calls.length
         fireEvent.pointerMove(el, { pointerId: 1, clientX: 500 })
-        await frame()
+        run(100)
         expect(onRotate).toHaveBeenCalledTimes(stopped)
       })
     })
