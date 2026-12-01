@@ -214,6 +214,7 @@ export type PublishFailureReason =
   | 'locked'
   | 'insufficient_credits'
   | 'credits_unavailable'
+  | 'credits_expired'
   | 'fee_mismatch'
   | 'tos_failed'
   | 'rejected'
@@ -275,6 +276,15 @@ async function retry<T>(
 }
 
 const isTransientFailure = (error: unknown) => !isRefusedRequest(error)
+
+/**
+ * The time a co-signed call must still have for the wallet prompt it is sent in.
+ * A call the node took minutes to answer for, or one whose prompt outlived it, is replaced
+ * rather than sent to a transaction that would revert.
+ */
+const SIGNING_WINDOW_MS = 60_000
+
+const hasSigningWindow = (call: ExternalCall) => call.expiresAt * 1000 - SIGNING_WINDOW_MS > serverNow()
 
 export type PublishParams = {
   address: string
@@ -355,19 +365,30 @@ export async function publishCollection(params: PublishParams, deps: PublishDeps
 
     let txHash: string
     if (paymentMethod === 'credits') {
-      const externalCall = buildCollectionManagerExternalCall(
-        chainId,
-        args,
-        serverNow(),
-        (deps.randomSalt ?? randomSalt)()
-      )
-      const authorization = await deps.authorizePublication({
-        usdPriceCents: weiToUsdCents(fee.total.usdWei),
-        chainId,
-        creditsManagerAddress: getContract(ContractName.CreditsManager, chainId).address,
-        externalCall
-      })
-      txHash = await deps.sendTransaction(buildUseCreditsCall(chainId, authorization, externalCall))
+      const authorize = async () => {
+        const externalCall = buildCollectionManagerExternalCall(
+          chainId,
+          args,
+          serverNow(),
+          (deps.randomSalt ?? randomSalt)()
+        )
+        const authorization = await deps.authorizePublication({
+          usdPriceCents: weiToUsdCents(fee.total.usdWei),
+          chainId,
+          creditsManagerAddress: getContract(ContractName.CreditsManager, chainId).address,
+          externalCall
+        })
+        return { externalCall, authorization }
+      }
+      let signed = await authorize()
+      if (!hasSigningWindow(signed.externalCall)) signed = await authorize()
+      if (!hasSigningWindow(signed.externalCall)) throw new PublishCollectionError('credits_expired')
+      try {
+        txHash = await deps.sendTransaction(buildUseCreditsCall(chainId, signed.authorization, signed.externalCall))
+      } catch (error) {
+        if (!hasSigningWindow(signed.externalCall)) throw new PublishCollectionError('credits_expired')
+        throw error
+      }
     } else {
       txHash = await deps.sendTransaction(buildCreateCollectionCall(chainId, args))
     }

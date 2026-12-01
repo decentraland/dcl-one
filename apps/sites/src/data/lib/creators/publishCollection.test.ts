@@ -704,6 +704,47 @@ describe('publishCollection', () => {
     await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'insufficient_credits' })
   })
 
+  describe('when the co-signed call has no time left for the wallet prompt', () => {
+    it('should ask for a fresh authorization instead of sending a transaction that would revert', async () => {
+      vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
+      const authorize = vi.fn().mockResolvedValue(authorization)
+      const send = vi.fn().mockResolvedValue('0xtx')
+      const deps = makeDeps({ authorizePublication: authorize, sendTransaction: send })
+      try {
+        const expiries: number[] = []
+        authorize.mockImplementation(async (request: { externalCall: { expiresAt: number } }) => {
+          expiries.push(request.externalCall.expiresAt)
+          // The first call is left with no window; the wallet gets the second.
+          if (expiries.length === 1) vi.setSystemTime(1_700_000_000_000 + 4 * 60 * 1000 - 30_000)
+          return authorization
+        })
+        await publishCollection(params, deps)
+        expect(authorize).toHaveBeenCalledTimes(2)
+        expect(expiries[1]).toBeGreaterThan(expiries[0])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('should say the authorization expired when even a fresh one has no window left', async () => {
+      vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
+      const send = vi.fn()
+      const deps = makeDeps({
+        authorizePublication: async (request: { externalCall: { expiresAt: number } }) => {
+          vi.setSystemTime(request.externalCall.expiresAt * 1000)
+          return authorization
+        },
+        sendTransaction: send
+      })
+      try {
+        await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'credits_expired' })
+        expect(send).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   describe("when the node cannot authorize a credit for the fee, and the terms are already recorded", () => {
     let deps: ReturnType<typeof makeDeps>
 

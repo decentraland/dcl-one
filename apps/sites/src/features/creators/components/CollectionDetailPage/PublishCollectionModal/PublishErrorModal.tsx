@@ -13,6 +13,7 @@ type Props = {
 const DESCRIBED_REASONS: PublishFailureReason[] = [
   'insufficient_credits',
   'credits_unavailable',
+  'credits_expired',
   'locked',
   'unsynced',
   'fee_mismatch',
