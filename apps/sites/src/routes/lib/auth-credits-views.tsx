@@ -7,6 +7,7 @@
 import { formatEther, formatUnits } from "viem";
 
 import type { CreditsPricing, CreditsReview } from "./auth-credits-review";
+import { chainName } from "./auth-relay-facts";
 import {
   ackRow,
   brandFooter,
@@ -26,7 +27,6 @@ export type SignatureDelivery = "delivering" | "delivered" | "failed";
 
 const CALLBACK_CODE_NOTICE =
   "An address used by this call has no contract code now. Code could be deployed there before the call executes, and that code could make the call do more than these details say.";
-const CHAIN_NAMES: Readonly<Record<number, string>> = { 137: "Polygon", 80002: "Polygon Amoy" };
 
 const label = { ...subtle, fontSize: 12, letterSpacing: 1, textTransform: "uppercase" as const, margin: "16px 0 4px" };
 const mono = { ...chip, display: "inline-block", wordBreak: "break-all" as const, whiteSpace: "normal" as const };
@@ -104,7 +104,7 @@ function Details({ review }: { review: CreditsReview }) {
     ["Authorization expires", formatTimestamp(purchase.expiresAt)],
     ...(purchase.tradeExpiresAt !== null ? ([["Listing expires", formatTimestamp(purchase.tradeExpiresAt)]] as Array<[string, string]>) : []),
     ["Credit valid until", formatTimestamp(purchase.creditExpiresAt)],
-    ["Network", CHAIN_NAMES[review.chainId] ?? `chain ${review.chainId}`],
+    ["Network", chainName(review.chainId)],
   ];
   return (
     <details style={{ textAlign: "left", marginTop: 16 }} data-testid="credits-purchase-details">
@@ -132,7 +132,7 @@ function SignedCall({ review }: { review: CreditsReview }) {
     ["Function", `useCredits \u{2192} ${store ? "buy" : "accept"}`],
     ["Contract", `Decentraland Credits ${purchase.creditsManagerAddress}`],
     ["Settles through", `${store ? "Collection store" : "Marketplace"} ${purchase.settlementAddress}`],
-    ["Network", CHAIN_NAMES[review.chainId] ?? `chain ${review.chainId}`],
+    ["Network", chainName(review.chainId)],
   ];
   return (
     <dl style={{ margin: "12px 0 0", fontSize: 12, textAlign: "left" }} data-testid="signed-call" aria-label="What you sign">

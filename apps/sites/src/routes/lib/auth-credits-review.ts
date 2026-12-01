@@ -8,6 +8,7 @@
 // item's name and picture are fetched last and can't decide anything.
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatUntrustedLabel } from "@/data/lib/auth/untrusted-label";
+import { itemUrn } from "@shop/detail/lib/urn";
 
 import {
   CENTS_PER_CREDIT,
@@ -25,7 +26,7 @@ import {
   type ChargeVerdict,
   type ManaUsdRate,
 } from "./auth-credits-pricing";
-import { manaContract } from "./auth-relay-contracts";
+import { AMOY, manaContract, POLYGON } from "./auth-relay-contracts";
 import { RPC_INVALID_PARAMS, type RequestRejection } from "./auth-request-params";
 import { RefusedDecentralandCall } from "./auth-request-route";
 import { RARITIES, readCapped } from "./auth-transfer";
@@ -223,7 +224,6 @@ export async function creditsReview(
   return { kind: "screen", review: { purchase, pricing, item, chainId, callbackAddresses } };
 }
 
-const ITEM_URN_NETWORKS: Readonly<Record<number, string>> = { 137: "matic", 80002: "amoy" };
 const MAX_ENTITY_BYTES = 256 * 1024;
 
 /**
@@ -237,9 +237,9 @@ export async function fetchCollectionItem(
   chainId: number,
   fetchImpl: typeof fetch = fetch,
 ): Promise<PurchasedItem> {
-  const network = ITEM_URN_NETWORKS[chainId];
-  if (!network) throw new Error(`Collection items aren't indexed on chain ${chainId}`);
-  const urn = `urn:decentraland:${network}:collections-v2:${contractAddress.toLowerCase()}:${itemId}`;
+  // Polygon's items are `matic` URNs, and Amoy's `amoy` (itemUrn): no other chain's.
+  const urn = chainId === POLYGON || chainId === AMOY ? itemUrn({ contractAddress, itemId, chainId }) : null;
+  if (!urn) throw new Error(`Collection items aren't indexed on chain ${chainId}`);
   const res = await fetchImpl("/content/entities/active", {
     method: "POST",
     headers: { "content-type": "application/json" },

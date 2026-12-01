@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { useProfileIdentity } from "@/data/lib/auth/use-profile-name";
 import { formatUntrustedLabel } from "@/data/lib/auth/untrusted-label";
 
+import { chainName } from "./auth-relay-facts";
 import type { PlaceLocation, TransferReview } from "./auth-transfer";
 import {
   ackRow,
@@ -25,8 +26,6 @@ const EXPLORERS: Readonly<Record<number, { name: string; url: string }>> = {
   137: { name: "Polygonscan", url: "https://polygonscan.com/address/" },
   80002: { name: "Polygonscan", url: "https://amoy.polygonscan.com/address/" },
 };
-
-const CHAIN_NAMES: Readonly<Record<number, string>> = { 137: "Polygon", 80002: "Polygon Amoy" };
 
 const PLACE_NOT_VERIFIED =
   "This account deployed the place shown above. Decentraland can't tell whether it's the place that asked you to pay \u{2014} check the location against where you are.";
@@ -178,7 +177,7 @@ export function TransferConfirmCard(props: TransferConfirmProps) {
         </p>
       ) : null}
       <p style={{ ...subtle, fontSize: 13 }}>
-        Decentraland sends it on {CHAIN_NAMES[review.chainId] ?? `chain ${review.chainId}`} and pays the network fee: you
+        Decentraland sends it on {chainName(review.chainId)} and pays the network fee: you
         sign a message, not a transaction.
       </p>
       {props.remaining ? <p style={{ ...subtle, fontSize: 13 }}>Expires in {props.remaining}</p> : null}
