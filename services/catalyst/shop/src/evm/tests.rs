@@ -6075,11 +6075,10 @@ async fn recorded_action(pool: &PgPool, table: &str, key: &str) -> RecordedActio
 /// Moves a row's first dead look more than ten minutes into the past.
 async fn age_action_dead_look(pool: &PgPool, table: &str, key: &str) {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE shop.{table} SET dead_seen_at = $2 - interval '11 minutes' \
+        "UPDATE shop.{table} SET dead_seen_at = timezone('UTC', now()) - interval '11 minutes' \
          WHERE idempotency_key = $1"
     )))
     .bind(key)
-    .bind(now())
     .execute(pool)
     .await
     .unwrap();
@@ -6513,10 +6512,33 @@ async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_tr
             .dead_seen
     );
     age_action_dead_look(&db.pool, "name_transfers", &key).await;
+    // The age that counts is the transaction's record, not the claim's: an
+    // old key whose transaction was recorded just now is still released.
+    sqlx::query(
+        "UPDATE shop.name_transfers SET created_at = timezone('UTC', now()) - interval '30 days' \
+         WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(pass().await.unwrap(), 1);
     let row = recorded_action(&db.pool, "name_transfers", &key).await;
     assert_eq!((row.status.as_str(), row.tx_hash), ("error", None));
     assert_eq!(row.released_tx_hashes, Some(vec![dead.clone()]));
+
+    // The released key is never re-armed for another recipient.
+    let elsewhere = json!({ "tokenId": "7", "toAddress": ESCROW });
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &elsewhere).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply.to_string().contains("another"), "{reply}");
+    assert_eq!(
+        recorded_action(&db.pool, "name_transfers", &key)
+            .await
+            .status,
+        "error"
+    );
+    assert_eq!(chain.accepted_hashes().len(), 1, "nothing was sent");
 
     let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &body).await;
     assert_eq!(status, 200, "the released transfer is sent again: {reply}");

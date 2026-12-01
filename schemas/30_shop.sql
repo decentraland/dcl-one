@@ -16968,7 +16968,8 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- being `pending`, and the reconciler re-sends those bytes. Two looks at
 -- least ten minutes apart (the first kept in `dead_seen_at`) that find it can
 -- never mine release the row to `error`, keeping its hash in
--- `released_tx_hashes`; the same statement puts a usage grant marked
+-- `released_tx_hashes`, unless the transaction was recorded (`recorded_at`)
+-- more than seven days ago; the same statement puts a usage grant marked
 -- `released` by this release back to `active`. A row recorded before these
 -- columns has no `signed_tx` and is settled from its receipt alone.
 CREATE TABLE shop.escrow_actions (
@@ -16987,6 +16988,7 @@ CREATE TABLE shop.escrow_actions (
     signed_tx text,
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
+    recorded_at timestamp without time zone,
     CONSTRAINT escrow_actions_action_known CHECK (action IN ('reclaim', 'release')),
     CONSTRAINT escrow_actions_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
@@ -16997,7 +16999,7 @@ CREATE UNIQUE INDEX escrow_actions_idempotency_key_uidx
 CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE status = 'sent';
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
--- `signed_tx`, `dead_seen_at` and `released_tx_hashes` follow
+-- `signed_tx`, `dead_seen_at`, `released_tx_hashes` and `recorded_at` follow
 -- shop.escrow_actions.
 CREATE TABLE shop.name_transfers (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
@@ -17014,6 +17016,7 @@ CREATE TABLE shop.name_transfers (
     signed_tx text,
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
+    recorded_at timestamp without time zone,
     CONSTRAINT name_transfers_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
 

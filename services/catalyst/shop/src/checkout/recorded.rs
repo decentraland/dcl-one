@@ -112,7 +112,7 @@ async fn record(
 ) -> Result<(), ApiError> {
     let recorded = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET status = 'sent', tx_hash = $2, signed_tx = $3, \
-         updated_at = timezone('UTC', now()) \
+         recorded_at = timezone('UTC', now()), updated_at = timezone('UTC', now()) \
          WHERE id = $1 AND status = 'pending' AND tx_hash IS NULL AND updated_at = $4",
         ledger.table()
     )))
@@ -205,6 +205,7 @@ async fn restore_mined(
 ) -> Result<(), ApiError> {
     let restored = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {} SET status = 'sent', tx_hash = $2, signed_tx = NULL, \
+         recorded_at = timezone('UTC', now()), \
          released_tx_hashes = array_remove(released_tx_hashes, $2), \
          updated_at = timezone('UTC', now()) \
          WHERE id = $1 AND status = 'pending' AND tx_hash IS NULL AND updated_at = $3",
@@ -286,17 +287,20 @@ pub(crate) async fn recheck(
         clear_dead_look(pool, ledger, id, tx_hash).await?;
         return Ok(Recheck::Alive);
     }
-    let now = crate::evm::now();
+    // The database clock times both looks, so replicas' clock skew cannot
+    // shorten the gap between them. The age is that of the transaction's
+    // record, not of the row: a key re-armed long after its first claim still
+    // releases its newest transaction.
     let looked: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET dead_seen_at = COALESCE(dead_seen_at, $3) \
+        "UPDATE {} SET dead_seen_at = COALESCE(dead_seen_at, timezone('UTC', now())) \
          WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \
-         RETURNING dead_seen_at <= $3 - make_interval(secs => $4) AS confirmed, \
-                   created_at >= $3 - make_interval(days => $5) AS recent",
+         RETURNING dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) AS confirmed, \
+                   COALESCE(recorded_at, created_at) \
+                     >= timezone('UTC', now()) - make_interval(days => $4) AS recent",
         ledger.table()
     )))
     .bind(id)
     .bind(tx_hash)
-    .bind(now)
     .bind(f64::from(DEAD_CONFIRM_SECS))
     .bind(DEAD_RELEASE_MAX_AGE_DAYS)
     .fetch_optional(pool)
@@ -309,7 +313,7 @@ pub(crate) async fn recheck(
         }
         Some((false, true)) => Ok(Recheck::FirstDeadLook),
         Some((true, true)) => {
-            if release_dead(pool, ledger, id, tx_hash, now).await? {
+            if release_dead(pool, ledger, id, tx_hash).await? {
                 Ok(Recheck::Released)
             } else {
                 Ok(Recheck::Moved)
@@ -354,7 +358,6 @@ async fn release_dead(
     ledger: Ledger,
     id: i64,
     tx_hash: &str,
-    now: NaiveDateTime,
 ) -> Result<bool, ApiError> {
     let released: Option<(Option<String>, Option<String>)> = match ledger {
         Ledger::EscrowActions => {
@@ -362,9 +365,9 @@ async fn release_dead(
                 "WITH released AS (\
                UPDATE shop.escrow_actions SET status = 'error', tx_hash = NULL, signed_tx = NULL, \
                  released_tx_hashes = array_append(released_tx_hashes, tx_hash), \
-                 dead_seen_at = NULL, updated_at = timezone('UTC', now()) \
+                 dead_seen_at = NULL, recorded_at = NULL, updated_at = timezone('UTC', now()) \
                WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \
-                 AND dead_seen_at <= $3 - make_interval(secs => $4) \
+                 AND dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) \
                RETURNING action, idempotency_key, collection, token_id\
              ), regranted AS (\
                UPDATE shop.usage_grants g SET status = 'active' \
@@ -380,7 +383,6 @@ async fn release_dead(
             )
             .bind(id)
             .bind(tx_hash)
-            .bind(now)
             .bind(f64::from(DEAD_CONFIRM_SECS))
             .fetch_optional(pool)
             .await?
@@ -388,14 +390,13 @@ async fn release_dead(
         Ledger::NameTransfers => sqlx::query_as(
             "UPDATE shop.name_transfers SET status = 'error', tx_hash = NULL, signed_tx = NULL, \
                released_tx_hashes = array_append(released_tx_hashes, tx_hash), \
-               dead_seen_at = NULL, updated_at = timezone('UTC', now()) \
+               dead_seen_at = NULL, recorded_at = NULL, updated_at = timezone('UTC', now()) \
              WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \
-               AND dead_seen_at <= $3 - make_interval(secs => $4) \
+               AND dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) \
              RETURNING NULL::text, NULL::text",
         )
         .bind(id)
         .bind(tx_hash)
-        .bind(now)
         .bind(f64::from(DEAD_CONFIRM_SECS))
         .fetch_optional(pool)
         .await?,

@@ -6028,11 +6028,13 @@ Invariants:
 - The reconciler re-sends a `sent` row's `signed_tx` and never signs a new
   transaction for it. A look that finds the transaction can never mine (a
   finalized transaction holds its nonce, and neither its receipt nor the
-  transaction is found) sets `dead_seen_at` once; a look that finds it alive
-  clears it. When a look at least ten minutes after the first agrees, and
-  the row is at most seven days old, the row goes back to `error` with
-  `tx_hash` and `signed_tx` cleared and the hash appended to
-  `released_tx_hashes`. A row without `signed_tx` (recorded before these
+  transaction is found) sets `dead_seen_at` once, from the database clock;
+  a look that finds it alive clears it. When a look at least ten minutes
+  after the first agrees (both timed by the database clock, so replica clock
+  skew cannot shorten the gap), and the transaction was recorded
+  (`recorded_at`, set with each record) at most seven days earlier, the row
+  goes back to `error` with `tx_hash`, `signed_tx` and `recorded_at` cleared
+  and the hash appended to `released_tx_hashes`. A row without `signed_tx` (recorded before these
   columns) is settled from its receipt alone and never released.
 - Every reconciler transition is fenced on `status = 'sent'` and the
   `tx_hash` the pass read, so an overlapping pass during a lease takeover
@@ -6040,11 +6042,16 @@ Invariants:
 - The re-armed claim checks `released_tx_hashes` before signing: a released
   transaction with a successful receipt is recorded again (`sent`) instead
   of sending another.
+- A NAME transfer's `error` row is re-armed only by a request for the same
+  `registrar`, `token_id` and `to_address`; another request with that key
+  is refused.
 
 Checkout writes `shop.usage_grants` on one more edge. The credits release
 worker (key `release:grant:{id}`) and the admin grant release (key
 `admin:release:{escrow_ref}`) mark a grant `released` once its release is
-sent. The statement that releases a dead escrow `release` row also sets
+sent, fenced on that `shop.escrow_actions` row still being `sent` or
+`confirmed`: a release released as dead between the send and the mark leaves
+the grant `active`. The statement that releases a dead escrow `release` row also sets
 that grant (matched by that key and by its `collection` and `token_id`) from
 `released` back to `active`, so the worker releases the item again under the
 same key. A dead reclaim leaves its grant `revoked`; the admin reclaim

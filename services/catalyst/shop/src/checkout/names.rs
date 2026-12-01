@@ -395,14 +395,19 @@ pub async fn transfer(
 
     // The claim time fences this caller's record and failure mark.
     let claimed_at = crate::evm::now();
+    let target = TransferTarget {
+        registrar: format!("{registrar:#x}"),
+        token_id: token_id.to_string(),
+        to_address: format!("{to:#x}"),
+    };
     let claim = claim_name_transfer(
         &state.pool,
         &NameTransferClaim {
             key: &key,
-            registrar: &format!("{registrar:#x}"),
-            token_id: &token_id.to_string(),
+            registrar: &target.registrar,
+            token_id: &target.token_id,
             from_address: &format!("{relayer:#x}"),
-            to_address: &format!("{to:#x}"),
+            to_address: &target.to_address,
             chain_id: chain_id_column(chain_id)?,
         },
         claimed_at,
@@ -410,7 +415,7 @@ pub async fn transfer(
     .await?;
 
     if !claim.claimed
-        && let Some(tx) = resume_transfer(&state, signer, &key, claim).await?
+        && let Some(tx) = resume_transfer(&state, signer, &key, claim, &target).await?
     {
         return Ok(Json(json!({ "ok": true, "txHash": tx })));
     }
@@ -432,11 +437,20 @@ pub async fn transfer(
     Ok(Json(json!({ "ok": true, "txHash": tx })))
 }
 
+/// The registrar, token and recipient a transfer request names, as the
+/// claim stores them.
+struct TransferTarget {
+    registrar: String,
+    token_id: String,
+    to_address: String,
+}
+
 async fn resume_transfer(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claim: Claim,
+    target: &TransferTarget,
 ) -> Result<Option<String>, ApiError> {
     let tx_hash = claim.tx_hash.clone();
 
@@ -463,6 +477,22 @@ async fn resume_transfer(
         }
         "error" => {
             if !claim.rearmed {
+                let same: Option<bool> = sqlx::query_scalar(
+                    "SELECT registrar = $2 AND token_id = $3 AND to_address = $4 \
+                     FROM shop.name_transfers WHERE idempotency_key = $1",
+                )
+                .bind(key)
+                .bind(&target.registrar)
+                .bind(&target.token_id)
+                .bind(&target.to_address)
+                .fetch_optional(&state.pool)
+                .await?;
+                if same == Some(false) {
+                    return Err(ApiError::Conflict(format!(
+                        "name transfer {key:?} was claimed for another registrar, token or \
+                         recipient; use a new key for this transfer"
+                    )));
+                }
                 return Err(ApiError::Conflict(format!(
                     "name transfer {key:?} changed state concurrently; retry"
                 )));
