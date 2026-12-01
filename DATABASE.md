@@ -187,7 +187,9 @@ names it (its own `content.failed_deployments` rows aside, since a retry
 fetches the entity again), and a corrupt entity file is moved aside and its
 moved bytes re-verified there before they are unlinked (a valid moved copy
 goes back unless a newer one took the path), so a valid copy another
-process stores without the lock meanwhile stays. So neither removes a valid entity
+process stores without the lock meanwhile stays. After a corrupt-file
+eviction finds the lock busy, its process leaves that entity's file for 5
+minutes. So neither removes a valid entity
 file of a deployment another process committed, and a sync leader that buffered
 the entity stores it again in its flush. So the unlinks that skip the age
 floor never remove a file a content deployment commits: the history prune
@@ -210,7 +212,9 @@ unless present, in the row's transaction): the asset-pack catalogue build
 camera-reel import, community thumbnails and contents, MLS blobs, cached
 profile images, worlds settings thumbnails, event posters, outfit
 thumbnails and the snapshot generator's window files (stored first, then
-checked again with the `content.snapshots` row). One collector run at a time
+checked again with the `content.snapshots` row, the shared side taken after
+the snapshot rows lock so a wait behind the deleter repair holds no store
+lock). One collector run at a time
 holds the run lock across the fleet; `POST /gc` answers busy and
 `catalyst storage gc` exits with an error while another run holds it. A worlds mirror pass re-checks the blobs its rows name under
 the shared side and fails when one is gone, for the next pass to fetch
