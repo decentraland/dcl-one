@@ -35,6 +35,7 @@ const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(max,valu
 export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes: Uint8Array, rootTracks:Uint8Array,
   banks: readonly PoseBank[], random:()=>number, walkControl:GaspMoverWalkControl='requested-gait') {
   const blendSpaces=new Set(meta.clips.blendSpaces.map(space=>space.path))
+  const updatedBlendSlots=new Set<number>()
   const previousCurves:Record<string,number|undefined>={}
   const drive = createGaspMoverGroundDrive(walkControl)
   const poseSearch = createGaspMoverPoseRuntime(meta.chooser,banks,random)
@@ -57,9 +58,10 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   let animationState = '', animationName = '', phase = 0, searches = 0
   let animationFrame=0,nonzeroX=0,nonzeroY=0
 
-  function reset(yaw=0,cameraYaw=yaw,animationBootFrames=0) {
-    drive.reset(0,0,yaw,cameraYaw)
+  function reset(yaw=0,cameraYaw=yaw,{animationBootFrames=0,clockBootFrames=0}={}) {
+    drive.reset(0,0,yaw,cameraYaw,clockBootFrames)
     poseSearch.reset()
+    updatedBlendSlots.clear()
     for (const name of dynamicCurves) previousCurves[name]=undefined
     animation.reset()
     rootYaw=yaw-yawQuarterTurn
@@ -80,7 +82,7 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
     if(animationBootFrames>0) {
       const idle={forward:0,right:0,walk:false,sprint:false,cameraYaw}
       for (let i=0;i<animationBootFrames;i++) step(idle,Math.fround(1/60))
-      drive.reset(0,0,yaw,cameraYaw)
+      drive.reset(0,0,yaw,cameraYaw,clockBootFrames)
     }
   }
 
@@ -93,6 +95,7 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
 
   function step(input: Readonly<GaspMoverControl>, dt:number) {
     const moved=drive.step(input,dt)
+    if(feet)mesh[2]=feet.updateGround(Boolean(moved.vx||moved.vz),dt)
     if(Math.hypot(moved.vx,moved.vz)>.05){
       nonzeroX=moved.vz*100
       nonzeroY=moved.vx*100
@@ -119,12 +122,15 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
         preferLoop:false,turnInPlaceSteering:0,tags:decision.selection.settings.tags}
       searches++
     }
-    animation.updateRates(({asset,phase})=>{
-      const blendSpace=blendSpaces.has(asset)
-      // The Blueprint reads the last evaluated AnimInstance curves when the sample is a BlendSpace.
-      const has=(name:string)=>blendSpace ? previousCurves[name]!==undefined : timing.hasCurve(asset,name)
+    animation.updateRates(({asset,phase,slot})=>{
+      // UE evaluates the PlayRate pin before the sample graph binds its player
+      // on that slot's first update. The Blueprint then reads instance curves,
+      // just as it does when the active asset is a BlendSpace.
+      const readInstanceCurves=!updatedBlendSlots.has(slot)||blendSpaces.has(asset)
+      updatedBlendSlots.add(slot)
+      const has=(name:string)=>readInstanceCurves ? previousCurves[name]!==undefined : timing.hasCurve(asset,name)
       if(!has('MoveData_Speed')||!has('Enable_Warping'))return 1
-      const curve=(name:string,fallback:number)=>blendSpace ? previousCurves[name]??fallback :
+      const curve=(name:string,fallback:number)=>readInstanceCurves ? previousCurves[name]??fallback :
         timing.hasCurve(asset,name)?timing.curve(asset,phase,name):fallback
       const authoredSpeed=curve('MoveData_Speed',0)
       const warp=curve('Enable_Warping',0)
@@ -212,6 +218,7 @@ export function createGaspMoverLive(meta: Readonly<GaspLiveManifest>, clipBytes:
   }
 
   return {reset,step,state,orientations,path,joints,componentPose:animation.componentPose,
+    predictStepDisplacement:drive.predictStepDisplacement,
     sampleCurve:(name:string)=>timing.blendedCurve(animation.layers,name),
     get layers(){return animation.layers},get footSignals(){return feet?.signals()},
     get orientationSignals(){return orientationWarp&&animation.layers.map(layer=>

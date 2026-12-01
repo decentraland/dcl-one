@@ -29,8 +29,27 @@ const observed=new Map(worker.map(row=>[row[1],{
   t:row[16]===undefined?(row[1]-1)/scenario.fps:timeByFrame.get(row[16]),
   x:row[10],z:row[11],vx:row[12],vz:row[13],yaw:row[9]*degrees,
 }]).filter(([,row])=>Number.isFinite(row.t)&&row.t<=expected[expected.length-1].t))
-const capsule=measureGround(expected,engineTrack(engine[0],engineFrames,scenario).track)
-const sourceMannequin=measureGround(expected,[...observed.values()])
+const physical=engineTrack(engine[0],engineFrames,scenario).track
+const solved=[...observed.values()]
+const capsule=measureGround(expected,physical)
+const sourceMannequin=measureGround(expected,solved)
+let solverToCapsule, capsuleLead
+if (worker.some(row=>row[16]!==undefined)) {
+  const capsuleByTime=new Map(physical.map(row=>[row.t,row]))
+  const paired=solved.map(row=>capsuleByTime.get(row.t))
+  assert(paired.every(Boolean),'Stamped solver updates lack matching capsule snapshots')
+  solverToCapsule=measureGround(solved,paired)
+  let total=0,moving=0,ahead=0
+  for (const [i,row] of solved.entries()) {
+    const speed=Math.hypot(row.vx,row.vz)
+    if(speed<=1)continue
+    const separation=((paired[i].x-row.x)*row.vx+(paired[i].z-row.z)*row.vz)/speed
+    total+=separation
+    moving++
+    if(separation>0)ahead++
+  }
+  if(moving)capsuleLead={samples:moving,ahead,meanMetres:total/moving}
+}
 const rig = new Map()
 for (const packet of right) {
   const movement=observed.get(packet.tick)
@@ -84,7 +103,8 @@ const limit=engine[0].extra.dt_mode==='fixed'?.075:.12
 const pass=laneSamples.length===sampled.length && Number.isFinite(laneAnchorError) && laneStartDistance<=1.1 &&
   capsule.span>=.97 && sourceMannequin.span>=.97 && capsule.positionMax<=limit && sourceMannequin.positionMax<=limit &&
   comparable.length>=expected.length*.8 && worst?.error<=.035
-console.log(JSON.stringify({scenario:scenario.id,capsule,sourceMannequin,laneSamples:laneSamples.length,laneAnchorError,laneStartDistance,laneMaxDistance,
+console.log(JSON.stringify({scenario:scenario.id,capsule,sourceMannequin,solverToCapsule,capsuleLead,
+  laneSamples:laneSamples.length,laneAnchorError,laneStartDistance,laneMaxDistance,
   completeRigUpdates:sampled.length,incompleteRigUpdates:rig.size-sampled.length,directFootFrames,
   interpolatedFootFrames:comparable.length-directFootFrames,comparableFootFrames:comparable.length,
   supportWindows:support.length,worstSupport:worst,pass}))

@@ -50,7 +50,7 @@ export async function validateGaspTrace(path, tape, {selfTest, allowCmc} = {}) {
   for (const [i, row] of rows.entries()) {
     assert.equal(row.type, 'frame')
     assert.equal(row.tick, i)
-    assert(Math.abs(row.dt - 1 / HZ) < 1e-6, `Invalid dt on tick ${i}`)
+    assert(Math.abs(row.dt - (tape.frames[i].deltaSeconds ?? 1 / HZ)) < 1e-6, `Invalid dt on tick ${i}`)
     assert.deepEqual(row.input, tape.frames[i], `Input tape drift on tick ${i}`)
     activity += Number(row.actions.some(input => input.value.some(v => v !== 0)))
     animationFrames += Number(row.blendStackSources?.length > 0)
@@ -109,6 +109,8 @@ async function main() {
   const allowCmc = args.includes('--allow-cmc')
   const selfTest = args.includes('--self-test')
   const prepareOnly = args.includes('--prepare-only')
+  const literal = args.includes('--literal')
+  assert(!literal || !args.includes('--extra'), 'Literal tapes cannot be mixed with generated scenarios')
   const paths = args.filter(arg => !arg.startsWith('--'))
   assert(paths.length || args.includes('--extra'), 'Supply 60 Hz LOCOMOTION input tapes or --extra')
   assert(prepareOnly || project, 'Pass the instrumented project .uproject or --prepare-only')
@@ -116,13 +118,14 @@ async function main() {
   const cases = await Promise.all(paths.map(async file => JSON.parse(await readFile(file, 'utf8'))))
   if (args.includes('--extra')) cases.push(...lateralReversals, cameraCircle)
   for (const scenario of cases) {
-    assert(/^[\w.-]+$/.test(scenario.id), 'Invalid scenario filename')
-    const tape = gaspTape(scenario, {walk: walkKey, sprint: sprintKey, jump: jumpKey,
+    const tape = literal ? scenario : gaspTape(scenario, {walk: walkKey, sprint: sprintKey, jump: jumpKey,
       walkToggle: args.includes('--walk-toggle')})
-    const tapePath = join(output, scenario.id + '.tape.json')
+    assert(typeof tape.name === 'string' && /^[\w.-]+$/.test(tape.name), 'Invalid scenario filename')
+    assert(Array.isArray(tape.frames) && tape.frames.length>0 && Array.isArray(tape.captureTicks), 'Invalid replay tape')
+    const tapePath = join(output, tape.name + '.tape.json')
     await writeFile(tapePath, JSON.stringify(tape, null, 2))
     if (prepareOnly) continue
-    const prefix = join(output, scenario.id + (render ? '.render' : '.headless'))
+    const prefix = join(output, tape.name + (render ? '.render' : '.headless'))
     const trace = prefix + '.ndjson'
     const shots = prefix + '.shots'
     if (render) await mkdir(shots, {recursive: true})

@@ -15,6 +15,7 @@ const baseline = process.argv.includes('--baseline')
 const arcade = process.argv.includes('--arcade')
 const review = process.argv.includes('--review')
 const video = process.argv.includes('--video')
+const screenshots = !process.argv.includes('--no-screenshots')
 const staged = process.argv.includes('--staged')
 const contact = process.argv.includes('--contact')
 const simple = process.argv.includes('--simple-study')
@@ -39,7 +40,7 @@ let onlyCase = process.argv.find(arg => arg.startsWith('--case='))?.slice(7).spl
 const caseFiles = process.argv.filter(arg => arg.startsWith('--case-file=')).map(arg => arg.slice(12))
 assert(runTag === undefined || /^[a-z0-9-]+$/.test(runTag), 'Use a simple capture tag')
 const [checkout, browserOrigin = 'http://localhost:5173'] = process.argv.slice(2)
-  .filter(arg => !['--headed', '--baseline', '--arcade', '--review', '--video', '--staged', '--contact', '--simple-study', '--reference-replay', '--references', '--fixed', '--external', '--gizmos','--profile-check','--native-rig','--pose-audit','--ground-motion','--coverage','--cmu-walk','--require-live-player','--require-frame-input'].includes(arg)
+  .filter(arg => !['--headed', '--baseline', '--arcade', '--review', '--video', '--no-screenshots', '--staged', '--contact', '--simple-study', '--reference-replay', '--references', '--fixed', '--external', '--gizmos','--profile-check','--native-rig','--pose-audit','--ground-motion','--coverage','--cmu-walk','--require-live-player','--require-frame-input'].includes(arg)
     && !arg.startsWith('--tag=') && !arg.startsWith('--case=') && !arg.startsWith('--case-file=') && !arg.startsWith('--suite=') && !arg.startsWith('--reference-mode='))
 assert(!caseFiles.length || references && review && !paritySuite, 'Local cases are for reference review')
 assert(!(baseline && arcade), 'Choose one portable')
@@ -187,7 +188,7 @@ async function capture(name, onRunning, minimumMs = 0) {
     for (;;) {
       const status = JSON.parse(await con('/movement_trace status', paritySuite ? 60000 : 8000))
       if (status.phase === 'failed') throw Error(status.error)
-      if (status.phase === 'running' && visual && !video && !pictures) {
+      if (status.phase === 'running' && visual && screenshots && !video && !pictures) {
         pictures = recordFrames(name, () => recording)
       }
       if (status.phase === 'running' && onRunning) {
@@ -563,11 +564,15 @@ async function captureArcadeReview(mode = referenceMode) {
     const captureWorker=paired && (poseAudit || nativeRig || cppReference || ['orpan','emm','ponton','voxell','sousa','carousel','gasp'].includes(referenceMode) || (referenceMode==='o3de' && visual && !fixed))
     let workerStart=Infinity
     const packetMarker='[mm-'+(referenceMode==='gasp-cmc' ? 'gasp' : referenceMode)+'-trace] '
+    const warmupMarker='[mm-gasp-warmup] '
+    const packedRigMarker='[mm-gasp-rig-frame] ',rigBonesMarker='[mm-gasp-rig-bones] '
     const messages=new Map()
     function collect() {
       for(const line of driver.consoleMessages()) {
         if(line.at<workerStart) continue
-        if(line.text.includes(packetMarker)||line.text.includes(gaspInputMarker)||line.text.includes('[mm-right-rig] ')||line.text.includes('[mm-capture-outfit] '))
+        if(line.text.includes(packetMarker)||line.text.includes(gaspInputMarker)||line.text.includes(warmupMarker)||
+            line.text.includes('[mm-right-rig] ')||line.text.includes(packedRigMarker)||line.text.includes(rigBonesMarker)||
+            line.text.includes('[mm-capture-outfit] '))
           messages.set(line.at+' '+line.text,line)
       }
     }
@@ -607,10 +612,22 @@ async function captureArcadeReview(mode = referenceMode) {
       await writeFile(new URL(captureName+'.perf.json',output),JSON.stringify(perf))
     }
     if (captureWorker) {
+      const expectedFrames=new Set(frames.map(row=>row.extra?.engine_frame))
+      const lastEngineFrame=frames.at(-1)?.extra?.engine_frame
       await lib.waitFor(()=>{
         collect()
-        if(requireFrameInput)return workerBatches().some(([,rows])=>rows.at(-1)[17]>=entry.duration-.05)
-        return workerBatches().some(([,rows])=>rows.at(-1)[1]>=Math.round(entry.duration*(referenceMode==='carousel'?50:60)))
+        const batches=workerBatches()
+        if(requireFrameInput){
+          const run=batches.at(-1)?.[0]
+          const inputs=[...messages.values()].flatMap(({text})=>{
+            const packet=parseGaspInput(text)
+            return packet&&packet.run===run?[packet]:[]
+          })
+          if(!inputs.some(packet=>packet.samples.some(([frame])=>frame===lastEngineFrame)))return false
+          const published=new Set(batches.flatMap(([id,rows])=>id===run?rows.map(row=>row[16]):[]))
+          return inputs.every(packet=>!expectedFrames.has(packet.through)||published.has(packet.through))
+        }
+        return batches.some(([,rows])=>rows.at(-1)[1]>=Math.round(entry.duration*(referenceMode==='carousel'?50:60)))
       },{timeout:8000,what:referenceMode+' worker replay rows'})
       const all=workerBatches(), run=all.at(-1)[0]
       const outfit=[...messages.values(),...driver.consoleMessages()].flatMap(({text})=>{
@@ -629,10 +646,45 @@ async function captureArcadeReview(mode = referenceMode) {
         return packet?.run===run?[packet]:[]
       })
       if(inputs.length)await writeFile(new URL(captureName+'.input-frames.json',output),JSON.stringify(inputs))
+      const warmupChunks=[...messages.values()].flatMap(({text})=>{
+        const start=text.indexOf(warmupMarker)
+        if(start<0)return []
+        const match=/^(\{.*\})/.exec(text.slice(start+warmupMarker.length))
+        assert(match,'Incomplete GASP warmup packet')
+        const chunk=JSON.parse(match[1])
+        return chunk.run===run?[chunk]:[]
+      }).sort((a,b)=>a.offset-b.offset)
+      if(warmupChunks.length){
+        const {initialYaw,initialCameraYaw,frozenCount,total,clockBootFrames}=warmupChunks[0]
+        const warmup=[]
+        for(const chunk of warmupChunks){
+          assert.equal(chunk.offset,warmup.length,'Missing or repeated GASP warmup packet')
+          warmup.push(...chunk.warmup)
+        }
+        assert.equal(warmup.length,total,'Incomplete GASP warmup')
+        await writeFile(new URL(captureName+'.warmup.json',output),JSON.stringify({run,initialYaw,initialCameraYaw,frozenCount,clockBootFrames,warmup}))
+      }
       if(requireFrameInput && !auditGaspInput(captureName,frames,inputs).passed)process.exitCode=1
       if (nativeRig || poseAudit) {
         const marker='[mm-right-rig] '
+        const packed=(text,tag)=>{
+          const start=text.indexOf(tag)
+          if(start<0)return undefined
+          const match=/^(\{.*\})/.exec(text.slice(start+tag.length))
+          assert(match,'Incomplete packed GASP rig packet')
+          return JSON.parse(match[1])
+        }
+        const names=[...messages.values()].map(({text})=>packed(text,rigBonesMarker)).find(row=>row?.run===run)?.names
         const samples=[...messages.values()].flatMap(({text})=>{
+          const compact=packed(text,packedRigMarker)
+          if(compact?.run===run){
+            const {data,...header}=compact
+            const bytes=Buffer.from(data,'base64')
+            assert(Array.isArray(names)&&names.length===header.total&&bytes.length===header.total*14,'Invalid packed GASP rig snapshot')
+            const joints=names.map((name,bone)=>[name,...Array.from({length:7},(_,i)=>
+              bytes.readInt16LE(bone*14+i*2)/(i<3?10000:32767))])
+            return [{...header,first:0,joints}]
+          }
           const start=text.indexOf(marker)
           if(start<0) return []
           const match=/^(\{.*\})/.exec(text.slice(start+marker.length))

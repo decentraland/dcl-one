@@ -410,7 +410,7 @@ public:
             return;
         }
         FApp::SetUseFixedTimeStep(true);
-        FApp::SetFixedDeltaTime(StepSeconds);
+        FApp::SetFixedDeltaTime(BootFrames > 0 ? StepSeconds : FrameSeconds[0]);
         Pre = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FGaspNativeTrace::BeforeActors);
         Post = FWorldDelegates::OnWorldPostActorTick.AddRaw(this, &FGaspNativeTrace::AfterActors);
     }
@@ -432,8 +432,17 @@ private:
         if (!Tape->TryGetArrayField(TEXT("frames"), Values)) return false;
         for (const auto& Value : *Values)
         {
-            if (!Value->AsObject()) return false;
-            Frames.Add(Value->AsObject());
+            const FRow Frame = Value->AsObject();
+            if (!Frame) return false;
+            double Seconds = StepSeconds;
+            if (Frame->HasField(TEXT("deltaSeconds")))
+            {
+                if (!Frame->TryGetNumberField(TEXT("deltaSeconds"), Seconds) ||
+                    !FMath::IsFinite(Seconds) || Seconds <= 0.0 || Seconds > 0.25) return false;
+                bSampledTime = true;
+            }
+            Frames.Add(Frame);
+            FrameSeconds.Add(Seconds);
         }
         const FValues* Ticks = nullptr;
         if (Tape->TryGetArrayField(TEXT("captureTicks"), Ticks))
@@ -569,11 +578,15 @@ private:
             if (auto* Mesh = FindMesh(Pawn, MeshName))
                 Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
         }
-        if (Waited++ < BootFrames) return;
-        if (Tick >= Frames.Num()) return;
-        if (!FMath::IsNearlyEqual(static_cast<double>(DeltaSeconds), StepSeconds, 1e-6))
+        if (Waited++ < BootFrames)
         {
-            Fail(TEXT("Game delta is not 1/60. Check game time dilation and fixed-step launch options."));
+            if (Waited == BootFrames) FApp::SetFixedDeltaTime(FrameSeconds[0]);
+            return;
+        }
+        if (Tick >= Frames.Num()) return;
+        if (!FMath::IsNearlyEqual(static_cast<double>(DeltaSeconds), FrameSeconds[Tick], 1e-6))
+        {
+            Fail(TEXT("Game delta differs from the tape. Check game time dilation and fixed-step launch options."));
             return;
         }
         if (Tick == 0) RecordHeader(World, PC, Pawn);
@@ -624,6 +637,7 @@ private:
         Header->SetNumberField(TEXT("stockPawnChanges"), CycleAttempts);
         Header->SetBoolField(TEXT("nullRhi"), bHeadless);
         Header->SetBoolField(TEXT("selfTest"), bSelfTest);
+        Header->SetBoolField(TEXT("sampledTime"), bSampledTime);
         Header->SetNumberField(TEXT("fps"), 60);
         Header->SetObjectField(TEXT("tape"), Tape);
         Write(MoveTemp(Header));
@@ -670,7 +684,7 @@ private:
         Record->SetStringField(TEXT("type"), TEXT("frame"));
         Record->SetNumberField(TEXT("tick"), Tick);
         Record->SetNumberField(TEXT("dt"), DeltaSeconds);
-        Record->SetNumberField(TEXT("time"), Tick * StepSeconds);
+        Record->SetNumberField(TEXT("time"), bSampledTime ? SampledTime : Tick * StepSeconds);
         Record->SetObjectField(TEXT("input"), Frames[Tick]);
         Record->SetNumberField(TEXT("cameraYawDegrees"), PC->GetControlRotation().Yaw);
         Record->SetArrayField(TEXT("actor"), TransformValues(Pawn->GetActorTransform()));
@@ -709,6 +723,7 @@ private:
             const FString Path = FPaths::Combine(ShotsDir, FString::Printf(TEXT("tick%06d.png"), Tick));
             FScreenshotRequest::RequestScreenshot(Path, false, false);
         }
+        SampledTime += FrameSeconds[Tick];
         if (++Tick == Frames.Num())
         {
             for (FKey HeldKey : Held) PC->InputKey(FInputKeyEventArgs::CreateSimulated(HeldKey, IE_Released, 0.f));
@@ -718,8 +733,12 @@ private:
             Write(MoveTemp(Complete));
             Output.Reset();
             bDone = true;
-            UE_LOG(LogGaspNativeTrace, Display, TEXT("Wrote %d fixed input/pose frames to %s"), Tick, *Destination);
+            UE_LOG(LogGaspNativeTrace, Display, TEXT("Wrote %d input/pose frames to %s"), Tick, *Destination);
             FPlatformMisc::RequestExit(false, TEXT("GaspNativeTrace"));
+        }
+        else if (bSampledTime)
+        {
+            FApp::SetFixedDeltaTime(FrameSeconds[Tick]);
         }
     }
 
@@ -789,12 +808,15 @@ private:
     TUniquePtr<FArchive> Output;
     FRow Tape;
     TArray<FRow> Frames;
+    TArray<double> FrameSeconds;
     TSet<FKey> Held;
     TSet<int32> CaptureTicks;
     FKey WalkKey = EKeys::LeftControl, SprintKey = EKeys::LeftShift, JumpKey = EKeys::SpaceBar, CycleKey;
     FDelegateHandle Pre, Post;
     TWeakObjectPtr<UWorld> ActiveWorld;
     int32 Tick = 0, Waited = 0, BootFrames = 60, CycleDelay = 0, CycleAttempts = 0;
+    double SampledTime = 0.0;
+    bool bSampledTime = false;
     bool bDone = false, bAllowCmc = false, bHeadless = false, bWalkToggle = false, bPreviousWalk = false;
     bool bSelfTest = false, bSelfTestConfigured = false, bCycleStockPawn = false;
 };

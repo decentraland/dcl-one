@@ -11,6 +11,11 @@ export type GaspFootPlacementSettings = GaspFootPinSettings & {
 }
 
 type Leg = {thigh:number,calf:number,foot:number,ball:number,ik:number}
+// Stock Mover's mesh origin on its level floor before and after the first
+// walking floor adjustment. These are offsets from the collision surface.
+export const gaspSpawnMeshHeightCm = 2
+const gaspWalkingMeshHeightCm = .275
+const rootDampingStrength = Math.fround(2 / Math.fround(.15))
 const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(max,value))
 const zRotation=(yaw:number):Quat=>[0,0,Math.sin(yaw/2),Math.cos(yaw/2)]
 const p=(pose:Float32Array,index:number):Vec=>[pose[index*7],pose[index*7+1],pose[index*7+2]]
@@ -43,12 +48,13 @@ export function gaspAlignLegBone(source:Quat,primary:Vec,plane:Vec,right:boolean
 type PelvisLeg = {hip:Vec,ankleGoal:Vec,animatedToe:Vec,targetToe:Vec,maximumReach:number}
 
 /** Native flat-ground pelvis target in a common frame with both ankle controls. */
-export function gaspPelvisTarget(pelvis:Vec,animatedPelvis:Vec,legs:ReadonlyArray<Readonly<PelvisLeg>>):Vec {
+export function gaspPelvisTarget(pelvis:Vec,animatedPelvis:Vec,legs:ReadonlyArray<Readonly<PelvisLeg>>,rootOffset=0):Vec {
   const left=sub(legs[0].targetToe,legs[0].animatedToe)
   const right=sub(legs[1].targetToe,legs[1].animatedToe)
-  let delta=add(sub(animatedPelvis,pelvis),[(left[0]+right[0])/2,(left[1]+right[1])/2,Math.max(left[2],right[2])])
+  let delta=add(sub(animatedPelvis,pelvis),[(left[0]+right[0])/2,(left[1]+right[1])/2,Math.max(left[2],right[2])-rootOffset])
   for(const {hip,ankleGoal,maximumReach} of legs) {
     const fromAnkle=sub(add(hip,delta),ankleGoal)
+    fromAnkle[2]+=rootOffset
     const distance=length(fromAnkle)
     if(distance>maximumReach)delta=add(delta,scale(fromAnkle,maximumReach/distance-1))
   }
@@ -64,6 +70,7 @@ export function gaspDampPelvis(previous:Vec,target:Vec,dt:number,time:number):Ve
 export function createGaspFlatFootPlacement(bones:readonly string[],parents:readonly number[],settings:Readonly<GaspFootPlacementSettings>) {
   const pelvis=bones.indexOf('pelvis')
   let pelvisOffset:Vec=[0,0,0]
+  let meshHeight=gaspSpawnMeshHeightCm, rootHeight=meshHeight, rootVelocity=0
   const legs=['l','r'].map(side=>{
     const leg:Leg={
       thigh:bones.indexOf('thigh_'+side),calf:bones.indexOf('calf_'+side),
@@ -80,6 +87,20 @@ export function createGaspFlatFootPlacement(bones:readonly string[],parents:read
   function reset() {
     for (const {pin} of legs) pin.reset()
     pelvisOffset=[0,0,0]
+    meshHeight=rootHeight=gaspSpawnMeshHeightCm
+    rootVelocity=0
+  }
+
+  function updateGround(moving:boolean,dt:number) {
+    if(moving)meshHeight=gaspWalkingMeshHeightCm
+    // RigVM's Critical Spring Damp smooths the root's world height as the
+    // movement component settles. The foot targets keep the undamped height.
+    const delta=Math.fround(dt), offset=rootHeight-meshHeight
+    const rate=rootVelocity+offset*rootDampingStrength
+    const decay=gaspInvExp(Math.fround(rootDampingStrength*delta))
+    rootHeight=meshHeight+decay*(offset+rate*delta)
+    rootVelocity=decay*(rootVelocity-rate*rootDampingStrength*delta)
+    return meshHeight
   }
 
   function apply(local:Float32Array,world:Float32Array,curve:(name:string)=>number,dt:number,meshYaw:number) {
@@ -94,7 +115,7 @@ export function createGaspFlatFootPlacement(bones:readonly string[],parents:read
       const animatedYaw=toeYaw(animatedToeRotation)
       const contact=curve(contactName)
       const target=pin.step({x:animatedToe[0],y:animatedToe[1],z:animatedToe[2],yaw:animatedYaw},contact,true,dt)
-      const targetToe:Vec=[target.x,target.y,Math.max(settings.minToeHeightCm??-Infinity,target.z)]
+      const targetToe:Vec=[target.x,target.y,Math.max(settings.minToeHeightCm??-Infinity,target.z-meshHeight)]
       sample.animatedToe=animatedToe
       sample.targetToe=targetToe
       sample.contact=contact
@@ -105,10 +126,12 @@ export function createGaspFlatFootPlacement(bones:readonly string[],parents:read
       const legLength=settings.legLengthsCm?.[index]??(length(sub(calf,sample.hip))+length(sub(oldFoot,calf)))
       sample.maximumReach=Math.max(length(sub(oldFoot,sample.hip)),legLength*settings.maxLegExtension)
     }
+    const rootOffset=rootHeight-meshHeight
+    local[2]+=rootOffset
     let worldPelvisOffset:Vec=[0,0,0]
     if(settings.pelvisSmoothingSeconds!==undefined){
       const animated=p(world,pelvis)
-      const target=gaspPelvisTarget(animated,animated,legs)
+      const target=gaspPelvisTarget(animated,animated,legs,rootOffset)
       // The control rig stores the damping state in mesh component space.
       const meshRotation=zRotation(meshYaw)
       const targetOffset=rotate(inverse(meshRotation),sub(target,animated))
@@ -116,6 +139,7 @@ export function createGaspFlatFootPlacement(bones:readonly string[],parents:read
       worldPelvisOffset=rotate(meshRotation,pelvisOffset)
       local.set(add(p(local,pelvis),rotate(inverse(q(world,parents[pelvis])),worldPelvisOffset)),pelvis*7)
     }
+    worldPelvisOffset[2]+=rootOffset
     for(const {leg,ankleGoal,ankleRotation,targetToe,maximumReach,side} of legs){
       solveLeg(local,world,parents,leg,ankleGoal,ankleRotation,targetToe,maximumReach,worldPelvisOffset,side==='r')
     }
@@ -126,7 +150,7 @@ export function createGaspFlatFootPlacement(bones:readonly string[],parents:read
       locked:pin.locked,weight:pin.weight}))
   }
 
-  return {reset,apply,signals}
+  return {reset,updateGround,apply,signals}
 }
 
 function solveLeg(local:Float32Array,world:Float32Array,parents:readonly number[],leg:Leg,

@@ -31,6 +31,7 @@ import {source as o3deHumanoid} from './o3de-bind.ts'
 import {itsAshnPlayer,type ItsAshnData} from './itsashn.ts'
 import {gaspPlayer,type GaspData} from './gasp.ts'
 import {createGaspMoverWorldLane} from './gasp-mover/world-lane.ts'
+import {encodeGaspRigTrace} from './gasp-mover/rig-trace.ts'
 import {createGaspMoverGroundDrive,type GaspMoverControl} from './gasp-mover/ground.ts'
 import {createGaspMoverLive,type GaspLiveManifest} from './gasp-mover/live.ts'
 import {installGaspAvatarPose,type GaspAvatarPose} from './gasp-mover/avatar-pose-wire.ts'
@@ -45,6 +46,7 @@ import replay from './voxell-running-turns.ts'
 import { playerAnimation,compactBankAssets,gaspCmcAnimation,kinemaAnimation,outgoingSousaTime } from './player-animation.ts'
 
 const TICK = 1 / 60
+const GASP_CLOCK_BOOT_FRAMES = 1
 const radians = Math.PI / 180
 const down = { x: 0, y: -1, z: 0 }
 const velocity = { x: 0, y: -1.5, z: 0 }
@@ -120,7 +122,13 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
   let gaspLive:ReturnType<typeof createGaspMoverLive> | undefined
   let gaspAvatarPose:ReturnType<typeof createGaspAvatarRetarget> | undefined
   const gaspFrameStream=createGaspMovementFrameStream()
+  const gaspRecentSteps:number[]=[]
+  const gaspRecentBatches:boolean[]=[]
+  const gaspNextDisplacement={x:0,z:0}
   let gaspInputTime=0
+  let gaspRigTraceRun=-1
+  let gaspWarmup:{run:number,initialYaw:number,initialCameraYaw:number,frozenCount:number,clockBootFrames:number,
+    warmup:[number|null,number,number][]}|undefined
   if(gaspInputFrames)installGaspMovementFrames(AvatarMovement.schema,AvatarMovementInfo.schema)
   const gaspLane = createGaspMoverWorldLane()
   let gaspLaneNeedsSeed = true
@@ -401,6 +409,9 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       previous = undefined
       gaspLaneNeedsSeed = true
       gaspFrameStream.reset()
+      gaspRecentSteps.length=0
+      gaspRecentBatches.length=0
+      gaspWarmup=undefined
       if (core) {
         const pointer = core._state() / 4
         state = core.HEAPF32.subarray(pointer, pointer + 7 + parents.length * 3)
@@ -531,8 +542,8 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     const sceneYaw = Quaternion.toEulerAngles(camera.rotation).y * radians
     const usesGaspFrames=gaspInputFrames&&Boolean(gaspLive||gaspMotor)
     const inputTail=usesGaspFrames?(info as typeof info & {movementInput?:GaspMovementInputTail}).movementInput:undefined
-    if (gaspMotor && firstAtSpawn) gaspMotor.reset(0,0,Quaternion.toEulerAngles(player.rotation).y*radians,sceneYaw)
-    if (gaspLive && firstAtSpawn) gaspLive.reset(Quaternion.toEulerAngles(player.rotation).y*radians,sceneYaw)
+    if (gaspMotor && firstAtSpawn) gaspMotor.reset(0,0,Quaternion.toEulerAngles(player.rotation).y*radians,sceneYaw,GASP_CLOCK_BOOT_FRAMES)
+    if (gaspLive && firstAtSpawn) gaspLive.reset(Quaternion.toEulerAngles(player.rotation).y*radians,sceneYaw,{clockBootFrames:GASP_CLOCK_BOOT_FRAMES})
     const inputX = (x*Math.cos(sceneYaw) + z*Math.sin(sceneYaw)) / length
     const inputZ = (z*Math.cos(sceneYaw) - x*Math.sin(sceneYaw)) / length
     const isHolden = mode > 0 && mode < 3
@@ -562,8 +573,8 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       else if (isVoxell) { voxellStartYaw=sceneYaw; voxell!.reset(Math.PI-sceneYaw); replayTick=undefined }
       else if (isO3de) o3de!.reset(sceneYaw)
       else if (isItsAshn) { itsAshnStartYaw=sceneYaw; itsAshn!.reset(itsAshnStartYaw) }
-      else if (gaspLive) gaspLive.reset(0,sceneYaw)
-      else if (gaspMotor) gaspMotor.reset(0,0,0,sceneYaw)
+      else if (gaspLive) gaspLive.reset(0,sceneYaw,{clockBootFrames:GASP_CLOCK_BOOT_FRAMES})
+      else if (gaspMotor) gaspMotor.reset(0,0,0,sceneYaw,GASP_CLOCK_BOOT_FRAMES)
       else if (isGasp) gasp!.reset(sceneYaw)
       else if (isKinema) kinema!.reset()
       else if (isEmm) emm!.reset()
@@ -572,12 +583,16 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       else sousa!.reset()
       gaspLaneNeedsSeed = true
       if(usesGaspFrames)gaspFrameStream.reset(inputTail)
+      gaspRecentSteps.length=0
+      gaspRecentBatches.length=0
       gaspInputTime=0
       animation.reset()
       remainder = 0
       parityWarmup = isCarousel ? 50 : 60
       if (captureInput) {
         traceTicks=-1;traceBatch=[];traceRun++
+        gaspWarmup=gaspLive?{run:traceRun,initialYaw:0,initialCameraYaw:sceneYaw,frozenCount:0,
+          clockBootFrames:GASP_CLOCK_BOOT_FRAMES,warmup:[]}:undefined
         const base=AvatarBase.getOrNull(engine.PlayerEntity)
         const outfit=AvatarEquippedData.getOrNull(engine.PlayerEntity)
         if (base && outfit) console.log('[mm-capture-outfit] '+JSON.stringify({
@@ -586,9 +601,18 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
       }
       inspector.debug.replay = false
     }
+    function recordGaspWarmup() {
+      if(!gaspWarmup)return
+      const {warmup,...metadata}=gaspWarmup
+      for(let offset=0;offset<warmup.length;offset+=10) {
+        console.log('[mm-gasp-warmup] '+JSON.stringify({...metadata,offset,total:warmup.length,warmup:warmup.slice(offset,offset+10)}))
+      }
+      gaspWarmup=undefined
+    }
     if (!inputTail && parityWarmup === 0 && (x || z || turn || jump)) {
       parityWarmup = undefined
       if (captureInput) traceTicks=0
+      recordGaspWarmup()
     }
     if (inspector.debug.replay && isVoxell && skinReady) {
       voxell!.reset(Math.PI)
@@ -610,6 +634,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     remainder = Math.min(.25, remainder + elapsed)
     const tick=isCarousel ? carousel!.dt : TICK
     const consumedGroundInput:number[][]|undefined=groundedMovement && (traceTicks>=0||inputTail) ? [] : undefined
+    let gaspStepDt=0,gaspStepX=0,gaspStepZ=0
     function advanceGasp(control:Readonly<GaspMoverControl>,delta:number) {
       if(gaspLive)gaspLive.step(control,delta)
       else if(gaspMotor){
@@ -626,6 +651,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
         if(parityWarmup===0&&(control.right||control.forward)){
           parityWarmup=undefined
           traceTicks=0
+          recordGaspWarmup()
         }
         if(parityWarmup===undefined){
           if(traceTicks>=0){
@@ -633,14 +659,23 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
             gaspInputTime+=delta
           }
           if(delta===0)return
+          const beforeX=state![0],beforeZ=state![1]
           advanceGasp(control,delta)
+          gaspStepDt=delta
+          gaspStepX=state![0]-beforeX
+          gaspStepZ=state![1]-beforeZ
+          gaspRecentSteps.push(delta)
+          if(gaspRecentSteps.length>5)gaspRecentSteps.shift()
           consumedGroundInput?.push([control.right,control.forward,Number(control.walk),Number(control.sprint),control.cameraYaw/radians])
           vx+=state![3]
           vz+=state![4]
           steps++
         }else if(parityWarmup>0 && delta>0) {
+          gaspWarmup?.warmup.push([source.frame,delta,control.cameraYaw])
           advanceGasp({right:0,forward:0,cameraYaw:control.cameraYaw,walk:false,sprint:false},delta)
           if(--parityWarmup===0)armGasp()
+        }else if(gaspWarmup&&parityWarmup===0){
+          gaspWarmup.frozenCount++
         }
       })
       if(inputSamples.length) {
@@ -667,7 +702,10 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
           else if (isVoxell) voxell!.step(0,0,false)
           else if (isO3de) o3de!.step(0,0,sceneYaw)
           else if (isItsAshn) itsAshn!.step(0,0)
-          else if (gaspLive||gaspMotor) advanceGasp({right:0,forward:0,cameraYaw:stepYaw,walk:false,sprint:false},tick)
+          else if (gaspLive||gaspMotor) {
+            gaspWarmup?.warmup.push([null,tick,stepYaw])
+            advanceGasp({right:0,forward:0,cameraYaw:stepYaw,walk:false,sprint:false},tick)
+          }
           else if (isGasp) gasp!.step(0,0)
           else if (isKinema) kinema!.step({right:0,forward:0,cameraYaw:stepYaw/radians,walk:false,sprint:false})
           else if (isEmm) emm!.step(0,0)
@@ -678,7 +716,7 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
             const names = ['Simple','Classic','Learned','Ponton','Voxell','Sousa','OrpanAp','Carousel','EMM','O3DE','ItsAshn']
             console.log('[mm-references] '+(isKinema ? 'Kinema' : isGasp ? 'GASP' : names[mode])+' parity start armed')
           }
-        }
+        } else if (gaspWarmup) gaspWarmup.frozenCount++
       } else if (core) core._step(input.x/stepLength,input.z/stepLength,isHolden?input.strafe:input.sprint,
         isHolden?0:input.strafe,(mode ? 0 : Math.PI)-stepYaw)
       else if (isVoxell) {
@@ -777,10 +815,48 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
         const rootX=xSign*positionScale*(state[0]+remainder*state[3])
         const rootZ=zSign*positionScale*(state[1]+remainder*state[4])
         // Explorer holds the last issued velocity between scene updates.
-        // Use the solver's cumulative displacement to repay that integration error.
-        const horizon=Math.max(.05,Math.min(.12,elapsed*2))
-        velocity.x=xSign*positionScale*state[3]+(rootX+groundOrigin.x-position.x)/horizon
-        velocity.z=zSign*positionScale*state[4]+(rootZ+groundOrigin.z-position.z)/horizon
+        // The stamped solver root is already at the end of the current physics
+        // step. Correct only the error left after that step's velocity integral.
+        const applyTime=inputTail?info.stepTime||0:0
+        // A long frame still integrates velocity over its full delta. Keep the
+        // correction gain at most one even when the previous update was short.
+        let horizon=inputTail?Math.max(applyTime,.05):Math.max(.05,Math.min(.12,elapsed*2))
+        // Mover integrates whole milliseconds. Use realized displacement per
+        // stamped frame rather than the velocity at the end of that frame.
+        let targetVX=xSign*positionScale*(gaspStepDt?gaspStepX/gaspStepDt:state[3])
+        let targetVZ=zSign*positionScale*(gaspStepDt?gaspStepZ/gaspStepDt:state[4])
+        let appliedVX=targetVX,appliedVZ=targetVZ
+        let nextDt=0
+        if(gaspLive&&applyTime>0&&steps>0) {
+          gaspRecentBatches.push(steps>1)
+          if(gaspRecentBatches.length>6)gaspRecentBatches.shift()
+        }
+        if(gaspLive&&applyTime>0&&steps>1&&gaspFrameStream.dropped===0&&info.requestedVelocity){
+          // A batch indicates a missed reply deadline. The current frame can
+          // still use the held command. Mover has already cached the input
+          // for its next step, so only that step's duration needs estimating.
+          const sortedSteps=[...gaspRecentSteps].sort((a,b)=>a-b)
+          const typicalSteps=sortedSteps.length>=3?sortedSteps.slice(1,-1):sortedSteps
+          nextDt=typicalSteps.reduce((sum,step)=>sum+step,0)/typicalSteps.length
+          gaspLive.predictStepDisplacement(nextDt,gaspNextDisplacement)
+          targetVX=xSign*positionScale*gaspNextDisplacement.x/nextDt
+          targetVZ=zSign*positionScale*gaspNextDisplacement.z/nextDt
+          appliedVX=info.requestedVelocity.x
+          appliedVZ=info.requestedVelocity.z
+          horizon=Math.max(nextDt,.05)
+        }
+        const remainingX=rootX+groundOrigin.x-position.x,remainingZ=rootZ+groundOrigin.z-position.z
+        const afterHeldX=remainingX-appliedVX*applyTime,afterHeldZ=remainingZ-appliedVZ*applyTime
+        if(nextDt>0 && applyTime>nextDt*1.5 &&
+            gaspRecentBatches.filter(Boolean).length*3<gaspRecentBatches.length*2) {
+          // A rare batch during a long frame may still get a same-frame reply.
+          // Give equal position-error weight to immediate and next-frame use.
+          velocity.x=(remainingX+afterHeldX+targetVX*nextDt)/(applyTime+nextDt)
+          velocity.z=(remainingZ+afterHeldZ+targetVZ*nextDt)/(applyTime+nextDt)
+        }else{
+          velocity.x=targetVX+afterHeldX/horizon
+          velocity.z=targetVZ+afterHeldZ/horizon
+        }
       }else{
         groundOrigin={x:position.x-xSign*positionScale*state[0],z:position.z-zSign*positionScale*state[1]}
       }
@@ -941,6 +1017,21 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
     function recordRig(sample: readonly (readonly [string, ...number[]])[] | undefined) {
       if(!sample?.length || !state) return
       const wall=Date.now()
+      const round=(value:number)=>+value.toFixed(5)
+      if(gaspLive){
+        const data=encodeGaspRigTrace(sample)
+        const packet='[mm-gasp-rig-frame] '+JSON.stringify({run:traceRun,tick:traceTicks,wall,total:sample.length,
+          selection:state[5],root:[state[0],state[1],state[2]].map(round),
+          lane:[origin.x,origin.y,origin.z].map(round),player:[position.x,position.y,position.z].map(round),data})
+        if(data&&packet.length<1960){
+          if(gaspRigTraceRun!==traceRun){
+            gaspRigTraceRun=traceRun
+            console.log('[mm-gasp-rig-bones] '+JSON.stringify({run:traceRun,names:sample.map(row=>row[0])}))
+          }
+          console.log(packet)
+          return
+        }
+      }
       // Keep each transport packet below the DevTools console line limit.
       for(let first=0;first<sample.length;first+=8) {
         const joints=sample.slice(first,first+8).map(([name,...values])=>[name,...values.map(x=>+x.toFixed(6))])

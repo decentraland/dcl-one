@@ -71,22 +71,28 @@ export function createGaspMoverGroundIntent(walkControl: GaspMoverWalkControl = 
     command.facingZ = Math.cos(yaw)
   }
 
-  function read(control: Readonly<GaspMoverControl>, dt: number) {
+  function sampleCached(out: GaspMoverGroundCommand) {
     const scale = 1 / Math.max(1, Math.hypot(right, forward))
     const sine = Math.sin(cameraYaw), cosine = Math.cos(cameraYaw)
-    command.moveX = Math.round(100 * scale * (cosine * right + sine * forward)) / 100
-    command.moveZ = Math.round(100 * scale * (cosine * forward - sine * right)) / 100
-    const magnitude = Math.hypot(command.moveX, command.moveZ)
+    out.moveX = Math.round(100 * scale * (cosine * right + sine * forward)) / 100
+    out.moveZ = Math.round(100 * scale * (cosine * forward - sine * right)) / 100
+    const magnitude = Math.hypot(out.moveX, out.moveZ)
     if (magnitude > 0) {
-      command.facingX = command.moveX
-      command.facingZ = command.moveZ
+      out.facingX = out.moveX
+      out.facingZ = out.moveZ
     } else {
       const lastMagnitude = Math.hypot(command.facingX, command.facingZ)
-      command.facingX /= lastMagnitude
-      command.facingZ /= lastMagnitude
+      out.facingX = command.facingX / lastMagnitude
+      out.facingZ = command.facingZ / lastMagnitude
     }
-    command.gait = sprint ? 2 : walk || analogInput <= .7 ? 0 : 1
-    command.controlRotationRate = cameraRate
+    out.gait = sprint ? 2 : walk || analogInput <= .7 ? 0 : 1
+    out.rotationOffset = command.rotationOffset
+    out.controlRotationRate = cameraRate
+    return out
+  }
+
+  function read(control: Readonly<GaspMoverControl>, dt: number) {
+    sampleCached(command)
     const analogTarget = Math.hypot(control.right, control.forward)
     const analogDelta = analogTarget - analogInput
     const analogStep = (analogDelta > 0 ? 100 : 2) * float(dt)
@@ -105,7 +111,7 @@ export function createGaspMoverGroundIntent(walkControl: GaspMoverWalkControl = 
     return command
   }
 
-  return {reset, read}
+  return {reset, read, sampleCached}
 }
 
 const float = Math.fround
@@ -310,10 +316,14 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
   const input: GaspMoverGroundInput = {moveX: 0, moveZ: 0, facingX: 0, facingZ: 1, dt: 0, speedMps: maxSpeed}
   const lastCommand: GaspMoverGroundCommand = {moveX: 0, moveZ: 0, facingX: 0, facingZ: 1, gait: 0,
     rotationOffset: 0, controlRotationRate: 0}
+  const nextCommand = {...lastCommand}
 
-  function reset(x = 0, z = 0, yaw = 0, camera = 0) {
+  function reset(x = 0, z = 0, yaw = 0, camera = 0, clockBootFrames = 0) {
     maxSpeed = gaitSpeed[0]
     unspentMilliseconds = 0
+    // Stock Network Prediction's variable clock can already have ticked before
+    // the first observed animation frame. Keep its fractional carry at reset.
+    for (let i = 0; i < clockBootFrames; i++) consumeMilliseconds(predictorStep)
     renderDt = predictorStep
     intent.reset(yaw, camera)
     lastCommand.moveX = lastCommand.moveZ = lastCommand.gait = lastCommand.rotationOffset = lastCommand.controlRotationRate = 0
@@ -359,13 +369,46 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
     return advance(command, simulationDt)
   }
 
+  function accumulatedMilliseconds(dt: number) {
+    return float(unspentMilliseconds + float(dt * 1000))
+  }
+
+  function consumeMilliseconds(dt: number) {
+    const accumulated = accumulatedMilliseconds(dt)
+    const milliseconds = Math.floor(accumulated)
+    unspentMilliseconds = float(accumulated - milliseconds)
+    return milliseconds
+  }
+
+  function solverSeconds(milliseconds: number) {
+    return float(clamp(milliseconds, 1, 100) * float(.001))
+  }
+
   function step(control: Readonly<GaspMoverControl>, dt: number) {
     if (!(dt > 0) || !Number.isFinite(dt)) return motor.state
     renderDt = float(dt)
-    unspentMilliseconds = float(unspentMilliseconds + float(renderDt * 1000))
-    const milliseconds = Math.floor(unspentMilliseconds)
-    unspentMilliseconds = float(unspentMilliseconds - milliseconds)
-    return stepConsumed(intent.read(control, dt), float(clamp(milliseconds, 1, 100) * float(.001)))
+    const milliseconds = consumeMilliseconds(renderDt)
+    return stepConsumed(intent.read(control, dt), solverSeconds(milliseconds))
+  }
+
+  /** One Mover step in scene metres, using the last sampled input. */
+  function predictStepDisplacement(dt: number, out: {x: number; z: number}) {
+    out.x = out.z = 0
+    if (!(dt > 0) || !Number.isFinite(dt)) return out
+
+    const {x, z} = motor.state
+    const savedMaxSpeed = maxSpeed
+    motor.save()
+    try {
+      const simulationDt = solverSeconds(Math.floor(accumulatedMilliseconds(float(dt))))
+      const predicted = advance(intent.sampleCached(nextCommand), simulationDt)
+      out.x = predicted.x - x
+      out.z = predicted.z - z
+    } finally {
+      maxSpeed = savedMaxSpeed
+      motor.restore()
+    }
+    return out
   }
 
   /** Current pose and predicted absolute x/z/yaw triples, with GASP 60 Hz trajectory subsampling. */
@@ -407,5 +450,6 @@ export function createGaspMoverGroundDrive(walkControl: GaspMoverWalkControl = '
     return out
   }
 
-  return {state: motor.state, command: lastCommand as Readonly<GaspMoverGroundCommand>, step, stepConsumed, reset, predictTrajectory}
+  return {state: motor.state, command: lastCommand as Readonly<GaspMoverGroundCommand>, step, stepConsumed, reset,
+    predictStepDisplacement, predictTrajectory}
 }

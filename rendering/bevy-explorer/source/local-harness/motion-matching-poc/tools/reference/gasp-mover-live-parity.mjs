@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {createGaspMoverLive} from '../../references/gasp-mover/live.ts'
+import {gaspSpawnMeshHeightCm} from '../../references/gasp-mover/foot-placement.ts'
 import {groundFootSupport} from './ground-foot-support.mjs'
 
 const [folder,...args]=process.argv.slice(2)
@@ -32,16 +33,22 @@ for(const path of paths){
   assert.equal(header.movement,'Mover')
   assert.equal(complete.frames,frames.length)
   const first=frames[0],origin=first.actor
+  const floorHeight=first.meshWorld[2]-(meta.footPlacement?gaspSpawnMeshHeightCm:0)
   const walkControl=header.tape.keys.walkToggle?'requested-gait':'physical-key'
   const live=createGaspMoverLive(meta,clips,roots,banks,()=>.5,walkControl)
   const hip=live.joints.findIndex(joint=>joint.name==='pelvis')*3+7
   const chest=live.joints.findIndex(joint=>joint.name==='spine_05')*3+7
-  live.reset(2*Math.atan2(origin[5],origin[6]),first.cameraYawDegrees/degrees,bootFrames-1)
+  // Recorded warmup is part of the tape. Its one unpublished stock frame
+  // ticks Network Prediction before the observed animation starts.
+  const clockBootFrames=header.tape.warmup?.nativeBootFrames??0
+  live.reset(2*Math.atan2(origin[5],origin[6]),first.cameraYawDegrees/degrees,
+    {animationBootFrames:bootFrames-1,clockBootFrames})
   let motorMax=0,matches=0,chances=0,frameCount=0,phaseMax=0,nonIdlePhaseMax=0,firstSelectionMismatch,failed
   let trunkMax=0,trunkAt=0
   const metrics = new Map()
   const decisions = []
   const expectedFloor=[],observedFloor=[]
+  let priorToes, worstToeVelocity
   const diagnostics=[]
   for(const row of frames){
     const {forward,right,walk,sprint,cameraYawDegrees}=row.input
@@ -67,9 +74,11 @@ for(const path of paths){
         if(!live.clip.includes('Idle'))nonIdlePhaseMax=Math.max(nonIdlePhaseMax,phaseError)
       }else firstSelectionMismatch??={tick:row.tick,native:native.asset.split('.').at(-1),live:live.clip}
     }
-    const expected={t:row.time,vx:row.velocity[1]/100,vz:row.velocity[0]/100,floor:row.meshWorld[2]/100}
-    const observed={t:row.time,vx:live.state[3],vz:live.state[4],floor:first.meshWorld[2]/100}
+    const activeFrame=!header.tape.warmup||Number.isInteger(row.input.engineFrame)
+    const expected={t:row.time,vx:row.velocity[1]/100,vz:row.velocity[0]/100,floor:floorHeight/100}
+    const observed={t:row.time,vx:live.state[3],vz:live.state[4],floor:floorHeight/100}
     const nativeHip=row.joints.pelvis,nativeChest=row.joints.spine_05
+    const nativeRoot=row.joints.root
     const trunk=tiltError([nativeChest[1]-nativeHip[1],nativeChest[2]-nativeHip[2],nativeChest[0]-nativeHip[0]],
       [live.state[chest]-live.state[hip],live.state[chest+1]-live.state[hip+1],live.state[chest+2]-live.state[hip+2]])
     if(trunk>trunkMax){trunkMax=trunk;trunkAt=row.tick}
@@ -77,23 +86,36 @@ for(const path of paths){
       const native=row.joints[name],p=7+i*3
       assert(native,'Missing native joint '+name)
       const dx=native[1]-origin[1]-100*live.state[p],dz=native[0]-origin[0]-100*live.state[p+2]
-      const dy=native[2]-first.meshWorld[2]-100*live.state[p+1]
+      const dy=native[2]-floorHeight-100*live.state[p+1]
       const error=Math.hypot(dx,dy,dz)
       const joint=i*4, o=live.orientations
       const rotationDot=native[4]*o[joint]+native[5]*o[joint+1]+native[3]*o[joint+2]+native[6]*o[joint+3]
       const rotationError=2*Math.acos(Math.min(1,Math.abs(rotationDot)))*degrees
-      const sum=metrics.get(name)??{name,max:0,squared:0,floorMax:0,verticalMax:0,rotationMaxDeg:0}
+      const sum=metrics.get(name)??{name,max:0,squared:0,floorMax:0,verticalMax:0,rotationMaxDeg:0,activeMax:0,activeRootRelativeMax:0}
       sum.max=Math.max(sum.max,error)
       sum.squared+=error**2
       sum.floorMax=Math.max(sum.floorMax,Math.hypot(dx,dz))
       sum.verticalMax=Math.max(sum.verticalMax,Math.abs(dy))
       sum.rotationMaxDeg=Math.max(sum.rotationMaxDeg,rotationError)
+      if(activeFrame){
+        const relative=Math.hypot(dx+origin[1]-nativeRoot[1]+100*live.state[7],
+          dy+floorHeight-nativeRoot[2]+100*live.state[8],dz+origin[0]-nativeRoot[0]+100*live.state[9])
+        sum.activeMax=Math.max(sum.activeMax,error)
+        sum.activeRootRelativeMax=Math.max(sum.activeRootRelativeMax,relative)
+      }
       metrics.set(name,sum)
       if(toes.includes(name)){
         expected[name]={x:(native[1]-origin[1])/100,y:native[2]/100,z:(native[0]-origin[0])/100}
-        observed[name]={x:live.state[p],y:first.meshWorld[2]/100+live.state[p+1],z:live.state[p+2]}
+        observed[name]={x:live.state[p],y:floorHeight/100+live.state[p+1],z:live.state[p+2]}
+        if(activeFrame&&priorToes){
+          const difference=['x','y','z'].map(axis=>(observed[name][axis]-priorToes.observed[name][axis])-
+            (expected[name][axis]-priorToes.expected[name][axis]))
+          const error=Math.hypot(...difference)/row.dt
+          if(!worstToeVelocity||error>worstToeVelocity.error)worstToeVelocity={name,tick:row.tick,error}
+        }
       }
     }
+    priorToes=activeFrame?{expected,observed}:undefined
     expectedFloor.push(expected)
     observedFloor.push(observed)
     if(dump)diagnostics.push({tick:row.tick,time:row.time,actor:[live.state[0],live.state[1],live.state[2]],
@@ -113,6 +135,6 @@ for(const path of paths){
     phaseMaxSeconds:phaseMax,nonIdlePhaseMaxSeconds:nonIdlePhaseMax,firstSelectionMismatch,
     trunkTilt:{maxDegrees:trunkMax,tick:trunkAt},
     boneErrorsCm:bones.filter(bone=>joints.has(bone.name)),allBones:bones,
-    supportWindows:support?.intervals.length,worstSupport:support?.worst,decisions,failed,pass}))
+    supportWindows:support?.intervals.length,worstSupport:support?.worst,worstToeVelocity,decisions,failed,pass}))
 }
 if(fail&&args.includes('--verify'))process.exitCode=1
