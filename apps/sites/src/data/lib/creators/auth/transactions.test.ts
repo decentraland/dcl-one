@@ -350,6 +350,27 @@ describe('when a call is sent through the relayer', () => {
     })
   })
 
+  describe("and the node itself refuses it, saying nothing was sent, with a status that doesn't", () => {
+    const REFUSAL = { ok: false, message: 'Relayer unavailable', code: 'relayer_unavailable', not_sent: true }
+
+    it.each([408, 499, 500, 502, 503, 504])(
+      'should send it from the wallet after a %s the node answered not_sent to',
+      async status => {
+        nodeAndRelayer(REFUSAL, status)
+        const { session, sent } = walletOn(80002)
+        await expect(sendContractTransaction(session, transfer)).resolves.toBe(HASH)
+        expect(sent()).toHaveLength(1)
+      }
+    )
+
+    it('should send it from the wallet after an uncoded refusal that says nothing was sent', async () => {
+      nodeAndRelayer({ ok: false, not_sent: true }, 400)
+      const { session, sent } = walletOn(80002)
+      await expect(sendContractTransaction(session, transfer)).resolves.toBe(HASH)
+      expect(sent()).toHaveLength(1)
+    })
+  })
+
   describe('and the relay refuses without saying nothing was sent', () => {
     it.each([400, 409, 422])(
       'should fail with the refusal on a %s, never sending the call a second time',

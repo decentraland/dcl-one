@@ -31,15 +31,12 @@ export class MetaTransactionError extends Error {
   }
 }
 
-/** The relayer answered a signed meta-transaction with a refusal: it sent nothing. */
+/**
+ * The relayer answered a signed meta-transaction with a refusal: it sent nothing. Its own `not_sent: true` says so,
+ * whatever status carries it; a gateway or an upstream relay never writes that field, so an answer without it stays
+ * indeterminate.
+ */
 export class RelayRefusedError extends MetaTransactionError {}
-
-const A_HOP_GAVE_UP = [408, 499]
-
-function provesNothingWasSent(status: number, ok: boolean | undefined): boolean {
-  if (status >= 200 && status < 300) return ok === false
-  return status >= 400 && status < 500 && !A_HOP_GAVE_UP.includes(status)
-}
 
 /** The wallet requests a meta-transaction makes; lib/auth answers them over the session's provider. */
 export type MetaTransactionWallet = {
@@ -208,10 +205,7 @@ export async function sendMetaTransaction(
       not_sent?: unknown
     } | null
     if (body?.ok === false || !response.ok) {
-      // Nothing went out only when the relayer says so and its status proves it: the same code answers a relayer that
-      // created no transaction and one that broadcast it, an answer forwarded from an upstream relay never says either
-      // way, and a gateway's own answer speaks for no relayer at all.
-      const notSent = body?.not_sent === true && provesNothingWasSent(response.status, body?.ok)
+      const notSent = body?.not_sent === true
       if (body?.message && body.code) {
         if (notSent) throw new RelayRefusedError(body.message, body.code)
         const refused = new MetaTransactionError(body.message, body.code)
