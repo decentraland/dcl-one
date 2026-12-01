@@ -51,8 +51,7 @@ The builder answers items as `github.com/decentraland/builder-server` at
   answers 503, as a content deployment does). A
   record the videos route writes is marked as a video
   (`builder.uploaded_contents.video`); both publications take, for an item's
-  `video.mp4`, no other record, the standard one takes no other for the
-  `video` the item itself names, and an approval pins only such a video, so
+  `video.mp4` and for the `video` the item itself names, no other record, so
   bytes that reached the store another way never become an item's video, and
   a published item's video opens unsigned only when that record wrote it.
 - **Uploads have budgets.** A source address sends at most 20 GiB of item
