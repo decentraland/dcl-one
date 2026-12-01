@@ -414,18 +414,17 @@ pub fn track_explorer_ui(
         match ev {
             SystemApi::SetUiFocus { menu, .. } => state.report(*menu, &mut scenes),
             SystemApi::GetShopRequestStream(stream) => state.shop_streams.push(stream.clone()),
-            SystemApi::SetShopRequestRefused(SetShopRequestRefused { id, reason }) => {
-                // a refusal of a request that is no longer waiting is ignored
+            // a refusal of a request that is no longer waiting is ignored
+            SystemApi::SetShopRequestRefused(SetShopRequestRefused { id, reason })
                 if state
                     .pending
                     .as_ref()
-                    .is_some_and(|pending| pending.shop_id == Some(*id))
-                {
-                    state.refuse_pending(match reason {
-                        ShopRefusal::Unavailable => OpenExplorerUiResult::RejectedFeatureDisabled,
-                        ShopRefusal::Busy => OpenExplorerUiResult::WasAlreadyOpen,
-                    });
-                }
+                    .is_some_and(|pending| pending.shop_id == Some(*id)) =>
+            {
+                state.refuse_pending(match reason {
+                    ShopRefusal::Unavailable => OpenExplorerUiResult::RejectedFeatureDisabled,
+                    ShopRefusal::Busy => OpenExplorerUiResult::WasAlreadyOpen,
+                });
             }
             _ => (),
         }
