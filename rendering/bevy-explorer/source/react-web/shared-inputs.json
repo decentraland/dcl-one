@@ -10282,7 +10282,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/graphicsPresets.ts",
-      "sha256": "f7d3f2f20ae6de674a88aa6ddce522986e6d1ea68337acd8cdd2750dcee3bb20"
+      "sha256": "f79ae9350b9c7cae11c627dcbd3544a5e2233c667540014d2cdf60de975f4c17"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/itemPurchase.ts",
@@ -10662,7 +10662,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
-      "sha256": "776cf27d5be91cacfc0339406cd1548722b4480d76b7f1f315a7dd745065eb3a"
+      "sha256": "22c0a255a2db9a9764730c2edbb8eb2aa878937af87eed9266b2836a05c88696"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettingsStream.test.ts",
@@ -14448,11 +14448,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "82125791abd466cb959f7d490a7d8846d309e030470ab5c8def6f569f60480bc"
+      "sha256": "3ad936f79cfeadcb9b344e0040300e1df32e7683682ffb7dfef3853c14f00f88"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "6a08065134027b6b867f895a6b074323928d51be2e495d928cd375f423e86894"
+      "sha256": "1dc8540f0ec20ce06a53d9a413481680df684da166f0f3769fa5734fd05fbe80"
     },
     {
       "path": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
@@ -15228,7 +15228,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
-      "sha256": "2332889dbe881e1f47d8c809cf323c6cb35710ea3464d6b84320a3a02488b1d9"
+      "sha256": "914d7986a09bd5a7d8029231676072cc736670906c01883c9b040feea9ad4d0f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.test.tsx",

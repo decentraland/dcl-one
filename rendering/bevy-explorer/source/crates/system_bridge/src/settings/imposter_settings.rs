@@ -43,11 +43,11 @@ impl AppSetting for ImposterSetting {
     }
 
     fn description(&self) -> String {
-        format!("Distant Scene Rendering\n\nWhat you see past the scenes around you: far LODs (simplified meshes of distant scenes) and, beyond them, low quality imposter tiles. The Graphics Preset sets it; the Performance tab's Scene Loading rings tune it further.\n\n{}",
+        format!("Distant Scene Rendering\n\nWhat you see past the scenes around you: simplified scenes and, beyond them, a flat backdrop of pictures of the scenes. The Graphics Preset sets it; the Performance tab's Scene Loading distances tune it further.\n\n{}",
         match self {
-            ImposterSetting::Off => "Off: No far LODs and no imposters; only the scenes around you and their near LODs are drawn. Far LOD Ring and Imposter Ring keep their values for when it is turned on.",
-            ImposterSetting::Low => "Normal: Far LODs, then imposters at normal quality.",
-            ImposterSetting::High => "Ultra: Far LODs, then imposters at higher quality, which uses more video memory.",
+            ImposterSetting::Off => "Off: No simplified scenes and no backdrop; only the scenes around you run or show their models. Simplified Scenes and Flat Backdrop keep their values for when it is turned on.",
+            ImposterSetting::Low => "Normal: Simplified scenes, then the backdrop at normal quality.",
+            ImposterSetting::High => "Ultra: Simplified scenes, then the backdrop at higher quality, which uses more video memory.",
         })
     }
 

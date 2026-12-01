@@ -670,11 +670,11 @@ pub fn home_account(address: &Address) -> String {
     format!("{address:#x}")
 }
 
-/// The values the "Live Scene Ring" setting takes, in parcel rings.
+/// The values the "Running Scenes" setting takes, in parcel rings.
 pub const LIVE_SCENE_RINGS: RangeInclusive<u16> = 0..=4;
-/// The values the "Near LOD Ring" setting takes, in parcel rings.
+/// The values the "Full-Detail Scenes" setting takes, in parcel rings.
 pub const NEAR_LOD_RINGS: RangeInclusive<u16> = 1..=8;
-/// The values the "Far LOD Ring" setting takes, in parcel rings.
+/// The values the "Simplified Scenes" setting takes, in parcel rings.
 pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
 /// The largest imposter tile level (tiles of 2^level parcels a side) a far LOD may sit in. The
 /// imposters split any tile with a stand-in's parcel in it down to single parcels; keeping far
@@ -688,12 +688,12 @@ pub const FAR_LOD_RINGS: RangeInclusive<u16> = 5..=30;
 /// it gives ([`AppConfig::far_lods_cap`]).
 pub const FAR_LOD_MAX_TILE_LEVEL: usize = 1;
 
-/// The values the "Imposter Ring" setting takes, in parcel rings. The last one is no limit.
+/// The values the "Flat Backdrop" setting takes, in parcel rings. The last one is no limit.
 pub const IMPOSTER_RINGS: RangeInclusive<u16> = 20..=150;
 
 /// The streaming bands, in Chebyshev parcel rings of the player's parcel
-/// (`Partition::parcel_distance`; one ring is 16 m), from the "Live Scene Ring", "Near LOD Ring"
-/// and "Far LOD Ring" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
+/// (`Partition::parcel_distance`; one ring is 16 m), from the "Running Scenes", "Full-Detail Scenes"
+/// and "Simplified Scenes" settings ([`AppConfig::rings`]). Each keep ring is one past its start ring,
 /// so a player walking along an edge does not start and drop a scene or stand-in every few
 /// steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -737,7 +737,7 @@ pub enum SceneRing {
 }
 
 /// The imposter tile distances of Distant Scene Rendering's Normal and Ultra, before the
-/// Imposter Ring ends them.
+/// Flat Backdrop ends them.
 pub const IMPOSTER_DISTANCES_NORMAL: [f32; 6] = [100.0, 200.0, 400.0, 800.0, 1600.0, 99999.0];
 pub const IMPOSTER_DISTANCES_ULTRA: [f32; 5] = [200.0, 400.0, 800.0, 1600.0, 99999.0];
 
@@ -784,7 +784,7 @@ pub struct AppConfig {
     /// [`FAR_LOD_RINGS`].
     pub far_lod_ring: u16,
     /// The ring the imposter tiles end at; the last of [`IMPOSTER_RINGS`] is no limit. The
-    /// "Imposter Ring" and "Distant Scene Rendering" settings write `scene_imposter_distances`
+    /// "Flat Backdrop" and "Distant Scene Rendering" settings write `scene_imposter_distances`
     /// from it ([`Self::set_imposters`]).
     pub imposter_ring: u16,
     pub scene_imposter_distances: Vec<f32>,

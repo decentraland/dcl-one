@@ -37,10 +37,10 @@ const webDefaults = (): Setting[] => [
   setting('Fog', 1, OFF_ON),
   setting('Sky Reflections', 1, ['Low', 'High']),
   setting('Distant Scene Rendering', 1, ['Off', 'Normal', 'Ultra']),
-  setting('Live Scene Ring', 1),
-  setting('Near LOD Ring', 3),
-  setting('Far LOD Ring', 20),
-  setting('Imposter Ring', 150)
+  setting('Running Scenes', 1),
+  setting('Full-Detail Scenes', 3),
+  setting('Simplified Scenes', 20),
+  setting('Flat Backdrop', 150)
 ]
 const nativeDefaults = (): Setting[] => [
   ...webDefaults().filter((s) => s.name !== 'Anti-aliasing'),
@@ -94,16 +94,16 @@ describe('graphics presets', () => {
 
   it('presets include the scene loading rings, and skip what the engine does not publish', () => {
     const names = presetTargets(nativeDefaults(), 2).map((t) => t.name)
-    expect(names).toEqual(expect.arrayContaining(['Distant Scene Rendering', 'Live Scene Ring', 'Near LOD Ring', 'Far LOD Ring', 'Imposter Ring']))
+    expect(names).toEqual(expect.arrayContaining(['Distant Scene Rendering', 'Running Scenes', 'Full-Detail Scenes', 'Simplified Scenes', 'Flat Backdrop']))
     expect(presetTargets(webDefaults(), 0).map((t) => t.name)).not.toContain('SSAO')
     expect(presetTargets(nativeDefaults(), 0).map((t) => t.name)).toContain('SSAO')
   })
 
   it('Low and High load scenes differently: Low keeps far scenes cheap, High reaches further', () => {
     const scene = (preset: number): Record<string, number | undefined> =>
-      Object.fromEntries(['Distant Scene Rendering', 'Live Scene Ring', 'Near LOD Ring', 'Far LOD Ring', 'Imposter Ring'].map((n) => [n, target(webDefaults(), preset, n)]))
-    expect(scene(0)).toEqual({ 'Distant Scene Rendering': 1, 'Live Scene Ring': 1, 'Near LOD Ring': 2, 'Far LOD Ring': 12, 'Imposter Ring': 50 })
-    expect(scene(2)).toEqual({ 'Distant Scene Rendering': 2, 'Live Scene Ring': 2, 'Near LOD Ring': 4, 'Far LOD Ring': 30, 'Imposter Ring': 150 })
+      Object.fromEntries(['Distant Scene Rendering', 'Running Scenes', 'Full-Detail Scenes', 'Simplified Scenes', 'Flat Backdrop'].map((n) => [n, target(webDefaults(), preset, n)]))
+    expect(scene(0)).toEqual({ 'Distant Scene Rendering': 1, 'Running Scenes': 1, 'Full-Detail Scenes': 2, 'Simplified Scenes': 12, 'Flat Backdrop': 50 })
+    expect(scene(2)).toEqual({ 'Distant Scene Rendering': 2, 'Running Scenes': 2, 'Full-Detail Scenes': 4, 'Simplified Scenes': 30, 'Flat Backdrop': 150 })
   })
 
   it('reads as Custom once a preset setting differs', () => {

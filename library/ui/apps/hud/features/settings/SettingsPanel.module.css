@@ -154,6 +154,14 @@
   line-height: 20px;
   color: var(--text);
 }
+/* what a scene loading distance does, under its slider */
+.caption {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--text);
+}
 
 /* The control's slot: 40px tall, the control centred in it. The rules below restyle the shared
    Select, Switch and Slider for the settings rows. */

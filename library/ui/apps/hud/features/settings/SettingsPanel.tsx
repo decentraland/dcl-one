@@ -93,6 +93,9 @@ function TabGlyph({ category }: { category: string }): React.JSX.Element {
 // takes goes under the heading without a `match` (the last heading if every one has a `match`), so
 // no row is ever left out. A category without a table is one unheaded grid (as the reference's
 // Chat tab is).
+// The four scene loading distances: how far out scenes run, show their models, show a simplified
+// mesh, and show as a flat backdrop. Each counts parcels and says what it does under its control.
+const SCENE_LOADING_ROWS = /^(running scenes|full-detail scenes|simplified scenes|flat backdrop)$/i
 const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   graphics: [
     { title: 'Experimental', match: /experimental/i },
@@ -110,7 +113,7 @@ const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   performance: [
     { title: 'General' },
     { title: 'Avatars', match: /avatars/i },
-    { title: 'Scene Loading', match: /\bring\b/i }
+    { title: 'Scene Loading', match: SCENE_LOADING_ROWS }
   ],
   controls: [{ title: 'Mouse' }, { title: 'Point At', match: /point|marker/i }]
 }
@@ -182,6 +185,21 @@ function hint(s: Setting): string {
   return first.trim().toLowerCase() === s.name.trim().toLowerCase() ? rest.join('\n').trim() : text
 }
 
+// What a slider's value reads as beside its label. A scene loading distance counts parcels, and
+// the backdrop's last value has no limit.
+function valueText(s: Setting): string {
+  if (SCENE_LOADING_ROWS.test(s.name)) {
+    if (/^flat backdrop$/i.test(s.name) && s.value >= s.maxValue) return 'No limit'
+    return `${formatValue(s)} ${s.value === 1 ? 'parcel' : 'parcels'}`
+  }
+  return `${formatValue(s)}${isPercent(s) ? '%' : ''}`
+}
+// A scene loading distance says what it does under its control, where the other rows keep that to
+// the label's tooltip: its description's first paragraph.
+function caption(s: Setting, description: string): string | null {
+  return SCENE_LOADING_ROWS.test(s.name) ? description.split('\n\n')[0] || null : null
+}
+
 function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, value: number) => void; describedBy?: string }): React.JSX.Element {
   // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
   // one before the service answers): shown, but not editable. A disabled one shows its value,
@@ -215,6 +233,8 @@ const SettingField = memo(
   function SettingField({ s, onSet }: { s: Setting; onSet: (name: string, value: number) => void }): React.JSX.Element {
     const description = hint(s)
     const reasonId = useId()
+    const captionId = useId()
+    const shown = caption(s, description)
     const label = <span className={styles.label}>{rowLabel(s)}</span>
     return (
       <div className={styles.field}>
@@ -226,13 +246,14 @@ const SettingField = memo(
           ) : (
             label
           )}
-          {isSlider(s) && <span className={styles.value}>{formatValue(s)}{isPercent(s) ? '%' : ''}</span>}
+          {isSlider(s) && <span className={styles.value}>{valueText(s)}</span>}
         </div>
         <div className={styles.control}>
-          <Control s={s} onSet={onSet} describedBy={s.disabled && description ? reasonId : undefined} />
+          <Control s={s} onSet={onSet} describedBy={[shown ? captionId : null, s.disabled && description ? reasonId : null].filter(Boolean).join(' ') || undefined} />
           {/* a disabled control's description, for screen readers */}
           {s.disabled && description ? <span id={reasonId} className={styles.srOnly}>{description}</span> : null}
         </div>
+        {shown ? <p id={captionId} className={styles.caption}>{shown}</p> : null}
       </div>
     )
   },
