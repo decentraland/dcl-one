@@ -8,11 +8,12 @@ import { describe, expect, it } from "vitest";
 const src = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string) => readFileSync(`${src}${path}`, "utf8");
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, " ");
-const declared = (css: string) => new Set([...stripComments(css).matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+const names = (css: string, pattern: RegExp) => [...stripComments(css).matchAll(pattern)].flatMap((m) => (m[1] ? [m[1]] : []));
+const declared = (css: string) => new Set(names(css, /(--[\w-]+)\s*:/g));
 
 /** The names a stylesheet reads with no fallback that belong to `legacy` and none of `scopes` declares. */
 function undeclaredLegacyReads(css: string, legacy: Set<string>, scopes: Set<string>[]): string[] {
-  const reads = [...stripComments(css).matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map((m) => m[1]);
+  const reads = names(css, /var\(\s*(--[\w-]+)\s*\)/g);
   return [...new Set(reads)].filter((name) => legacy.has(name) && !scopes.some((scope) => scope.has(name)));
 }
 

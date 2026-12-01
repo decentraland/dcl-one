@@ -10,12 +10,12 @@ const stylesheets = [...root.matchAll(/^import "([^"]+\.css)";$/gm)].map((m) => 
 describe("the Sites document's stylesheets", () => {
   it("loads Inter and its base rules itself, not apps/ui3's global primitives sheet", () => {
     expect(stylesheets).toContain("@ui/atoms/inter.css");
-    expect(stylesheets).toContain("@/app.css");
+    expect(stylesheets).toContain("./app.css");
     expect(stylesheets.filter((path) => path.includes("primitives"))).toEqual([]);
   });
 
   it("keeps the dark color scheme and the page's face in its base rules", () => {
-    const app = read("../app.css");
+    const app = read("./app.css");
     expect(app).toMatch(/:root\s*\{\s*color-scheme:\s*dark;/);
     expect(app).toMatch(/font-family:\s*Inter, system-ui, sans-serif;/);
   });
