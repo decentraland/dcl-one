@@ -218,6 +218,35 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             Ok(build::Marks { ready, marks })
         })
     }
+
+    fn parcel_data<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        chain_id: i64,
+        land: &'a str,
+        token_id: &'a str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Option<explore::api::map::ParcelData>, explore::api::map::LandMarketError>,
+    > {
+        use explore::api::map::build;
+        use shop::market::land_map;
+        Box::pin(async move {
+            let data = land_map::parcel_data(conn, chain_id, land, token_id, now)
+                .await
+                .map_err(|e| match e {
+                    land_map::LandMarketError::Unready(source, why) => {
+                        build::LandMarketError::Unready(source, why)
+                    }
+                    land_map::LandMarketError::Failed(e) => build::LandMarketError::Failed(e),
+                })?;
+            Ok(data.map(|d| {
+                let land_map::ParcelData { name, description } = d;
+                build::ParcelData { name, description }
+            }))
+        })
+    }
 }
 
 /// The analytics API as the credits revenue events' sink

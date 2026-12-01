@@ -5321,6 +5321,19 @@ builds it from its own indexes.
   validators, even to a conditional request), naming the source the build
   recorded, or the grid itself (`map-grid`, no `configure`) before any
   build has.
+- **Parcel metadata reads** (`land_map::parcel_data`, through
+  `ShopLandMarket::parcel_data`): each parcel document request
+  (`/v2/parcels/{x}/{y}`, the LAND registry's
+  `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg)
+  that the HTTP caches do not answer reads, on one pooled connection and in
+  one statement, the nft index's publication on Ethereum and the LAND's
+  `shop.land_data` row by primary key. The trades sources do not gate it.
+  The parcel takes that row's name (`Parcel x,y` when empty or absent) and
+  description (`""`). A refused read (another chain, the nft index not
+  published, a database error) serves the tile's name and an empty
+  description with `no-store` and no validator, and the OpenSea resolver
+  stores nothing from it. A changed document moves the tile's `updatedAt`,
+  so the grid stamp the parcel route revalidates on moves with it.
 - **Write:** the stored row is the grid's revision. `etag` holds the hex
   SHA-256 of the body a build stored (the canonical JSON, tiles in key
   order), and `last_updated_at` its stamp, which only grows. A pass reads

@@ -450,8 +450,15 @@ async fn local(state: &Shared, req: &NftRequest) -> anyhow::Result<Option<Found>
             return Ok(None);
         };
         let nft = if req.contract == s.land_contract_address {
-            meta::decode_land_token_id(&req.id)
-                .and_then(|(x, y)| meta::parcel_nft(state, &grid, x, y))
+            let Some((x, y)) = meta::decode_land_token_id(&req.id) else {
+                return Ok(None);
+            };
+            match meta::parcel_nft(state, &grid, x, y).await {
+                // A name built without the parcel's data document is not
+                // stored for the cache's 30 days.
+                Some((_, false)) => anyhow::bail!("the LAND data document could not be read"),
+                found => found.map(|(nft, _)| nft),
+            }
         } else {
             meta::estate_nft(state, &grid, &req.id)
         };

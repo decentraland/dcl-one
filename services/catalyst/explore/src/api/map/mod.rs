@@ -46,7 +46,7 @@ use super::{Shared, mirror};
 use crate::casts;
 use crate::chain_index::source::{Source, unavailable};
 use crate::jobs::JobContext;
-pub use build::{LandMarket, LandMarketError, LandMarketSnapshot};
+pub use build::{LandMarket, LandMarketError, LandMarketSnapshot, ParcelData};
 use tiles::{Tile, TileType};
 
 /// The pass marker in `explore_api.mirror_passes` (`GET /mirrors`).

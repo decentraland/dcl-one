@@ -1212,10 +1212,30 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         1,
         now(),
     ));
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    // A LAND is named by its own data document, read through Shop's reader.
+    assert!(
+        node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::land_authz::Settings::for_tests(),
+        )))
+    );
+    assert!(
+        node.attach_land_market(Arc::new(crate::api::tests::ParcelDataStub(Some(
+            [(
+                land_id.clone(),
+                map::ParcelData {
+                    name: Some("Corner".into()),
+                    description: None,
+                },
+            )]
+            .into(),
+        ))))
+    );
     let app = router(node.clone());
     let land = node.settings.land_contract_address.clone();
     let estate = node.settings.estate_contract_address.clone();
-    let land_id = map::meta::encode_land_token_id(-3, 7);
 
     let (status, _, body) = call(
         &app,
