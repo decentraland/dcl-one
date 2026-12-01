@@ -854,7 +854,7 @@ pub struct LiveScenes {
 /// scene. A scene a pointer names but this leaves out is not spawned while the player is at
 /// `around`.
 #[derive(Resource, Default, Debug)]
-pub(crate) struct RequiredScenes {
+pub struct RequiredScenes {
     /// The player's parcel on that pass; `None` before one.
     pub(crate) around: Option<IVec2>,
     pub(crate) hashes: HashSet<String>,
