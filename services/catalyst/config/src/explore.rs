@@ -163,7 +163,9 @@ pub struct ExploreConfig {
     pub explorer_mirrors_enabled: bool,
 
     /// The bounded on-disk cache behind `/ab-cdn/*` (`explore::api::ab_cdn`);
-    /// a dev `serve` points it at a writable directory.
+    /// a dev `serve` points it at a writable directory. Local to one process:
+    /// each process sweeps and evicts it on its own, so processes never share
+    /// one directory.
     #[arg(
         long,
         env = "AB_CDN_CACHE_DIR",
@@ -271,8 +273,11 @@ pub struct ExploreConfig {
 /// The imposter store and its bakes.
 #[derive(Args, Clone, Debug)]
 pub struct ImpostersConfig {
-    // explore/imposters (the old catalyrst-bvimposters): the zip supply's
-    // bounded directory beside the ONE store, filled by this node's own bakes.
+    /// The imposter zip store (`explore::imposters`): a bounded directory
+    /// beside the ONE store, filled by this node's own bakes, seeds and
+    /// upstream reads, with the bake queue under `bake/`. Local to one
+    /// process: each process sweeps and evicts it on its own, so processes
+    /// never share one directory.
     #[arg(
         long,
         env = "BVIMPOSTERS_STORE_ROOT",

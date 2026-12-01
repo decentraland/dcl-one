@@ -11,6 +11,12 @@
 //! memory LRU of served bytes, a per-key single flight so a burst of
 //! requests for one missing object fetches it once, and a short negative
 //! cache of upstream misses.
+//!
+//! The root directory belongs to one process: its counters, eviction passes
+//! and sweeps assume no other process lands in or evicts from it, so every
+//! process keeps its own root on its own disk and runs its own maintenance.
+//! Sharing a root between processes would need maintenance run as one
+//! leased job.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
@@ -268,7 +274,13 @@ impl FileCache {
     /// hour protected; answers the total bytes left.
     pub fn evict_pass(&self) -> Result<u64> {
         self.flush_touches();
-        let mut entries = self.scan();
+        Ok(self.evict_scanned(self.scan()))
+    }
+
+    /// An entry gone since the scan (removed by a concurrent pass or a
+    /// quarantine) counts as freed, so the pass does not evict further
+    /// entries for bytes that are already gone.
+    fn evict_scanned(&self, mut entries: Vec<(PathBuf, SystemTime, u64)>) -> u64 {
         let mut total: u64 = entries.iter().map(|e| e.2).sum();
         let mut remaining = entries.len() as u64;
         if total > self.max_bytes {
@@ -281,18 +293,25 @@ impl FileCache {
                 if now.duration_since(mtime).unwrap_or_default() < EVICT_MIN_AGE {
                     continue;
                 }
-                if self.evict_file(&path).is_ok() {
-                    tracing::info!(path = %path.display(), len, "evicted");
-                    total -= len;
-                    remaining -= 1;
+                match self.evict_file(&path) {
+                    Ok(()) => tracing::info!(path = %path.display(), len, "evicted"),
+                    // NotFound also answers a missing `evicted` directory:
+                    // only an entry no longer in the store is freed.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.exists() => {}
+                    Err(e) => {
+                        tracing::warn!(path = %path.display(), error = %e, "eviction failed");
+                        continue;
+                    }
                 }
+                total -= len;
+                remaining -= 1;
             }
         }
         self.drain_evicted();
         self.bytes.store(total, Ordering::Relaxed);
         self.entries.store(remaining, Ordering::Relaxed);
         *self.last_evict.lock() = Some(Instant::now());
-        Ok(total)
+        total
     }
 
     fn drain_evicted(&self) {
@@ -629,6 +648,21 @@ pub(crate) mod tests {
         assert!(middle.exists());
         assert!(newest.exists());
         assert_eq!(std::fs::read_dir(store.evicted_dir()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn an_entry_gone_since_the_scan_counts_as_freed() {
+        let dir = tempdir("evict-gone");
+        let store = cache(&dir, 250);
+        let gone = put(&store, "0/a", 100, Duration::from_secs(4 * 3600));
+        let kept = put(&store, "0/b", 100, Duration::from_secs(3 * 3600));
+        put(&store, "1/c", 100, Duration::from_secs(2 * 3600));
+        let scanned = store.scan();
+        std::fs::remove_file(&gone).unwrap();
+        assert_eq!(store.evict_scanned(scanned), 200);
+        assert!(kept.exists());
+        let usage = store.usage_snapshot();
+        assert_eq!((usage.entries, usage.bytes), (2, 200));
     }
 
     #[test]
