@@ -1010,3 +1010,95 @@ fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
         assert!(!link_unsupported(&os(code)), "{code}");
     }
 }
+
+fn age_to_two_hours(path: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+        .unwrap();
+}
+
+fn age_of(path: &Path) -> std::time::Duration {
+    std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap_or_default()
+}
+
+/// Storing a hash that is already present keeps the live file (same inode, so a reader holding it
+/// open is undisturbed) and makes it young again for the collector, through both writers.
+#[cfg(unix)]
+#[tokio::test]
+async fn storing_a_present_hash_keeps_the_file_and_refreshes_its_age() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, storage) = fresh("keep").await;
+    let data = Bytes::from_static(b"stored once");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+
+    age_to_two_hours(&path);
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode, "kept");
+    assert!(age_of(&path) < std::time::Duration::from_secs(60));
+
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    tokio::fs::write(&src, &data).await.unwrap();
+    age_to_two_hours(&path);
+    storage.store_file(HASH, &src).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode, "kept");
+    assert!(age_of(&path) < std::time::Duration::from_secs(60));
+    assert!(
+        wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+            .await
+            .is_empty()
+    );
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A stored file of another length (a truncated copy) is replaced, not kept.
+#[tokio::test]
+async fn storing_over_a_short_file_replaces_it() {
+    let (tmp, storage) = fresh("short").await;
+    storage
+        .store(HASH, Bytes::from_static(b"trunc"))
+        .await
+        .unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"truncated no more"))
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "truncated no more"
+    );
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A blob removed between the probe and the refresh is not kept: the refresh fails by path and
+/// the store writes the file again.
+#[tokio::test]
+async fn a_blob_removed_after_the_probe_is_written_again() {
+    let (tmp, storage) = fresh("vanish").await;
+    let data = Bytes::from_static(b"here, then gone");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+
+    assert!(storage.holds(&path, data.len() as u64).await);
+    tokio::fs::remove_file(&path).await.unwrap();
+    assert!(!refresh_stored(&path).await, "nothing left to keep");
+
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}

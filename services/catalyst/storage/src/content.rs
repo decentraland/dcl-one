@@ -78,6 +78,17 @@ impl Storage {
         self.staging.next(final_path, fallback_stem)
     }
 
+    /// Whether `path` already holds a readable regular file of `len` bytes, which a store keeps
+    /// rather than replaces: on a store several processes share, a replacement is a new inode under
+    /// readers that hold the old one open, and one more write to the backing store. A file of any
+    /// other length (a truncated copy) is replaced as before.
+    async fn holds(&self, path: &Path, len: u64) -> bool {
+        matches!(
+            open_for_read(&self.known_shards, path).await,
+            Ok(Some((_, meta))) if meta.len() == len
+        )
+    }
+
     /// The moderation projection every byte read consults: the operator's `content.denylist` and
     /// the camera reel's withheld blobs (`content::Denylist`). The content state loads and reloads
     /// it, the reel adds its verdicts; hand this `Arc` on rather than a second projection.
@@ -91,10 +102,16 @@ impl Storage {
         self.denylist.contains(id)
     }
 
+    /// Stores `data` under `hash`. A blob already stored with the same length is kept in place and
+    /// only its modified time is set to now ([`holds`](Self::holds)).
     pub async fn store(&self, hash: &str, data: Bytes) -> Result<(), StorageError> {
         use tokio::io::AsyncWriteExt;
 
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
+        if self.holds(&path, data.len() as u64).await && refresh_stored(&path).await {
+            debug!(kind = self.kind, hash, "already stored");
+            return Ok(());
+        }
 
         let (mut file, mut staging) =
             create_staging_file(self.staging_path(&path, self.kind)).await?;
@@ -122,9 +139,17 @@ impl Storage {
 
     /// Stores the bytes of `src` under `hash` without reading them into memory; `src` is left in place.
     /// A hard link when `src` shares the filesystem (see [`scratch_dir`](Self::scratch_dir)), else a copy.
+    /// A blob already stored with `src`'s length is kept, as in [`store`](Self::store).
     /// Runs detached on the blocking pool, so a dropped caller never leaks a staging file.
     pub async fn store_file(&self, hash: &str, src: &Path) -> Result<(), StorageError> {
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
+        if let Ok(meta) = tokio::fs::metadata(src).await
+            && self.holds(&path, meta.len()).await
+            && refresh_stored(&path).await
+        {
+            debug!(kind = self.kind, hash, "already stored");
+            return Ok(());
+        }
         let staging_target = self.staging_path(&path, self.kind);
         let src = src.to_path_buf();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
@@ -468,6 +493,19 @@ impl OpenedContent {
             futures::stream::iter([Ok::<_, std::io::Error>(consumed)]).chain(rest),
         )
     }
+}
+
+/// Sets the modified time of a blob a store keeps ([`Storage::holds`]) to now, as the write it
+/// skips would have: the collector keeps a blob stored again since its walk (`gc.rs`,
+/// `unlink_collected`). By path, not through the probe's descriptor, so a blob removed since the
+/// probe answers `false`; so does any other failure, and the store then writes the file, so a
+/// skipped store never answers `Ok` without a file in place.
+async fn refresh_stored(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    matches!(
+        tokio::task::spawn_blocking(move || set_times_to_now(&path)).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Creates `dst` holding the bytes of `src`: a hard link, or a copy where a link cannot work
