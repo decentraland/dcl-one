@@ -1405,6 +1405,53 @@ async fn a_flush_leaves_out_an_entity_whose_file_left_the_store() {
     let _ = std::fs::remove_dir_all(tmp);
 }
 
+/// An entity file unlinked between sync's download and its flush (another process's eviction)
+/// is stored again by the flush, under the shared store lock, from the bytes the entity was
+/// validated from; the entity commits and is not sent to the retry worker.
+#[tokio::test]
+async fn a_flush_stores_again_an_entity_file_that_left_the_store() {
+    let Some(pool) = test_pool(3).await else {
+        return;
+    };
+    let (storage, tmp) = temp_storage("store-again").await;
+    let (id, _, raw) = stored_profile(&storage, &format!("{}-again", unique())).await;
+    let deployer = LiveSyncDeployer::new(
+        pool.clone(),
+        storage.clone(),
+        1,
+        SyncValidation::AuthChainOnly,
+    );
+    deployer
+        .deploy_entity(
+            raw.as_bytes(),
+            &id,
+            &signed_chain(&id).await,
+            DeploymentContext::Synced,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    storage.delete_strict(&id).await.unwrap();
+    deployer.flush().await.unwrap();
+
+    assert!(is_entity_deployed(&pool, &id, 0).await.unwrap());
+    assert_eq!(
+        storage.retrieve(&id).await.unwrap().as_deref(),
+        Some(raw.as_bytes())
+    );
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM content.failed_deployments WHERE entity_id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(failed, 0);
+
+    delete_entity_rows(&pool, &[&id]).await;
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// A flush waits while an unlink batch holds the store lock's exclusive side, and commits once
 /// it is released.
 #[tokio::test]

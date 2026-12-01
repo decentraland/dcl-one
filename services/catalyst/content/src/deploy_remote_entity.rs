@@ -4,9 +4,9 @@
 //! stored, and a stored entity file that later fails its hash is evicted.
 
 use crate::shared::casts::{len_u64, to_usize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::http::{CheckedRedirectClient, TransferRateGuard};
 use futures::StreamExt;
@@ -395,49 +395,28 @@ fn verify_cached_entity(bytes: &[u8], entity_id: &str) -> CachedEntityVerificati
     }
 }
 
-fn eviction_locks() -> &'static parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    static LOCKS: OnceLock<parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        OnceLock::new();
-    LOCKS.get_or_init(Default::default)
-}
+/// How long an eviction waits for the exclusive store lock; past it the file is kept. Short,
+/// because a queued exclusive request holds back every deploy that asks for the shared side.
+pub(crate) const EVICTION_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// An entity's entry in [`eviction_locks`], removed on drop (also on unwind or cancellation)
-/// once no other eviction holds it.
-struct EvictionLock {
-    entity_id: String,
-    lock: Arc<tokio::sync::Mutex<()>>,
-}
-
-impl EvictionLock {
-    fn of(entity_id: &str) -> Self {
-        let lock = eviction_locks()
-            .lock()
-            .entry(entity_id.to_string())
-            .or_default()
-            .clone();
-        Self {
-            entity_id: entity_id.to_string(),
-            lock,
-        }
+/// Re-reads, re-verifies and unlinks a corrupt entity file under the exclusive store lock, so
+/// evictions in every process run one at a time, and a writer under the shared side (the sync
+/// flush, which stores a removed entity file again) runs before or after this one, never during.
+async fn evict_corrupt_entity_file(
+    pool: &sqlx::PgPool,
+    storage: &Storage,
+    entity_id: &str,
+) -> &'static str {
+    let Ok(lock) = crate::storage::gc::lock_store_exclusive_within(pool, EVICTION_LOCK_WAIT).await
+    else {
+        return "the store lock was not available; \
+                the copy was kept and a later retry will re-check it";
+    };
+    let outcome = evict_corrupt_entity_file_locked(storage, entity_id).await;
+    if let Err(e) = lock.rollback().await {
+        warn!(entity_id, error = %e, "releasing the store lock after a corrupt-file eviction");
     }
-}
-
-impl Drop for EvictionLock {
-    fn drop(&mut self) {
-        let mut map = eviction_locks().lock();
-        if let Some(existing) = map.get(&self.entity_id)
-            && Arc::ptr_eq(existing, &self.lock)
-            && Arc::strong_count(existing) == 2
-        {
-            map.remove(&self.entity_id);
-        }
-    }
-}
-
-async fn evict_corrupt_entity_file(storage: &Storage, entity_id: &str) -> &'static str {
-    let entry = EvictionLock::of(entity_id);
-    let _held = entry.lock.lock().await;
-    evict_corrupt_entity_file_locked(storage, entity_id).await
+    outcome
 }
 
 async fn evict_corrupt_entity_file_locked(storage: &Storage, entity_id: &str) -> &'static str {
@@ -676,7 +655,7 @@ async fn download_entity(
             entity_id,
             "Cached entity file failed content-hash verification"
         );
-        let outcome = evict_corrupt_entity_file(storage.as_ref(), entity_id).await;
+        let outcome = evict_corrupt_entity_file(deployer.pool(), storage.as_ref(), entity_id).await;
         return Err(SyncError::Other(format!(
             "The stored entity file for {entity_id} failed content-hash verification; {outcome}."
         )));
@@ -1077,6 +1056,7 @@ async fn fetch_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[tokio::test]
     async fn the_sync_client_dials_private_addresses_only_for_configured_sources() {
@@ -2209,8 +2189,16 @@ mod tests {
         handles.iter().for_each(tokio::task::JoinHandle::abort);
     }
 
+    /// A database of the test's own: the store lock is per database, so a deploy another test
+    /// runs cannot hold its shared side past the eviction's wait.
+    async fn eviction_database() -> Option<crate::db::scratch::OwnedDatabase> {
+        crate::db::scratch::OwnedDatabase::new("evict", crate::db::scratch::Schema::Full, 2).await
+    }
+
     #[tokio::test]
     async fn evict_removes_a_proven_corrupt_copy() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         const MISMATCH_JSON: &[u8] = br#"{"type":"scene","content":[],"t":"mismatch"}"#;
 
         let (storage, tmp) = temp_storage("mismatch").await;
@@ -2220,7 +2208,7 @@ mod tests {
             .await
             .unwrap();
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "removed the corrupt local copy so it can be re-downloaded"
@@ -2232,6 +2220,8 @@ mod tests {
 
     #[tokio::test]
     async fn evict_keeps_a_healed_copy() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         const HEALED_JSON: &[u8] = br#"{"type":"scene","content":[],"t":"healed"}"#;
 
         let (storage, tmp) = temp_storage("healed").await;
@@ -2241,7 +2231,7 @@ mod tests {
             .await
             .unwrap();
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "the local copy has since been replaced by a hash-valid one, which was kept"
@@ -2253,12 +2243,14 @@ mod tests {
 
     #[tokio::test]
     async fn evict_reports_an_already_removed_copy() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         const GONE_JSON: &[u8] = br#"{"type":"scene","content":[],"t":"gone"}"#;
 
         let (storage, tmp) = temp_storage("gone").await;
         let entity_id = hash_bytes_v1(GONE_JSON);
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "the corrupt local copy was already removed; \
@@ -2270,6 +2262,8 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_evictions_of_the_same_entity_serialize() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         const RACE_JSON: &[u8] = br#"{"type":"scene","content":[],"t":"race"}"#;
 
         let (storage, tmp) = temp_storage("race").await;
@@ -2281,9 +2275,9 @@ mod tests {
 
         let mut join = tokio::task::JoinSet::new();
         for _ in 0..2 {
-            let storage = storage.clone();
+            let (pool, storage) = (pool.clone(), storage.clone());
             let entity_id = entity_id.clone();
-            join.spawn(async move { evict_corrupt_entity_file(&storage, &entity_id).await });
+            join.spawn(async move { evict_corrupt_entity_file(&pool, &storage, &entity_id).await });
         }
         let mut outcomes: Vec<&'static str> = Vec::new();
         while let Some(res) = join.join_next().await {
@@ -2293,33 +2287,44 @@ mod tests {
 
         assert!(outcomes.contains(&"removed the corrupt local copy so it can be re-downloaded"));
         assert!(!storage.exist(&entity_id).await.unwrap());
-        assert!(!eviction_locks().lock().contains_key(&entity_id));
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;
     }
 
-    #[test]
-    fn an_eviction_that_unwinds_leaves_no_lock_entry() {
-        let entity_id = format!("bafy-eviction-unwinds-{}", std::process::id());
-        let unwound = std::panic::catch_unwind(|| {
-            let _entry = EvictionLock::of(&entity_id);
-            assert!(eviction_locks().lock().contains_key(&entity_id));
-            panic!("eviction panicked");
-        });
-        assert!(unwound.is_err());
-        assert!(!eviction_locks().lock().contains_key(&entity_id));
-    }
+    /// Another process's writer under the shared side keeps the eviction out until it commits,
+    /// and the eviction keeps the file rather than wait past its bound.
+    #[tokio::test]
+    async fn evict_keeps_the_file_while_another_process_holds_the_store_lock() {
+        const HELD_JSON: &[u8] = br#"{"type":"scene","content":[],"t":"held"}"#;
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
 
-    #[test]
-    fn an_eviction_lock_another_eviction_holds_stays_until_both_end() {
-        let entity_id = format!("bafy-eviction-shared-{}", std::process::id());
-        let first = EvictionLock::of(&entity_id);
-        let second = EvictionLock::of(&entity_id);
-        assert!(Arc::ptr_eq(&first.lock, &second.lock));
-        drop(first);
-        assert!(eviction_locks().lock().contains_key(&entity_id));
-        drop(second);
-        assert!(!eviction_locks().lock().contains_key(&entity_id));
+        let (storage, tmp) = temp_storage("held").await;
+        let _tmp = RemoveOnDrop(tmp.clone());
+        let entity_id = hash_bytes_v1(HELD_JSON);
+        storage
+            .store(&entity_id, bytes::Bytes::from_static(CORRUPT_BYTES))
+            .await
+            .unwrap();
+
+        let mut writer = pool.begin().await.unwrap();
+        crate::storage::gc::lock_store_shared(&mut writer)
+            .await
+            .unwrap();
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
+        assert_eq!(
+            outcome,
+            "the store lock was not available; \
+             the copy was kept and a later retry will re-check it"
+        );
+        assert!(storage.exist(&entity_id).await.unwrap());
+
+        writer.rollback().await.unwrap();
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
+        assert_eq!(
+            outcome,
+            "removed the corrupt local copy so it can be re-downloaded"
+        );
     }
 
     #[cfg(unix)]
@@ -2338,6 +2343,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn evict_reports_failure_when_delete_fails() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         if running_as_root() {
             eprintln!("skipping: permissions do not bind when running as root");
             return;
@@ -2354,7 +2361,7 @@ mod tests {
         let shard_dir = storage.root().join(hex_prefix(&entity_id));
         set_mode(&shard_dir, 0o555);
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "could not remove the corrupt local copy; \
@@ -2366,7 +2373,7 @@ mod tests {
             "the copy must still be on disk"
         );
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "removed the corrupt local copy so it can be re-downloaded"
@@ -2378,6 +2385,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn evict_reports_fault_not_removal_when_reverify_cannot_read() {
+        crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
+        let pool = db.pool.clone();
         if running_as_root() {
             eprintln!("skipping: permissions do not bind when running as root");
             return;
@@ -2395,7 +2404,7 @@ mod tests {
         let shard_dir = storage.root().join(hex_prefix(&entity_id));
         set_mode(&shard_dir, 0o000);
 
-        let outcome = evict_corrupt_entity_file(&storage, &entity_id).await;
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,
             "the local copy could not be re-verified; \

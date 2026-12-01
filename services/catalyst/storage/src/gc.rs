@@ -19,8 +19,9 @@
 //! ([`store_for_row`]; read-through copies refetch), an empty reference set with
 //! candidates is refused unless asked for, and the dry run reports without
 //! deleting. A writer reclaiming the blobs it staged ([`scan_scenes`], then
-//! [`unlink_orphans_on`]) runs the same reference check under the same lock,
-//! without the age floor.
+//! [`unlink_orphans_on`]) and content's eviction of a refused read-through
+//! copy run the same reference check under the same lock, without the age
+//! floor.
 //!
 //! `catalog_is_complete` (the test below) walks the schema: every column
 //! whose name says hash, cid, entity id, thumbnail or image must be listed

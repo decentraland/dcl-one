@@ -1169,3 +1169,82 @@ async fn active_entity_docs_reads_local_or_through_without_the_callers_denylist(
         assert_eq!(fake.active_calls() - calls, usize::from(through), "{case}");
     }
 }
+
+/// Two processes over one store root and one database: the sync leader (`a`) holds an entity it
+/// downloaded and has not flushed; a replica (`b`) runs the refused read-through's locked unlink
+/// (past the in-process `is_buffered` check, which cannot see another process). The unlink may
+/// remove the stored copy, but the leader's flush stores it again under the shared store lock, so
+/// its row commits with the file. Once that row is committed, the replica's unlink keeps the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_process_cannot_take_the_entity_file_the_sync_leader_holds() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    // Its own database: the store lock is per database, and no other test may hold it.
+    require_test_db!(Some(db) = OwnedDatabase::new("refused-two", Schema::Full, 4).await);
+    let other = crate::db::connect_pool(
+        &db.url,
+        &crate::db::PoolSettings {
+            max_connections: 4,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (a_storage, root) = temp_storage("refused-two").await;
+    let _root = crate::sync_test_support::RemoveOnDrop(root.clone());
+    let b_storage = Storage::from_config(&root).await.unwrap();
+    let leader = LiveSyncDeployer::new(
+        db.pool.clone(),
+        a_storage.clone(),
+        1,
+        SyncValidation::AuthChainOnly,
+    );
+    let rows = async |id: &str| -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM content.deployments WHERE entity_id = $1),
+                    (SELECT count(*) FROM content.failed_deployments WHERE entity_id = $1)",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+
+    let held = Fixture::new("wearable", &pointer(), now_ms());
+    a_storage
+        .store(&held.file_hash, held.file.clone().into())
+        .await
+        .unwrap();
+    a_storage
+        .store(&held.id, held.bytes.clone().into())
+        .await
+        .unwrap();
+    leader
+        .deploy_entity(
+            &held.bytes,
+            &held.id,
+            &signed_chain(&held.id).await,
+            DeploymentContext::Synced,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    unlink_refused(&other, &b_storage, &held.id).await.unwrap();
+    assert!(
+        !a_storage.exist(&held.id).await.unwrap(),
+        "no row names it yet"
+    );
+    leader.flush().await.unwrap();
+    assert_eq!(rows(&held.id).await, (1, 0), "flushed, not sent to retry");
+    assert_eq!(
+        b_storage.retrieve(&held.id).await.unwrap().as_deref(),
+        Some(held.bytes.as_slice()),
+        "stored again before the row committed"
+    );
+
+    unlink_refused(&other, &b_storage, &held.id).await.unwrap();
+    assert!(
+        b_storage.exist(&held.id).await.unwrap(),
+        "a committed deployment keeps it"
+    );
+}
