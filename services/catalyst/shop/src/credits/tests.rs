@@ -14268,22 +14268,22 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         None,
     ));
     let operator = Credits::new(db.pool.clone());
-    let spec = |credits, price_cents, active| PackSpec {
+    let spec = |credits, price_cents, currency, active| PackSpec {
         sku: "fresh-offer",
         title: "Fresh",
         credits,
         price_cents,
-        currency: "usd",
+        currency,
         active,
         sort_order: 0,
     };
     operator
-        .admin_create_pack(spec("10", 100, true), "operator", &json!({}))
+        .admin_create_pack(spec("10", 100, "usd", true), "operator", &json!({}))
         .await
         .unwrap();
     replica.credits.list_active_packs().await.unwrap();
     operator
-        .admin_update_pack(spec("25", 250, true), "operator", &json!({}))
+        .admin_update_pack(spec("25", 250, "eur", true), "operator", &json!({}))
         .await
         .unwrap();
     let app = app(replica.clone());
@@ -14298,6 +14298,9 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{intent}");
+    assert_eq!(intent["priceCents"], 250);
+    assert_eq!(intent["currency"], "eur");
+    assert_eq!(intent["credits"], "25");
     let (status, checkout) = call(
         &app,
         &wallet,
@@ -14323,19 +14326,27 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         let sent = seen.lock().unwrap();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0]["amount"], "250");
+        assert_eq!(sent[0]["currency"], "eur");
         assert_eq!(sent[0]["metadata[credits]"], "25");
         assert_eq!(sent[1]["line_items[0][price_data][unit_amount]"], "250");
+        assert_eq!(sent[1]["line_items[0][price_data][currency]"], "eur");
     }
-    let terms: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT credits::text, amount_cents FROM credits.purchases WHERE address = $1",
+    let terms: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT credits::text, amount_cents, currency FROM credits.purchases WHERE address = $1",
     )
     .bind(&wallet.address)
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(terms, vec![("25".into(), 250), ("25".into(), 250)]);
+    assert_eq!(
+        terms,
+        vec![
+            ("25".into(), 250, "eur".into()),
+            ("25".into(), 250, "eur".into()),
+        ]
+    );
     operator
-        .admin_update_pack(spec("40", 400, false), "operator", &json!({}))
+        .admin_update_pack(spec("40", 400, "usd", false), "operator", &json!({}))
         .await
         .unwrap();
     let fresh_wallet = scratch_wallet();
@@ -14377,8 +14388,14 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         100,
         "display cache still holds old offer; admission did not use it"
     );
-    let paid = payment_intent_succeeded("evt_fresh_offer", "pi_fresh_offer", 250);
-    let (status, result) = deliver(&app, &paid).await;
+    let mut paid: Value = serde_json::from_str(&payment_intent_succeeded(
+        "evt_fresh_offer",
+        "pi_fresh_offer",
+        250,
+    ))
+    .unwrap();
+    paid["data"]["object"]["currency"] = json!("eur");
+    let (status, result) = deliver(&app, &paid.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     let paid = session_event(
         "evt_fresh_checkout",
@@ -14386,7 +14403,7 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
         "cs_fresh_offer",
         Some("paid"),
         250,
-        "usd",
+        "eur",
     );
     let (status, result) = deliver(&app, &paid).await;
     assert_eq!(status, StatusCode::OK, "{result}");
@@ -14396,5 +14413,73 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     );
     stripe_task.abort();
     replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits() {
+    let Some(db) =
+        crate::db::scratch::OwnedDatabase::new("pack_timeout", crate::db::scratch::Schema::Full, 2)
+            .await
+    else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    sqlx::query("SET statement_timeout = '60s'")
+        .execute(&reader)
+        .await
+        .unwrap();
+    sqlx::query("SET lock_timeout = '7s'")
+        .execute(&reader)
+        .await
+        .unwrap();
+    let settings_sql = "SELECT pg_backend_pid(), current_setting('statement_timeout'), \
+                        current_setting('lock_timeout')";
+    let before: (i32, String, String) = sqlx::query_as(settings_sql)
+        .fetch_one(&reader)
+        .await
+        .unwrap();
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE credits.packs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let credits = Credits::new(reader.clone());
+    let started = std::time::Instant::now();
+    let error = credits.get_pack("locked-offer").await.unwrap_err();
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    // The table remains locked. Reusing this exact backend proves the cancelled
+    // SELECT ended server-side and its transaction was rolled back.
+    let after: (i32, String, String) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        sqlx::query_as(settings_sql).fetch_one(&reader),
+    )
+    .await
+    .expect("pack read must free its backend before the table lock is released")
+    .unwrap();
+    assert_eq!(after, before);
+    let transaction_open: bool =
+        sqlx::query_scalar("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1")
+            .bind(before.0)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        !transaction_open,
+        "pack authority transaction must be closed"
+    );
+    blocker.rollback().await.unwrap();
+    assert!(credits.get_pack("missing-offer").await.unwrap().is_none());
+    let after_success: (i32, String, String) = sqlx::query_as(settings_sql)
+        .fetch_one(&reader)
+        .await
+        .unwrap();
+    assert_eq!(after_success, before);
+    reader.close().await;
     db.drop().await;
 }

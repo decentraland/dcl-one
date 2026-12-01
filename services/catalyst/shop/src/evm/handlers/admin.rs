@@ -18,23 +18,6 @@ use crate::evm::errors::ApiError;
 
 const ADMIN_TOKEN_ENV: &str = "CATALYRST_ECONOMY_ADMIN_TOKEN";
 
-fn clean_actor(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.chars().take(100).collect())
-    }
-}
-
-fn audit_actor(headers: &HeaderMap) -> String {
-    headers
-        .get("x-catalyrst-admin")
-        .and_then(|v| v.to_str().ok())
-        .and_then(clean_actor)
-        .unwrap_or_else(|| "console".to_string())
-}
-
 pub(crate) fn require_admin(state: &SharedState, headers: &HeaderMap) -> Result<(), ApiError> {
     check_bearer(state.settings.admin_token.as_deref(), bearer_token(headers))
 }
@@ -54,6 +37,12 @@ fn check_bearer(expected: Option<&str>, presented: Option<&str>) -> Result<(), A
 }
 
 pub struct RequireAdmin(());
+
+impl RequireAdmin {
+    fn principal(&self) -> &'static str {
+        "token:economy-admin"
+    }
+}
 
 impl FromRequestParts<SharedState> for RequireAdmin {
     type Rejection = ApiError;
@@ -85,7 +74,10 @@ pub async fn relayer_status(
     State(state): State<SharedState>,
     _admin: RequireAdmin,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(status_json(&state, state.runtime.read().await?)))
+    Ok(Json(status_json(
+        &state,
+        state.relayer_control.read().await?,
+    )))
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,13 +87,15 @@ pub struct ToggleBody {
 
 pub async fn relayer_toggle(
     State(state): State<SharedState>,
-    _admin: RequireAdmin,
-    headers: HeaderMap,
+    admin: RequireAdmin,
     body: Result<Json<ToggleBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let actor = audit_actor(&headers);
+    let actor = admin.principal();
     let Json(body) = body.map_err(|e| ApiError::MalformedBody(e.body_text()))?;
-    let control = state.runtime.set_enabled(body.enabled, &actor).await?;
+    let control = state
+        .relayer_control
+        .set_enabled(body.enabled, actor)
+        .await?;
     tracing::info!(
         audit = true,
         actor = %actor,
@@ -120,13 +114,15 @@ pub struct SignerBody {
 
 pub async fn relayer_signer(
     State(state): State<SharedState>,
-    _admin: RequireAdmin,
-    headers: HeaderMap,
+    admin: RequireAdmin,
     body: Result<Json<SignerBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let actor = audit_actor(&headers);
+    let actor = admin.principal();
     let Json(body) = body.map_err(|e| ApiError::MalformedBody(e.body_text()))?;
-    let control = state.runtime.set_signer(body.preference, &actor).await?;
+    let control = state
+        .relayer_control
+        .set_signer(body.preference, actor)
+        .await?;
     tracing::info!(
         audit = true,
         actor = %actor,
@@ -188,25 +184,5 @@ mod tests {
         let mut h2 = HeaderMap::new();
         h2.insert("authorization", "Basic tok123".parse().unwrap());
         assert_eq!(bearer_token(&h2), None);
-    }
-
-    #[test]
-    fn clean_actor_trims_and_caps() {
-        assert_eq!(clean_actor("  alice  ").as_deref(), Some("alice"));
-        assert_eq!(clean_actor("   "), None);
-        assert_eq!(clean_actor(""), None);
-        let long: String = "x".repeat(250);
-        assert_eq!(clean_actor(&long).map(|s| s.len()), Some(100));
-    }
-
-    #[test]
-    fn audit_actor_prefers_header_then_falls_back_to_console() {
-        assert_eq!(audit_actor(&HeaderMap::new()), "console");
-        let mut h = HeaderMap::new();
-        h.insert("x-catalyrst-admin", "0xAdmin".parse().unwrap());
-        assert_eq!(audit_actor(&h), "0xAdmin");
-        let mut h2 = HeaderMap::new();
-        h2.insert("x-catalyrst-admin", "   ".parse().unwrap());
-        assert_eq!(audit_actor(&h2), "console");
     }
 }

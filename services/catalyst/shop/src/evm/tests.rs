@@ -6087,7 +6087,7 @@ async fn relayer_controls_are_shared_durable_and_audited() {
     let second = state(replica_pool.clone(), settings());
     let app = router(first.clone());
     let bearer = format!("Bearer {ADMIN}");
-    let initial = second.runtime.read().await.unwrap();
+    let initial = second.relayer_control.read().await.unwrap();
     assert!(initial.enabled);
     assert_eq!(initial.signer, SignerPreference::Auto);
     let (status, _) = send(
@@ -6099,19 +6099,22 @@ async fn relayer_controls_are_shared_durable_and_audited() {
     )
     .await;
     assert_eq!(status, 403);
-    assert_eq!(second.runtime.read().await.unwrap(), initial);
+    assert_eq!(second.relayer_control.read().await.unwrap(), initial);
     let (status, text) = send(
         &app,
         "POST",
         "/v1/admin/relayer/toggle",
         Some(r#"{"enabled":false}"#.into()),
-        &[("authorization", &bearer)],
+        &[
+            ("authorization", &bearer),
+            ("x-catalyrst-admin", "someone-else"),
+        ],
     )
     .await;
     assert_eq!(status, 200, "{text}");
-    assert!(!second.runtime.read().await.unwrap().enabled);
+    assert!(!second.relayer_control.read().await.unwrap().enabled);
     let restarted_off = state(replica_pool.clone(), settings());
-    assert!(!restarted_off.runtime.read().await.unwrap().enabled);
+    assert!(!restarted_off.relayer_control.read().await.unwrap().enabled);
     let replica_app = router(second.clone());
     for (path, body) in [
         (
@@ -6170,17 +6173,40 @@ async fn relayer_controls_are_shared_durable_and_audited() {
             .await
             .is_err()
     );
-    // Independent fields must not overwrite one another when operators race.
-    let (enabled, signer) = tokio::join!(
-        first.runtime.set_enabled(true, "operator-a"),
-        second
-            .runtime
-            .set_signer(SignerPreference::Direct, "operator-b"),
-    );
-    enabled.unwrap();
-    signer.unwrap();
+    // Pause the first edit inside its audit insert while it still holds the
+    // control row. The second edit must wait on SELECT FOR UPDATE, then read
+    // the first edit's committed value before changing the other field.
+    sqlx::raw_sql("CREATE FUNCTION ops.pause_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(31300001); RETURN NEW; END; $$; CREATE TRIGGER pause_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.pause_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let mut barrier = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(31300001)")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let enabled = tokio::spawn({
+        let first = first.clone();
+        async move { first.relayer_control.set_enabled(true, "operator-a").await }
+    });
+    wait_for_relayer_sql_lock(&db.pool, "%INSERT INTO ops.admin_audit%").await;
+    let signer = tokio::spawn({
+        let second = second.clone();
+        async move {
+            second
+                .relayer_control
+                .set_signer(SignerPreference::Direct, "operator-b")
+                .await
+        }
+    });
+    wait_for_relayer_sql_lock(
+        &db.pool,
+        "%FROM shop.relayer_control WHERE singleton FOR UPDATE%",
+    )
+    .await;
+    barrier.commit().await.unwrap();
+    enabled.await.unwrap().unwrap();
+    signer.await.unwrap().unwrap();
     let restarted = state(replica_pool.clone(), settings());
-    let saved = restarted.runtime.read().await.unwrap();
+    let saved = restarted.relayer_control.read().await.unwrap();
     assert!(saved.enabled);
     assert_eq!(saved.signer, SignerPreference::Direct);
     assert_eq!(saved.revision, initial.revision + 3);
@@ -6188,6 +6214,13 @@ async fn relayer_controls_are_shared_durable_and_audited() {
         .fetch_all(&db.pool).await.unwrap();
     assert_eq!(actions.len(), 3);
     assert_eq!(actions[0], "relayer.toggle");
+    let (actor, result): (String, String) =
+        sqlx::query_as("SELECT actor, result FROM ops.admin_audit ORDER BY id LIMIT 1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(actor, "token:economy-admin");
+    assert_eq!(result, "ok");
     replica_pool.close().await;
     db.drop().await;
 }
@@ -6310,18 +6343,89 @@ async fn missing_relayer_authority_never_forwards_and_refunds_reserved_quota() {
     )
     .await;
     let app = upstream_app(&db.pool, &upstream, Duration::from_secs(2));
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let bearer = format!("Bearer {ADMIN}");
+    for trial_mode in [false, true] {
+        let settings = if trial_mode {
+            trial_relay()
+        } else {
+            Settings::for_tests()
+        };
+        let replica = router(state(
+            replica_pool.clone(),
+            Settings {
+                admin_token: Some(ADMIN.into()),
+                data_writes_enabled: false,
+                ops_writes_enabled: false,
+                ..settings
+            },
+        ));
+        let (status, _) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "the emergency exemption still requires the bearer"
+        );
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/signer",
+            Some(r#"{"preference":"auto"}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ops.admin_audit WHERE actor='token:economy-admin'"
+            )
+            .fetch_one(&replica_pool)
+            .await
+            .unwrap(),
+            if trial_mode { 4 } else { 2 }
+        );
+        let user = unique_address();
+        let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+        let (status, text) = post_with_auth(&app, &request).await;
+        assert_eq!(status, 503, "{text}");
+        assert!(text.contains("relayer toggle is OFF"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+        assert!(seen.lock().unwrap().is_none());
+    }
     sqlx::query("DELETE FROM shop.relayer_control")
         .execute(&db.pool)
         .await
         .unwrap();
     let user = unique_address();
-    let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
-    let (status, text) = post_with_auth(&app, &body).await;
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let (status, text) = post_with_auth(&app, &request).await;
     assert_eq!(status, 503, "{text}");
-    let body: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(body["not_sent"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+        true
+    );
     assert_eq!(row_count(&db.pool, &user).await, 0);
     assert!(seen.lock().unwrap().is_none());
+    replica_pool.close().await;
     db.drop().await;
 }
 
@@ -6352,7 +6456,7 @@ async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
     let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
     for enabled in [false, true] {
         state
-            .runtime
+            .relayer_control
             .set_enabled(enabled, "operator")
             .await
             .unwrap();
@@ -6368,5 +6472,215 @@ async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
         );
         assert_eq!(row_count(&db.pool, &user).await, 0);
     }
+    db.drop().await;
+}
+
+// Query the server's wait state, rather than assuming two spawned tasks overlap.
+async fn wait_for_relayer_sql_lock(pool: &PgPool, query: &str) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1)",
+            )
+            .bind(query)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control edit must wait on the expected SQL lock");
+}
+
+#[tokio::test]
+async fn relayer_authorization_captures_one_provider_across_operator_edit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_captured",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let first = state(
+        db.pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            collections_chain_id: 80_002,
+            ..Settings::for_tests()
+        },
+    );
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let second = state(replica_pool.clone(), Settings::for_tests());
+    let authorized = first.transaction.authorize_relay().await.unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    assert!(first.transaction.authorize_relay().await.is_err());
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    // A previously captured provider remains authorized even after both edits.
+    let reply = authorized
+        .upstream()
+        .unwrap()
+        .forward(b"{}", Some("application/json"))
+        .await
+        .unwrap();
+    assert!(reply.is_success());
+    assert!(seen.lock().unwrap().is_some());
+    assert!(first.transaction.authorize_relay().await.is_err());
+    // Exercise the local send branch too: it formerly performed a second
+    // control read after the HTTP handler selected the route.
+    second
+        .relayer_control
+        .set_enabled(true, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Auto, "operator")
+        .await
+        .unwrap();
+    let (rpc, _) = spawn_fake_chain().await;
+    let local = state(
+        db.pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(rpc),
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    let authorized = local.transaction.authorize_relay().await.unwrap();
+    assert!(authorized.upstream().is_none());
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    assert!(local.transaction.authorize_relay().await.is_err());
+    let user = unique_address();
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
+    let hash = authorized.send(&tx).await.unwrap();
+    assert_eq!(hash.len(), 66);
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_sql_deadline",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(pool.clone());
+    let settings_sql =
+        "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')";
+    let before: (String, String) = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    for edit in [false, true] {
+        let failure = if edit {
+            control.set_enabled(false, "operator").await
+        } else {
+            control.read().await
+        };
+        assert!(matches!(failure, Err(ApiError::RelayerUnavailable(_))));
+        // The table stays locked: client cancellation alone cannot make the
+        // blocked statement finish. Server bounds must free this same backend.
+        let (reused_pid, settings): (i32, (String, String)) =
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let reused_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let settings = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+                (reused_pid, settings)
+            })
+            .await
+            .expect("server lock deadline must release the pooled backend");
+        assert_eq!(reused_pid, pid);
+        assert_eq!(settings, before);
+    }
+    blocker.rollback().await.unwrap();
+    // A statement that holds no contended lock is still bounded server-side.
+    sqlx::raw_sql("CREATE FUNCTION ops.slow_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(10); RETURN NEW; END; $$; CREATE TRIGGER slow_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.slow_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let error = control.set_enabled(false, "operator").await.unwrap_err();
+    assert!(error.to_string().contains("Re-read GET /v1/admin/relayer"));
+    let saved = tokio::time::timeout(Duration::from_secs(1), control.read())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.revision, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        pid
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(settings_sql)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ops.admin_audit")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    pool.close().await;
     db.drop().await;
 }

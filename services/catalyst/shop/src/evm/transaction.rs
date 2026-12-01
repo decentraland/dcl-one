@@ -344,7 +344,7 @@ pub struct TransactionComponent {
     signer: Option<Arc<DirectSigner>>,
     upstream: Option<UpstreamForwarder>,
     chain: Option<Arc<ChainComponent>>,
-    runtime: Arc<RelayerControl>,
+    relayer_control: Arc<RelayerControl>,
 }
 
 impl TransactionComponent {
@@ -354,7 +354,7 @@ impl TransactionComponent {
         signer: Option<Arc<DirectSigner>>,
         upstream: Option<UpstreamForwarder>,
         chain: Option<Arc<ChainComponent>>,
-        runtime: Arc<RelayerControl>,
+        relayer_control: Arc<RelayerControl>,
     ) -> Self {
         Self {
             pool,
@@ -362,7 +362,7 @@ impl TransactionComponent {
             signer,
             upstream,
             chain,
-            runtime,
+            relayer_control,
         }
     }
 
@@ -383,7 +383,7 @@ impl TransactionComponent {
     }
 
     pub async fn broadcast_route(&self) -> Result<BroadcastRoute, ApiError> {
-        let control = self.runtime.read().await?;
+        let control = self.relayer_control.read().await?;
         Ok(select_broadcast_route(
             control.enabled,
             control.signer,
@@ -393,13 +393,25 @@ impl TransactionComponent {
         ))
     }
 
-    /// Some only when the current selection resolves to the upstream forward;
-    /// the handler branches on this before calling `send_meta_transaction`.
-    pub async fn upstream_route(&self) -> Result<Option<&UpstreamForwarder>, ApiError> {
-        Ok(match self.broadcast_route().await? {
-            BroadcastRoute::Upstream => self.upstream.as_ref(),
-            _ => None,
-        })
+    /// Captures one successful authority read. Only this method can construct
+    /// an authorized provider; dispatch consumes it without a second read.
+    pub(crate) async fn authorize_relay(&self) -> Result<AuthorizedRelay<'_>, ApiError> {
+        let provider = match self.broadcast_route().await? {
+            BroadcastRoute::Disabled => return Err(ApiError::RelayerUnavailable(
+                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). Validation passed; the \
+                 meta-transaction was not broadcast.".into(),
+            )),
+            BroadcastRoute::Oz => Provider::Oz(self.relayer.as_ref().expect("provisioned OZ relayer")),
+            BroadcastRoute::Direct => Provider::Direct(self.signer.as_ref().expect("provisioned direct signer")),
+            BroadcastRoute::Upstream => Provider::Upstream(self.upstream.as_ref().expect("provisioned upstream")),
+            BroadcastRoute::None => return Err(ApiError::RelayerUnavailable(
+                "No relayer is provisioned for the selected signer preference. Validation passed; broadcast is \
+                 unavailable. Set OZ_RELAYER_URL/OZ_RELAYER_ID/OZ_RELAYER_API_KEY, META_TX_BROADCAST_ENABLED=true with \
+                 RELAYER_PRIVATE_KEY_FILE (+ RPC_ENDPOINT_POLYGON), or on a testnet relay TRANSACTIONS_UPSTREAM_URL, \
+                 to enable broadcasting.".into(),
+            )),
+        };
+        Ok(AuthorizedRelay { provider })
     }
 
     pub fn direct_signer(&self) -> Option<&Arc<DirectSigner>> {
@@ -839,29 +851,34 @@ impl TransactionComponent {
         }
         Ok(())
     }
+}
 
-    pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
-        match self.broadcast_route().await? {
-            BroadcastRoute::Disabled => Err(ApiError::RelayerUnavailable(
-                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). Validation passed; the \
-                 meta-transaction was not broadcast."
-                    .into(),
-            )),
-            BroadcastRoute::Oz => {
-                self.relayer.as_ref().expect("route Oz implies a provisioned relayer").send_meta_transaction(tx).await
-            }
-            BroadcastRoute::Direct => {
-                self.signer.as_ref().expect("route Direct implies a provisioned signer").send_meta_transaction(tx).await
-            }
-            BroadcastRoute::Upstream => Err(ApiError::RelayerUnavailable(
-                "Upstream forwarding is handled at the HTTP layer; no local broadcast provider is provisioned.".into(),
-            )),
-            BroadcastRoute::None => Err(ApiError::RelayerUnavailable(
-                "No relayer is provisioned for the selected signer preference. Validation passed; broadcast is \
-                 unavailable. Set OZ_RELAYER_URL/OZ_RELAYER_ID/OZ_RELAYER_API_KEY, META_TX_BROADCAST_ENABLED=true with \
-                 RELAYER_PRIVATE_KEY_FILE (+ RPC_ENDPOINT_POLYGON), or on a testnet relay TRANSACTIONS_UPSTREAM_URL, \
-                 to enable broadcasting."
-                    .into(),
+/// A provider authorized from durable control state, tied to its component.
+/// Its private field prevents callers from manufacturing an authorization.
+pub(crate) struct AuthorizedRelay<'a> {
+    provider: Provider<'a>,
+}
+
+enum Provider<'a> {
+    Oz(&'a Relayer),
+    Direct(&'a DirectSigner),
+    Upstream(&'a UpstreamForwarder),
+}
+
+impl AuthorizedRelay<'_> {
+    pub(crate) fn upstream(&self) -> Option<&UpstreamForwarder> {
+        match self.provider {
+            Provider::Upstream(upstream) => Some(upstream),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn send(self, tx: &TransactionData) -> Result<String, ApiError> {
+        match self.provider {
+            Provider::Oz(relayer) => relayer.send_meta_transaction(tx).await,
+            Provider::Direct(signer) => signer.send_meta_transaction(tx).await,
+            Provider::Upstream(_) => Err(ApiError::RelayerUnavailable(
+                "Upstream forwarding requires the original HTTP request.".into(),
             )),
         }
     }

@@ -94,15 +94,15 @@ async fn relay(
             .map_err(NotSent)?;
     }
 
-    let upstream = match state.transaction.upstream_route().await {
-        Ok(upstream) => upstream,
+    let authorized = match state.transaction.authorize_relay().await {
+        Ok(authorized) => authorized,
         Err(err) => return Err(failed_send(state, &session_id, &sender, err).await),
     };
-    if let Some(upstream) = upstream {
+    if let Some(upstream) = authorized.upstream() {
         return forward_upstream(state, upstream, headers, &body, &sender, &session_id).await;
     }
 
-    let tx_hash = match state.transaction.send_meta_transaction(&tx).await {
+    let tx_hash = match authorized.send(&tx).await {
         Ok(hash) => hash,
         Err(err) => return Err(failed_send(state, &session_id, &sender, err).await),
     };

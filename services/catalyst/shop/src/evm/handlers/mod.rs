@@ -26,7 +26,7 @@ pub(crate) async fn require_broadcast_enabled(
     state: &SharedState,
     what: &str,
 ) -> Result<(), ApiError> {
-    if state.runtime.read().await?.enabled {
+    if state.relayer_control.read().await?.enabled {
         return Ok(());
     }
     Err(ApiError::RelayerUnavailable(format!(
