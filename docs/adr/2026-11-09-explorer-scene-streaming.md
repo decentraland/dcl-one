@@ -332,10 +332,12 @@ is the engine default); changing one shows the preset as Custom.
 - **The live ring is the live band's one control.** A scene goes live within it and is kept
   one ring further. No setting writes the load and unload distances: `--distance` and
   `--unload` set them for one run and are never saved. A saved config with a raised load
-  distance moves once to the widest live ring inside it (48 m to ring 3, 47 m to ring 2, at
-  most 4), so it runs no more scenes than the distance did, and both
-  distances go back to their defaults. The live ring ends at 4: each live scene takes a wasm
-  memory on the web, and a browser page has about 124.
+  distance moves once to the widest live ring whose reach along the axes fits inside the
+  distance (48 m to ring 3, 47 m to ring 2, at most 4), and both distances go back to their
+  defaults. The live ring ends at 4 for the web, where each live scene takes a wasm memory and
+  a browser page has about 124: ring 4 starts up to 81 scenes in an area of one-parcel scenes,
+  and its keep ring of 5 holds up to 121 while the player walks around, which with the
+  portable and system scenes is at that budget. No web run in such an area has measured it.
 - **The imposter ring ends the tile distances.** "Distant Scene Rendering" chooses the tile
   distances (Normal 100, 200, 400, 800, 1600 m and beyond; Ultra from 200 m) and the ring cuts
   the list at its distance (`AppConfig::set_imposters`), keeping the first so the level still

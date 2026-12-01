@@ -1182,7 +1182,8 @@ impl AppConfig {
     /// gen 6: new defaults for the player speeds and jump heights, which now measure a jump
     /// released at once. A value still on its old default moves to the new default.
     /// gen 7: the load and unload distance settings are gone; a raised load distance becomes
-    /// the widest live ring inside it, and both distances go back to their defaults.
+    /// the widest live ring whose reach along the axes fits inside it, and both distances go
+    /// back to their defaults.
     pub fn reset_outdated_settings(&mut self) {
         if self.settings_generation >= SETTINGS_GENERATION {
             return;
@@ -1217,7 +1218,7 @@ impl AppConfig {
         }
         if self.settings_generation < 7 {
             // the load distance settings are gone: a raised one becomes the widest live ring
-            // inside it, so the migration runs no more scenes than the distance did
+            // whose reach along the axes fits inside the distance
             let covering = (self.scene_load_distance / 16.0).floor() as u16;
             let mut ring = self.live_scene_ring;
             if self.scene_load_distance > default.scene_load_distance {
