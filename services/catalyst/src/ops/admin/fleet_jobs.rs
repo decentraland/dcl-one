@@ -295,11 +295,16 @@ mod tests {
             "not-held"
         );
         publish(&pool, &a, first, "same-label").await.unwrap();
-        sqlx::query("SELECT pg_terminate_backend($1)")
+        // Wait for exit: the zero-timeout form only confirms delivery of the signal.
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 3000)")
             .bind(pid)
-            .execute(&other)
+            .fetch_one(&other)
             .await
             .unwrap();
+        assert!(
+            terminated,
+            "the sampled lease backend must exit before observing lock loss"
+        );
         let after = read(&other).await.unwrap();
         let manual = after
             .jobs
