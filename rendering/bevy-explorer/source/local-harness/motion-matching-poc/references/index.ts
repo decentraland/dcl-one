@@ -349,29 +349,40 @@ function start(ui: ReturnType<typeof engine.addEntity>) {
               return {index,data:new Float32Array(data.buffer),pca:pca && new Float32Array(pca.buffer)}
             })),
           ])
-          gaspLive=createGaspMoverLive(meta,clips,roots,banks,Math.random)
-          gaspStrafeAvailable=Boolean(meta.aimOffset)
-          gaspAimAvailable=Boolean(meta.aimOffset&&meta.additiveLeans?.side)
+          let traversalData:Parameters<typeof createGaspTraversalDiagnostics>|undefined
+          let traversalPlayback:typeof gaspTraversalPlayback
           if(assets.some(asset=>asset.name==='gasp-traversal/chooser.json')){
             const [chooser,index,bank]=await Promise.all(['chooser.json','PSD_Traversal.json','PSD_Traversal.f32']
               .map(file=>dataFile('gasp-traversal/'+file)))
             const decoder=new TextDecoder()
-            gaspTraversal=createGaspTraversalDiagnostics(JSON.parse(decoder.decode(index)),
-              new Float32Array(bank.buffer),JSON.parse(decoder.decode(chooser)))
-            gaspFloorProbe=createGaspFloorProbe()
+            traversalData=[JSON.parse(decoder.decode(index)),new Float32Array(bank.buffer),
+              JSON.parse(decoder.decode(chooser))]
             if(assets.some(asset=>asset.name==='gasp-traversal/montages.json')){
               const [montages,manifest,raw,root,timing]=await Promise.all(
                 ['montages.json','clips.json','clips.bin','root-tracks.bin','clip-timing.json']
                 .map(file=>dataFile('gasp-traversal/'+file)))
-              gaspTraversalPlayback=createGaspTraversalScenePlayback(JSON.parse(decoder.decode(manifest)),raw,
+              traversalPlayback=createGaspTraversalScenePlayback(JSON.parse(decoder.decode(manifest)),raw,
                 JSON.parse(decoder.decode(timing)),root,JSON.parse(decoder.decode(montages)).montages)
             }
           }
-          gaspAvatarPose=createGaspAvatarRetarget(avatarJoints,gaspRetargetSource,gaspRetargetRest,{
+          const live=createGaspMoverLive(meta,clips,roots,banks,Math.random)
+          const avatarPose=createGaspAvatarRetarget(avatarJoints,gaspRetargetSource,gaspRetargetRest,{
             rotation:{x:Math.SQRT1_2,y:0,z:0,w:Math.SQRT1_2},
             translation:{x:0,y:0,z:0},scale:.01,hips:{x:0,y:0,z:-100},
           })
           installGaspAvatarPose(AvatarMovement.schema)
+          const traversal=traversalData&&createGaspTraversalDiagnostics(
+            traversalData[0],traversalData[1],traversalData[2],traversalPlayback?.landingOffsets)
+          const floorProbe=traversalData&&createGaspFloorProbe()
+          gaspTraversal?.dispose()
+          gaspFloorProbe?.dispose()
+          gaspTraversal=traversal
+          gaspTraversalPlayback=traversalPlayback
+          gaspFloorProbe=floorProbe
+          gaspLive=live
+          gaspAvatarPose=avatarPose
+          gaspStrafeAvailable=Boolean(meta.aimOffset)
+          gaspAimAvailable=Boolean(meta.aimOffset&&meta.additiveLeans?.side)
           gasp=undefined
           gaspMotor=undefined
           gaspParents=gaspLive.joints.map(joint=>joint.parent)

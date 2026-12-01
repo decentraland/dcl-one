@@ -226,7 +226,13 @@ async function capture(name, onRunning, minimumMs = 0, manualScenario) {
         await action()
       }
       if(freestyle&&status.phase==='running'&&Date.now()>=nextDrain){
-        const chunk=(await con('/movement_trace drain',20000)).trim()
+        let chunk
+        try {
+          chunk=(await con('/movement_trace drain',20000)).trim()
+        } catch (error) {
+          if(error.message!=='no run in progress: fetch the rest of the last trace')throw error
+          continue
+        }
         if(chunk)await appendFile(traceFile,chunk+'\n')
         nextDrain=Date.now()+2500
       }

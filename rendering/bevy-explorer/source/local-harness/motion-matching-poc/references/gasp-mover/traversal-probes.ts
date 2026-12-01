@@ -9,8 +9,8 @@ export type GaspTraversalProbeInput = {
   feet: Readonly<Point>
   forward: Readonly<Point>
   reach?: number
-  /** Optional authored montage distance from the front ledge, in metres. */
-  landingDistance?: number
+  /** Authored montage distances past the back edge, in metres. */
+  landingOffsets?: readonly number[]
 }
 
 type Ray = {
@@ -19,6 +19,7 @@ type Ray = {
   origin: Point
   direction: Point
   distance: number
+  landingOffset?: number
 }
 
 type Sample = Ray & { tick: number; hit?: Surface & { distance: number } }
@@ -33,6 +34,7 @@ type Outcome =
       rear?: Surface
       floor?: Surface
       lowerFloor?:Surface
+      landingFloors: ReadonlyMap<number, Surface>
       rise: number
       depth?: number
     }
@@ -47,7 +49,8 @@ type Request = {
   id: number
   feet: Point
   intent: Point
-  landingDistance?: number
+  floorOffsets: readonly (number | undefined)[]
+  nextFloor: number
   phase: 'face' | 'edges' | 'floor'
   wait: number
   samples: Sample[]
@@ -117,10 +120,10 @@ export function createGaspTraversalProbes() {
   let serial = 0
   let active: Request | undefined
 
-  function cast(index: number, role: Role, origin: Point, direction: Point, distance: number) {
+  function cast(index: number, role: Role, origin: Point, direction: Point, distance: number, landingOffset?: number) {
     const slot = slots[index]
     const timestamp = ++serial >>> 0
-    slot.ray = { role, timestamp, origin, direction, distance }
+    slot.ray = { role, timestamp, origin, direction, distance, landingOffset }
     Transform.getMutable(slot.entity).position = { ...origin }
     Raycast.createOrReplace(slot.entity, {
       timestamp,
@@ -143,15 +146,16 @@ export function createGaspTraversalProbes() {
 
   function request(input: GaspTraversalProbeInput): number | undefined {
     if (active) return
-    const { feet, forward, reach = 1.5, landingDistance } = input
+    const { feet, forward, reach = 1.5, landingOffsets = [] } = input
     if (![feet.x, feet.y, feet.z, forward.x, forward.z, reach].every(Number.isFinite) ||
         Math.hypot(forward.x, forward.z) < .001 || reach <= 0 ||
-        (landingDistance !== undefined && (!Number.isFinite(landingDistance) || landingDistance <= 0))) {
+        landingOffsets.some(offset => !Number.isFinite(offset) || offset <= 0)) {
       throw new Error('Invalid GASP traversal probe request')
     }
     const id = ++serial >>> 0
     const intent = horizontal(forward)
-    active = { id, feet: { ...feet }, intent, landingDistance, phase: 'face', wait: 0, samples: [] }
+    active = { id, feet: { ...feet }, intent, floorOffsets: [undefined, ...landingOffsets],
+      nextFloor: 0, phase: 'face', wait: 0, samples: [] }
     cast(0, 'face', raised(feet, feet.y + WALL_HEIGHT), intent, reach)
     return id
   }
@@ -221,24 +225,35 @@ export function createGaspTraversalProbes() {
           dot(rear.normal, forward) > .7 && depth > INSET && depth <= MAX_DEPTH) {
         state.rear = { position: raised(rear.position, top.position.y), normal: rear.normal }
         state.depth = depth
-        // A ground hit at a chosen distance is a measured surface, not a
-        // canned warp target. A montage can supply its own authored distance.
-        const landing = state.landingDistance ?? depth + .35
-        if (landing > depth + INSET) {
-          state.phase = 'floor'
-          cast(0, 'floor', along(raised(face.position, top.position.y + INSET), forward, landing), DOWN, rise + MAX_DROP)
-          return
-        }
+        state.phase = 'floor'
       }
     }
 
-    const surface = hit('floor')
+    if (state.phase === 'floor' && state.nextFloor < state.floorOffsets.length) {
+      const front = state.front!, forward = state.forward!, depth = state.depth!
+      // The chooser uses the 35 cm sample. Warp targets use their own samples.
+      for (let i = 0; i < slots.length && state.nextFloor < state.floorOffsets.length; i++) {
+        const offset = state.floorOffsets[state.nextFloor++]
+        const landing = depth + (offset ?? .35)
+        const origin = along(raised(front.position, front.position.y + INSET), forward, landing)
+        cast(i, 'floor', origin, DOWN, state.rise! + MAX_DROP, offset)
+      }
+      return
+    }
+
+    const surface = state.samples.find(({ role, landingOffset }) => role === 'floor' && landingOffset === undefined)?.hit
     const landingSurface = surface && surface.normal.y >= .8 ? surface : undefined
     const lowerFloor=landingSurface&&landingSurface.position.y<state.feet.y-INSET?landingSurface:undefined
     const floor=lowerFloor?undefined:landingSurface
+    const landingFloors = new Map<number, Surface>()
+    for (const { landingOffset, hit } of state.samples) {
+      if (landingOffset !== undefined && hit && hit.normal.y >= .8 && hit.position.y >= state.feet.y - INSET) {
+        landingFloors.set(landingOffset, hit)
+      }
+    }
     return finish(state, {
       kind: 'geometry', forward: state.forward!, front: state.front!, top: state.top!,
-      rear: state.rear, floor, lowerFloor, rise: state.rise!, depth: state.depth
+      rear: state.rear, floor, lowerFloor, landingFloors, rise: state.rise!, depth: state.depth
     })
   }
 

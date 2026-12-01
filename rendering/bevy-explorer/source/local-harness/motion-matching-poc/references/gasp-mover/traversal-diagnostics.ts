@@ -11,7 +11,8 @@ const SWEEP_DISTANCE_AT_REST=.75
 const MAX_SWEEP_DISTANCE=3
 const PROBE_REACH=MAX_SWEEP_DISTANCE+SWEEP_RADIUS+1
 
-export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Float32Array,meta:GaspTraversalChooserData) {
+export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Float32Array,meta:GaspTraversalChooserData,
+  landingOffsets:readonly number[] = []) {
   const chooser=createGaspTraversalChooser(meta,index,data)
   const captureQuery=createGaspTraversalQuery(index.cardinality,index.channels)
   const probes=createGaspTraversalProbes()
@@ -43,7 +44,7 @@ export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Floa
     if(stationaryProbe&&Math.hypot(feet.x-stationaryProbe.feet.x,feet.y-stationaryProbe.feet.y,feet.z-stationaryProbe.feet.z)<.05&&
         Math.hypot(forward.x-stationaryProbe.forward.x,forward.z-stationaryProbe.forward.z)<.03)return
     if(cooldown===0&&Math.hypot(forward.x,forward.z)>.1&&distanceAhead(feet,forward)>PROBE_REACH){
-      if(probes.request({feet,forward,reach:PROBE_REACH})!==undefined){
+      if(probes.request({feet,forward,reach:PROBE_REACH,landingOffsets})!==undefined){
         cooldown=.125
         if(!moving)stationaryProbe={feet:{...feet},forward:{...forward}}
       }
@@ -57,7 +58,7 @@ export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Floa
     const sweepDistance=airborne?SWEEP_DISTANCE_AT_REST:Math.min(MAX_SWEEP_DISTANCE,SWEEP_DISTANCE_AT_REST+speed*.6)
     const reach=SWEEP_RADIUS+sweepDistance
     if(!geometry||distanceAhead(feet,forward)>reach)return
-    const {front,rear,floor,lowerFloor,depth}=geometry
+    const {front,rear,floor,lowerFloor,depth,landingFloors}=geometry
     const angle=Math.atan2(geometry.forward.x,geometry.forward.z)
     const height=(y:number)=>(y-origin.y)*100-88
     const point={x:(front.position.z-origin.z)*100,y:(front.position.x-origin.x)*100,
@@ -69,7 +70,8 @@ export function createGaspTraversalDiagnostics(index:PoseBank['index'],data:Floa
       BackLedgeHeight:rear&&floor?(rear.position.y-floor.position.y)*100:0,
       Speed:speed*100,MovementMode:Number(airborne)},vector)
     return chosen&&{...chosen,surface:{front:point,depth:depth===undefined?undefined:depth*100,
-      floor:floor&&height(floor.position.y),lowerFloor:lowerFloor&&height(lowerFloor.position.y)}}
+      floor:floor&&height(floor.position.y),lowerFloor:lowerFloor&&height(lowerFloor.position.y),
+      landingFloors:Object.fromEntries([...landingFloors].map(([offset,support])=>[offset,height(support.position.y)]))}}
   }
 
   return {update,inspect,reset,dispose:probes.dispose}
