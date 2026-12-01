@@ -336,9 +336,18 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
     if (!resume || resumed.current || phase !== "ready" || !cartLine || !co.canConfirm) return;
     resumed.current = true;
     onResumeUsed?.();
-    if (resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
+    // A listing the page has moved from since the top-up started is never paid for on its own.
+    if (changed || resume.account !== co.account?.toLowerCase() || cartLine.id !== resume.lineId || priceChanged || cartLine.method) return;
     void co.confirm();
-  }, [resume, phase, cartLine, co, priceChanged, onResumeUsed]);
+  }, [resume, phase, cartLine, co, priceChanged, onResumeUsed, changed]);
+
+  // The page moved to another listing while an approval step was open: none is started and none goes on. The split goes
+  // back to its method step, the checkout's approval is refused.
+  useEffect(() => {
+    if (!changed) return;
+    if (run.kind === "approve") combined.declined();
+    co.approval?.resolve(false);
+  }, [changed, run.kind, combined, co.approval]);
 
   const selected = cartLine?.method ?? view?.primary ?? "credits";
   // Why Buy waits (HELD). Not while a new price is what Buy waits for: pressing it agrees to that price. A price that rose
@@ -383,18 +392,18 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   };
 
   if (run.kind === "approve") {
-    // An approval given after the page moved to another listing doesn't go on to the sale: review it again.
-    return <AuthorizeStep auth={run.auth} requiredWei={combined.agreed?.manaWei} grant={combined.grant} onAuthorized={changed ? combined.declined : combined.approved} onCancel={combined.declined} portal={false} />;
+    if (changed) return null;
+    return <AuthorizeStep auth={run.auth} requiredWei={combined.agreed?.manaWei} grant={combined.grant} onAuthorized={combined.approved} onCancel={combined.declined} portal={false} />;
   }
 
-  if (co.approval) {
+  if (co.approval && !changed) {
     return (
       <AuthorizeStep
         auth={co.approval.request.auth}
         step={{ index: co.approval.request.index, total: co.approval.request.total }}
         requiredWei={co.approval.request.requiredWei}
         grant={co.approval.grant}
-        onAuthorized={() => co.approval?.resolve(!changed)}
+        onAuthorized={() => co.approval?.resolve(true)}
         onCancel={() => co.approval?.resolve(false)}
         portal={false}
       />
@@ -459,16 +468,22 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             units={1}
             items={<DialogAsset display={display} priceCredits={priceCredits} testId="buy-modal-asset" flapTestId="buy-modal-flap" />}
             shortfall={Math.max(1, creditsShort ?? (co.topUp ? creditsCeil(co.topUp.shortCents) : priceCredits - (co.balance?.credits ?? 0)))}
-            checking={!checked}
+            // A listing the page has moved from buys no pack: the button stays off, and no checkout is created.
+            checking={!checked || changed}
             notice={
-              slowQuote ? (
+              changed ? (
+                <DialogWarning status testId="purchase-changed">
+                  This listing changed. Close and review it again.
+                </DialogWarning>
+              ) : slowQuote ? (
                 <DialogWarning status testId="buy-modal-quoting">
                   {TEXT.quoting}
                 </DialogWarning>
               ) : null
             }
             onLeave={() => {
-              if (!co.account || !cartLine) return null;
+              // No top-up is started for a listing the page has moved from.
+              if (changed || !co.account || !cartLine) return null;
               attempt.current = stashBuyNowTopUp({ path: returnPath, account: co.account, lineId: cartLine.id, credits: priceCredits });
               return attempt.current;
             }}
@@ -479,6 +494,7 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
             }}
             onCancel={close}
             onCheckout={(session) => {
+              if (changed) return;
               // Only this order's grant may bring the buyer back to finish: an abandoned top-up never is.
               if (attempt.current) bindBuyNowTopUp(attempt.current, session.orderId);
               leaving.current = true;

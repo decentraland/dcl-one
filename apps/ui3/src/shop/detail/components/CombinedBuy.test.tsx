@@ -138,16 +138,24 @@ describe("buying with Credits and MANA", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
-  it("the page moves to another listing while the approval step is open: the approval doesn't go on to the sale", async () => {
+  it("the page moves to another listing while the approval step is open: nothing is signed or sent, and the dialog can't start again", async () => {
     const { demo, setChanged } = setup();
     await act(async () => fireEvent.click(screen.getByTestId("combined-confirm")));
     const authorize = await screen.findByTestId("authorize-step-action");
     setChanged(true);
+    // The step is gone with the change: its button, pressed as it goes, approves nothing.
     await act(async () => fireEvent.click(authorize));
     await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
     expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
-    expect(demo.relay.posts.some((post) => { try { return relayedUseCredits(post) !== null; } catch { return false; } })).toBe(false);
+    expect(demo.relay.posts).toHaveLength(0);
     expect(screen.queryByText(/Purchase complete/)).toBeNull();
+    // Nor does a retry open the approval again.
+    expect(screen.getByTestId("purchase-changed")).toBeTruthy();
+    const again = screen.getByTestId("combined-confirm");
+    expect(again).toBeDisabled();
+    await act(async () => fireEvent.click(again));
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
   });
 
   it("a finished purchase has the page read its MANA balance again", async () => {

@@ -10,6 +10,7 @@ import type { Session } from "@shop/model/settlement";
 import { presentPayment } from "@shop/payment/present";
 import {
   BOOK,
+  bundleOrder,
   CREATOR_COUPON_ADDRESS,
   creatorOrder,
   estateResale,
@@ -195,6 +196,28 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     // An Ethereum line whose offer settles at Polygon's store: the mint would be sent on Polygon.
     const mint = { ...lines[1]!, asset: { ...lines[1]!.asset, chainId: 1 } };
     expect(await resolveLine(mint, { ...storeMint(session), asset: mint.asset }, session, BOOK.buyer, resolvers())).toEqual({ status: "stale", lineId: mint.id, detail: "settles elsewhere" });
+  });
+
+  it("a quoted bundle settles only as the trade reviewed, whose first asset is the line's: the whole bundle buys, a substituted one never", async () => {
+    const bundle = bundleOrder(session);
+    const { lines } = cartWith([{ offer: bundle, tradeId: "trade-bundle-1", name: "Bundle" }]);
+    const line = lines[0]!;
+    const own = creatorTrade().sent[0]!;
+    const other = { assetType: ASSET_TYPE.COLLECTION_ITEM, contractAddress: BOOK.collection, itemId: "8", extra: "0x" };
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, other] });
+    const stale = { status: "stale", lineId: line.id, detail: "another item" };
+    expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => whole }))).toMatchObject({ status: "buyable" });
+    // Another trade that sends the line's asset among others (one found for the line in place of the reviewed one).
+    expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => ({ ...whole, id: "trade-bundle-2" }) }))).toEqual(stale);
+    // The reviewed trade, with another asset first: the node checks the first one.
+    expect(await resolveLine(line, bundle, session, BOOK.buyer, resolvers({ trade: async () => ({ ...whole, sent: [other, own] }) }))).toEqual(stale);
+    // Its availability follows the same rule.
+    expect(classifyTrade(line, whole)).toBe("available");
+    expect(classifyTrade(line, { ...whole, id: "trade-bundle-2" })).toBe("unavailable");
+    // An ordinary offer still takes only a trade of its one asset.
+    const { lines: plain } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
+    const twoAssets = creatorTrade({ sent: [own, other] });
+    expect(await resolveLine(plain[0]!, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => twoAssets }))).toEqual({ status: "stale", lineId: plain[0]!.id, detail: "another item" });
   });
 
   it("stale price, sold listing, own listing and unsupported settlement are each named, never charged", async () => {

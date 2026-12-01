@@ -59,13 +59,20 @@ function renderBuy(s: Omit<DemoScenario, "lines">, opts: Opts = {}) {
   demo.services.openExternal = (url) => void opened.push(url);
   let closed = 0;
   const resume = opts.resume ? { account: opts.resume.account ?? BOOK.buyer.toLowerCase(), lineId: opts.resume.lineId ?? first.id, credits: opts.resume.credits } : null;
+  // The page's "moved to another listing", which a test can flip while the dialog is open.
+  let setChangedNow: (next: boolean) => void = () => {};
+  function Dialog() {
+    const [now, set] = useState(opts.changed);
+    setChangedNow = set;
+    return <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={now} />;
+  }
   const dialog = (
     <DemoShell demo={demo} path={PATH} routes={{ "/shop/my-items": <p>MY ITEMS</p>, ...opts.routes }}>
-      <BuyModal line={line} returnPath={PATH} resume={resume} onResumeUsed={opts.onResumeUsed} onClose={() => (closed += 1)} changed={opts.changed} />
+      <Dialog />
     </DemoShell>
   );
   const view = render(opts.strict ? <StrictMode>{dialog}</StrictMode> : dialog);
-  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, line };
+  return { demo, opened, closed: () => closed, lineId: first.id, holdLine: splitHoldLine(first.asset), unmount: view.unmount, line, setChanged: (next: boolean) => act(() => setChangedNow(next)) };
 }
 
 const holdMana = (wei: bigint) => (d: ReturnType<typeof createDemo>) => void d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
@@ -229,6 +236,101 @@ describe("Buy now's dialog", () => {
     expect(phaseOf(dialog)).toBe("loading");
     await check.answer({ [lineId]: line.seen! });
     await waitFor(() => expect(phaseOf(dialog)).toBe("ready"));
+  });
+
+  describe("on a listing the page has moved from, nothing new starts", () => {
+    it("the method step: Buy stays off, and pressing it signs, authorizes and sends nothing", async () => {
+      const { demo } = renderBuy({ session: "web3" }, { changed: true, seenAt: Date.now(), tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      const step = await within(dialog).findByTestId("payment-method-step");
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+      expect(within(dialog).getByTestId("purchase-changed")).toBeTruthy();
+      const confirm = within(step).getByRole("button", { name: "Buy" });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(confirm).toBeDisabled();
+      await act(async () => fireEvent.click(confirm));
+      expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(authorizations(demo)).toHaveLength(0);
+    });
+
+    it("back from a top-up: it doesn't finish on its own, says why, and hands the resume back", async () => {
+      let used = 0;
+      const { demo } = renderBuy({ session: "web2" }, { resume: { credits: 12 }, changed: true, onResumeUsed: () => (used += 1) });
+      const dialog = await settledDialog();
+      expect(await within(dialog).findByTestId("purchase-changed")).toBeTruthy();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByTestId("buy-modal-complete")).toBeNull();
+      expect(authorizations(demo)).toHaveLength(0);
+      expect(within(dialog).getByTestId("buy-modal-buy")).toBeDisabled();
+      expect(used).toBe(1);
+    });
+
+    it("short on Credits: no pack checkout is created and nothing leaves for Stripe", async () => {
+      const { demo, opened } = renderBuy({ session: "web2", balanceCents: 30 }, { changed: true });
+      const dialog = await settledDialog();
+      expect(within(dialog).getByTestId("purchase-changed")).toBeTruthy();
+      const topUp = within(dialog).getByTestId("buy-modal-topup");
+      expect(topUp).toBeDisabled();
+      await act(async () => fireEvent.click(topUp));
+      expect(opened).toEqual([]);
+      expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+      expect(takeBuyNowReturn(PATH, BOOK.buyer, "order-pack_10")).toBeNull();
+    });
+
+    it("the page moves while the MANA approval is open: nothing is approved or sent, and Buy stays off", async () => {
+      const { demo, setChanged } = renderBuy({ session: "web3" }, { tweak: holdMana(10n ** 21n) });
+      const dialog = await settledDialog();
+      const step = await within(dialog).findByTestId("payment-method-step");
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Credits/ }));
+      fireEvent.click(within(step).getByRole("checkbox", { name: /^Polygon MANA/ }));
+      const confirm = within(step).getByRole("button", { name: "Buy" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await act(async () => fireEvent.click(confirm));
+      const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      setChanged(true);
+      await act(async () => fireEvent.click(approve));
+      await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByTestId("buy-modal-complete")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(authorizations(demo)).toHaveLength(0);
+    });
+
+    it("the page moves while the split's approval is open: no credit is authorized and nothing is relayed", async () => {
+      const { demo, setChanged } = renderBuy({ session: "web3", balanceCents: 30, handlers: { authorizeCredit: singleCredit } }, { tweak: holdMana(2n * 10n ** 18n) });
+      const step = await within(await settledDialog()).findByTestId("payment-method-step");
+      const confirm = within(step).getByRole("button", { name: "Buy" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      await act(async () => fireEvent.click(confirm));
+      const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+      setChanged(true);
+      await act(async () => fireEvent.click(approve));
+      await waitFor(() => expect(screen.queryByTestId("authorize-step-action")).toBeNull());
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(screen.queryByTestId("buy-modal-complete")).toBeNull();
+      expect(demo.shop.log.some((r) => r.name === "authorizeCredit")).toBe(false);
+      expect(demo.relay.posts).toHaveLength(0);
+      // It ends on the failure panel (the dialog drawn again after the approval step), and its Try again leads back to a
+      // step whose Buy stays off.
+      const shown = screen.getByTestId("buy-modal");
+      expect(within(shown).getByTestId("buy-error")).toBeTruthy();
+      fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
+      const again = await screen.findByTestId("payment-method-step");
+      expect(within(again).getByRole("button", { name: "Buy" })).toBeDisabled();
+      expect(screen.getByTestId("purchase-changed")).toBeTruthy();
+    });
   });
 
   it("short on Credits with no MANA to pay: Buy Credits and Item, the shortfall, the packs that finish it, and Stripe", async () => {

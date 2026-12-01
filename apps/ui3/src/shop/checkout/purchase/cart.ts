@@ -40,10 +40,11 @@ export function isLineBuyable(status: CartLineAvailability | undefined): boolean
 }
 
 /** A line's live trade: no trade is sold out (a mint) or unavailable (a token); expired or $0 is unavailable. */
-export function classifyTrade(line: Pick<CartLine, "asset">, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
+export function classifyTrade(line: Pick<CartLine, "asset"> & Partial<Pick<CartLine, "listing">>, trade: SignedTrade | null, now: number = Date.now()): CartLineAvailability {
   if (!trade) return line.asset.token.kind === "token" ? "unavailable" : "sold-out";
-  // A trade that sells another asset (the other network's item at a shared address among them) isn't this line's.
-  if (!tradeSellsLine(trade, line.asset)) return "unavailable";
+  // A trade that sells another asset (the other network's item at a shared address among them) isn't this line's; a bundle
+  // is only as the line's own trade.
+  if (!tradeSellsLine(trade, line.asset, line.listing?.tradeId)) return "unavailable";
   if (!getMarketplaceForTrade(trade)) return "unavailable";
   const expiration = trade.checks?.expiration;
   if (typeof expiration === "number" && Number.isFinite(expiration) && expiration > 0) {
@@ -210,9 +211,14 @@ function sameNumber(a: string | undefined, b: string): boolean {
   }
 }
 
-/** Whether a signed trade sells exactly the line's asset: on its chain, one asset, of its kind and ID. */
-function tradeSellsLine(trade: SignedTrade, asset: AssetId): boolean {
-  if (trade.chainId !== asset.chainId || trade.sent?.length !== 1) return false;
+/**
+ * Whether a signed trade sells the line's asset: on its chain, its (first) sent asset of the line's kind, contract and ID,
+ * as the node checks it. An ordinary trade sends that one asset. One that sends more is a bundle, which settles only as
+ * the very trade the buyer reviewed (`bundleOf`, the line's own trade id), never as one found for the line.
+ */
+function tradeSellsLine(trade: SignedTrade, asset: AssetId, bundleOf?: string): boolean {
+  if (trade.chainId !== asset.chainId || !trade.sent?.length) return false;
+  if (trade.sent.length > 1 && (!bundleOf || trade.id !== bundleOf)) return false;
   const sent = trade.sent[0]!;
   if (sent.contractAddress?.toLowerCase() !== asset.contract.toLowerCase()) return false;
   return asset.token.kind === "item"
@@ -303,8 +309,8 @@ export async function resolveLine(
 
   const trade = await resolvers.trade(line);
   if (!trade) return { status: "gone", lineId: line.id };
-  // The signed trade is what settles: it has to sell the line's very asset.
-  if (!tradeSellsLine(trade, line.asset)) return { status: "stale", lineId: line.id, detail: "another item" };
+  // The signed trade is what settles: it has to sell the line's very asset, and a quoted bundle only as the reviewed trade.
+  if (!tradeSellsLine(trade, line.asset, offer.bundle ? line.listing.tradeId : undefined)) return { status: "stale", lineId: line.id, detail: "another item" };
   const market = getMarketplaceForTrade(trade);
   if (!market) return { status: "gone", lineId: line.id };
   if (market.address !== key.contract || trade.chainId !== key.chainId) return { status: "stale", lineId: line.id, detail: "settles elsewhere" };

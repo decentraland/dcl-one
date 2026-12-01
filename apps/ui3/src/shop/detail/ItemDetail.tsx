@@ -9,8 +9,9 @@ import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } fr
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Button, EmptyState, ShopBadgeSkeleton, Tooltip } from "@dcl/one-ui";
-import { useCart } from "../cart/store";
+import { cartLineId, useCart } from "../cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
+import { isPolygon } from "@shop/model/chain";
 import { parseEvmAddress, shortAddress, sameAddress } from "@shop/model/address";
 import { parseManaWei, parseUsdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartListingRef, type PurchaseOffer } from "@shop/model/purchase";
@@ -320,7 +321,6 @@ export default function ItemDetail() {
     // lands. Never the other way: a resale read under the Marketplace is dropped the moment it is off.
     { staleMs: 0, keepPrevious: marketplace },
   );
-  const metaQ = useShopQuery(validContract && pageItemId ? ["item-meta", contractAddress, pageItemId] : null, (signal) => fetchItemMeta(contractAddress, pageItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
   const tokenQ = useShopQuery(isTokenRoute && validContract ? ["token", contractAddress, routeTokenId] : null, (signal) => fetchTokenById(contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const ownedQ = useShopQuery(isTokenRoute && validContract && account ? ["owned-token", contractAddress, routeTokenId, account] : null, (signal) => fetchOwnedToken(account!, contractAddress, routeTokenId!, shopReads(signal)), { staleMs: 0 });
   const collectionQ = useShopQuery(validContract ? ["collection-meta", contractAddress] : null, (signal) => fetchCollection(contractAddress, shopReads(signal)), { staleMs: 5 * 60_000 });
@@ -329,17 +329,24 @@ export default function ItemDetail() {
   const ownedCountQ = useShopQuery(!isTokenRoute && validContract && account && routeItemId ? ["owned-count", contractAddress, routeItemId, account] : null, (signal) => fetchOwnedItemCount(account!, contractAddress, routeItemId!, shopReads(signal)), { staleMs: 30_000 });
 
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
-  const meta = metaQ.data ?? null;
   const token = ownedQ.data ?? tokenQ.data ?? null;
   // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
   // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then
   // only one on the token's chain (or any, when the read found no token).
-  const tokenSettledEmpty = isTokenRoute && !token && !tokenQ.isLoading && !tokenQ.error;
+  // Settled is this read's own answer: a cached empty one while the read is out again doesn't count.
+  const tokenSettledEmpty = isTokenRoute && !token && !tokenQ.isLoading && !tokenQ.isFetching && !tokenQ.error;
   const tokenResale: UnifiedListing | null =
     isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (!token || r.chainId === token.chainId)) ?? null) : null;
   // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
   // asset on its chain: both are passed or read by contract and ID alone.
   const shownRow = token ?? tokenResale ?? listing;
+  // The catalogue item the page's details describe (metadata, URN, traits). A token's comes from its own row; only a
+  // Polygon (collections-v2) token ID carries its item, and an Ethereum collections-v1 one doesn't, so until a row names
+  // it the details stay empty rather than describe the item its ID would shift to.
+  const tokenRow = token ?? tokenResale;
+  const detailItemId = isTokenRoute ? (tokenRow?.itemId ?? (tokenRow && isPolygon(tokenRow.chainId) ? pageItemId : null)) : routeItemId;
+  const metaQ = useShopQuery(validContract && detailItemId ? ["item-meta", contractAddress, detailItemId] : null, (signal) => fetchItemMeta(contractAddress, detailItemId!, shopReads(signal)), { staleMs: 5 * 60_000 });
+  const meta = metaQ.data ?? null;
   const shownMeta = meta && (!shownRow || meta.chainId === shownRow.chainId) ? meta : null;
 
   const current: CatalogItem = useMemo(() => {
@@ -351,7 +358,8 @@ export default function ItemDetail() {
         id: token.id,
         name: token.name || item.name,
         contractAddress: token.contractAddress,
-        itemId: token.itemId ?? item.itemId,
+        // The placeholder's item is the token ID's decoding, which only a Polygon token carries.
+        itemId: token.itemId ?? (isPolygon(token.chainId) ? item.itemId : null),
         tokenId: token.tokenId,
         issuedId: token.issuedId ?? item.issuedId,
         category: token.category || item.category,
@@ -374,7 +382,7 @@ export default function ItemDetail() {
         id: tokenResale.id,
         name: tokenResale.name || item.name,
         contractAddress: tokenResale.contractAddress,
-        itemId: tokenResale.itemId ?? item.itemId,
+        itemId: tokenResale.itemId ?? (isPolygon(tokenResale.chainId) ? item.itemId : null),
         tokenId: routeTokenId!,
         issuedId: tokenResale.issuedId ?? item.issuedId,
         category: tokenResale.category || item.category,
@@ -424,7 +432,8 @@ export default function ItemDetail() {
   // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
   // sell), or failed (the panel's failed state, whose retry reads them again).
   const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ] : [])] : [listingQ];
-  const identityReading = identityReads.some((q) => q.isLoading);
+  // A token read out again over a cached empty answer is still reading.
+  const identityReading = identityReads.some((q) => q.isLoading) || (isTokenRoute && !token && tokenQ.isFetching);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
   const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
   // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
@@ -456,9 +465,9 @@ export default function ItemDetail() {
   const manaQ = useManaBalance(session.kind === "web3" ? account : null, manaChain);
   const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
 
-  const urnForTraits = shownMeta?.urn ?? current.urn ?? itemUrn(current);
+  const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });
-  const videoQ = useShopQuery(current.isSmart && pageItemId ? ["item-video", contractAddress, pageItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, pageItemId!, signal), { staleMs: 30 * 60_000 });
+  const videoQ = useShopQuery(current.isSmart && detailItemId ? ["item-video", contractAddress, detailItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, detailItemId!, signal), { staleMs: 30 * 60_000 });
   const permissionsQ = useShopQuery(current.isSmart && urnForTraits ? ["item-permissions", urnForTraits] : null, (signal) => fetchSmartWearableRequiredPermissions(urnForTraits!, signal), { staleMs: 30 * 60_000 });
 
   // The anchor: the network and catalogue item ID of what the page shows, from the row that names it (lib/railIdentity).
@@ -548,7 +557,9 @@ export default function ItemDetail() {
   // Buy now's dialog (upstream's BuyModal); `resume` when the page is back from the credits top-up it started. The query
   // alone opens nothing: only this tab's record of the purchase this account confirmed does (credits/returns.ts).
   // Its line and offer are kept from when it opened (`line`), or, back from a top-up, from when the page first has them.
-  const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null } | null>(null);
+  // Back from a top-up it opens on the line the buyer confirmed before leaving (`reviewedLineId`), kept after the resume
+  // itself is used.
+  const [buyNow, setBuyNow] = useState<{ resume: Pick<BuyNowReturn, "account" | "lineId" | "credits"> | null; line?: CartAddInput; reviewed?: string | null; reviewedLineId?: string } | null>(null);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
     if (search.get("buy") !== "resume" || session.kind === "signedOut" || !account) return;
@@ -558,7 +569,7 @@ export default function ItemDetail() {
     // The credits page names the order it credited: only that order's top-up may finish the purchase.
     const order = (location.state as { topUpOrder?: unknown } | null)?.topUpOrder;
     const handoff = takeBuyNowReturn(location.pathname, account, typeof order === "string" ? order : null);
-    if (handoff) setBuyNow({ resume: { account: handoff.account, lineId: handoff.lineId, credits: handoff.credits } });
+    if (handoff) setBuyNow({ resume: { account: handoff.account, lineId: handoff.lineId, credits: handoff.credits }, reviewedLineId: handoff.lineId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.search, session.kind, account]);
   // A LAND token's page is LandBranch: fetch it with the token. Signed in, a buy click opens a dialog over the page:
@@ -684,7 +695,7 @@ export default function ItemDetail() {
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
-  const sibling = pageItemId ? siblings.find((s) => s.itemId === pageItemId) : undefined;
+  const sibling = detailItemId ? siblings.find((s) => s.itemId === detailItemId && s.chainId === current.chainId) : undefined;
   const traitRows = [current, shownMeta, sibling].filter(Boolean) as Array<Pick<CatalogItem, "emoteLoop" | "emoteHasSound" | "emoteHasProps">>;
   const emoteTraits = {
     emoteLoop: traitRows.find((r) => r.emoteLoop != null)?.emoteLoop,
@@ -884,7 +895,7 @@ export default function ItemDetail() {
                     </div>
                   ) : null}
                 </div>
-              ) : (forSale || awaitingIdentity) && !outOfStock ? (
+              ) : awaitingIdentity || (forSale && !outOfStock) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">
@@ -913,6 +924,7 @@ export default function ItemDetail() {
                   manaBalance={manaBalance}
                   inCart={!!cartLine && isTokenRoute}
                   atStockCap={atStockCap}
+                  canAdd={!!cartInput}
                   stock={stock}
                   setupUrl={services.walletSetupUrl}
                   revalidation={offersRevalidation(offers.status, offers.retry)}
@@ -1037,7 +1049,11 @@ export default function ItemDetail() {
               resume={buyNow.resume}
               onResumeUsed={() => setBuyNow((b) => (b ? { ...b, resume: null } : b))}
               onClose={() => setBuyNow(null)}
-              changed={!!buyNow.line && buyNow.reviewed !== reviewKey}
+              changed={
+                buyNow.line
+                  ? buyNow.reviewed !== reviewKey
+                  : !!buyNow.reviewedLineId && (!liveBuyLine || cartLineId(liveBuyLine.asset, liveBuyLine.listing) !== buyNow.reviewedLineId)
+              }
             />
           ) : null}
           {buyingMixed ? (
