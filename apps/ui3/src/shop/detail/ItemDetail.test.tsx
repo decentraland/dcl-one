@@ -29,7 +29,7 @@ import { storeMint, web3 } from "@shop/payment/fixtures";
 import { liveResolvers, purchaseTargetFor, resolveLine } from "../checkout/purchase/cart";
 import type { OfferSource } from "./offers";
 import type { AssetId } from "@shop/model/asset";
-import { offerQuote } from "@shop/model/purchase";
+import { offerQuote, offerSettlementKey } from "@shop/model/purchase";
 import { unifiedListingToItem } from "@shop/discovery/api";
 
 beforeEach(() => {
@@ -892,42 +892,177 @@ describe("the purchase is bound to the displayed listing's network", () => {
     return { quoted, source };
   }
 
-  it("an Ethereum store mint whose metadata read finds its Polygon twin (same address, same item ID): the quote, the cart line and the purchase target are all on Ethereum", async () => {
-    // The fixture's metadata read answers item 3 with a Polygon row (chain 137); its listing is the Ethereum mint.
-    // The Ethereum store's live price is the one quoted; the Polygon twin's store sells for another.
-    const quote = offerQuote(storeMint(web3()), "mana");
-    if (quote?.method !== "mana") throw new Error("the fixture offer has no MANA quote");
-    const ethereumMint = { ...catalogFixtures.L1_MINT, manaWei: quote.amount.toString() };
-    const polygonTwin = { ...catalogFixtures.L1_MINT, chainId: 137, network: "MATIC", manaWei: "1000000000000000000", available: 99 };
-    const answers = defaultAnswers();
-    const client = catalogClient("ok", {
-      "/v3/catalog/unified": (url: URL) => (url.searchParams.get("source") === "legacy" ? { data: [polygonTwin, ethereumMint], total: 2 } : answers["/v3/catalog/unified"]!(url)),
-    });
-    const { quoted, source } = quoting();
-    render(
-      <ShopHarness path="/shop/*" entry={`/shop/item/${COLLECTION}/${catalogFixtures.L1_MINT.itemId}`} session="web3" offers={source} client={client}>
+  /** The cart page and an item or token route, rendered over `client` with `source` quoting. */
+  function purchasePage(entry: string | { pathname: string; state?: unknown }, client: ShopClient, source: OfferSource) {
+    return render(
+      <ShopHarness path="/shop/*" entry={entry} session="web3" offers={source} client={client}>
         <Routes>
           <Route path="item/:contractAddress/:itemId" element={<ItemDetailRoute />} />
+          <Route path="token/:contractAddress/:tokenId" element={<ItemDetailRoute />} />
           <Route path="cart" element={<output data-testid="cart-page" />} />
         </Routes>
       </ShopHarness>,
     );
+  }
+
+  it("a Polygon store mint whose metadata read finds its Ethereum twin (same address, same item ID): the page shows the listing, and the quote, the cart line, the live store, the purchase target and the MANA settlement are all on Polygon", async () => {
+    const mint = catalogFixtures.STORE_EMOTE;
+    const quote = offerQuote(storeMint(web3()), "mana");
+    if (quote?.method !== "mana") throw new Error("the fixture offer has no MANA quote");
+    const answers = defaultAnswers();
+    const client = catalogClient("ok", {
+      // The metadata read names no network: here it answers with the Ethereum twin.
+      "/v1/items": {
+        data: [{ ...ITEM_META, name: "Ethereum Twin", urn: undefined, chainId: 1, network: "ETHEREUM", data: { wearable: { ...ITEM_META.data.wearable, description: "The other network's item." } } }],
+        total: 1,
+      },
+      // The live store rows: the Polygon store sells at the quoted price; a row for the Ethereum twin comes first.
+      "/v3/catalog/unified": (url: URL) =>
+        url.searchParams.get("source") === "legacy"
+          ? { data: [{ ...mint, chainId: 1, network: "ETHEREUM", manaWei: "1000000000000000000" }, { ...mint, manaWei: quote.amount.toString() }], total: 2 }
+          : answers["/v3/catalog/unified"]!(url),
+    });
+    const { quoted, source } = quoting();
+    purchasePage(`/shop/item/${COLLECTION}/${mint.itemId}`, client, source);
+    expect(await screen.findByRole("heading", { level: 1, name: mint.name })).toBeTruthy();
+    expect(screen.queryByText("The other network's item.")).toBeNull();
     fireEvent.click(await screen.findByTestId("cta-add-to-cart"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
 
-    const asset = { chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "item", itemId: catalogFixtures.L1_MINT.itemId } };
+    const asset = { chainId: 137, contract: COLLECTION.toLowerCase(), token: { kind: "item", itemId: mint.itemId } };
     expect(quoted.length).toBeGreaterThan(0);
     expect(quoted).toEqual(quoted.map(() => asset));
     const line = shopCart.getSnapshot().lines[0]!;
     expect(line.asset).toEqual(asset);
-    expect(line.display.name).toBe(catalogFixtures.L1_MINT.name);
+    expect(line.display.name).toBe(mint.name);
 
-    // The cart's checkout: the store is read on the line's chain, and the purchase targets it.
+    const session = web3();
+    const offer = { ...storeMint(session), asset: line.asset };
+    expect(offerSettlementKey(offer, "mana")?.chainId).toBe(137);
+    const outcome = await resolveLine({ ...line, method: "mana" }, offer, session, BOOK.buyer, liveResolvers(client));
+    if (outcome.status !== "buyable") throw new Error(`not buyable: ${outcome.status} (${outcome.detail ?? ""})`);
+    expect(outcome.resolved).toMatchObject({ acquisition: "store", priceWei: quote.amount.toString() });
+    expect(purchaseTargetFor(outcome.resolved)).toEqual({ kind: "store", mint: { chainId: 137, item: { collection: COLLECTION.toLowerCase(), itemId: mint.itemId, priceWei: quote.amount.toString() } } });
+  });
+
+  it("an Ethereum store mint whose offer settles at Polygon's store: the quote and the cart line stay on Ethereum, and the checkout refuses it", async () => {
+    // The metadata read answers item 3 with a Polygon row (chain 137); the listing is the Ethereum mint.
+    const quote = offerQuote(storeMint(web3()), "mana");
+    if (quote?.method !== "mana") throw new Error("the fixture offer has no MANA quote");
+    const ethereumMint = { ...catalogFixtures.L1_MINT, manaWei: quote.amount.toString() };
+    const answers = defaultAnswers();
+    const client = catalogClient("ok", {
+      "/v3/catalog/unified": (url: URL) => (url.searchParams.get("source") === "legacy" ? { data: [ethereumMint], total: 1 } : answers["/v3/catalog/unified"]!(url)),
+    });
+    const { quoted, source } = quoting();
+    purchasePage(`/shop/item/${COLLECTION}/${catalogFixtures.L1_MINT.itemId}`, client, source);
+    fireEvent.click(await screen.findByTestId("cta-add-to-cart"));
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+
+    const asset = { chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "item", itemId: catalogFixtures.L1_MINT.itemId } };
+    expect(quoted).toEqual(quoted.map(() => asset));
+    const line = shopCart.getSnapshot().lines[0]!;
+    expect(line.asset).toEqual(asset);
+
+    // The fixture offer's store key is Polygon's: a contradictory answer, never sent.
     const session = web3();
     const outcome = await resolveLine({ ...line, method: "mana" }, { ...storeMint(session), asset: line.asset }, session, BOOK.buyer, liveResolvers(client));
-    if (outcome.status !== "buyable") throw new Error(`not buyable: ${outcome.status} (${outcome.detail ?? ""})`);
-    expect(outcome.resolved).toMatchObject({ acquisition: "store", priceWei: ethereumMint.manaWei });
-    expect(purchaseTargetFor(outcome.resolved)).toEqual({ kind: "store", mint: { chainId: 1, item: { collection: COLLECTION.toLowerCase(), itemId: catalogFixtures.L1_MINT.itemId, priceWei: ethereumMint.manaWei } } });
+    expect(outcome).toEqual({ status: "stale", lineId: line.id, detail: "settles elsewhere" });
+  });
+
+  it("a token whose NFT row is on Ethereum and whose card from the navigation is Polygon's same token: the heading, the preview's URN, the cart label and the quote are all the Ethereum token's", async () => {
+    onTestFinished(marketplaceOn());
+    const row = catalogFixtures.tokenNft();
+    const ethereumUrn = `urn:decentraland:ethereum:collections-v1:${COLLECTION}:resolved-boots`;
+    const ethereumToken = { ...row, nft: { ...row.nft, name: "Resolved Ethereum Boots", image: "https://example.com/resolved.png", urn: ethereumUrn, network: "ETHEREUM", chainId: 1 } };
+    const polygonCard = {
+      ...unifiedListingToItem(catalogFixtures.RESALE_WEARABLE, false),
+      name: "Other Polygon Hat",
+      thumbnail: "https://example.com/other.png",
+      urn: `urn:decentraland:matic:collections-v2:${COLLECTION}:${ITEM_ID}`,
+    };
+    const { quoted, source } = quoting();
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [ethereumToken], total: 1 } : { data: [], total: 0 }),
+    });
+    purchasePage({ pathname: `/shop/token/${COLLECTION}/${TOKEN_ID}`, state: { item: polygonCard } }, client, source);
+    expect(await screen.findByRole("heading", { level: 1, name: /Resolved Ethereum Boots/ })).toBeTruthy();
+    expect(screen.queryByText(/Other Polygon Hat/)).toBeNull();
+    fireEvent.click(await screen.findByTestId("cta-add-to-cart"));
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+    const line = shopCart.getSnapshot().lines[0]!;
+    expect(line.display.name).toBe("Resolved Ethereum Boots");
+    expect(line.display.urn).toBe(ethereumUrn);
+    expect(line.display.thumbnail).toBe("https://example.com/resolved.png");
+    const asset = { chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } };
+    expect(line.asset).toEqual(asset);
+    expect(quoted).toEqual(quoted.map(() => asset));
+  });
+
+  it("a token route quotes nothing while the token's own read is out, even with its item's resales already read", async () => {
+    onTestFinished(marketplaceOn());
+    let releaseToken = (): void => undefined;
+    const tokenHeld = new Promise<void>((r) => (releaseToken = r));
+    const row = catalogFixtures.tokenNft();
+    const ethereumToken = { ...row, nft: { ...row.nft, network: "ETHEREUM", chainId: 1 } };
+    const answers = defaultAnswers();
+    const resaleReads: string[] = [];
+    const client = catalogClient("ok", {
+      "/v1/nfts": async (url: URL) => {
+        if (!url.searchParams.get("tokenId") || url.searchParams.get("owner")) return { data: [], total: 0 };
+        await tokenHeld;
+        return { data: [ethereumToken], total: 1 };
+      },
+      // The item's resales (by the item the token ID shifts to): the Polygon twin's open resale of token 42.
+      "/v3/catalog/unified": (url: URL) => {
+        if (!url.searchParams.get("itemId")) return answers["/v3/catalog/unified"]!(url);
+        resaleReads.push(url.searchParams.get("itemId")!);
+        return { data: [catalogFixtures.RESALE_WEARABLE], total: 1 };
+      },
+    });
+    const { quoted, source } = quoting();
+    purchasePage(`/shop/token/${COLLECTION}/${TOKEN_ID}`, client, source);
+    await waitFor(() => expect(resaleReads.length).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(quoted).toEqual([]);
+    expect(screen.queryByTestId("cta-buy")).toBeNull();
+    expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
+    await act(async () => releaseToken());
+    await waitFor(() => expect(quoted.length).toBeGreaterThan(0));
+    expect(quoted).toEqual(quoted.map(() => ({ chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } })));
+  });
+
+  it("a direct item link whose listing read fails shows the failed state with a retry, not \"Not for sale\"", async () => {
+    const answers = defaultAnswers();
+    let failing = true;
+    itemPage({
+      offers: { kind: "storeMint" },
+      overrides: {
+        "/v3/catalog/unified": (url: URL) => {
+          if (url.searchParams.get("itemId") && failing) throw new Error("the listings read failed");
+          return answers["/v3/catalog/unified"]!(url);
+        },
+      },
+    });
+    const outage = await screen.findByTestId("payment-outage");
+    expect(screen.queryByText("Not for sale")).toBeNull();
+    failing = false;
+    fireEvent.click(within(outage).getByRole("button"));
+    expect(await screen.findByTestId("cta-add-to-cart")).toBeTruthy();
+  });
+
+  it("an item page whose only listing is a resale quotes that NFT, not the item", async () => {
+    onTestFinished(marketplaceOn());
+    const answers = defaultAnswers();
+    const client = catalogClient("ok", {
+      "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === ITEM_ID ? { data: [catalogFixtures.RESALE_WEARABLE], total: 1 } : answers["/v3/catalog/unified"]!(url)),
+    });
+    const { quoted, source } = quoting();
+    purchasePage(`/shop/item/${COLLECTION}/${ITEM_ID}`, client, source);
+    await waitFor(() => expect(quoted.length).toBeGreaterThan(0));
+    expect(quoted).toEqual(quoted.map(() => ({ chainId: 137, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } })));
   });
 
   it("a token on Ethereum whose item's resales list the Polygon twin's copy of the same token ID: the page sells the Ethereum token", async () => {

@@ -7,7 +7,7 @@ import { parseEvmAddress } from "@shop/model/address";
 import { itemAsset, tokenAsset, type AssetId } from "@shop/model/asset";
 import { isEthereum, isPolygon } from "@shop/model/chain";
 
-/** A row that names a listing or a token: its own chain, contract and item or token ID. */
+/** A row that names a listing or a token: its own chain, contract and item or token ID (a resale names its token). */
 export type PurchaseRow = { chainId: number; contractAddress: string; itemId?: string | null; tokenId?: string | null } | null | undefined;
 
 export type PurchaseIdentity =
@@ -53,6 +53,8 @@ export function purchaseIdentity(route: PurchaseRoute, rows: { listing?: Purchas
   const listing = rows.listing;
   if (!listing) return { kind: "pending" };
   if (!sameContract(listing, contract) || !sameId(listing.itemId, route.itemId) || !sellsOn(listing.chainId)) return { kind: "conflict" };
+  // A resale sells one NFT, even from its item's page: the asset is that token.
+  if (listing.tokenId) return ready(() => tokenAsset(listing.chainId, contract, listing.tokenId!));
   return ready(() => itemAsset(listing.chainId, contract, route.itemId!));
 }
 

@@ -182,6 +182,21 @@ describe("resolving a line for settlement against the offer the buyer confirmed"
     expect(await resolveLine(line, elsewhere, session, BOOK.buyer, resolvers())).toEqual({ status: "stale", lineId: line.id, detail: "another item" });
   });
 
+  it("a signed trade that sells another asset, or a store sale at another chain's store, is stale: never bought", async () => {
+    const { lines } = cartWith([
+      { offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" },
+      { offer: storeMint(session), name: "Hat" },
+    ]);
+    const order = lines[0]!;
+    const anotherItem = creatorTrade({ sent: [{ assetType: ASSET_TYPE.COLLECTION_ITEM, contractAddress: BOOK.collection, itemId: "999", extra: "0x" }] });
+    expect(await resolveLine(order, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => anotherItem }))).toEqual({ status: "stale", lineId: order.id, detail: "another item" });
+    const anotherChain = creatorTrade({ chainId: 1 });
+    expect(await resolveLine(order, creatorOrder(session), session, BOOK.buyer, resolvers({ trade: async () => anotherChain }))).toEqual({ status: "stale", lineId: order.id, detail: "another item" });
+    // An Ethereum line whose offer settles at Polygon's store: the mint would be sent on Polygon.
+    const mint = { ...lines[1]!, asset: { ...lines[1]!.asset, chainId: 1 } };
+    expect(await resolveLine(mint, { ...storeMint(session), asset: mint.asset }, session, BOOK.buyer, resolvers())).toEqual({ status: "stale", lineId: mint.id, detail: "settles elsewhere" });
+  });
+
   it("stale price, sold listing, own listing and unsupported settlement are each named, never charged", async () => {
     const { lines } = cartWith([{ offer: creatorOrder(session), tradeId: "trade-creator-1", name: "Order" }]);
     const moved = creatorTrade({ received: [{ assetType: 2, contractAddress: BOOK.mana, amount: (2n * 10n ** 18n).toString() }] });

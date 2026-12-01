@@ -297,6 +297,19 @@ export default function ItemDetail() {
     return isTokenRoute ? { ...base, tokenId: routeTokenId!, itemId: base.itemId ?? pageItemId } : { ...base, tokenId: undefined, itemId: routeItemId ?? base.itemId };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // The navigation's card for this very item or token (a card for another item at the same contract isn't).
+  const passedItem = useMemo(() => {
+    const passed = (location.state as RouteState)?.item;
+    if (!passed || !sameAddress(passed.contractAddress, contractAddress)) return null;
+    return (isTokenRoute ? passed.tokenId === routeTokenId : passed.itemId === routeItemId) ? passed : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The page's placeholder alone, for when a row names the item and the card isn't that row's asset.
+  const stubSeed = useMemo<CatalogItem>(() => {
+    const base = stub(contractAddress, pageItemId, routeTokenId, 137);
+    return isTokenRoute ? { ...base, tokenId: routeTokenId!, itemId: pageItemId } : { ...base, tokenId: undefined, itemId: routeItemId };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Without the Marketplace the item's price is its creator's primary sale only: never a resale in its place.
   const listingScope = marketplace ? "all" : "primary";
@@ -318,18 +331,25 @@ export default function ItemDetail() {
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
   const meta = metaQ.data ?? null;
   const token = ownedQ.data ?? tokenQ.data ?? null;
-  // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, only the one on the
-  // token's own chain is this token's.
-  const tokenResale: UnifiedListing | null = isTokenRoute ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (!token || r.chainId === token.chainId)) ?? null) : null;
+  // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, one of the same token
+  // ID can be the other network's copy. So the token's own read decides: until it has settled, no resale counts, and then
+  // only one on the token's chain (or any, when the read found no token).
+  const tokenSettledEmpty = isTokenRoute && !token && !tokenQ.isLoading && !tokenQ.error;
+  const tokenResale: UnifiedListing | null =
+    isTokenRoute && (token || tokenSettledEmpty) ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (!token || r.chainId === token.chainId)) ?? null) : null;
+  // The row that names what the page shows. The card and the item's metadata fill in around it only when they are that
+  // asset on its chain: both are passed or read by contract and ID alone.
+  const shownRow = token ?? tokenResale ?? listing;
+  const shownMeta = meta && (!shownRow || meta.chainId === shownRow.chainId) ? meta : null;
 
   const current: CatalogItem = useMemo(() => {
-    let item: CatalogItem = { ...seed };
+    let item: CatalogItem = { ...(!shownRow || (passedItem && passedItem.chainId === shownRow.chainId) ? seed : stubSeed) };
     if (listing) item = { ...item, ...listing, tokenId: undefined, itemId: routeItemId ?? listing.itemId };
     if (token) {
       item = {
         ...item,
         id: token.id,
-        name: item.name || token.name,
+        name: token.name || item.name,
         contractAddress: token.contractAddress,
         itemId: token.itemId ?? item.itemId,
         tokenId: token.tokenId,
@@ -338,8 +358,8 @@ export default function ItemDetail() {
         rarity: token.rarity ?? item.rarity,
         network: token.network,
         chainId: token.chainId,
-        thumbnail: item.thumbnail || token.image,
-        urn: item.urn ?? token.urn,
+        thumbnail: token.image || item.thumbnail,
+        urn: token.urn ?? item.urn,
         seller: token.owner,
         tradeId: tokenResale?.tradeId ?? token.tradeId ?? undefined,
         listingType: "secondary",
@@ -352,7 +372,7 @@ export default function ItemDetail() {
       item = {
         ...item,
         id: tokenResale.id,
-        name: item.name || tokenResale.name,
+        name: tokenResale.name || item.name,
         contractAddress: tokenResale.contractAddress,
         itemId: tokenResale.itemId ?? item.itemId,
         tokenId: routeTokenId!,
@@ -361,8 +381,8 @@ export default function ItemDetail() {
         rarity: tokenResale.rarity ?? item.rarity,
         network: tokenResale.network,
         chainId: tokenResale.chainId,
-        thumbnail: item.thumbnail || tokenResale.thumbnail,
-        urn: item.urn ?? tokenResale.urn,
+        thumbnail: tokenResale.thumbnail || item.thumbnail,
+        urn: tokenResale.urn ?? item.urn,
         seller: tokenResale.seller,
         tradeId: tokenResale.tradeId,
         listingType: "secondary",
@@ -372,28 +392,27 @@ export default function ItemDetail() {
         available: undefined,
       };
     }
-    if (meta) {
+    if (shownMeta) {
       item = {
         ...item,
-        name: item.name || meta.name || "",
-        thumbnail: item.thumbnail || meta.thumbnail || "",
-        isSmart: meta.isSmart || item.isSmart,
-        urn: item.urn ?? meta.urn ?? undefined,
-        wearableCategory: item.wearableCategory ?? meta.wearableCategory ?? undefined,
-        gender: item.gender ?? meta.gender,
-        creator: item.creator || meta.creator || "",
-        rarity: item.rarity !== "common" ? item.rarity : (meta.rarity ?? item.rarity),
-        category: meta.category && item.category === "wearable" && !item.name ? meta.category : item.category,
-        // The chain is the shown listing's or token's own. The metadata is read by contract and item ID alone, so at an
-        // address Ethereum and Polygon share it can be the other network's item: it only fills in for a page with neither.
-        chainId: token || tokenResale || listing ? item.chainId : (meta.chainId ?? item.chainId),
-        network: token || tokenResale || listing ? item.network : (meta.network ?? item.network),
-        available: isTokenRoute ? undefined : (item.available ?? meta.available ?? undefined),
+        name: item.name || shownMeta.name || "",
+        thumbnail: item.thumbnail || shownMeta.thumbnail || "",
+        isSmart: shownMeta.isSmart || item.isSmart,
+        urn: item.urn ?? shownMeta.urn ?? undefined,
+        wearableCategory: item.wearableCategory ?? shownMeta.wearableCategory ?? undefined,
+        gender: item.gender ?? shownMeta.gender,
+        creator: item.creator || shownMeta.creator || "",
+        rarity: item.rarity !== "common" ? item.rarity : (shownMeta.rarity ?? item.rarity),
+        category: shownMeta.category && item.category === "wearable" && !item.name ? shownMeta.category : item.category,
+        // The chain is the shown listing's or token's own; the metadata's only fills in for a page with neither.
+        chainId: shownRow ? item.chainId : (shownMeta.chainId ?? item.chainId),
+        network: shownRow ? item.network : (shownMeta.network ?? item.network),
+        available: isTokenRoute ? undefined : (item.available ?? shownMeta.available ?? undefined),
       };
     }
     if (!item.creator && collectionQ.data?.creator) item = { ...item, creator: collectionQ.data.creator };
     return item;
-  }, [seed, listing, token, tokenResale, meta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
+  }, [seed, stubSeed, passedItem, shownRow, listing, token, tokenResale, shownMeta, collectionQ.data, routeItemId, routeTokenId, isTokenRoute]);
 
   // What a purchase here buys: the shown listing's or token's own asset (lib/purchaseIdentity). The offer, the cart line,
   // the cart's re-check and the purchase it settles all use it; rows that disagree refuse the sale.
@@ -408,6 +427,8 @@ export default function ItemDetail() {
   const identityReading = identityReads.some((q) => q.isLoading);
   const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
   const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
+  // Meanwhile the panel shows those reads' state whatever the sale flag says (a direct link has no card to say it).
+  const awaitingIdentity = purchase.kind === "pending" && (identityReading || identityFailed) && (!isTokenRoute || marketplace);
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
@@ -435,19 +456,13 @@ export default function ItemDetail() {
   const manaQ = useManaBalance(session.kind === "web3" ? account : null, manaChain);
   const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
 
-  const urnForTraits = meta?.urn ?? current.urn ?? itemUrn(current);
+  const urnForTraits = shownMeta?.urn ?? current.urn ?? itemUrn(current);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });
   const videoQ = useShopQuery(current.isSmart && pageItemId ? ["item-video", contractAddress, pageItemId] : null, (signal) => fetchItemVideoUrl(contractAddress, pageItemId!, signal), { staleMs: 30 * 60_000 });
   const permissionsQ = useShopQuery(current.isSmart && urnForTraits ? ["item-permissions", urnForTraits] : null, (signal) => fetchSmartWearableRequiredPermissions(urnForTraits!, signal), { staleMs: 30 * 60_000 });
 
   // The anchor: the network and catalogue item ID of what the page shows, from the row that names it (lib/railIdentity).
   // Ethereum and Polygon contracts can share an address, so the rail reads and leaves out this network's item only.
-  const passedItem = useMemo(() => {
-    const passed = (location.state as RouteState)?.item;
-    if (!passed || !sameAddress(passed.contractAddress, contractAddress)) return null;
-    return (isTokenRoute ? passed.tokenId === routeTokenId : passed.itemId === routeItemId) ? passed : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   const { network: railNetwork, itemId: railItemId } = useMemo(
     () =>
       railIdentity({
@@ -629,8 +644,8 @@ export default function ItemDetail() {
   const unitsLeft = showCompareAt ? saleUnitsHint(current.saleUnitsLeft) : null;
   const owns = isTokenRoute && !!ownedQ.data;
   const ownedCount = ownedCountQ.data ?? 0;
-  const description = meta?.description ?? "";
-  const utility = meta?.utility ?? null;
+  const description = shownMeta?.description ?? "";
+  const utility = shownMeta?.utility ?? null;
   const network = current.chainId === 1 || current.chainId === 11_155_111 ? "ethereum" : "polygon";
   const resales = (resalesQ.data ?? []).filter((r) => r.tokenId !== routeTokenId || !isTokenRoute);
   const params2 = { contractAddress, tokenId: routeTokenId ?? "" };
@@ -662,7 +677,7 @@ export default function ItemDetail() {
   const stock = supply !== null && maxSupply ? { supply, max: maxSupply } : null;
   const siblings = collectionItemsQ.data?.items ?? [];
   const sibling = pageItemId ? siblings.find((s) => s.itemId === pageItemId) : undefined;
-  const traitRows = [current, meta, sibling].filter(Boolean) as Array<Pick<CatalogItem, "emoteLoop" | "emoteHasSound" | "emoteHasProps">>;
+  const traitRows = [current, shownMeta, sibling].filter(Boolean) as Array<Pick<CatalogItem, "emoteLoop" | "emoteHasSound" | "emoteHasProps">>;
   const emoteTraits = {
     emoteLoop: traitRows.find((r) => r.emoteLoop != null)?.emoteLoop,
     emoteHasSound: traitRows.find((r) => r.emoteHasSound !== undefined)?.emoteHasSound,
@@ -861,7 +876,7 @@ export default function ItemDetail() {
                     </div>
                   ) : null}
                 </div>
-              ) : forSale && !outOfStock ? (
+              ) : (forSale || awaitingIdentity) && !outOfStock ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">
                     <p role="status" data-testid="purchase-refused">

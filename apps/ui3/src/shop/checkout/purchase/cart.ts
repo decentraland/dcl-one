@@ -9,7 +9,7 @@
 
 import { type ShopClient } from "@shop/api/shop";
 import type { CreditLineRequest } from "@shop/api/types";
-import { sameAsset, tokenRefId } from "@shop/model/asset";
+import { sameAsset, tokenRefId, type AssetId } from "@shop/model/asset";
 import { discountedCents, discountedMana, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import { offerQuote, offerSettlementKey, type CartLine, type PurchaseOffer } from "@shop/model/purchase";
 import type { PaymentMethod, Quote, Session } from "@shop/model/settlement";
@@ -21,6 +21,7 @@ import { isOwnTrade } from "@shop/checkout/lib/ownership";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./encoding";
 import type { PurchaseTarget } from "./mana";
 import { shopClient } from "../../api/host";
+import { chainContracts } from "../chain/contracts";
 
 const PPM = 1_000_000;
 /** CollectionDiscountCoupon.DISCOUNT_TYPE_RATE: the only kind the Shop prices and settles. */
@@ -197,6 +198,32 @@ export function liveResolvers(client: ShopClient = shopClient()): SettlementReso
   };
 }
 
+/** Whether two decimal IDs are the same number. */
+function sameNumber(a: string | undefined, b: string): boolean {
+  if (a == null) return false;
+  try {
+    return BigInt(a) === BigInt(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a signed trade sells exactly the line's asset: on its chain, one asset, of its kind and ID. */
+function tradeSellsLine(trade: SignedTrade, asset: AssetId): boolean {
+  if (trade.chainId !== asset.chainId || trade.sent?.length !== 1) return false;
+  const sent = trade.sent[0]!;
+  if (sent.contractAddress?.toLowerCase() !== asset.contract.toLowerCase()) return false;
+  return asset.token.kind === "item"
+    ? sent.assetType === ASSET_TYPE.COLLECTION_ITEM && sameNumber(sent.itemId ?? sent.value, asset.token.itemId)
+    : sent.assetType === ASSET_TYPE.ERC721 && sameNumber(sent.tokenId ?? sent.value, asset.token.tokenId);
+}
+
+/** Whether a store sale settles on the line's chain, at that chain's registered CollectionStore. */
+function storeSellsLine(key: { chainId: number; contract: string }, asset: AssetId): boolean {
+  const store = chainContracts(asset.chainId)?.collectionStore;
+  return key.chainId === asset.chainId && !!store && key.contract.toLowerCase() === store.address.toLowerCase();
+}
+
 /** Why a line cannot be charged now. */
 export type LineUnbuyable = "gone" | "own" | "no-price" | "stale" | "unsupported";
 
@@ -264,6 +291,8 @@ export async function resolveLine(
 
   if (key.call.kind === "one") return { status: "unsupported", lineId: line.id, detail: offer.kind };
   if (key.call.kind === "storeBuy") {
+    // The mint is sent on the settlement's chain: it has to be the line's, at that chain's own store.
+    if (!storeSellsLine(key, line.asset)) return { status: "stale", lineId: line.id, detail: "settles elsewhere" };
     const live = await resolvers.store(line);
     if (!live || live.available < quantity) return { status: "gone", lineId: line.id };
     if (quote.method === "mana" && BigInt(live.priceWei) !== quote.amount) return { status: "stale", lineId: line.id, detail: "store price moved" };
@@ -272,6 +301,8 @@ export async function resolveLine(
 
   const trade = await resolvers.trade(line);
   if (!trade) return { status: "gone", lineId: line.id };
+  // The signed trade is what settles: it has to sell the line's very asset.
+  if (!tradeSellsLine(trade, line.asset)) return { status: "stale", lineId: line.id, detail: "another item" };
   const market = getMarketplaceForTrade(trade);
   if (!market) return { status: "gone", lineId: line.id };
   if (market.address !== key.contract || trade.chainId !== key.chainId) return { status: "stale", lineId: line.id, detail: "settles elsewhere" };
