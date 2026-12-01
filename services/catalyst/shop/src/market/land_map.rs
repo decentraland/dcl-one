@@ -320,7 +320,7 @@ pub struct ParcelData {
 }
 
 /// The data document of LAND `token_id` (decimal) of registry `land`
-/// (lowercase, of chain `chain_id`) at `now`, on `conn`: `None` when the
+/// (of chain `chain_id`, any case) at `now`, on `conn`: `None` when the
 /// token has none. Read in one statement with the nft index's publication on
 /// Ethereum, the one index that folds the documents; the trades sources the
 /// grid also waits for do not gate it.
@@ -771,6 +771,29 @@ mod tests {
         };
         assert!(is_unready(read(1, "5").await), "unpublished");
         publish_nft(&db.pool).await;
+        for (change, why) in [
+            (
+                "quarantined_at = timezone('UTC', now()), quarantine_reason = 'test'",
+                "quarantined",
+            ),
+            (
+                "folded_at = timezone('UTC', now()) - interval '1 hour'",
+                "folded too long ago",
+            ),
+        ] {
+            let restore = "quarantined_at = NULL, quarantine_reason = NULL, folded_at = timezone('UTC', now())";
+            for set in [change, restore] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE shop.chain_cursor SET {set} WHERE indexer = 'nft' AND network = 'ethereum'"
+                )))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+                if set == change {
+                    assert!(is_unready(read(1, "5").await), "{why}");
+                }
+            }
+        }
         assert!(is_unready(read(SEPOLIA, "5").await), "another chain");
         sqlx::query(
             "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) VALUES \

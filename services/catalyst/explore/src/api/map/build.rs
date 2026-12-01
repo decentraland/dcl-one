@@ -156,7 +156,7 @@ pub trait LandMarket: Send + Sync {
     ) -> BoxFuture<'a, Result<Marks, LandMarketError>>;
 
     /// LAND `token_id`'s own data document, for the parcel metadata
-    /// documents: on `conn`, `land` the lowercase LAND registry of chain
+    /// documents: on `conn`, `land` the LAND registry of chain
     /// `chain_id`, `now` the clock that decides readiness; `Ok(None)` when
     /// the token has none. Gated on the source of the documents alone, not
     /// on everything [`Self::snapshot`] waits for.

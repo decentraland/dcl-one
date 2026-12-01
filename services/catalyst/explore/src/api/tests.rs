@@ -2181,9 +2181,35 @@ impl map::LandMarket for GatedLandMarket {
     }
 }
 
-/// Shop's side of the parcel metadata documents: each LAND token's data
-/// document (`None`: the nft index not published); the grid reads are unused.
-pub(crate) struct ParcelDataStub(pub(crate) Option<HashMap<String, map::ParcelData>>);
+/// What [`ParcelDataStub`] answers.
+pub(crate) enum ParcelAnswers {
+    /// Each LAND token's data document.
+    Docs(HashMap<String, map::ParcelData>),
+    /// The nft index not published.
+    Unready,
+    /// A database error.
+    Failed,
+}
+
+/// Shop's side of the parcel metadata documents, counting its reads; the
+/// grid reads are unused.
+pub(crate) struct ParcelDataStub {
+    pub(crate) answers: ParcelAnswers,
+    pub(crate) reads: std::sync::atomic::AtomicUsize,
+}
+
+impl ParcelDataStub {
+    pub(crate) fn new(answers: ParcelAnswers) -> Arc<Self> {
+        Arc::new(Self {
+            answers,
+            reads: Default::default(),
+        })
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 impl map::LandMarket for ParcelDataStub {
     fn snapshot<'a>(
@@ -2212,18 +2238,22 @@ impl map::LandMarket for ParcelDataStub {
         &'a self,
         _conn: &'a mut sqlx::PgConnection,
         chain_id: i64,
-        land: &'a str,
+        _land: &'a str,
         token_id: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
     ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
         assert_eq!(chain_id, 1, "the test LAND index is mainnet's");
-        assert_eq!(land, land.to_ascii_lowercase());
-        let answer = match &self.0 {
-            Some(docs) => Ok(docs.get(token_id).cloned()),
-            None => Err(map::LandMarketError::Unready(
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = match &self.answers {
+            ParcelAnswers::Docs(docs) => Ok(docs.get(token_id).cloned()),
+            ParcelAnswers::Unready => Err(map::LandMarketError::Unready(
                 crate::chain_index::source::Source::NftIndex,
                 "fixture not published".into(),
             )),
+            ParcelAnswers::Failed => Err(map::LandMarketError::Failed(anyhow::anyhow!(
+                "fixture failed"
+            ))),
         };
         Box::pin(async move { answer })
     }
