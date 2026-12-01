@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   awaitRelayedSubmission,
+  canAnswerRelayedRequests,
   claimRelayedAnswer,
   claimRelayedSubmission,
   forgetRelayedSubmission,
@@ -212,6 +213,23 @@ describe("an outcome storage refuses", () => {
     refuse.mockRestore();
     markRelayedSubmissionDelivered(REQUEST, SENT);
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: { result: HASH }, ending: "sent", delivered: true });
+  });
+});
+
+describe("whether this browser can answer a relayed request", () => {
+  it("can where it has Web Locks and storage takes a claim record, and leaves nothing behind", () => {
+    expect(canAnswerRelayedRequests(SENDER, later())).toBe(true);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("can't where storage takes no claim record, or there are no Web Locks", () => {
+    const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    });
+    expect(canAnswerRelayedRequests(SENDER, later())).toBe(false);
+    quota.mockRestore();
+    locks.uninstall();
+    expect(canAnswerRelayedRequests(SENDER, later())).toBe(false);
   });
 });
 

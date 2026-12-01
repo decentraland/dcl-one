@@ -678,7 +678,7 @@ describe("a tip relayed through Decentraland", () => {
     expect(wc.close).toHaveBeenCalledTimes(1);
   });
 
-  it("relays nothing when this browser can't keep a record of the submission first", async () => {
+  it("pairs no phone when this browser can't keep a record of the submission, and tells the app nothing", async () => {
     const setItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
       if (key.startsWith(SUBMISSION_PREFIX)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
@@ -688,12 +688,15 @@ describe("a tip relayed through Decentraland", () => {
     const wc = pairing(vi.fn(phoneSigns));
     const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
     open();
-    await confirmTip();
-    wc.approve();
+    const confirm = await screen.findByRole("button", { name: /Confirm/ });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(confirm);
+    // Checked before any pairing code: the reader isn't asked to scan and sign for a call that couldn't be sent.
     expect(await screen.findByText("The request couldn't be completed")).toBeTruthy();
-    expect(screen.getByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
+    expect(screen.getByText(/can't keep this approval to a single tab, so nothing was signed or sent/)).toBeTruthy();
+    expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
+    expect(wc.send).not.toHaveBeenCalled();
     expect(relayerPosts(calls)).toHaveLength(0);
-    // Nothing could hold back another page's claim on the request either, so the app isn't told: the request stays open.
     await new Promise((done) => setTimeout(done, 50));
     expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
     expect(submissionRecords()).toEqual([]);

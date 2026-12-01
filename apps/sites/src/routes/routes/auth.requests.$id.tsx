@@ -324,13 +324,17 @@ const SUBMISSION_NOT_RECORDED =
 
 // What a page shows for an answer it couldn't make durable: nothing would hold back another page's claim, so the app
 // isn't told, and the request stays open.
+/** An account of an address's length, to size a claim record before the request's own account is known. */
+const ANY_ACCOUNT = `0x${"0".repeat(40)}`;
+
 const ANSWER_NOT_RECORDED =
   "This browser couldn't keep a record of this answer, so the app wasn't told and nothing was sent. The request stays open until it expires; to answer it, try again from an up-to-date browser that allows this site to store data.";
 
-// What a page shows for a relayed request in a browser without Web Locks, before anything is signed: nothing there can
-// keep the approval to one tab (auth-relayed-submissions.ts), so it isn't approved from there.
+// What a page shows for a relayed request in a browser without Web Locks, or whose storage takes no claim record, before
+// any wallet or pairing prompt: nothing there can keep the approval to one tab (auth-relayed-submissions.ts), so it
+// isn't approved from there.
 const RELAYED_NEEDS_LOCKS =
-  "This browser can't keep this approval to a single tab, so nothing was signed or sent, and the app wasn't told. The request stays open until it expires; to approve it, try again from an up-to-date browser.";
+  "This browser can't keep this approval to a single tab, so nothing was signed or sent, and the app wasn't told. The request stays open until it expires; to approve it, try again from an up-to-date browser that allows this site to store data.";
 
 /**
  * How long a page waits for another page of this browser that is submitting the request's relayed call: past the
@@ -853,8 +857,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         await followSubmission(request.sender ?? "");
         return;
       }
-      // Nothing in this browser could keep the call to one tab: nothing is asked of the wallet.
-      if (route?.kind === "relayed" && !canAnswerRelayedRequests()) {
+      // Nothing in this browser could keep the call to one tab: no wallet is asked, and no phone is paired.
+      if (route?.kind === "relayed" && !canAnswerRelayedRequests(request.sender ?? ANY_ACCOUNT, Date.parse(request.expiration))) {
         setError(RELAYED_NEEDS_LOCKS);
         setPhase("error");
         return;

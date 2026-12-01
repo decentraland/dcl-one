@@ -17,6 +17,8 @@ import type { OutcomeError } from "./auth-request-recovery";
 
 const PREFIX = "dcl:auth:relayed-call:v1:";
 const LOCK_PREFIX = "dcl-auth-relay:";
+/** Where canAnswerRelayedRequests tries a claim record: outside PREFIX, so no page reads it as a request's. */
+const PROBE_KEY = "dcl:auth:relayed-call:probe";
 /** How long a record lasts when the request's own expiry can't be read. */
 const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -273,9 +275,25 @@ export async function claimRelayedAnswer(
   return waited === "expired" ? "unrecorded" : waited;
 }
 
-/** Whether this browser can coordinate a relayed request's answer across its tabs at all (it has Web Locks). */
-export function canAnswerRelayedRequests(): boolean {
-  return lockManager() !== null;
+/**
+ * Whether this browser can answer a relayed request at all, checked before any wallet is asked: it has Web Locks, which
+ * keep the answer to one tab, and its storage takes a claim record for `sender` and the request's expiry, written under
+ * a key of its own and removed at once. Neither guarantees the claim later succeeds; both rule out asking for a
+ * signature that couldn't be sent.
+ */
+export function canAnswerRelayedRequests(sender: string, expiresAt: number): boolean {
+  if (!lockManager()) return false;
+  const now = Date.now();
+  const probe: RelayedSubmission = { sender, outcome: null, ending: null, delivered: false, expiresAt: lifetime(expiresAt, now) };
+  try {
+    const value = JSON.stringify(probe);
+    localStorage.setItem(PROBE_KEY, value);
+    const stored = localStorage.getItem(PROBE_KEY) === value;
+    localStorage.removeItem(PROBE_KEY);
+    return stored;
+  } catch {
+    return false;
+  }
 }
 
 /**
