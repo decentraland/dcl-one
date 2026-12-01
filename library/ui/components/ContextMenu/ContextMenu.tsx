@@ -472,6 +472,10 @@ export function Submenu({
           event.preventDefault()
           event.stopPropagation()
         }}
+        // Their keyups too, here where no menu may sit above the row (Left's lands on it once the list closes).
+        onKeyUp={(event) => {
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation()
+        }}
       >
         {icon != null && (
           <span className={inMenu ? styles.icon : styles.subIcon} aria-hidden="true">

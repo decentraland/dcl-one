@@ -811,13 +811,14 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       captureId = null
       return
     }
+    // Before the text focus check: a press that moved the focus into a field still owns its keyup.
+    if (!pressed && pressedControl.delete(e.code)) return
     if (textFocus) return
     if (e.code === 'Tab') return
     if (pressed && ACTIVATION_KEYS.has(e.code) && e.target instanceof Element && e.target.closest(CONTROLS) != null) {
       pressedControl.add(e.code)
       return
     }
-    if (!pressed && pressedControl.delete(e.code)) return
     const action = systemActionFor(e.code)
     if (action == null) return
     reply({ kind: 'systemAction', action, pressed })
