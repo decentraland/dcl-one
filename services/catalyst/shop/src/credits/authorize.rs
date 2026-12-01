@@ -87,15 +87,17 @@ pub struct NewGroup<'a> {
 /// A pledge one purchase may hold only once, which a fresh request takes
 /// instead of reserving another: the live `authorized` pledge of the same
 /// wallet whose single line names `sale_kind` on `asset_contract`. It is
-/// taken while it holds the same charge in credits and outlives `live_until`,
-/// the call it co-signs; one that does not is retired and a fresh pledge
-/// reserved. Taking it binds it to `request_digest`, so the relay carries the
-/// call the client holds now; a request that already has a pledge of its own
-/// is answered before this, and a request whose pledge is already in flight
-/// is refused rather than given a second credit.
+/// taken while it holds the same charge in credits, carries at least the
+/// `settles_wei` the call pulls, and outlives `live_until`, the call it
+/// co-signs; one that does not is retired and a fresh pledge reserved. Taking
+/// it binds it to `request_digest`, so the relay carries the call the client
+/// holds now; a request that already has a pledge of its own is answered
+/// before this, and a request whose pledge is already in flight is refused
+/// rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
+    pub settles_wei: &'a str,
     pub live_until: NaiveDateTime,
     pub request_digest: &'a str,
 }
@@ -491,15 +493,17 @@ impl Credits {
 
     /// The live pledge `reuse` names, bound to the call it carries and
     /// answered as a replay; `None` when there is none to take. The pledge is
-    /// taken while it holds the same charge in credits and outlives the call
-    /// it would co-sign; one that does not is retired here, keeping its hold
-    /// until the sweep reads its expiry, and a fresh one reserved instead.
-    /// Its own value is answered, so a rate that moved between the two
-    /// requests costs nothing. A pledge whose credit is already on its way to
-    /// the chain is left exactly as it is, neither rebound nor given up: the
-    /// request is refused instead, so one draft never holds a second credit
-    /// while the first can still be spent. The caller holds the wallet's row,
-    /// so two first requests for one draft reserve once.
+    /// taken while it holds the same charge in credits, carries at least the
+    /// MANA this call settles, and outlives the call it would co-sign; one
+    /// that does not is retired here, keeping its hold until the sweep reads
+    /// its expiry, and a fresh one reserved instead. Its own value is
+    /// answered, so a rate that moved between the two requests costs nothing
+    /// as long as the credit still covers the call. A pledge whose credit is
+    /// already on its way to the chain is left exactly as it is, neither
+    /// rebound nor given up: the request is refused instead, so one draft
+    /// never holds a second credit while the first can still be spent. The
+    /// caller holds the wallet's row, so two first requests for one draft
+    /// reserve once.
     async fn take_live_pledge(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         g: &NewGroup<'_>,
@@ -508,7 +512,7 @@ impl Credits {
         type OpenPledge = (String, String, i64, NaiveDateTime, bool, bool);
         let open: Option<OpenPledge> = sqlx::query_as(
             "SELECT a.id, a.amount_wei::text, a.usd_cents, a.expires_at, \
-                    a.usd_cents = $4::bigint AND a.expires_at > $5 AS fits, \
+                    a.usd_cents = $4::bigint AND a.amount_wei >= $7::numeric AND a.expires_at > $5 AS fits, \
                     a.submitted_tx_hash IS NOT NULL AS in_flight \
              FROM credits.authorizations a \
              JOIN credits.authorization_lines l ON l.authorization_id = a.id \
@@ -522,6 +526,7 @@ impl Credits {
         .bind(g.charged_cents)
         .bind(reuse.live_until)
         .bind(now())
+        .bind(reuse.settles_wei)
         .fetch_optional(&mut **tx)
         .await?;
         let Some((id, amount_wei, usd_cents, expires_at, fits, in_flight)) = open else {

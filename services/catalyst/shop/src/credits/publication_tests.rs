@@ -649,6 +649,70 @@ async fn a_pledge_whose_rate_moved_is_still_taken_and_locks_nobody_out() {
     );
 }
 
+/// A pledge holding less MANA than this call settles cannot pay the fee: the
+/// relay would revert on chain. It is retired, keeping its hold, and a fresh
+/// pledge sized for the call is answered instead.
+#[tokio::test]
+async fn a_pledge_below_what_the_call_settles_is_replaced() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let held = first["credit"]["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE credits.authorizations SET amount_wei = amount_wei / 2 WHERE id = $1")
+        .bind(&held)
+        .execute(&lane.pool)
+        .await
+        .unwrap();
+
+    let (status, fresh) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(with(
+            body(&lane.creator.address),
+            &["externalCall", "salt"],
+            json!(format!("0x{}", "0c".repeat(32))),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_ne!(
+        fresh["credit"]["id"], first["credit"]["id"],
+        "an undersized pledge is not taken"
+    );
+    assert_eq!(
+        fresh["credit"]["amount"], first["credit"]["amount"],
+        "the fresh credit carries what the call settles"
+    );
+    let given_up: String =
+        sqlx::query_scalar("SELECT status FROM credits.authorizations WHERE id = $1")
+            .bind(&held)
+            .fetch_one(&lane.pool)
+            .await
+            .unwrap();
+    assert_eq!(given_up, "retired", "and it is given up");
+    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+        .await
+        .unwrap();
+    assert_eq!(
+        (spendable.held_cents, spendable.live),
+        (2 * CHARGED_CENTS, 2),
+        "the retired pledge still holds its charge"
+    );
+}
+
 /// A pledge whose credit is already on its way to the chain is left exactly
 /// as it is: the next request is refused rather than given a second credit,
 /// and neither the submitted pledge's binding nor its hold moves, so the

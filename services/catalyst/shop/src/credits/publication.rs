@@ -494,6 +494,7 @@ pub async fn authorize(
         registered_name: None,
     }];
     let rate_text = recorded_rate.rate().to_string();
+    let settles_text = settles.get().to_string();
     let group = NewGroup {
         id: &salt_hex,
         address: signer.as_str(),
@@ -519,6 +520,7 @@ pub async fn authorize(
             Some(&super::authorize::PledgeReuse {
                 sale_kind: SALE_KIND,
                 asset_contract: &collection,
+                settles_wei: &settles_text,
                 live_until: call_expiry,
                 request_digest: &call_hash,
             }),

@@ -3686,11 +3686,14 @@ signed request arriving again never moves a binding. Failing that, it reads
 the wallet's live `authorized` pledge whose line names
 `publication_fee` on this collection (`(address, status, expires_at)`, then
 its lines by `authorization_id`), taking it `FOR UPDATE`. A pledge that still
-holds this request's `usd_cents` and expires after the call it would co-sign
+holds this request's `usd_cents`, whose `amount_wei` is at least the MANA
+this publication settles, and that expires after the call it would co-sign
 is answered again at its own `amount_wei`, so a MANA rate that moved between
 the two requests neither re-prices the fee nor asks the wallet for more than
-it already holds. Its `request_digest` is then set to this call's hash: the
-second writer of that column, and the only one that writes it outside the
+it already holds. A rate that moved far enough for the pledge to carry less
+than the call pulls fails that comparison, so the relay never sends a credit
+the chain would reject. Its `request_digest` is then set to this call's hash:
+the second writer of that column, and the only one that writes it outside the
 insert. Only a request with no pledge of its own reaches that rebinding, so a
 late duplicate cannot send the relay back to the call it carries. A pledge
 whose `submitted_tx_hash` is set is left exactly as it is, neither rebound
