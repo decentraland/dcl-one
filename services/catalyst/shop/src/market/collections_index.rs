@@ -1612,10 +1612,12 @@ pub async fn gate(
 const TXS_PER_GATE: i64 = 200;
 
 /// The rows an attempt holds at most, for its memory, for a `page` of due
-/// transactions (or positions): twice the page. The due rows of the work
-/// picked fill it before any row waiting its retry, so the cut drops waiting
-/// rows first; a transaction with more due rows than this is taken alone,
-/// up to it, and the rest of its rows come in a later attempt.
+/// transactions (or positions): twice the page. The rows the selection
+/// picked fill it first, then their transactions' other due rows (one
+/// another writer holds among them), then rows waiting their retry, so the
+/// cut never drops a picked row for another; a transaction with more due
+/// rows than this is taken alone, up to it, and the rest of its rows come in
+/// a later attempt.
 fn rows_per_attempt(page: i64) -> i64 {
     page.saturating_mul(2).max(1)
 }
@@ -1997,9 +1999,8 @@ async fn resolve_curators_within(
 ///   unchanged: a rewind or a replacement since the read leaves the event
 ///   unresolved, to be read again. The selection takes, with each
 ///   transaction picked, its other unresolved events in its block (due or
-///   not), each with its version, up to [`rows_per_attempt`]: the due events
-///   of every transaction picked first, so the waiting ones never push picked
-///   work out. A transaction's events stay together in a chunk: one read
+///   not), each with its version, up to [`rows_per_attempt`]: the events
+///   picked first, so neither a held nor a waiting event pushes them out. A transaction's events stay together in a chunk: one read
 ///   serves them, each checked against its own log and hash and written
 ///   through its own fenced write. There is no other write: an event changed
 ///   since the selection gets nothing.
@@ -2058,9 +2059,11 @@ async fn resolve_share(
     // holds is not picked while it is held (`SKIP LOCKED`), so it never sits
     // at the head of the queue. Then, for the fence, every unresolved event
     // of those transactions in their blocks, each with its version, up to
-    // the attempt's rows: the due events of every transaction picked before
-    // any event waiting its retry, so the waiting ones never push picked
-    // work out. Each transaction's events come together, for its one read.
+    // the attempt's rows: the events picked first (`due`), then their
+    // transactions' other due events (one held by another writer among
+    // them), then those waiting their retry, so no other event pushes the
+    // picked ones out. Each transaction's events come together, for its one
+    // read.
     // The selection's row locks end with its transaction, committed at once,
     // so the saves after the reads find the rows free.
     let mut tx = bounded(pool, deadline, cap).await?;
@@ -2089,8 +2092,9 @@ async fn resolve_share(
              JOIN shop.collection_event e \
                ON e.network = x.network AND e.block_number = x.block_number \
               AND e.log_index = x.log_index \
+             LEFT JOIN due d ON d.block_number = x.block_number AND d.log_index = x.log_index \
              WHERE x.network = $1 AND NOT x.resolved \
-             ORDER BY waiting, t.rank, x.log_index LIMIT $3) \
+             ORDER BY d.log_index IS NULL, waiting, t.rank, x.log_index LIMIT $3) \
          SELECT block_number, log_index, tx_hash, tx_index, version, kind, contract_address, \
                 waiting, total \
          FROM kept ORDER BY rank, waiting, log_index",
@@ -2626,7 +2630,7 @@ pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Re
 ///   reads the rows behind it.
 /// - The transaction's other legacy rows at its position are read with it:
 ///   the selection takes them, each with its version, up to
-///   [`rows_per_attempt`] (the due rows of every position picked first), and
+///   [`rows_per_attempt`] (the rows picked first), and
 ///   each takes the verdict through its own write, fenced as every write
 ///   here. A row
 ///   written since (a rewind, a replacement) is left alone and read again.
@@ -2690,9 +2694,10 @@ async fn recheck_share(
     // oldest, due row first, `page` of them. A due row another writer holds
     // is not picked while it is held (`SKIP LOCKED`). Then, for the fence,
     // every legacy row of those transactions at those positions, each with
-    // its version, up to the attempt's rows: the due rows of every position
-    // picked before any row waiting its retry, so the waiting ones never
-    // push picked work out. Each position's rows come together, for its one
+    // its version, up to the attempt's rows: the rows picked first (`due`),
+    // then their positions' other due rows (one held by another writer
+    // among them), then those waiting their retry, so no other row pushes
+    // the picked ones out. Each position's rows come together, for its one
     // read. The selection's row locks end with its transaction, committed at
     // once, so the saves after the reads find the rows free.
     let mut tx = bounded(pool, deadline, cap).await?;
@@ -2719,8 +2724,9 @@ async fn recheck_share(
              FROM shop.collection_event_tx x \
              JOIN positions p ON p.block_number = x.block_number AND p.tx_hash = x.tx_hash \
                              AND p.tx_index = x.tx_index \
+             LEFT JOIN due d ON d.block_number = x.block_number AND d.log_index = x.log_index \
              WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
-             ORDER BY waiting, p.rank, x.log_index LIMIT $3) \
+             ORDER BY d.log_index IS NULL, waiting, p.rank, x.log_index LIMIT $3) \
          SELECT block_number, log_index, tx_hash, tx_index, version, waiting, total \
          FROM kept ORDER BY rank, waiting, log_index",
     )
@@ -13664,5 +13670,57 @@ mod tests {
                 "legacy {legacy}"
             );
         }
+    }
+
+    async fn locked_siblings_cannot_displace_selected_rows(legacy: bool) {
+        let pool = curations_of(legacy).await.unwrap();
+        let fixture = curation_fixture();
+        let page = page_of(legacy);
+        let bound = rows_per_attempt(page);
+        // Keep one free tail event in the same transaction as a locked prefix.
+        copy_event(&pool, 97_163_148, 413, 1000, bound).await;
+        let mut writer = pool.begin().await.unwrap();
+        let locked: Vec<i32> = sqlx::query_scalar(
+            "SELECT log_index FROM shop.collection_event_tx WHERE network='matic' AND block_number=97163148 ORDER BY log_index LIMIT $1 FOR UPDATE"
+        ).bind(bound).fetch_all(&mut *writer).await.unwrap();
+        assert_eq!(locked.len() as i64, bound);
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        for _ in 0..3 {
+            one_pass(&pool, &rpc, legacy, page).await;
+        }
+        let oldest = progress_at(&pool, 97_163_148, false).await;
+        let later = progress_at(&pool, 97_163_148, true).await;
+        writer.rollback().await.unwrap();
+        for _ in 0..2 {
+            one_pass(&pool, &rpc, legacy, page).await;
+        }
+        assert_eq!(
+            progress_at(&pool, 97_163_148, false).await,
+            (bound + 1, 0),
+            "release control"
+        );
+        assert_eq!(
+            progress_at(&pool, 97_163_148, true).await,
+            (4, 0),
+            "release control"
+        );
+        assert_eq!(
+            (oldest, later),
+            ((1, bound), (4, 0)),
+            "progress while the writer held the prefix"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolver_keeps_the_rows_its_selection_admitted() {
+        locked_siblings_cannot_displace_selected_rows(false).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_recheck_keeps_the_rows_its_selection_admitted() {
+        locked_siblings_cannot_displace_selected_rows(true).await;
     }
 }

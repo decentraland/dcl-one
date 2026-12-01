@@ -3994,10 +3994,11 @@ NULL, not `strict`) reads as unknown until the gate checks it again:
   (half the resolver's page), the least tried first, then the oldest, by
   their first due row, and adds the other unchecked rows at each, due or
   not, for the fence. A due row another writer holds is not picked while it
-  is held (`SKIP LOCKED`). An attempt holds 200 rows at most: the due rows of
-  the positions picked come before any row waiting its retry, so waiting rows
-  never push picked work out, and a position with more due rows than that is
-  taken alone, up to it. Rows past the bound wait for a later attempt and are
+  is held (`SKIP LOCKED`). An attempt holds 200 rows at most: the rows picked
+  come first, then their positions' other due rows (a row another writer
+  holds among them), then rows waiting their retry, so no other row pushes a
+  picked one out, and a position with more due rows than that is taken
+  alone, up to it. Rows past the bound wait for a later attempt and are
   logged at info. It reads 10 positions per chunk. The share bounds it whole:
   - its requests stop a quarter of the share before its end, each waiting a
     quarter of the share at most, so a stalled batch and a stalled request
@@ -4300,10 +4301,10 @@ their first due row. A due row another writer holds is not picked while it
 is held (`SKIP LOCKED`), so it never sits at the head of the line. With each
 transaction picked come its other unresolved rows in its block, due or not,
 each with its version: one read of a transaction serves all its rows. An
-attempt holds 400 rows at most: the due rows of the transactions picked come
-before any row waiting its retry, so waiting rows never push picked work
-out, and a transaction with more due rows than that is taken alone, up to
-it. Rows past the bound wait for a later attempt and are logged at info.
+attempt holds 400 rows at most: the rows picked come first, then their
+transactions' other due rows (a row another writer holds among them), then
+rows waiting their retry, so no other row pushes a picked one out, and a
+transaction with more due rows than that is taken alone, up to it. Rows past the bound wait for a later attempt and are logged at info.
 - A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
   kind, and with its hash. Once found, the index is kept on the row, so a
