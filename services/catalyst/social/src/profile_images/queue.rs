@@ -164,10 +164,14 @@ impl RenderQueue {
             }
         };
 
-        let workdir =
-            self.inner
-                .workdir_root
-                .join(format!("render-{}-{}", entity, std::process::id()));
+        // Unique per render: every pod runs as process 1 and the in-flight
+        // guard is per process, so on a shared cache directory two processes
+        // rendering one entity would otherwise share, and delete, one directory.
+        let workdir = self.inner.workdir_root.join(format!(
+            "render-{}-{}",
+            entity,
+            uuid::Uuid::new_v4().simple()
+        ));
 
         let result = self
             .inner
