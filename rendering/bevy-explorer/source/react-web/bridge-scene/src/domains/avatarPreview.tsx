@@ -34,6 +34,8 @@ const LAYER = 10
 const BACKPACK_LAYER = 12
 // The Backpack's avatar is on this layer too, without its podium, for an outfit's picture.
 const CAPTURE_LAYER = 13
+// An off-screen avatar for a saved outfit's picture; only that picture's camera draws this layer.
+const OUTFIT_PICTURE_LAYER = 14
 // The Backpack background behind the avatar: the page's left-column purple, top to bottom.
 const BACKDROP_TOP = Color4.create(0.31, 0, 0.565, 1)
 const BACKDROP_BOTTOM = Color4.create(0.345, 0.078, 0.514, 1)
@@ -259,7 +261,9 @@ type ShapeData = {
 
 // `override`: the Backpack's preview (item selected, not equipped) takes precedence over the
 // look's set, so selecting shows the item without adding it to the look.
-function shapeOf(look: AvatarLook, override: string[] | null = null): ShapeData {
+export type WornLook = Pick<AvatarLook, 'bodyShape' | 'eyes' | 'hair' | 'skin' | 'wearables' | 'forceRender'>
+
+function shapeOf(look: WornLook, override: string[] | null = null): ShapeData {
   return {
     bodyShape: look.bodyShape || undefined,
     eyeColor: look.eyes ?? undefined,
@@ -1034,10 +1038,46 @@ async function takeThumbnail(): Promise<string | null> {
   // The avatar only ever turns about its vertical axis.
   const turned = Transform.get(avatar).rotation
   const yaw = (2 * Math.atan2(turned.y, turned.w) * 180) / Math.PI - 180
+  // the Backpack closed meanwhile
+  return await pictureOf(CAPTURE_LAYER, yaw, () => stage === 'backpack' && avatarEntity === avatar)
+}
+
+/** `look`'s picture, framed as the Backpack's, taken off screen as a PNG data URL. Null when the
+ *  avatar didn't load whole, so no picture shows an outfit with parts missing. Shares the capture
+ *  queue with the Backpack's pictures. */
+export async function renderOutfitPicture(look: WornLook): Promise<string | null> {
+  const picture = capturing.then(async () => await takeOutfitPicture(look))
+  capturing = picture.catch(() => null)
+  return await picture
+}
+
+async function takeOutfitPicture(look: WornLook): Promise<string | null> {
+  if (BevyApi.consoleCommand == null || !look.bodyShape) return null
+  const avatar = engine.addEntity()
+  try {
+    CameraLayers.create(avatar, { layers: [OUTFIT_PICTURE_LAYER] })
+    Transform.create(avatar, { position: Vector3.create(8, 0, 8), rotation: FACING, scale: Vector3.create(2, 2, 2) })
+    const watch = watchLoad(avatar)
+    setShape(avatar, shapeOf(look))
+    while (!watch.done) {
+      await waitFrames(1)
+      pollLoad(watch)
+    }
+    if (latestLoad(avatar)?.state !== LOADING_FINISHED) return null
+    await waitFrames(LOOK_DRAWN_FRAMES)
+    return await pictureOf(OUTFIT_PICTURE_LAYER, 0, () => true)
+  } finally {
+    engine.removeEntity(avatar)
+  }
+}
+
+// Null if `current` turns false before the capture, or the capture fails.
+async function pictureOf(layer: number, yaw: number, current: () => boolean): Promise<string | null> {
+  if (BevyApi.consoleCommand == null) return null
   const stand = Vector3.rotate(Vector3.create(0, THUMBNAIL_FRAMING.centerY + PITCH_DROP, -CAMERA_DISTANCE), Quaternion.fromEulerDegrees(0, yaw, 0))
   const camera = engine.addEntity()
   CameraLayer.create(camera, {
-    layer: CAPTURE_LAYER,
+    layer,
     directionalLight: false,
     showAvatars: false,
     showSkybox: false,
@@ -1047,7 +1087,7 @@ async function takeThumbnail(): Promise<string | null> {
   TextureCamera.create(camera, {
     width: THUMBNAIL_SIZE * 2,
     height: THUMBNAIL_SIZE * 2,
-    layer: CAPTURE_LAYER,
+    layer,
     clearColor: Color4.create(0, 0, 0, 0),
     mode: { $case: 'orthographic', orthographic: { verticalRange: THUMBNAIL_FRAMING.range } },
     volume: 0
@@ -1058,9 +1098,8 @@ async function takeThumbnail(): Promise<string | null> {
   })
   try {
     await waitFrames(CAPTURE_FRAMES)
-    // the Backpack closed meanwhile
-    if (stage !== 'backpack' || avatarEntity !== avatar) return null
-    const png = await BevyApi.consoleCommand('texture_camera_screenshot', [String(CAPTURE_LAYER), String(THUMBNAIL_SIZE)])
+    if (!current()) return null
+    const png = await BevyApi.consoleCommand('texture_camera_screenshot', [String(layer), String(THUMBNAIL_SIZE)])
     return `data:image/png;base64,${png}`
   } catch (e) {
     console.error('[avatarPreview] thumbnail capture failed', e)

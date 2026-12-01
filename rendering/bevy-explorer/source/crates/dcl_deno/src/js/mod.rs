@@ -259,7 +259,8 @@ fn create_runtime_with_heap_cap(
 
     let [webidl, web, fetch_ext] = web_extensions();
 
-    let storage_digest = multihash_codetable::Code::Sha2_256.digest(storage_root.as_bytes());
+    let storage_digest = multihash_codetable::Code::Sha2_256
+        .digest(dcl_js::storage_name(super_user, storage_root).as_bytes());
     let storage_hash = BASE64_URL_SAFE_NO_PAD.encode(storage_digest.digest());
     let storage_folder = project_directories()
         .unwrap()

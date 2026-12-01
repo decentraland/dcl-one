@@ -3,7 +3,7 @@ use bevy::{
     log::{debug, warn},
     platform::collections::HashMap,
 };
-use dcl_js::storage_address;
+use dcl_js::{storage_address, storage_name, SuperUserScene};
 use dcl_types::interface::crdt_context::CrdtContext;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,6 +35,7 @@ const STORAGE_FILE: &str = "data";
 // than a fresh lookup. Only the scene's own file: scene code can reach this runtime's memory and so
 // steer what it does with anything it holds, so it holds nothing wider.
 //
+// <scene> is the scene's hash, or one fixed name for the super-user scene (dcl_js::storage_name).
 // The file sits alone in a directory of its own (STORAGE_DIR/<scene>/<player>/STORAGE_FILE): what a
 // file handle can reach is bounded by its directory, not by the one file.
 //
@@ -141,7 +142,11 @@ pub async fn init(state: &WorkerContext) {
     let (scene_urn, is_server) = {
         let state = state.state.borrow();
         let context = state.borrow::<CrdtContext>();
-        (context.hash.clone(), context.is_server)
+        let super_user = state.try_borrow::<SuperUserScene>().is_some();
+        (
+            storage_name(super_user, &context.hash).to_owned(),
+            context.is_server,
+        )
     };
     // a scene server never has a player to open a file for
     if is_server {

@@ -349,6 +349,16 @@ pub fn storage_address(state: &impl State) -> Result<String, anyhow::Error> {
         .ok_or_else(|| anyhow!("localStorage is not available until the player has signed in"))
 }
 
+/// The name of a scene's `localStorage`. The super-user scene (the HUD's bridge scene) keeps one
+/// name across builds, so its storage survives a release; only the client marks a scene super-user.
+pub fn storage_name(super_user: bool, scene_key: &str) -> &str {
+    if super_user {
+        "super-user-scene"
+    } else {
+        scene_key
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_state {
     use super::State;
@@ -444,6 +454,20 @@ mod storage_address_tests {
         assert!(storage_address(&state(false, None)).is_err());
         assert!(storage_address(&state(false, Some(""))).is_err());
         assert!(storage_address(&state(true, Some(address))).is_err());
+    }
+
+    #[test]
+    fn the_super_user_scene_keeps_one_storage_across_builds() {
+        assert_eq!(
+            storage_name(true, "bafkreione"),
+            storage_name(true, "bafkreitwo")
+        );
+        assert_eq!(storage_name(false, "bafkreione"), "bafkreione");
+        assert_ne!(
+            storage_name(false, "bafkreione"),
+            storage_name(false, "bafkreitwo")
+        );
+        assert_ne!(storage_name(true, "bafkreione"), "bafkreione");
     }
 }
 

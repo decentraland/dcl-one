@@ -1336,6 +1336,20 @@ fn face_images<'a>(
 #[derive(Component, Debug)]
 pub struct AvatarFailedFaceImages(pub Vec<String>);
 
+/// Whether a model's textures (its glTF's dependencies) are still loading. A failed one does not
+/// hold the build.
+fn models_textures_loading<'a>(
+    models: impl IntoIterator<Item = &'a WearableModel>,
+    load_state: impl Fn(&Handle<Gltf>) -> Option<bevy::asset::RecursiveDependencyLoadState>,
+) -> bool {
+    models.into_iter().any(|model| {
+        matches!(
+            load_state(&model.gltf),
+            Some(bevy::asset::RecursiveDependencyLoadState::Loading)
+        )
+    })
+}
+
 #[derive(Component)]
 pub struct AvatarLoaded {
     body_instance: InstanceId,
@@ -1473,7 +1487,18 @@ fn spawn_scenes(
             |image| asset_server.get_load_state(image),
         );
 
-        if any_loading || face.loading {
+        // a mesh is not drawn until its material's images load: a build before then shows the
+        // avatar in parts
+        let textures_loading = models_textures_loading(
+            def.body.model.iter().chain(
+                def.wearables
+                    .iter()
+                    .flat_map(|(_, wearable)| wearable.model.as_ref()),
+            ),
+            |gltf| asset_server.get_recursive_dependency_load_state(gltf),
+        );
+
+        if any_loading || face.loading || textures_loading {
             continue;
         }
 

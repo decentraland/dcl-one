@@ -830,6 +830,47 @@ fn a_wearable_whose_fetch_failed_is_noted_until_the_next_pass() {
 }
 
 #[test]
+fn a_build_waits_for_the_models_textures() {
+    use bevy::asset::{uuid::Uuid, RecursiveDependencyLoadState};
+    let gltf = |id: u128| {
+        Handle::<Gltf>::Weak(AssetId::Uuid {
+            uuid: Uuid::from_u128(id),
+        })
+    };
+    let model = |id: u128| WearableModel {
+        gltf: gltf(id),
+        outline_compatible: true,
+        use_vertex_color: false,
+        spring_bones: None,
+    };
+    let state = |loading: &'static [u128], failed: &'static [u128]| {
+        move |handle: &Handle<Gltf>| {
+            let is = |ids: &[u128]| ids.iter().any(|id| handle.id() == gltf(*id).id());
+            Some(if is(loading) {
+                RecursiveDependencyLoadState::Loading
+            } else if is(failed) {
+                RecursiveDependencyLoadState::Failed(Arc::new(
+                    bevy::asset::AssetLoadError::RequestedHandleTypeMismatch {
+                        path: "jacket.png".into(),
+                        requested: std::any::TypeId::of::<Image>(),
+                        actual_asset_name: "",
+                        loader_name: "",
+                    },
+                ))
+            } else {
+                RecursiveDependencyLoadState::Loaded
+            })
+        }
+    };
+    let worn = [model(1), model(2)];
+    assert!(!models_textures_loading(&worn, state(&[], &[])));
+    // a texture of the body or of any wearable still on its way holds the build
+    assert!(models_textures_loading(&worn, state(&[2], &[])));
+    // a failed one does not: that part is built without it
+    assert!(!models_textures_loading(&worn, state(&[], &[1])));
+}
+
+#[test]
 fn a_body_failure_waits_for_its_fallback_before_reporting_a_terminal_error() {
     let mut app = app_with_render_avatar();
     let world = app.world_mut();
