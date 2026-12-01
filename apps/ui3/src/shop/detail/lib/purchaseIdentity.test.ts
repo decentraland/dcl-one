@@ -27,6 +27,12 @@ describe("what a purchase from the item page buys", () => {
     expect(purchaseIdentity({ ...ITEM_ROUTE, contractAddress: "not-an-address" }, { listing: row(1) })).toEqual({ kind: "conflict" });
   });
 
+  it("refuses, rather than throwing, an ID the checks accept but the asset can't take", () => {
+    // BigInt reads "0x3" as 3, so it matches the listing's item; an asset ID is decimal only.
+    expect(purchaseIdentity({ ...ITEM_ROUTE, itemId: "0x3" }, { listing: row(1) })).toEqual({ kind: "conflict" });
+    expect(purchaseIdentity({ ...TOKEN_ROUTE, tokenId: "0x2a" }, { token: row(1) })).toEqual({ kind: "conflict" });
+  });
+
   it("a token route buys the token on its rows' chain, and refuses rows that disagree", () => {
     expect(purchaseIdentity(TOKEN_ROUTE, { token: row(1), tokenResale: row(1) })).toEqual({ kind: "ready", asset: { chainId: 1, contract: CONTRACT, token: { kind: "token", tokenId: "42" } } });
     expect(purchaseIdentity(TOKEN_ROUTE, { tokenResale: row(137) })).toMatchObject({ kind: "ready", asset: { chainId: 137 } });

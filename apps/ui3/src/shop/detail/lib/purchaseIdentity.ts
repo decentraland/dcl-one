@@ -47,11 +47,20 @@ export function purchaseIdentity(route: PurchaseRoute, rows: { listing?: Purchas
     if (named.some((row) => !sameContract(row, contract) || !sameId(row.tokenId, route.tokenId) || !sellsOn(row.chainId))) return { kind: "conflict" };
     const chainId = named[0]!.chainId;
     if (named.some((row) => row.chainId !== chainId)) return { kind: "conflict" };
-    return { kind: "ready", asset: tokenAsset(chainId, contract, route.tokenId) };
+    return ready(() => tokenAsset(chainId, contract, route.tokenId!));
   }
   if (!route.itemId) return { kind: "pending" };
   const listing = rows.listing;
   if (!listing) return { kind: "pending" };
   if (!sameContract(listing, contract) || !sameId(listing.itemId, route.itemId) || !sellsOn(listing.chainId)) return { kind: "conflict" };
-  return { kind: "ready", asset: itemAsset(listing.chainId, contract, route.itemId) };
+  return ready(() => itemAsset(listing.chainId, contract, route.itemId!));
+}
+
+/** An ID the asset builders reject, in a spelling the checks above accepted, refuses the sale rather than the page. */
+function ready(build: () => AssetId): PurchaseIdentity {
+  try {
+    return { kind: "ready", asset: build() };
+  } catch {
+    return { kind: "conflict" };
+  }
 }

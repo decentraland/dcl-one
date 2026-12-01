@@ -30,6 +30,7 @@ import { liveResolvers, purchaseTargetFor, resolveLine } from "../checkout/purch
 import type { OfferSource } from "./offers";
 import type { AssetId } from "@shop/model/asset";
 import { offerQuote } from "@shop/model/purchase";
+import { unifiedListingToItem } from "@shop/discovery/api";
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } })));
@@ -766,9 +767,8 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(purchaseTargetFor(outcome.resolved)).toEqual({ kind: "store", mint: { chainId: 1, item: { collection: COLLECTION.toLowerCase(), itemId: catalogFixtures.L1_MINT.itemId, priceWei: ethereumMint.manaWei } } });
   });
 
-  it("a token whose own row and open resale disagree on the network: the page refuses to sell, and says so", async () => {
+  it("a token on Ethereum whose item's resales list the Polygon twin's copy of the same token ID: the page sells the Ethereum token", async () => {
     onTestFinished(marketplaceOn());
-    // The token's NFT row is on Ethereum; the catalogue's open resale for the same token ID is the Polygon twin's.
     const row = catalogFixtures.tokenNft();
     const ethereumToken = { ...row, nft: { ...row.nft, network: "ETHEREUM", chainId: 1 } };
     const { quoted, source } = quoting();
@@ -783,9 +783,60 @@ describe("the purchase is bound to the displayed listing's network", () => {
         <ItemDetailRoute />
       </ShopHarness>,
     );
+    expect(await screen.findByTestId("cta-buy")).toBeTruthy();
+    expect(screen.queryByTestId("purchase-refused")).toBeNull();
+    expect(quoted.length).toBeGreaterThan(0);
+    expect(quoted).toEqual(quoted.map(() => ({ chainId: 1, contract: COLLECTION.toLowerCase(), token: { kind: "token", tokenId: TOKEN_ID } })));
+  });
+
+  it("a listing the Shop can't name a sale for (here, on an unsupported chain): the page refuses to sell, and says so", async () => {
+    const answers = defaultAnswers();
+    const { quoted, source } = quoting();
+    const client = catalogClient("ok", {
+      "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === ITEM_ID ? { data: [{ ...catalogFixtures.PRIMARY_WEARABLE, chainId: 56 }], total: 1 } : answers["/v3/catalog/unified"]!(url)),
+    });
+    render(
+      <ShopHarness path="/shop/item/:contractAddress/:itemId" entry={`/shop/item/${COLLECTION}/${ITEM_ID}`} session="web3" offers={source} client={client}>
+        <ItemDetailRoute />
+      </ShopHarness>,
+    );
     expect(await screen.findByTestId("purchase-refused")).toHaveTextContent("This listing can't be bought right now.");
-    expect(screen.queryByTestId("cta-buy")).toBeNull();
+    expect(screen.queryByTestId("cta-buy-now")).toBeNull();
     expect(screen.queryByTestId("cta-add-to-cart")).toBeNull();
     expect(quoted).toEqual([]);
+  });
+
+  /** A card's item for item 7, on sale, as the navigation hands it over. */
+  const seededCard = () => ({ item: unifiedListingToItem(catalogFixtures.PRIMARY_WEARABLE, false) });
+
+  it("a card seeded on sale whose listing read finds no row: the page says it's not for sale rather than waiting forever", async () => {
+    const answers = defaultAnswers();
+    itemPage({
+      offers: { kind: "storeMint" },
+      state: seededCard(),
+      overrides: { "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") ? { data: [], total: 0 } : answers["/v3/catalog/unified"]!(url)) },
+    });
+    expect(await screen.findByText("Not for sale")).toBeTruthy();
+    expect(screen.queryByTestId("payment-loading")).toBeNull();
+  });
+
+  it("a card seeded on sale whose listing read fails: the panel says so, and its retry reads the listing again", async () => {
+    const answers = defaultAnswers();
+    let failing = true;
+    itemPage({
+      offers: { kind: "storeMint" },
+      state: seededCard(),
+      overrides: {
+        "/v3/catalog/unified": (url: URL) => {
+          if (url.searchParams.get("itemId") && failing) throw new Error("the listings read failed");
+          return answers["/v3/catalog/unified"]!(url);
+        },
+      },
+    });
+    const outage = await screen.findByTestId("payment-outage");
+    expect(screen.queryByTestId("payment-loading")).toBeNull();
+    failing = false;
+    fireEvent.click(within(outage).getByRole("button"));
+    expect(await screen.findByTestId("cta-add-to-cart")).toBeTruthy();
   });
 });

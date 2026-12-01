@@ -317,7 +317,9 @@ export default function ItemDetail() {
   const listing = isTokenRoute ? null : (listingQ.data ?? null);
   const meta = metaQ.data ?? null;
   const token = ownedQ.data ?? tokenQ.data ?? null;
-  const tokenResale: UnifiedListing | null = isTokenRoute ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId) ?? null) : null;
+  // The item's resales are read by contract and item ID: at an address Ethereum and Polygon share, only the one on the
+  // token's own chain is this token's.
+  const tokenResale: UnifiedListing | null = isTokenRoute ? ((resalesQ.data ?? []).find((r) => r.tokenId === routeTokenId && (!token || r.chainId === token.chainId)) ?? null) : null;
 
   const current: CatalogItem = useMemo(() => {
     let item: CatalogItem = { ...seed };
@@ -399,6 +401,12 @@ export default function ItemDetail() {
     [contractAddress, isTokenRoute, routeItemId, routeTokenId, listing, token, tokenResale],
   );
   const asset: AssetId | null = purchase.kind === "ready" ? purchase.asset : null;
+  // While no row names the purchase, the reads that would: still out (the panel waits), settled with no row (nothing to
+  // sell), or failed (the panel's failed state, whose retry reads them again).
+  const identityReads = isTokenRoute ? [tokenQ, ...(marketplace ? [resalesQ] : [])] : [listingQ];
+  const identityReading = identityReads.some((q) => q.isLoading);
+  const identityFailed = !identityReading && identityReads.some((q) => !!q.error);
+  const unidentified = purchase.kind === "pending" && !identityReading && !identityFailed;
 
   const legacyOrder = isTokenRoute && !tokenResale?.tradeId ? (token?.legacyOrder ?? null) : null;
   const listingRef: CartListingRef = useMemo(
@@ -410,7 +418,7 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  const forSale = isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current);
+  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current)) && !unidentified;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, forSale, listingRef],
@@ -836,7 +844,7 @@ export default function ItemDetail() {
                 ) : (
                 <PaymentPanel
                   offer={offer}
-                  status={purchase.kind === "pending" ? "loading" : offers.status}
+                  status={purchase.kind === "pending" ? (identityFailed ? "failed" : "loading") : offers.status}
                   listing={listingPrice}
                   session={session}
                   wallet={{
@@ -858,7 +866,7 @@ export default function ItemDetail() {
                   stock={stock}
                   setupUrl={services.walletSetupUrl}
                   revalidation={offersRevalidation(offers.status, offers.retry)}
-                  onRetry={offers.retry}
+                  onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
                   onBuy={onBuy}
                   onAddToCart={onAddToCart}
                   onBuyNow={inPlace ? () => setBuyNow({ resume: null }) : undefined}
