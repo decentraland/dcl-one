@@ -186,13 +186,19 @@ async function claimUnderLock(
   requestId: string,
   sender: string,
   expiresAt: number,
-  refuseExpired: boolean,
-): Promise<SubmissionClaim | "taken" | "expired" | "unrecorded"> {
+  { refuseExpired, waitMs }: { refuseExpired: boolean; waitMs?: number },
+): Promise<SubmissionClaim | "taken" | "busy" | "expired" | "unrecorded"> {
   return new Promise((resolve) => {
+    // Without `waitMs` the lock is taken only if it is free; with it, it is waited for that long.
+    const controller = waitMs === undefined ? null : new AbortController();
+    const timer = controller ? setTimeout(() => controller.abort(), waitMs) : null;
     locks
-      .request(lockName(requestId), { ifAvailable: true }, async (lock) => {
+      .request(lockName(requestId), controller ? { signal: controller.signal } : { ifAvailable: true }, async (lock) => {
+        if (timer !== null) clearTimeout(timer);
         if (!lock) {
-          resolve("taken");
+          // Held by a page that recorded something (it is submitting or answering), or by one that recorded nothing:
+          // one reading the record, or a claim on its way out.
+          resolve(readRelayedSubmission(requestId) ? "taken" : "busy");
           return;
         }
         const now = Date.now();
@@ -210,7 +216,7 @@ async function claimUnderLock(
         resolve({ release });
         await released;
       })
-      .catch(() => resolve("unrecorded"));
+      .catch(() => resolve(controller?.signal.aborted ? "busy" : "unrecorded"));
   });
 }
 
@@ -231,9 +237,13 @@ export async function claimRelayedSubmission(
 ): Promise<SubmissionClaim | "taken" | "expired" | "unavailable"> {
   const locks = lockManager();
   if (!locks) return "unavailable";
-  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, true);
-  return claim === "unrecorded" ? "unavailable" : claim;
+  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: true });
+  if (claim === "unrecorded") return "unavailable";
+  return claim === "busy" ? "taken" : claim;
 }
+
+/** How long a page answering waits for the lock when the page holding it recorded nothing. */
+export const ANSWER_LOCK_WAIT_MS = 5_000;
 
 /**
  * Claims `requestId` for an answer of `sender`'s that sends nothing through the relayer (a denial, a wallet's refusal, a
@@ -242,23 +252,30 @@ export async function claimRelayedSubmission(
  * - a claim, holding the lock until it is released;
  * - `taken` when another page holds the lock (it is submitting or answering) or the request was already answered here:
  *   that page's answer is the one to follow;
- * - `unrecorded` when the claim record can't be stored: nothing may be posted, since nothing would hold back another
- *   page's claim.
- * Without Web Locks no page of this browser can claim the call (claimRelayedSubmission refuses), so the record is
- * written without one.
+ * - `unrecorded` when this browser has no Web Locks or the claim record can't be stored: nothing may be posted. Without
+ *   Web Locks nothing makes the claim atomic across tabs, or tells a page still answering from one that went away, so
+ *   no answer is given there, as no call is relayed (claimRelayedSubmission refuses too).
+ * A lock held by a page that recorded nothing (one reading the record, or a claim on its way out) is waited for, up to
+ * `waitMs`, rather than dropping the answer.
  */
 export async function claimRelayedAnswer(
   requestId: string,
   sender: string,
   expiresAt: number,
+  waitMs: number = ANSWER_LOCK_WAIT_MS,
 ): Promise<SubmissionClaim | "taken" | "unrecorded"> {
   const locks = lockManager();
-  if (!locks) {
-    const taken = takeRecord(requestId, sender, expiresAt, Date.now());
-    return taken === "recorded" ? { release: () => {} } : taken;
-  }
-  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, false);
-  return claim === "expired" ? "unrecorded" : claim;
+  if (!locks) return "unrecorded";
+  const claim = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: false });
+  if (claim !== "busy") return claim === "expired" ? "unrecorded" : claim;
+  const waited = await claimUnderLock(locks, requestId, sender, expiresAt, { refuseExpired: false, waitMs });
+  if (waited === "busy") return "taken";
+  return waited === "expired" ? "unrecorded" : waited;
+}
+
+/** Whether this browser can coordinate a relayed request's answer across its tabs at all (it has Web Locks). */
+export function canAnswerRelayedRequests(): boolean {
+  return lockManager() !== null;
 }
 
 /**
@@ -271,19 +288,19 @@ export async function claimRelayedAnswer(
  * - null when there is no record: the other page sent nothing and let go;
  * - `pending` when the wait ended with the lock still held: the other page is still submitting, or the browser froze it,
  *   or it is still telling the app an outcome it couldn't store. Nothing is settled for it.
+ * - `unrecoverable` when this browser has no Web Locks and the record holds no outcome: whether the page that wrote it
+ *   is still answering can't be known, so nothing is settled or told for it.
  */
 export async function awaitRelayedSubmission(
   requestId: string,
   waitMs: number,
   orphaned: SubmissionOutcome,
-): Promise<SettledSubmission | null | "delivered" | "pending"> {
+): Promise<SettledSubmission | null | "delivered" | "pending" | "unrecoverable"> {
   const locks = lockManager();
-  // Without Web Locks no page here could have claimed a submission, and none can be known to have let go: a record
-  // without an outcome is left as it is.
   if (!locks) {
     const record = readRelayedSubmission(requestId);
     if (!record) return null;
-    return asSettled(record) ?? (record.delivered ? "delivered" : "pending");
+    return asSettled(record) ?? (record.delivered ? "delivered" : "unrecoverable");
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), waitMs);

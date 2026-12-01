@@ -343,20 +343,102 @@ describe("a relayed tip open in two pages of one browser", () => {
     expect(relay.relayPosts()).toHaveLength(0);
   });
 
-  it("relays nothing in a browser without Web Locks, and says so", async () => {
+  it("asks for no signature in a browser without Web Locks, relays nothing and tells the app nothing", async () => {
     locks.uninstall();
     const relay = node();
     const wallet = browserWallet();
     const page = openPage();
     await confirm(page);
-    await waitFor(() => expect(wallet.signatures()).toBe(1));
-    wallet.sign();
     expect(await page.findByText("The request couldn't be completed")).toBeTruthy();
-    expect(page.getByText(/nothing was sent/)).toBeTruthy();
+    expect(page.getByText(/nothing was signed or sent, and the app wasn't told/)).toBeTruthy();
+    expect(wallet.signatures()).toBe(0);
     expect(relay.relayPosts()).toHaveLength(0);
-    // Without Web Locks no page here can claim the call: the failure is recorded, and the app is told.
-    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ ending: "failed" });
-    await waitFor(() => expect(relay.accepted()).toMatchObject({ error: { message: expect.stringMatching(/nothing was sent/) } }));
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+  });
+});
+
+describe("a relayed tip in a browser without Web Locks", () => {
+  it("tells the app nothing when two pages decline it, since nothing can keep the answer to one of them", async () => {
+    locks.uninstall();
+    const relay = node();
+    browserWallet();
+    const first = openPage();
+    const second = openPage();
+    await first.findByRole("button", { name: "Cancel" });
+    await second.findByRole("button", { name: "Cancel" });
+    fireEvent.click(first.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(second.getByRole("button", { name: "Cancel" }));
+    expect(await first.findByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
+    expect(await second.findByText(/the app wasn't told and nothing was sent/)).toBeTruthy();
+    await new Promise((done) => setTimeout(done, 50));
+    expect(relay.outcomes()).toHaveLength(0);
+    expect(relay.relayPosts()).toHaveLength(0);
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+  });
+
+  it("says it can't recover, and tells nothing, after a reload left a decline that was never told", async () => {
+    // With Web Locks, a decline in storage that holds the claim but not the decline, while the auth API is down: the
+    // claim record stays without an outcome, and the app hasn't been told.
+    storageUpTo(claimRecordLength());
+    const relay = node();
+    relay.setOutcomeDown(true);
+    browserWallet();
+    const page = openPage();
+    fireEvent.click(await page.findByRole("button", { name: "Cancel" }));
+    expect(await page.findByText(/Tip Cancelled/)).toBeTruthy();
+    expect(await page.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    expect(relay.outcomes()).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: null, delivered: false });
+
+    // Reloaded in a browser without Web Locks: the document's owner is gone, and nothing can tell whether another tab
+    // still holds the answer.
+    page.unmount();
+    forgetSubmissionOwners();
+    locks.uninstall();
+    relay.setOutcomeDown(false);
+    const reloaded = openPage();
+    expect(await reloaded.findByText("We can't tell what became of the tip from here")).toBeTruthy();
+    expect(reloaded.queryByRole("button", { name: "Confirm & send" })).toBeNull();
+    await new Promise((done) => setTimeout(done, 50));
+    expect(relay.outcomes()).toHaveLength(1);
+    expect(relay.accepted()).toBeNull();
+    expect(relay.relayPosts()).toHaveLength(0);
+  });
+});
+
+describe("a relayed tip declined on its own page", () => {
+  it("tells the app the decline again from the page once the auth API is back", async () => {
+    const relay = node();
+    relay.setOutcomeDown(true);
+    browserWallet();
+    const page = openPage();
+    fireEvent.click(await page.findByRole("button", { name: "Cancel" }));
+    expect(await page.findByText(/Tip Cancelled/)).toBeTruthy();
+    fireEvent.click(await page.findByRole("button", { name: "Tell the app again" }));
+    await waitFor(() => expect(relay.outcomes()).toHaveLength(2));
+    expect(relay.accepted()).toBeNull();
+    relay.setOutcomeDown(false);
+    fireEvent.click(await page.findByRole("button", { name: "Tell the app again" }));
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, error: { code: -32003, message: "Request rejected" } }));
+    await waitFor(() => expect(page.queryByRole("button", { name: "Tell the app again" })).toBeNull());
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ ending: "denied", delivered: true });
+  });
+
+  it("waits for a page that holds the lock without recording anything, rather than dropping the decline", async () => {
+    const relay = node();
+    browserWallet();
+    const page = openPage();
+    await page.findByRole("button", { name: "Cancel" });
+    // Another page holds the lock for a moment, reading the record.
+    const letGo = locks.hold(LOCK);
+    fireEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await new Promise((done) => setTimeout(done, 100));
+    expect(relay.outcomes()).toHaveLength(0);
+    letGo();
+    expect(await page.findByText(/Tip Cancelled/)).toBeTruthy();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, error: { code: -32003, message: "Request rejected" } }));
+    expect(page.queryByRole("button", { name: "Confirm & send" })).toBeNull();
   });
 });
 

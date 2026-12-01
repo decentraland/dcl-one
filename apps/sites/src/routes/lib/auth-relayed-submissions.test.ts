@@ -156,19 +156,38 @@ describe("a claim for an answer that sends nothing", () => {
     quota.mockRestore();
   });
 
-  it("is unrecorded where storage takes no claim record, and writes it without a lock where there are no Web Locks", async () => {
+  it("is unrecorded where storage takes no claim record, or where there are no Web Locks, and writes nothing", async () => {
     const quota = storageUpTo(0);
     expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
     await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(readRelayedSubmission(REQUEST)).toBeNull();
-    // Without Web Locks no page here can claim the call, and none can hold the lock: the record is all there is.
+    quota.mockRestore();
+    // Without Web Locks nothing makes a claim atomic across tabs: no answer is claimed, as no call is.
     locks.uninstall();
     expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
-    quota.mockRestore();
-    claimed(await claimRelayedAnswer(REQUEST, SENDER, later())).release();
-    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
-    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("taken");
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later())).toBe("unrecorded");
+    expect(readRelayedSubmission(REQUEST)).toBeNull();
     expect(await claimRelayedSubmission(REQUEST, SENDER, later())).toBe("unavailable");
+  });
+
+  it("waits briefly for a lock held by a page that recorded nothing, rather than dropping the answer", async () => {
+    // A page reading the record, or a claim on its way out, holds the lock for a moment.
+    const letGo = locks.hold(LOCK);
+    await Promise.resolve();
+    const answering = claimRelayedAnswer(REQUEST, SENDER, later(), 5_000);
+    await new Promise((done) => setTimeout(done, 30));
+    letGo();
+    claimed(await answering).release();
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ sender: SENDER, outcome: null });
+
+    // Held past the wait: the answer follows whoever holds it.
+    localStorage.clear();
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    const stillHeld = locks.hold(LOCK);
+    await Promise.resolve();
+    expect(await claimRelayedAnswer(REQUEST, SENDER, later(), 30)).toBe("taken");
+    expect(readRelayedSubmission(REQUEST)).toBeNull();
+    stillHeld();
   });
 });
 
@@ -233,11 +252,12 @@ describe("waiting for another page's submission", () => {
     expect(await waiting).toBeNull();
   });
 
-  it("settles nothing without Web Locks, where no page can be known to have let go", async () => {
+  it("can't recover a record without an outcome where there are no Web Locks, and settles nothing", async () => {
     claimed(await claimRelayedSubmission(REQUEST, SENDER, later())).release();
     locks.uninstall();
-    expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("pending");
-    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null });
+    expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("unrecoverable");
+    expect(await awaitRelayedSubmission(REQUEST, 20, UNKNOWN)).toBe("unrecoverable");
+    expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: false });
   });
 });
 

@@ -117,6 +117,7 @@ import { ownSubmission, submissionOwner, type OwnerView, type SubmissionOwner } 
 import {
   asSettled,
   awaitRelayedSubmission,
+  canAnswerRelayedRequests,
   claimRelayedAnswer,
   claimRelayedSubmission,
   markRelayedSubmissionDelivered,
@@ -321,7 +322,12 @@ const SUBMISSION_NOT_RECORDED =
 // What a page shows for an answer it couldn't make durable: nothing would hold back another page's claim, so the app
 // isn't told, and the request stays open.
 const ANSWER_NOT_RECORDED =
-  "This browser couldn't keep a record of this answer, so the app wasn't told and nothing was sent. The request stays open until it expires; to answer it, try again from a browser that allows this site to store data.";
+  "This browser couldn't keep a record of this answer, so the app wasn't told and nothing was sent. The request stays open until it expires; to answer it, try again from an up-to-date browser that allows this site to store data.";
+
+// What a page shows for a relayed request in a browser without Web Locks, before anything is signed: nothing there can
+// keep the approval to one tab (auth-relayed-submissions.ts), so it isn't approved from there.
+const RELAYED_NEEDS_LOCKS =
+  "This browser can't keep this approval to a single tab, so nothing was signed or sent, and the app wasn't told. The request stays open until it expires; to approve it, try again from an up-to-date browser.";
 
 /**
  * How long a page waits for another page of this browser that is submitting the request's relayed call: past the
@@ -379,6 +385,9 @@ type Phase =
   | "submitting_elsewhere"
   // That page still hadn't recorded an answer when the wait ended, and still holds the request: checked again on request.
   | "still_submitting"
+  // This browser started answering the request and kept no outcome, and without Web Locks it can't tell whether the page
+  // that did is still at it: nothing is told from here.
+  | "recovery_unavailable"
   | "deeplink_checking"
   | "deeplink_redirecting"
   | "deeplink_ready"
@@ -632,6 +641,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         setPhase("fulfilled");
         return;
       }
+      if (settled === "unrecoverable") {
+        setPhase("recovery_unavailable");
+        return;
+      }
       if (!settled) {
         onLookAgain();
         return;
@@ -693,7 +706,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         connectedAddress: () => getConnectedAddress().catch(() => null),
         postOutcome: (id, body) =>
           withDeadline(
-            authApi.postOutcome(id, body).then((res) => ({ ok: res.ok })),
+            authApi.postOutcome(id, body).then((res) => {
+              authApi.discardBody(res);
+              return { ok: res.ok };
+            }),
             AUTH_API_TIMEOUT_MS,
             { ok: false },
           ),
@@ -828,6 +844,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       // Another tab may have submitted this relayed call since the request was loaded.
       if (route?.kind === "relayed" && readRelayedSubmission(loaded.id)) {
         await followSubmission(request.sender ?? "");
+        return;
+      }
+      // Nothing in this browser could keep the call to one tab: nothing is asked of the wallet.
+      if (route?.kind === "relayed" && !canAnswerRelayedRequests()) {
+        setError(RELAYED_NEEDS_LOCKS);
+        setPhase("error");
         return;
       }
       setPhase("signing");
@@ -1041,6 +1063,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             return;
           }
           const res = await authApi.postOutcome(loaded.id, { sender, result });
+          if (res.ok) authApi.discardBody(res);
           if (!res.ok) {
             const body = (await res.json().catch(() => null)) as { error?: string } | null;
             const message = body?.error ?? "";
@@ -1171,7 +1194,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         return;
       }
       setPhase("denied");
-      if (sender) await authApi.postOutcome(loaded.id, { sender, ...DECLINED.outcome }).catch(() => null);
+      if (sender) await authApi.postOutcome(loaded.id, { sender, ...DECLINED.outcome }).then(authApi.discardBody, () => null);
     });
   }, [request, route, loaded.id, authApi, followSubmission, answerRequest]);
 
@@ -1498,6 +1521,17 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       <Terminal title={`${what} is still being sent from another tab`} action={<CheckAgain onCheck={onFollowSubmission} />}>
         Another tab of this browser handed it to Decentraland and hasn&#x2019;t heard back yet. That tab may be asleep: open
         it, or check again here in a moment. Nothing more needs approving.
+      </Terminal>
+    );
+  }
+
+  if (phase === "recovery_unavailable") {
+    const what = transfer?.kind === "tip" ? "the tip" : transfer?.kind === "gift" ? "the gift" : "this request";
+    return (
+      <Terminal title={`We can't tell what became of ${what} from here`}>
+        This browser started answering it but kept no record of how it ended, and it can&#x2019;t tell whether the tab that
+        did is still at it, so nothing more is sent or told from here. Check your wallet&#x2019;s activity; the request
+        expires on its own.
       </Terminal>
     );
   }
