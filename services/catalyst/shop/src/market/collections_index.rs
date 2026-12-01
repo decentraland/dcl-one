@@ -1585,7 +1585,16 @@ pub async fn gate(
             "collections matic: the curation repair failed; the next attempt retries"
         ),
     }
-    match resolve_curators(pool, rpc).await {
+    // The check of curations resolved before the strict rule logs what it
+    // did itself.
+    let (rechecked, resolved) = curate(pool, rpc).await;
+    if let Err(e) = rechecked {
+        tracing::warn!(
+            error = %format!("{e:#}"),
+            "collections matic: checking curations resolved before the strict rule failed; the next attempt retries"
+        );
+    }
+    match resolved {
         Ok(0) => {}
         Ok(resolved) => tracing::info!(resolved, "collections matic: curation transactions read"),
         Err(e) => tracing::warn!(
@@ -1643,21 +1652,98 @@ struct Pending {
 /// What one attempt learned of a pending event.
 #[derive(Clone, Debug, PartialEq)]
 enum Outcome {
-    /// Its transaction, read: its index in the block and the curator
-    /// ([`curations::curator_of`]).
+    /// Its transaction, read and settled by the strict rule
+    /// ([`curations::committee_call`]): its index in the block and the
+    /// curator, `None` for a proven call of no committee function.
     Read(i32, Option<String>),
     /// Its transaction's index in the block, found; the transaction itself
     /// was not read before the deadline.
     Placed(i32),
     /// A request it needed failed or timed out, or the chain's answer did
-    /// not hold it (the index, when found in this attempt's logs).
-    Failed(Option<i32>),
+    /// not settle it (the index, when found in this attempt's logs), and why.
+    Failed(Option<i32>, Unsettled),
     /// The index it kept from an earlier attempt gave another transaction,
-    /// or none (a `null` answer): forgotten, so the next attempt finds it
-    /// again in the logs. A request that failed keeps it.
-    Mislaid,
+    /// or none (a `null` answer), or an answer not well-formed: forgotten,
+    /// so the next attempt finds it again in the logs. A request that failed
+    /// keeps it.
+    Mislaid(Unsettled),
     /// Not asked before the deadline.
     Untried,
+}
+
+/// Why a read settled no curation event: the row's `reason`, a closed set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unsettled {
+    /// A committee call the rule names no curator for
+    /// ([`curations::Committee::Undecodable`]).
+    Undecodable,
+    /// An answer not well-formed: no hash, or a sender or input that is not
+    /// hex of the right shape.
+    Malformed,
+    /// Its position holds another transaction.
+    OtherTx,
+    /// Its position holds no transaction, or its block's logs hold no log
+    /// of it.
+    NoTx,
+    /// The request failed or timed out.
+    Rpc,
+}
+
+impl Unsettled {
+    pub(super) const ALL: [Unsettled; 5] = [
+        Self::Undecodable,
+        Self::Malformed,
+        Self::OtherTx,
+        Self::NoTx,
+        Self::Rpc,
+    ];
+
+    /// The row's `reason`.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Undecodable => "undecodable",
+            Self::Malformed => "malformed",
+            Self::OtherTx => "other_tx",
+            Self::NoTx => "no_tx",
+            Self::Rpc => "rpc",
+        }
+    }
+}
+
+/// What a transaction read at an event's position says of the event with
+/// hash `hash`.
+#[derive(Clone, Debug, PartialEq)]
+enum TxAnswer {
+    /// Its own transaction: the strict rule's reading, `None` when its
+    /// sender or input is not well-formed.
+    Own(Option<curations::Committee>),
+    /// Another transaction (another hash).
+    Other,
+    /// No transaction (`null`).
+    Null,
+    /// Not a transaction answer: no hash to compare.
+    Unreadable,
+}
+
+fn tx_answer(tx: &Value, hash: &str) -> TxAnswer {
+    if tx.is_null() {
+        return TxAnswer::Null;
+    }
+    let Some(answered) = tx.get("hash").and_then(Value::as_str) else {
+        return TxAnswer::Unreadable;
+    };
+    if !answered.eq_ignore_ascii_case(hash) {
+        return TxAnswer::Other;
+    }
+    TxAnswer::Own(
+        match (
+            tx.get("from").and_then(Value::as_str),
+            tx.get("input").and_then(Value::as_str),
+        ) {
+            (Some(from), Some(input)) => curations::committee_call(from, input),
+            _ => None,
+        },
+    )
 }
 
 /// One reply of [`curation_envelopes`].
@@ -1822,9 +1908,16 @@ pub(super) async fn curation_envelopes(
 
 /// Reads the transactions not resolved yet, [`TXS_PER_GATE`] events at
 /// most, the least tried first, then the oldest: each one's curator by the
-/// subgraph's rule ([`curations::curator_of`]), NULL when it calls no
-/// committee function.
+/// subgraph's rule, read strictly ([`curations::committee_call`]).
 ///
+/// - **Settled only when proven.** A committee call naming a curator
+///   resolves the event with it; a well-formed transaction that calls no
+///   committee function resolves it with a NULL curator. Either marks the
+///   row `strict`. A committee call the rule names no curator for
+///   (`undecodable`), or an answer that is not well-formed (`malformed`),
+///   settles nothing: the event stays unresolved, so its collection reads
+///   unknown, and is deferred on its own backoff with its `reason`, as a
+///   failed read is.
 /// - **The hash** is always the one the walk read with the event, from the
 ///   same log ([`insert_txs`]): the walked branch's own evidence. Nothing
 ///   here supplies a missing one.
@@ -1843,7 +1936,8 @@ pub(super) async fn curation_envelopes(
 /// - **The write** requires the row to be the version read and its hash
 ///   unchanged: a rewind or a replacement since the read leaves the event
 ///   unresolved, to be read again. The read transaction's other unresolved
-///   events in its block, outside the chunk, resolve with it.
+///   events in its block, outside the chunk, resolve with it, only when it
+///   settles: an unsettled transaction resolves none of them.
 /// - **Fairness.** Each event has its own outcome ([`Outcome`]): only one
 ///   whose own request failed, timed out or was answered without it is
 ///   deferred ([`defer`]), so a stalled block or transaction never holds
@@ -1865,7 +1959,19 @@ async fn resolve_curators_within(
     budget: std::time::Duration,
 ) -> anyhow::Result<usize> {
     let deadline = std::time::Instant::now() + budget;
-    let cap = budget / 3;
+    resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3).await
+}
+
+/// [`resolve_curators`] until `deadline`, each request waiting `cap` at
+/// most.
+async fn resolve_curators_until(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    page: i64,
+    chunk: usize,
+    deadline: std::time::Instant,
+    cap: std::time::Duration,
+) -> anyhow::Result<usize> {
     let rows = sqlx::query(
         "SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
                 e.kind, e.contract_address \
@@ -1982,9 +2088,10 @@ async fn read_chunk(
                 Some(Reply::Answer(Value::Array(logs))) => logs
                     .iter()
                     .find_map(|log| index_in(p, log))
-                    .map_or(Outcome::Failed(None), Outcome::Placed),
+                    .map_or(Outcome::Failed(None, Unsettled::NoTx), Outcome::Placed),
                 Some(Reply::Untried) | None => Outcome::Untried,
-                Some(Reply::Answer(_) | Reply::Failed) => Outcome::Failed(None),
+                Some(Reply::Answer(_)) => Outcome::Failed(None, Unsettled::Malformed),
+                Some(Reply::Failed) => Outcome::Failed(None, Unsettled::Rpc),
             },
         })
         .collect();
@@ -2016,25 +2123,35 @@ async fn read_chunk(
             continue;
         };
         let kept = p.tx_index.is_some();
+        // The index to store when an attempt settles nothing: one just found
+        // in the logs, unless the read contradicts it.
+        let found = (!kept).then_some(index);
         *outcome = match answered.get(&(p.block, index)) {
             None | Some(Reply::Untried) => Outcome::Placed(index),
-            Some(Reply::Answer(tx)) => match (
-                tx.get("hash").and_then(Value::as_str),
-                tx.get("from").and_then(Value::as_str),
-                tx.get("input").and_then(Value::as_str),
-            ) {
-                (Some(hash), Some(from), Some(input)) if hash.eq_ignore_ascii_case(&p.tx_hash) => {
-                    Outcome::Read(index, curations::curator_of(from, input))
+            Some(Reply::Answer(tx)) => match tx_answer(tx, &p.tx_hash) {
+                // Only a proven reading settles it: a curator, or a call of
+                // no committee function.
+                TxAnswer::Own(Some(curations::Committee::NotCalled)) => Outcome::Read(index, None),
+                TxAnswer::Own(Some(curations::Committee::Curator(curator))) => {
+                    Outcome::Read(index, Some(curator))
                 }
+                // Its own transaction, so the position stands: it waits on
+                // its backoff, unknown.
+                TxAnswer::Own(Some(curations::Committee::Undecodable)) => {
+                    Outcome::Failed(found, Unsettled::Undecodable)
+                }
+                TxAnswer::Own(None) => Outcome::Failed(found, Unsettled::Malformed),
                 // Another transaction, or none, at the position: a kept
                 // one is forgotten; one just found in the logs is not kept.
-                (Some(_), ..) if !kept => Outcome::Failed(None),
-                _ if kept => Outcome::Mislaid,
-                _ => Outcome::Failed(Some(index)),
+                TxAnswer::Other if kept => Outcome::Mislaid(Unsettled::OtherTx),
+                TxAnswer::Other => Outcome::Failed(None, Unsettled::OtherTx),
+                TxAnswer::Null if kept => Outcome::Mislaid(Unsettled::NoTx),
+                TxAnswer::Null => Outcome::Failed(found, Unsettled::NoTx),
+                TxAnswer::Unreadable if kept => Outcome::Mislaid(Unsettled::Malformed),
+                TxAnswer::Unreadable => Outcome::Failed(found, Unsettled::Malformed),
             },
             // A failed request says nothing of the position: kept.
-            Some(Reply::Failed) if kept => Outcome::Failed(None),
-            Some(Reply::Failed) => Outcome::Failed(Some(index)),
+            Some(Reply::Failed) => Outcome::Failed(found, Unsettled::Rpc),
         };
     }
     outcomes
@@ -2063,7 +2180,7 @@ async fn save_chunk(
     let mut resolved = 0;
     if !read.is_empty() {
         resolved += sqlx::query(
-            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c \
+            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c, strict = true, reason = NULL \
              FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[]) \
                   AS u(b, l, h, t, c, v) \
              WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l AND NOT x.resolved \
@@ -2083,7 +2200,7 @@ async fn save_chunk(
         // own logs in its block; the chunk's own events only through the
         // fenced save above.
         resolved += sqlx::query(
-            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c \
+            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c, strict = true, reason = NULL \
              FROM UNNEST($2::text[], $3::bigint[], $4::int[], $5::text[]) AS u(h, b, t, c) \
              WHERE x.network = $1 AND NOT x.resolved AND x.tx_hash = u.h AND x.block_number = u.b \
                AND (x.block_number, x.log_index) NOT IN \
@@ -2128,14 +2245,16 @@ async fn save_chunk(
         .execute(pool)
         .await?;
     }
-    let deferred: Vec<(&Pending, Defer)> = rows
+    let deferred: Vec<(&Pending, Defer, Option<Unsettled>)> = rows
         .iter()
         .zip(outcomes)
         .filter_map(|(p, o)| match o {
-            Outcome::Failed(found) => {
-                Some((p, Defer::Keep(found.filter(|_| p.tx_index.is_none()))))
-            }
-            Outcome::Mislaid => Some((p, Defer::Forget)),
+            Outcome::Failed(found, why) => Some((
+                p,
+                Defer::Keep(found.filter(|_| p.tx_index.is_none())),
+                Some(*why),
+            )),
+            Outcome::Mislaid(why) => Some((p, Defer::Forget, Some(*why))),
             _ => None,
         })
         .collect();
@@ -2157,56 +2276,503 @@ enum Defer {
 /// Raises `attempts` of `rows` still unresolved and puts their next read off
 /// (`retry_after`: 30 s, doubling per attempt, at most 6 h), so an event that
 /// keeps failing neither goes first nor takes the gate's time on every
-/// attempt. Warns at an event's 1st, 2nd, 4th, 8th... attempt. Each whole.
+/// attempt. Warns at an event's 1st, 2nd, 4th, 8th... attempt. Each whole,
+/// its `reason` as it was.
 async fn defer(pool: &PgPool, rows: &[Pending]) -> anyhow::Result<()> {
-    let whole: Vec<(&Pending, Defer)> = rows.iter().map(|p| (p, Defer::Keep(None))).collect();
+    let whole: Vec<(&Pending, Defer, Option<Unsettled>)> =
+        rows.iter().map(|p| (p, Defer::Keep(None), None)).collect();
     defer_each(pool, &whole).await
 }
 
-/// [`defer`], each row with what to do with its index, fenced as every
+/// [`defer`], each row with what to do with its index and why it is
+/// deferred (its `reason`; `None` keeps the one it has), fenced as every
 /// other write here: the row must still be the version read with its hash,
 /// so a row written again meanwhile takes no other row's failure.
-async fn defer_each(pool: &PgPool, rows: &[(&Pending, Defer)]) -> anyhow::Result<()> {
-    let tried: Vec<(i32, i64, i32, String)> = sqlx::query_as(
+async fn defer_each(
+    pool: &PgPool,
+    rows: &[(&Pending, Defer, Option<Unsettled>)],
+) -> anyhow::Result<()> {
+    let tried: Vec<(i32, i64, i32, String, Option<String>)> = sqlx::query_as(
         "UPDATE shop.collection_event_tx x SET attempts = x.attempts + 1, \
              retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(x.attempts, 20)), interval '6 hours'), \
-             tx_index = CASE WHEN u.forget THEN NULL ELSE coalesce(u.t, x.tx_index) END \
-         FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::int[], $7::bool[]) AS u(b, l, h, v, t, forget) \
+             tx_index = CASE WHEN u.forget THEN NULL ELSE coalesce(u.t, x.tx_index) END, \
+             reason = coalesce(u.r, x.reason) \
+         FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::int[], $7::bool[], $8::text[]) \
+              AS u(b, l, h, v, t, forget, r) \
          WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l AND NOT x.resolved \
            AND x.tx_hash = u.h AND x.xmin::text = u.v \
-         RETURNING x.attempts, x.block_number, x.log_index, x.tx_hash",
+         RETURNING x.attempts, x.block_number, x.log_index, x.tx_hash, x.reason",
     )
     .bind(ChainNet::Matic.db_name())
-    .bind(rows.iter().map(|(p, _)| p.block).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(p, _)| p.log_index).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(p, _)| p.tx_hash.as_str()).collect::<Vec<_>>())
-    .bind(rows.iter().map(|(p, _)| p.version.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(p, ..)| p.block).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(p, ..)| p.log_index).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(p, ..)| p.tx_hash.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(p, ..)| p.version.as_str()).collect::<Vec<_>>())
     .bind(
         rows.iter()
-            .map(|(_, d)| match d {
+            .map(|(_, d, _)| match d {
                 Defer::Keep(found) => *found,
                 Defer::Forget => None,
             })
             .collect::<Vec<_>>(),
     )
-    .bind(rows.iter().map(|(_, d)| matches!(d, Defer::Forget)).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, d, _)| matches!(d, Defer::Forget)).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(.., why)| why.map(Unsettled::name)).collect::<Vec<_>>())
     .fetch_all(pool)
     .await?;
-    let noted: Vec<&(i32, i64, i32, String)> = tried
+    let noted: Vec<&(i32, i64, i32, String, Option<String>)> = tried
         .iter()
         .filter(|(attempts, ..)| attempts.count_ones() == 1)
         .collect();
-    if let Some((attempts, block, log_index, hash)) = noted.first() {
+    if let Some((attempts, block, log_index, hash, reason)) = noted.first() {
         tracing::warn!(
             events = noted.len(),
             attempts,
             block,
             log_index,
             tx = %hash,
-            "collections matic: curation transactions unread (no matching log, no answer, another hash, a failed request, or the row changed); they go behind the others"
+            reason = reason.as_deref().unwrap_or("unchanged row"),
+            "collections matic: curation transactions unsettled (no matching log, no answer, another hash, an answer not well-formed, a committee call naming no curator, or a failed request); they go behind the others"
         );
     }
     Ok(())
+}
+
+/// The gate's curation step: [`recheck_curators`] and [`resolve_curators`]
+/// within one [`CURATION_BUDGET`], each with its own share, so neither
+/// starves the other. The re-check takes at most half the resolver's events
+/// ([`TXS_PER_GATE`]) and a third of the budget, and goes first, so an event
+/// it returns to unresolved can be read in the same attempt; the resolver
+/// takes the rest of the budget, two thirds at least, and reads the events
+/// never tried first, so a large legacy population never holds new events
+/// back. Each step's outcome, apart.
+pub async fn curate(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+) -> (anyhow::Result<Rechecked>, anyhow::Result<usize>) {
+    curate_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, CURATION_BUDGET).await
+}
+
+async fn curate_within(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    page: i64,
+    chunk: usize,
+    budget: std::time::Duration,
+) -> (anyhow::Result<Rechecked>, anyhow::Result<usize>) {
+    let started = std::time::Instant::now();
+    let cap = budget / 3;
+    let rechecked = recheck_until(
+        pool,
+        rpc,
+        (page / 2).max(1),
+        chunk,
+        started + budget / 3,
+        cap,
+    )
+    .await;
+    let resolved = resolve_curators_until(pool, rpc, page, chunk, started + budget, cap).await;
+    (rechecked, resolved)
+}
+
+/// What one attempt of [`recheck_curators`] did: the rows it read and
+/// classified (`checked`, its siblings in their transactions included), those
+/// kept and marked strict, those returned to unresolved (`flipped`), the
+/// flipped ones whose position gave an answer not well-formed, another
+/// transaction or none (`unclassifiable`), and those whose read failed,
+/// backed off unchecked (`deferred`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rechecked {
+    pub checked: i64,
+    pub kept: i64,
+    pub flipped: i64,
+    pub unclassifiable: i64,
+    pub deferred: i64,
+}
+
+impl std::ops::AddAssign for Rechecked {
+    fn add_assign(&mut self, other: Self) {
+        self.checked += other.checked;
+        self.kept += other.kept;
+        self.flipped += other.flipped;
+        self.unclassifiable += other.unclassifiable;
+        self.deferred += other.deferred;
+    }
+}
+
+/// A row resolved with a NULL curator before the strict rule, as the
+/// re-check reads it: its position, hash, kept index and version (`xmin`).
+#[derive(sqlx::FromRow)]
+struct Legacy {
+    block_number: i64,
+    log_index: i32,
+    tx_hash: String,
+    tx_index: i32,
+    version: String,
+}
+
+/// What the re-check concluded of a legacy row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Its transaction calls no committee function: kept, marked strict.
+    Keep,
+    /// Anything else: returned to unresolved, with why (`None` for a curator,
+    /// which the resolver reads at once) and whether its index is forgotten
+    /// (its position holds another transaction, or none, or gave no answer
+    /// to compare).
+    Flip(Option<Unsettled>, bool),
+    /// Its request failed: left unchecked, backed off.
+    Defer,
+    /// Not asked before the deadline: left as it was.
+    Untried,
+}
+
+/// Checks again the rows resolved with a NULL curator before the strict
+/// rule (`NOT strict`), which may hide a committee call the old reading
+/// could not tell from no call. Every node can: each is read by its stored
+/// position through the walk's RPC (`eth_getTransactionByBlockNumberAndIndex`),
+/// with the resolver's pacing ([`curation_envelopes`], [`TXS_PER_CHUNK`]),
+/// the least tried first, then the oldest, and checked against its own hash.
+///
+/// - A transaction that calls no committee function keeps the row resolved
+///   and marks it `strict`.
+/// - Anything else returns it to unresolved, its `reason` set, so the
+///   resolver reads it under the strict rule: a committee call, with a
+///   curator or without one (`undecodable`), an answer not well-formed
+///   (`malformed`), another transaction or none at the position (`other_tx`,
+///   `no_tx`; the index is forgotten and found again in the logs). A
+///   returned row goes behind the events never tried (`attempts` 1).
+/// - A failed request leaves it unchecked: it keeps reading as unknown, and
+///   is deferred on its own backoff (`reason` `rpc`).
+/// - The transaction's other legacy rows in its block, outside the chunk,
+///   take the same verdict.
+///
+/// Every write requires the row to be the version read, with its hash and
+/// index, still resolved NULL and unmarked: a rewind or a write since the
+/// read leaves it alone. A checked row is strict or unresolved, so it is
+/// never read again: the step is idempotent, and a restart goes on with
+/// the rows left. The counts are raised in `shop.curation_recheck` in the
+/// transaction that writes the rows.
+pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Rechecked> {
+    let started = std::time::Instant::now();
+    recheck_until(
+        pool,
+        rpc,
+        TXS_PER_GATE / 2,
+        TXS_PER_CHUNK,
+        started + CURATION_BUDGET / 3,
+        CURATION_BUDGET / 3,
+    )
+    .await
+}
+
+async fn recheck_until(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    page: i64,
+    chunk: usize,
+    deadline: std::time::Instant,
+    cap: std::time::Duration,
+) -> anyhow::Result<Rechecked> {
+    let rows: Vec<Legacy> = sqlx::query_as(
+        "SELECT block_number, log_index, tx_hash, tx_index, xmin::text AS version \
+         FROM shop.collection_event_tx \
+         WHERE network = $1 AND resolved AND curator IS NULL AND NOT strict \
+           AND (retry_after IS NULL OR retry_after <= timezone('UTC', now())) \
+         ORDER BY attempts, block_number, log_index LIMIT $2",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(page)
+    .fetch_all(pool)
+    .await?;
+    let mut done = Rechecked::default();
+    for rows in rows.chunks(chunk.max(1)) {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        let verdicts = recheck_chunk(rpc, rows, deadline, cap).await;
+        match save_recheck(pool, rows, &verdicts).await {
+            Ok(saved) => done += saved,
+            Err(e) => {
+                tracing::warn!(
+                    error = %format!("{e:#}"),
+                    rows = rows.len(),
+                    "collections matic: saving a chunk of curation checks failed"
+                );
+                let all: Vec<(&Legacy, Option<Unsettled>)> =
+                    rows.iter().map(|r| (r, None)).collect();
+                defer_legacy(pool, &all).await?;
+            }
+        }
+    }
+    if done != Rechecked::default() {
+        tracing::info!(
+            checked = done.checked,
+            kept = done.kept,
+            flipped = done.flipped,
+            unclassifiable = done.unclassifiable,
+            deferred = done.deferred,
+            "collections matic: curations resolved before the strict rule checked again"
+        );
+    }
+    Ok(done)
+}
+
+/// Each of `rows`' verdicts, from one read per transaction position.
+async fn recheck_chunk(
+    rpc: &Rpc<'_>,
+    rows: &[Legacy],
+    deadline: std::time::Instant,
+    cap: std::time::Duration,
+) -> Vec<Verdict> {
+    let positions: BTreeSet<(i64, i32)> =
+        rows.iter().map(|r| (r.block_number, r.tx_index)).collect();
+    let requests: Vec<(&str, Value)> = positions
+        .iter()
+        .map(|(block, index)| {
+            (
+                "eth_getTransactionByBlockNumberAndIndex",
+                json!([format!("0x{block:x}"), format!("0x{index:x}")]),
+            )
+        })
+        .collect();
+    let replies = curation_envelopes(rpc, &requests, deadline, cap).await;
+    let answered: HashMap<(i64, i32), Reply> = positions.iter().copied().zip(replies).collect();
+    rows.iter()
+        .map(|r| match answered.get(&(r.block_number, r.tx_index)) {
+            None | Some(Reply::Untried) => Verdict::Untried,
+            Some(Reply::Failed) => Verdict::Defer,
+            Some(Reply::Answer(tx)) => match tx_answer(tx, &r.tx_hash) {
+                TxAnswer::Own(Some(curations::Committee::NotCalled)) => Verdict::Keep,
+                TxAnswer::Own(Some(curations::Committee::Curator(_))) => Verdict::Flip(None, false),
+                TxAnswer::Own(Some(curations::Committee::Undecodable)) => {
+                    Verdict::Flip(Some(Unsettled::Undecodable), false)
+                }
+                TxAnswer::Own(None) => Verdict::Flip(Some(Unsettled::Malformed), false),
+                TxAnswer::Other => Verdict::Flip(Some(Unsettled::OtherTx), true),
+                TxAnswer::Null => Verdict::Flip(Some(Unsettled::NoTx), true),
+                TxAnswer::Unreadable => Verdict::Flip(Some(Unsettled::Malformed), true),
+            },
+        })
+        .collect()
+}
+
+/// Whether a flip's reason makes it unclassifiable: its position gave no
+/// well-formed answer for its own transaction.
+fn unclassifiable(reason: Option<&str>) -> bool {
+    matches!(reason, Some("malformed" | "other_tx" | "no_tx"))
+}
+
+/// Saves a chunk's verdicts, each with its transaction's other legacy rows
+/// in its block outside the chunk, and raises the counts, in one
+/// transaction. What it did.
+async fn save_recheck(
+    pool: &PgPool,
+    rows: &[Legacy],
+    verdicts: &[Verdict],
+) -> anyhow::Result<Rechecked> {
+    let net = ChainNet::Matic.db_name();
+    let chunk_blocks: Vec<i64> = rows.iter().map(|r| r.block_number).collect();
+    let chunk_logs: Vec<i32> = rows.iter().map(|r| r.log_index).collect();
+    let kept: Vec<&Legacy> = rows
+        .iter()
+        .zip(verdicts)
+        .filter_map(|(r, v)| (*v == Verdict::Keep).then_some(r))
+        .collect();
+    let flipped: Vec<(&Legacy, Option<Unsettled>, bool)> = rows
+        .iter()
+        .zip(verdicts)
+        .filter_map(|(r, v)| match v {
+            Verdict::Flip(why, forget) => Some((r, *why, *forget)),
+            _ => None,
+        })
+        .collect();
+    let deferred: Vec<(&Legacy, Option<Unsettled>)> = rows
+        .iter()
+        .zip(verdicts)
+        .filter_map(|(r, v)| (*v == Verdict::Defer).then_some((r, Some(Unsettled::Rpc))))
+        .collect();
+    let mut done = Rechecked::default();
+    let mut tx = pool.begin().await?;
+    if !kept.is_empty() {
+        let blocks: Vec<i64> = kept.iter().map(|r| r.block_number).collect();
+        let hashes: Vec<&str> = kept.iter().map(|r| r.tx_hash.as_str()).collect();
+        let indexes: Vec<i32> = kept.iter().map(|r| r.tx_index).collect();
+        done.kept += sqlx::query(
+            "UPDATE shop.collection_event_tx x SET strict = true, reason = NULL, retry_after = NULL \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[]) AS u(b, l, h, t, v) \
+             WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l \
+               AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+               AND x.tx_hash = u.h AND x.tx_index = u.t AND x.xmin::text = u.v",
+        )
+        .bind(net)
+        .bind(&blocks)
+        .bind(kept.iter().map(|r| r.log_index).collect::<Vec<_>>())
+        .bind(&hashes)
+        .bind(&indexes)
+        .bind(kept.iter().map(|r| r.version.as_str()).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?
+        .rows_i64();
+        done.kept += sqlx::query(
+            "UPDATE shop.collection_event_tx x SET strict = true, reason = NULL, retry_after = NULL \
+             FROM UNNEST($2::text[], $3::bigint[], $4::int[]) AS u(h, b, t) \
+             WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+               AND x.tx_hash = u.h AND x.block_number = u.b AND x.tx_index = u.t \
+               AND (x.block_number, x.log_index) NOT IN (SELECT * FROM UNNEST($5::bigint[], $6::int[]))",
+        )
+        .bind(net)
+        .bind(&hashes)
+        .bind(&blocks)
+        .bind(&indexes)
+        .bind(&chunk_blocks)
+        .bind(&chunk_logs)
+        .execute(&mut *tx)
+        .await?
+        .rows_i64();
+    }
+    if !flipped.is_empty() {
+        let blocks: Vec<i64> = flipped.iter().map(|(r, ..)| r.block_number).collect();
+        let hashes: Vec<&str> = flipped.iter().map(|(r, ..)| r.tx_hash.as_str()).collect();
+        let indexes: Vec<i32> = flipped.iter().map(|(r, ..)| r.tx_index).collect();
+        let reasons: Vec<Option<&str>> = flipped
+            .iter()
+            .map(|(_, why, _)| why.map(Unsettled::name))
+            .collect();
+        let forgets: Vec<bool> = flipped.iter().map(|(.., forget)| *forget).collect();
+        let mut returned: Vec<Option<String>> = sqlx::query_scalar(
+            "UPDATE shop.collection_event_tx x SET resolved = false, curator = NULL, strict = false, \
+                 reason = u.r, attempts = 1, retry_after = NULL, \
+                 tx_index = CASE WHEN u.forget THEN NULL ELSE x.tx_index END \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::bool[]) \
+                  AS u(b, l, h, t, v, r, forget) \
+             WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l \
+               AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+               AND x.tx_hash = u.h AND x.tx_index = u.t AND x.xmin::text = u.v \
+             RETURNING x.reason",
+        )
+        .bind(net)
+        .bind(&blocks)
+        .bind(flipped.iter().map(|(r, ..)| r.log_index).collect::<Vec<_>>())
+        .bind(&hashes)
+        .bind(&indexes)
+        .bind(flipped.iter().map(|(r, ..)| r.version.as_str()).collect::<Vec<_>>())
+        .bind(&reasons)
+        .bind(&forgets)
+        .fetch_all(&mut *tx)
+        .await?;
+        returned.extend(
+            sqlx::query_scalar::<_, Option<String>>(
+                "UPDATE shop.collection_event_tx x SET resolved = false, curator = NULL, strict = false, \
+                     reason = u.r, attempts = 1, retry_after = NULL, \
+                     tx_index = CASE WHEN u.forget THEN NULL ELSE x.tx_index END \
+                 FROM UNNEST($2::text[], $3::bigint[], $4::int[], $5::text[], $6::bool[]) AS u(h, b, t, r, forget) \
+                 WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+                   AND x.tx_hash = u.h AND x.block_number = u.b AND x.tx_index = u.t \
+                   AND (x.block_number, x.log_index) NOT IN (SELECT * FROM UNNEST($7::bigint[], $8::int[])) \
+                 RETURNING x.reason",
+            )
+            .bind(net)
+            .bind(&hashes)
+            .bind(&blocks)
+            .bind(&indexes)
+            .bind(&reasons)
+            .bind(&forgets)
+            .bind(&chunk_blocks)
+            .bind(&chunk_logs)
+            .fetch_all(&mut *tx)
+            .await?,
+        );
+        done.flipped = casts::len_i64(returned.len());
+        done.unclassifiable = casts::len_i64(
+            returned
+                .iter()
+                .filter(|r| unclassifiable(r.as_deref()))
+                .count(),
+        );
+    }
+    done.checked = done.kept + done.flipped;
+    if done.checked > 0 {
+        sqlx::query(
+            "INSERT INTO shop.curation_recheck (network, checked, kept, flipped, unclassifiable) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (network) DO UPDATE SET checked = shop.curation_recheck.checked + EXCLUDED.checked, \
+                 kept = shop.curation_recheck.kept + EXCLUDED.kept, \
+                 flipped = shop.curation_recheck.flipped + EXCLUDED.flipped, \
+                 unclassifiable = shop.curation_recheck.unclassifiable + EXCLUDED.unclassifiable",
+        )
+        .bind(net)
+        .bind(done.checked)
+        .bind(done.kept)
+        .bind(done.flipped)
+        .bind(done.unclassifiable)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    if !deferred.is_empty() {
+        done.deferred = defer_legacy(pool, &deferred).await?;
+    }
+    Ok(done)
+}
+
+/// Raises `attempts` of legacy rows still resolved NULL and unmarked, and
+/// puts their next check off as [`defer_each`] does, with their `reason`
+/// (`None` keeps the one they have). Fenced on the version read. How many.
+async fn defer_legacy(pool: &PgPool, rows: &[(&Legacy, Option<Unsettled>)]) -> anyhow::Result<i64> {
+    let deferred = sqlx::query(
+        "UPDATE shop.collection_event_tx x SET attempts = x.attempts + 1, \
+             retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(x.attempts, 20)), interval '6 hours'), \
+             reason = coalesce(u.r, x.reason) \
+         FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[]) AS u(b, l, h, v, r) \
+         WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l \
+           AND x.resolved AND x.curator IS NULL AND NOT x.strict \
+           AND x.tx_hash = u.h AND x.xmin::text = u.v",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(rows.iter().map(|(r, _)| r.block_number).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(r, _)| r.log_index).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(r, _)| r.tx_hash.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(r, _)| r.version.as_str()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, why)| why.map(Unsettled::name)).collect::<Vec<_>>())
+    .execute(pool)
+    .await?
+    .rows_i64();
+    Ok(deferred)
+}
+
+/// The curation rows' settlement for `/v1/indexes`, read on `conn`: the rows
+/// whose last read settled nothing, by `reason` (each of [`Unsettled::ALL`],
+/// 0 included), and the re-check's cumulative counts.
+pub(super) async fn curation_settlement(conn: &mut PgConnection) -> sqlx::Result<Value> {
+    let by: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT reason, count(*) FROM shop.collection_event_tx \
+         WHERE network = 'matic' AND reason IS NOT NULL GROUP BY reason",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let reasons: serde_json::Map<String, Value> = Unsettled::ALL
+        .iter()
+        .map(|why| {
+            let n = by
+                .iter()
+                .find(|(r, _)| r == why.name())
+                .map_or(0, |(_, n)| *n);
+            (why.name().to_string(), json!(n))
+        })
+        .collect();
+    let recheck: Option<(i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT checked, kept, flipped, unclassifiable FROM shop.curation_recheck WHERE network = 'matic'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (checked, kept, flipped, unclassifiable) = recheck.unwrap_or_default();
+    Ok(json!({
+        "reasons": reasons,
+        "recheck": {
+            "checked": checked, "kept": kept, "flipped": flipped, "unclassifiable": unclassifiable,
+        },
+    }))
 }
 
 #[cfg(test)]
@@ -4711,6 +5277,8 @@ mod tests {
         poison: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose `eth_getLogs` stalls 5 s, then fails the request.
         stalled: std::sync::Mutex<BTreeSet<u64>>,
+        /// Blocks whose transaction reads stall 5 s, then fail the request.
+        tx_stalled: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose transaction reads answer a JSON-RPC error.
         tx_errors: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose `eth_getLogs` answers no log at all, as a backend
@@ -4886,12 +5454,18 @@ mod tests {
                         .contains(&number(&r["params"][0]["fromBlock"]))
             });
             let stalled = requests.iter().any(|r| {
-                r["method"] == "eth_getLogs"
+                (r["method"] == "eth_getLogs"
                     && chain
                         .stalled
                         .lock()
                         .unwrap()
-                        .contains(&number(&r["params"][0]["fromBlock"]))
+                        .contains(&number(&r["params"][0]["fromBlock"])))
+                    || (r["method"] == "eth_getTransactionByBlockNumberAndIndex"
+                        && chain
+                            .tx_stalled
+                            .lock()
+                            .unwrap()
+                            .contains(&number(&r["params"][0])))
             });
             if stalled {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -10471,5 +11045,549 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state, (99, 0, false));
+    }
+
+    /// A row's settlement: resolved, curator, strict, reason, attempts.
+    type Settlement = (bool, Option<String>, bool, Option<String>, i32);
+
+    async fn settlement_of(pool: &PgPool, block: i64, log_index: i32) -> Settlement {
+        sqlx::query_as(
+            "SELECT resolved, curator, strict, reason, attempts FROM shop.collection_event_tx \
+             WHERE network = 'matic' AND block_number = $1 AND log_index = $2",
+        )
+        .bind(block)
+        .bind(log_index)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    fn unsettled(reason: &str, attempts: i32) -> Settlement {
+        (false, None, false, Some(reason.to_string()), attempts)
+    }
+
+    /// The curation fixture's events stored, each row resolved with a NULL
+    /// curator before the strict rule, at its transaction's position.
+    async fn legacy_curations(pool: &PgPool, fixture: &Value) {
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(fixture))
+            .await
+            .unwrap();
+        let (hashes, indexes): (Vec<String>, Vec<i32>) = fixture["transactions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(h, t)| (h.clone(), t["transactionIndex"].as_i64().unwrap() as i32))
+            .unzip();
+        sqlx::query(
+            "UPDATE shop.collection_event_tx x SET resolved = true, curator = NULL, strict = false, \
+                 reason = NULL, attempts = 0, retry_after = NULL, tx_index = u.t \
+             FROM UNNEST($1::text[], $2::int[]) AS u(h, t) WHERE x.tx_hash = u.h",
+        )
+        .bind(&hashes)
+        .bind(&indexes)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
+    async fn repair_counts_now(pool: &PgPool) -> curations::RepairCounts {
+        let mut conn = pool.acquire().await.unwrap();
+        curations::repair_counts(&mut conn, 137, 97_895_000)
+            .await
+            .unwrap()
+    }
+
+    /// An answer that is not well-formed (a sender that is no address) is a
+    /// failed read: the event stays unresolved, its collection unknown, and
+    /// it is deferred with its reason. A later well-formed answer resolves it.
+    #[tokio::test]
+    async fn a_malformed_answer_is_a_failed_read() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let later = fixture_hash(&fixture, "0x3c860d157e");
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let mut txs = fixture["transactions"].clone();
+        txs[&later]["from"] = json!("0xnot-an-address");
+        let (url, _) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_780_435, 8).await,
+            unsettled("malformed", 1)
+        );
+        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        retry_now(&pool).await;
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            1
+        );
+        let (resolved, curator, strict, reason, _) = settlement_of(&pool, 97_780_435, 8).await;
+        assert!(resolved && curator.is_some() && strict && reason.is_none());
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            Some(Some(subgraph_curation(&fixture, "-8")))
+        );
+    }
+
+    /// A committee call the rule names no curator for leaves its event, and
+    /// the transaction's other event read in another chunk, unresolved and
+    /// counted: no curator is ever read as none. It waits on its backoff,
+    /// not read again before it.
+    #[tokio::test]
+    async fn an_undecodable_committee_call_leaves_its_events_unresolved() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let shared = fixture_hash(&fixture, "0xeb17cbedea");
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let mut txs = fixture["transactions"].clone();
+        txs[&shared]["input"] = json!("0x0c53c51c00");
+        let (url, _) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        // One event per chunk: the other event of the transaction is outside
+        // the chunk that reads it.
+        assert_eq!(
+            resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
+                .await
+                .unwrap(),
+            3
+        );
+        for log in [9, 10] {
+            assert_eq!(
+                settlement_of(&pool, 97_732_792, log).await,
+                unsettled("undecodable", 1),
+                "log {log}"
+            );
+        }
+        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+        assert_eq!(
+            resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_732_792, 9).await.4,
+            1,
+            "not read again yet"
+        );
+        let mut conn = pool.acquire().await.unwrap();
+        let status = curation_settlement(&mut conn).await.unwrap();
+        assert_eq!(status["reasons"]["undecodable"], 2, "{status}");
+        assert_eq!(status["reasons"]["rpc"], 0, "{status}");
+    }
+
+    /// The control: a well-formed transaction that calls no committee
+    /// function resolves its events with no curator, the one outside the
+    /// chunk too, all marked strict, as a curator's are.
+    #[tokio::test]
+    async fn a_call_of_no_committee_function_resolves_with_no_curator() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let shared = fixture_hash(&fixture, "0xeb17cbedea");
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let mut txs = fixture["transactions"].clone();
+        txs[&shared]["input"] = json!(format!("0xa9059cbb{}", "00".repeat(64)));
+        let (url, _) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(
+            resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
+                .await
+                .unwrap(),
+            5
+        );
+        for log in [9, 10] {
+            assert_eq!(
+                settlement_of(&pool, 97_732_792, log).await,
+                (true, None, true, None, 0),
+                "log {log}"
+            );
+        }
+        let (resolved, curator, strict, reason, _) = settlement_of(&pool, 97_780_435, 8).await;
+        assert!(resolved && curator.is_some() && strict && reason.is_none());
+        assert!(repair_counts_now(&pool).await.complete());
+    }
+
+    /// Rows resolved with a NULL curator before the strict rule read as
+    /// unknown until checked again by their stored position: one that calls
+    /// no committee function is kept and marked; a committee call (with a
+    /// curator or without one) or another transaction at the position goes
+    /// back to unresolved, and the resolver then reads it. The counts are
+    /// kept, and a second run reads nothing and changes none.
+    #[tokio::test]
+    async fn rows_resolved_before_the_strict_rule_are_checked_again() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        legacy_curations(&pool, &fixture).await;
+        let counts = repair_counts_now(&pool).await;
+        // Three of the five are candidates: the `SetApproved` past the rescue
+        // start and `OLDER`'s rescue are no curation.
+        assert_eq!(
+            (counts.unchecked, counts.complete()),
+            (3, false),
+            "{counts:?}"
+        );
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            None,
+            "unknown until checked"
+        );
+
+        let mut txs = fixture["transactions"].clone();
+        txs[&fixture_hash(&fixture, "0x08a1d33095")]["input"] =
+            json!(format!("0xa9059cbb{}", "00".repeat(64)));
+        txs[&fixture_hash(&fixture, "0xa920b411d3")]["input"] = json!("0x0c53c51c00");
+        let later = fixture_hash(&fixture, "0x3c860d157e");
+        let (url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        chain
+            .impostors
+            .lock()
+            .unwrap()
+            .insert(later.clone(), format!("0x{:064x}", 7));
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let done = recheck_curators(&pool, &rpc).await.unwrap();
+        assert_eq!(
+            done,
+            Rechecked {
+                checked: 5,
+                kept: 1,
+                flipped: 4,
+                unclassifiable: 1,
+                deferred: 0
+            }
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_163_148, 413).await,
+            (true, None, true, None, 0)
+        );
+        for log in [9, 10] {
+            assert_eq!(
+                settlement_of(&pool, 97_732_792, log).await,
+                (false, None, false, None, 1),
+                "a curator: read again by the resolver"
+            );
+        }
+        assert_eq!(
+            settlement_of(&pool, 97_732_808, 165).await,
+            unsettled("undecodable", 1)
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_780_435, 8).await,
+            unsettled("other_tx", 1)
+        );
+        let forgotten: Option<i32> = sqlx::query_scalar(
+            "SELECT tx_index FROM shop.collection_event_tx WHERE block_number = 97780435",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            forgotten, None,
+            "another transaction's position is forgotten"
+        );
+        let mut conn = pool.acquire().await.unwrap();
+        let status = curation_settlement(&mut conn).await.unwrap();
+        drop(conn);
+        assert_eq!(
+            status["recheck"],
+            json!({ "checked": 5, "kept": 1, "flipped": 4, "unclassifiable": 1 })
+        );
+        assert_eq!(status["reasons"]["other_tx"], 1, "{status}");
+        assert_eq!(repair_counts_now(&pool).await.unchecked, 0);
+
+        assert_eq!(
+            recheck_curators(&pool, &rpc).await.unwrap(),
+            Rechecked::default()
+        );
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            curation_settlement(&mut conn).await.unwrap()["recheck"],
+            status["recheck"]
+        );
+        drop(conn);
+
+        // The resolver reads the returned rows under the strict rule.
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        retry_now(&pool).await;
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            4
+        );
+        assert!(repair_counts_now(&pool).await.complete());
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            Some(Some(subgraph_curation(&fixture, "-8")))
+        );
+    }
+
+    /// The check's other outcomes: no transaction at the position and an
+    /// answer not well-formed go back to unresolved, unclassifiable; a failed
+    /// request leaves its rows unchecked (unknown, counted against
+    /// `complete`), deferred, until a later attempt reads them.
+    #[tokio::test]
+    async fn a_failed_check_leaves_the_row_unchecked() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        legacy_curations(&pool, &fixture).await;
+        sqlx::query(
+            "UPDATE shop.collection_event_tx SET tx_index = 999 WHERE block_number = 97163148",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut txs = fixture["transactions"].clone();
+        txs[&fixture_hash(&fixture, "0x3c860d157e")]["from"] = json!("0xnot-an-address");
+        let (url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+        chain.tx_errors.lock().unwrap().insert(97_732_792);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let done = recheck_curators(&pool, &rpc).await.unwrap();
+        assert_eq!(
+            done,
+            Rechecked {
+                checked: 3,
+                kept: 0,
+                flipped: 3,
+                unclassifiable: 2,
+                deferred: 2
+            }
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_163_148, 413).await,
+            unsettled("no_tx", 1)
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_780_435, 8).await,
+            unsettled("malformed", 1)
+        );
+        for log in [9, 10] {
+            assert_eq!(
+                settlement_of(&pool, 97_732_792, log).await,
+                (true, None, false, Some("rpc".to_string()), 1),
+                "unchecked, deferred"
+            );
+        }
+        let counts = repair_counts_now(&pool).await;
+        assert_eq!((counts.unchecked, counts.complete()), (2, false));
+        // `/v1/indexes`, with the walk's cursor past the events.
+        bind_collections_cursor(&pool, 137).await;
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block = 97895000 WHERE indexer = 'collections'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let status = super::super::curation_attestation::read_status(&pool).await;
+        assert_eq!(status["unchecked"], 2, "{status}");
+        assert_eq!(
+            status["reasons"],
+            json!({ "undecodable": 0, "malformed": 1, "other_tx": 0, "no_tx": 1, "rpc": 2 })
+        );
+        assert_eq!(
+            status["recheck"],
+            json!({ "checked": 3, "kept": 0, "flipped": 3, "unclassifiable": 2 })
+        );
+        assert_eq!(
+            recheck_curators(&pool, &rpc).await.unwrap(),
+            Rechecked::default()
+        );
+
+        chain.tx_errors.lock().unwrap().clear();
+        retry_now(&pool).await;
+        let done = recheck_curators(&pool, &rpc).await.unwrap();
+        assert_eq!((done.checked, done.flipped, done.deferred), (2, 2, 0));
+        assert_eq!(repair_counts_now(&pool).await.unchecked, 0);
+    }
+
+    /// A check's write requires the row as it read it: one written since
+    /// (a rewind, a resolution, any change) is left alone, and nothing is
+    /// counted for it.
+    #[tokio::test]
+    async fn a_row_written_since_the_check_read_it_is_left_alone() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        legacy_curations(&pool, &fixture).await;
+        let rows: Vec<Legacy> = sqlx::query_as(
+            "SELECT block_number, log_index, tx_hash, tx_index, xmin::text AS version \
+             FROM shop.collection_event_tx WHERE block_number = 97163148",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE shop.collection_event_tx SET attempts = attempts WHERE block_number = 97163148",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for verdict in [
+            Verdict::Keep,
+            Verdict::Flip(Some(Unsettled::Undecodable), false),
+            Verdict::Defer,
+        ] {
+            let done = save_recheck(&pool, &rows, &[verdict]).await.unwrap();
+            assert_eq!(done, Rechecked::default(), "{verdict:?}");
+            assert_eq!(
+                settlement_of(&pool, 97_163_148, 413).await,
+                (true, None, false, None, 0),
+                "{verdict:?}"
+            );
+        }
+    }
+
+    /// The read: a NULL curator resolved before the strict rule leaves its
+    /// collection unknown; the same row marked strict is a proven call of no
+    /// committee function, and the collection's newest curation is the one
+    /// before it.
+    #[tokio::test]
+    async fn only_a_strict_null_curator_is_read_as_no_curation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        assert_eq!(
+            resolve_curators(&pool, &Rpc::at(&http, &url))
+                .await
+                .unwrap(),
+            5
+        );
+        let set = |strict: bool| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "UPDATE shop.collection_event_tx SET curator = NULL, strict = $1 \
+                     WHERE block_number = 97780435 AND log_index = 8",
+                )
+                .bind(strict)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        set(false).await;
+        assert_eq!(latest_at(&pool, CREATED, 97_895_000).await, None);
+        assert_eq!(repair_counts_now(&pool).await.unchecked, 1);
+        set(true).await;
+        assert_eq!(
+            latest_at(&pool, CREATED, 97_895_000).await,
+            Some(Some(subgraph_curation(&fixture, "-9")))
+        );
+    }
+
+    /// Many legacy rows never starve the resolver of new events: with the
+    /// check's reads stalled past its share, the gate's curation step still
+    /// resolves the new events in the same attempt, and once the endpoint
+    /// answers, the check makes progress too (half the resolver's page at
+    /// most per attempt).
+    #[tokio::test]
+    async fn legacy_rows_never_starve_new_events() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(
+            &mut conn,
+            ChainNet::Matic,
+            &fixture_logs_rows(&fixture["block_times"]),
+        )
+        .await
+        .unwrap();
+        let legacy: Vec<i64> = sqlx::query_scalar(
+            "WITH picked AS ( \
+                 SELECT e.block_number, e.log_index FROM shop.collection_event e \
+                 WHERE e.network = 'matic' AND e.block_number NOT IN \
+                       (SELECT block_number FROM shop.collection_event_tx) \
+                 ORDER BY 1, 2 LIMIT 40) \
+             INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved) \
+             SELECT 'matic', block_number, log_index, \
+                    '0x' || lpad(block_number::text || lpad(log_index::text, 6, '0'), 64, '0'), 0, true \
+             FROM picked RETURNING block_number",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        drop(conn);
+        let page = 10_i64;
+        assert!(legacy.len() as i64 > page, "{} legacy rows", legacy.len());
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain
+            .tx_stalled
+            .lock()
+            .unwrap()
+            .extend(legacy.iter().map(|b| *b as u64));
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+
+        let (rechecked, resolved) =
+            curate_within(&pool, &rpc, page, 5, std::time::Duration::from_millis(1500)).await;
+        assert_eq!(
+            resolved.unwrap(),
+            5,
+            "every new event, read past the stalled check"
+        );
+        assert_eq!(rechecked.unwrap().checked, 0);
+        assert_eq!(repair_counts_now(&pool).await.unresolved, 0);
+
+        chain.tx_stalled.lock().unwrap().clear();
+        retry_now(&pool).await;
+        let (rechecked, _) =
+            curate_within(&pool, &rpc, page, 5, std::time::Duration::from_secs(3)).await;
+        let rechecked = rechecked.unwrap();
+        assert_eq!(rechecked.checked, page / 2, "{rechecked:?}");
+        assert_eq!(
+            rechecked.unclassifiable,
+            page / 2,
+            "no transaction at those positions"
+        );
     }
 }

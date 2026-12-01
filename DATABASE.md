@@ -3951,7 +3951,47 @@ The curator follows the subgraph's rule:
 - any other call names the meta-transaction's signer, the 20 bytes 32 hex
   digits after the first `0c53c51c` in the input.
 
-Another call gives no curator (NULL), so the event is no curation.
+The gate reads the rule strictly (`curations::committee_call`). An event
+is settled only when that is proven:
+- a committee call naming a curator resolves it with that curator;
+- a well-formed transaction that calls no committee function resolves it
+  with no curator (NULL), so it is no curation.
+
+Either way the row is marked `strict`. Anything else settles nothing: the row
+stays unresolved and its collection reads unknown. That covers a committee
+call the rule names no curator for (the input too short for the signer),
+and an answer that is not well-formed (no hash, or a sender or input that
+is not hex of the right shape). The row is deferred on its own backoff,
+like a failed read. Its `reason` (`undecodable`, `malformed`, `other_tx`,
+`no_tx` or `rpc`) says why, and `/v1/indexes` counts each. The other events
+of the transaction are resolved with it only when it settles.
+
+**Rows resolved before the strict rule.** Older binaries stored both "calls
+no committee function" and "a committee call the rule cannot read" as a NULL
+curator, and an existing row cannot tell the two apart. Such a row (resolved,
+NULL, not `strict`) reads as unknown until the gate checks it again:
+- **How.** A step of the gate, before the resolution, reads each one's
+  transaction by its stored position through the walk's RPC, with the
+  resolver's pacing, and checks it against its hash.
+- **Outcomes.** A transaction that calls no committee function keeps the
+  row and marks it `strict`. Anything else returns the row to unresolved, so
+  the resolver reads it under the strict rule: a committee call, with a
+  curator or without one, an answer not well-formed, or another transaction
+  or none at the position (the index is then forgotten and found again in
+  the logs). A failed request leaves the row unchecked and backs it off.
+- **Fenced and idempotent.** Every write requires the row as it was read. A
+  checked row is `strict` or unresolved, so it is never read again, and a
+  restart goes on with the rows left.
+- **Its share of the gate.** The check takes a third of the curation budget
+  and half the resolver's events at most, and the resolver reads the events
+  never tried first (a returned row counts one attempt). So no number of old
+  rows holds new events back.
+- **Rolling deploys.** A binary without the rule never marks a row, so the
+  rows it resolves get checked too.
+- **Counts.** `shop.curation_recheck` keeps the step's counts across
+  restarts, raised with the rows: `checked`, `kept`, `flipped`, and
+  `unclassifiable` (flipped on an answer not well-formed, another
+  transaction or none). Each attempt that does something logs them at info.
 
 **Where the rows come from.** The walk writes them, with the events it
 inserts, each carrying the hash of the log it read the event from: the walked
@@ -4122,11 +4162,20 @@ correctly indexed view of the same Polygon deployment.
   nothing, and the native curation read answers None for collections with
   pre-upgrade curations. A node that owns the Polygon catalogue logs an
   error-level line at startup while any remain. Dropping the subgraph URLs
-  waits for both counts below to reach 0.
+  (#2806 step B, with the Builder queue's move to the native curation read)
+  must refuse while `RepairCounts::complete()` is false: while any candidate
+  is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
+  below all 0).
 - **Counts.** `/v1/indexes` reports `curations`, read in one snapshot:
   - `rowless`: candidates with no row;
   - `unresolved`: candidates with a row not resolved;
-  - `unknownCollections`: the collections either leaves unknown;
+  - `unchecked`: candidates resolved with a NULL curator before the strict
+    rule, not checked again yet;
+  - `unknownCollections`: the collections any of them leaves unknown;
+  - `reasons`: the rows whose last read settled nothing, by reason
+    (`undecodable`, `malformed`, `other_tx`, `no_tx`, `rpc`), 0 included;
+  - `recheck`: the check's cumulative `checked`, `kept`, `flipped` and
+    `unclassifiable`;
   - `disagreed`;
   - `deferred`;
   - the scan.
