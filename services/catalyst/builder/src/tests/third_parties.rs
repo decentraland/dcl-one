@@ -229,6 +229,28 @@ async fn a_registered_providers_manager_deletes_its_virtual_third_party_even_unl
     assert_eq!(row(&app).await, None);
 }
 
+/// Before the registry approves a provider, a manager it lists takes the
+/// virtual third party only together with that row: a record manager the row
+/// does not list removes nothing, so it never becomes the manager of the
+/// creator's collections and items.
+#[tokio::test]
+async fn an_unapproved_records_unlisted_manager_removes_no_virtual_third_party() {
+    let Some(app) = app().await else { return };
+    virtual_row(&app, &[OWNER_KEY]).await;
+    app.registry.put(
+        PROVIDER,
+        &[&address(REGISTRY_KEY), &address(OWNER_KEY)],
+        false,
+        false,
+    );
+    let (status, body) = send(&app, REGISTRY_KEY, "DELETE", &path(""), "").await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(row(&app).await, Some(false), "the row survives");
+    let (status, body) = send(&app, OWNER_KEY, "DELETE", &path(""), "").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(row(&app).await, None);
+}
+
 #[tokio::test]
 async fn flagging_needs_a_boolean_in_a_json_body() {
     let Some(app) = app().await else { return };

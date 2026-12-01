@@ -379,8 +379,12 @@ pub(crate) fn changes_virtual_third_party(
 }
 
 /// Whether `signer` may remove the virtual third party `id` listing
-/// `listed`: once the registry has the provider, a manager the registry
-/// lists, whether `listed` holds it or not; before, a wallet `listed` holds.
+/// `listed`: once the registry approved the provider, a manager the registry
+/// lists, whether `listed` holds it or not; while the registry has it but
+/// has not approved it, a wallet that manages both, as a change to the row
+/// needs ([`changes_virtual_third_party`]), so an unapproved record never
+/// hands the creator's collections and items to a wallet the row leaves out;
+/// with no record, a wallet `listed` holds.
 pub(crate) fn removes_virtual_third_party(
     registry: &[Provider],
     id: &str,
@@ -388,7 +392,8 @@ pub(crate) fn removes_virtual_third_party(
     signer: &str,
 ) -> bool {
     match third_parties::provider(registry, id) {
-        Some(record) => has_manager(&record.managers, signer),
+        Some(record) if record.is_approved => has_manager(&record.managers, signer),
+        Some(_) => changes_virtual_third_party(registry, id, listed, signer),
         None => has_manager(listed, signer),
     }
 }
