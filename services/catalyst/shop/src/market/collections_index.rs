@@ -1605,11 +1605,48 @@ pub async fn gate(
     Ok(None)
 }
 
-/// Unresolved curation events the resolution takes per gate attempt, at most.
+/// Due curation events the resolution picks per gate attempt, at most (the
+/// check half as many). Each brings the other unresolved events of its
+/// transaction in its block, due or not, so an attempt can save more rows,
+/// up to [`rows_per_attempt`].
 const TXS_PER_GATE: i64 = 200;
 
-/// Events read and saved together: a chunk's reads are a few RPC requests
-/// (two batches, or twenty plain requests on an endpoint without batches).
+/// The rows an attempt takes at most for a `page` of picked rows, its
+/// expansion to their transactions' (or positions') other rows included:
+/// twice the page.
+fn rows_per_attempt(page: i64) -> i64 {
+    page.saturating_mul(2).max(1)
+}
+
+/// `rows` (at most `cap + 1`, in priority order) as whole groups of
+/// consecutive rows `same` puts together, at most `cap` rows: a group the cap
+/// cuts waits for a later attempt, unless it is the first, which is then
+/// taken up to the cap (alone, it is larger than the cap). With the rows
+/// left out of `total`, the number the selection matched.
+fn whole_groups<T>(
+    rows: Vec<T>,
+    cap: usize,
+    total: usize,
+    same: impl Fn(&T, &T) -> bool,
+) -> (Vec<Vec<T>>, usize) {
+    let cut = rows.len() > cap && same(&rows[cap - 1], &rows[cap]);
+    let mut groups: Vec<Vec<T>> = Vec::new();
+    for row in rows.into_iter().take(cap) {
+        match groups.last_mut() {
+            Some(at) if same(&at[0], &row) => at.push(row),
+            _ => groups.push(vec![row]),
+        }
+    }
+    if cut && groups.len() > 1 {
+        groups.pop();
+    }
+    let kept: usize = groups.iter().map(Vec::len).sum();
+    (groups, total.saturating_sub(kept))
+}
+
+/// Transactions (the resolution) or positions (the check) read and saved
+/// together, with all their rows: a chunk's reads are a few RPC requests (two
+/// batches, or twenty plain requests on an endpoint without batches).
 const TXS_PER_CHUNK: usize = 10;
 
 /// The share of a gate attempt the resolution's reads may take: the walk is
@@ -1647,6 +1684,10 @@ struct Pending {
     tx_hash: String,
     tx_index: Option<i32>,
     version: String,
+    /// Its retry is still ahead: taken with a due event of its transaction,
+    /// it is settled by their read, but a failed read leaves its retry state
+    /// alone.
+    waiting: bool,
 }
 
 /// What one attempt learned of a pending event.
@@ -1974,11 +2015,18 @@ async fn resolve_curators_within(
 /// - **Fairness.** Each event has its own outcome ([`Outcome`]): only one
 ///   whose own request failed, timed out or was answered without it is
 ///   deferred ([`defer`]), so a stalled block or transaction never holds
-///   the events read with it. A chunk whose save fails is deferred whole,
-///   and the next chunk runs.
-/// - **Time.** Events are read and saved [`TXS_PER_CHUNK`] at a time. No
-///   request starts at or past `deadline`, each waits `cap` at most ([`curation_envelopes`]), and what a chunk read before the
-///   deadline is saved: an event not reached is left as it was.
+///   the events read with it. An event taken while its retry is ahead keeps
+///   its retry state when its transaction's read fails. A chunk whose save
+///   fails has its due events deferred, and the next chunk runs.
+/// - **Locks.** Each save locks its rows first (`FOR UPDATE SKIP LOCKED`):
+///   a row another writer holds is skipped, never waited on, and read again
+///   by a later attempt.
+/// - **Time.** Transactions are read and saved [`TXS_PER_CHUNK`] at a time,
+///   with all their events. No request starts in the last tenth of the window
+///   to `deadline`, which is kept for the save, each waits `cap` at most
+///   ([`curation_envelopes`]), and every transaction's lock and statement
+///   waits end by `deadline`: what a chunk read is saved, an event not
+///   reached is left as it was, and the step is cut at `deadline`.
 async fn resolve_curators_until(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1987,6 +2035,31 @@ async fn resolve_curators_until(
     deadline: std::time::Instant,
     cap: std::time::Duration,
 ) -> anyhow::Result<usize> {
+    let mut resolved = 0;
+    tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        resolve_share(pool, rpc, page, chunk, deadline, cap, &mut resolved),
+    )
+    .await
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the resolution ran out of the gate's time")))?;
+    Ok(resolved)
+}
+
+/// [`resolve_curators_until`]'s work, its count in `resolved` as each chunk
+/// is saved.
+async fn resolve_share(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    page: i64,
+    chunk: usize,
+    deadline: std::time::Instant,
+    cap: std::time::Duration,
+    resolved: &mut usize,
+) -> anyhow::Result<()> {
+    // The reads stop a tenth of the window before its end, so what they
+    // read is saved within it.
+    let window = deadline.saturating_duration_since(std::time::Instant::now());
+    let calls_end = deadline - window / 10;
     // The events due, the least tried first, then the oldest, and with each
     // the other unresolved events of its transaction in its block, all with
     // their versions: one read of the transaction serves them all, and each
@@ -2001,18 +2074,28 @@ async fn resolve_curators_until(
              ORDER BY attempts, block_number, log_index LIMIT $2), \
          txs AS (SELECT block_number, tx_hash, min(rank) AS rank FROM picked GROUP BY 1, 2) \
          SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
-                e.kind, e.contract_address \
+                e.kind, e.contract_address, \
+                coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
+                count(*) OVER () AS total \
          FROM shop.collection_event_tx x \
          JOIN txs t ON t.block_number = x.block_number AND t.tx_hash = x.tx_hash \
          JOIN shop.collection_event e \
            ON e.network = x.network AND e.block_number = x.block_number AND e.log_index = x.log_index \
          WHERE x.network = $1 AND NOT x.resolved \
-         ORDER BY t.rank, x.log_index",
+         ORDER BY t.rank, x.log_index LIMIT $3",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
-    .fetch_all(pool)
+    .bind(rows_per_attempt(page) + 1)
+    .fetch_all(&mut *bounded(pool, deadline, cap).await?)
     .await?;
+    let total: i64 = match rows.first() {
+        Some(row) => {
+            use sqlx::Row;
+            row.try_get("total")?
+        }
+        None => 0,
+    };
     let mut pending = Vec::with_capacity(rows.len());
     for row in &rows {
         use sqlx::Row;
@@ -2028,40 +2111,55 @@ async fn resolve_curators_until(
             tx_hash: row.try_get("tx_hash")?,
             tx_index: row.try_get("tx_index")?,
             version: row.try_get("version")?,
+            waiting: row.try_get("waiting")?,
         });
     }
-    // Chunks of whole transactions, so a transaction's events share its read.
-    let mut txs: Vec<Vec<Pending>> = Vec::new();
-    for p in pending {
-        match txs.last_mut() {
-            Some(at) if at[0].block == p.block && at[0].tx_hash == p.tx_hash => at.push(p),
-            _ => txs.push(vec![p]),
-        }
+    // Whole transactions, up to the attempt's rows, so a transaction's
+    // events share its read; the rest wait for a later attempt.
+    let (txs, left) = whole_groups(
+        pending,
+        casts::page(rows_per_attempt(page)),
+        casts::page(total),
+        |a, b| a.block == b.block && a.tx_hash == b.tx_hash,
+    );
+    if left > 0 {
+        tracing::info!(
+            left,
+            "collections matic: curation events past the attempt's rows, left for a later attempt"
+        );
     }
     let mut txs = txs.into_iter().peekable();
-    let mut resolved = 0;
     while txs.peek().is_some() {
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= calls_end {
             break;
         }
         let rows: Vec<Pending> = txs.by_ref().take(chunk.max(1)).flatten().collect();
         let rows = rows.as_slice();
-        let outcomes = read_chunk(rpc, rows, deadline, cap).await;
+        let outcomes = read_chunk(rpc, rows, calls_end, cap).await;
         // A chunk whose save fails goes behind the others like any unread
         // event, and the next chunk still runs.
-        match save_chunk(pool, rows, &outcomes).await {
-            Ok(saved) => resolved += saved,
+        match save_chunk(pool, rows, &outcomes, deadline, cap).await {
+            Ok(saved) => *resolved += saved,
             Err(e) => {
                 tracing::warn!(
                     error = %format!("{e:#}"),
                     events = rows.len(),
                     "collections matic: saving a chunk of curation transactions failed"
                 );
-                defer(pool, rows).await?;
+                // Its due events behind the others, if the time and their
+                // locks allow; a row another writer holds waits for a later
+                // attempt, and the next chunk runs.
+                let due: Vec<&Pending> = rows.iter().filter(|p| !p.waiting).collect();
+                if let Err(e) = defer(pool, &due, deadline, cap).await {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "collections matic: deferring a chunk of curation transactions failed"
+                    );
+                }
             }
         }
     }
-    Ok(resolved)
+    Ok(())
 }
 
 /// The index in its block of `p`'s transaction, from `log` if it is the
@@ -2208,11 +2306,21 @@ async fn save_chunk(
     pool: &PgPool,
     rows: &[Pending],
     outcomes: &[Outcome],
+    deadline: std::time::Instant,
+    lock_cap: std::time::Duration,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic.db_name();
-    let read: Vec<(&Pending, i32, Option<&str>)> = rows
+    let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let positions: Vec<(i64, i32)> = rows.iter().map(|p| (p.block, p.log_index)).collect();
+    let free = lock_free(&mut tx, &positions).await?;
+    let held: Vec<(&Pending, &Outcome)> = rows
         .iter()
         .zip(outcomes)
+        .filter(|(p, _)| free.contains(&(p.block, p.log_index)))
+        .collect();
+    let read: Vec<(&Pending, i32, Option<&str>)> = held
+        .iter()
+        .copied()
         .filter_map(|(p, o)| match o {
             Outcome::Read(index, curator) => Some((p, *index, curator.as_deref())),
             _ => None,
@@ -2234,13 +2342,13 @@ async fn save_chunk(
         .bind(read.iter().map(|(_, t, _)| *t).collect::<Vec<_>>())
         .bind(read.iter().map(|(.., c)| *c).collect::<Vec<_>>())
         .bind(read.iter().map(|(p, ..)| p.version.as_str()).collect::<Vec<_>>())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?
         .rows_usize();
     }
-    let placed: Vec<(&Pending, i32)> = rows
+    let placed: Vec<(&Pending, i32)> = held
         .iter()
-        .zip(outcomes)
+        .copied()
         .filter_map(|(p, o)| match o {
             Outcome::Placed(index) if p.tx_index.is_none() => Some((p, *index)),
             _ => None,
@@ -2259,13 +2367,16 @@ async fn save_chunk(
         .bind(placed.iter().map(|(p, _)| p.tx_hash.as_str()).collect::<Vec<_>>())
         .bind(placed.iter().map(|(_, t)| *t).collect::<Vec<_>>())
         .bind(placed.iter().map(|(p, _)| p.version.as_str()).collect::<Vec<_>>())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
-    let deferred: Vec<(&Pending, Defer, Option<Unsettled>)> = rows
+    let deferred: Vec<(&Pending, Defer, Option<Unsettled>)> = held
         .iter()
-        .zip(outcomes)
+        .copied()
         .filter_map(|(p, o)| match o {
+            // An event taken while its retry is ahead keeps its retry state:
+            // a read that failed for its transaction settles nothing of it.
+            _ if p.waiting => None,
             Outcome::Failed(found, why) => Some((
                 p,
                 Defer::Keep(found.filter(|_| p.tx_index.is_none())),
@@ -2276,8 +2387,9 @@ async fn save_chunk(
         })
         .collect();
     if !deferred.is_empty() {
-        defer_each(pool, &deferred).await?;
+        defer_each(&mut tx, &deferred).await?;
     }
+    tx.commit().await?;
     Ok(resolved)
 }
 
@@ -2295,10 +2407,26 @@ enum Defer {
 /// keeps failing neither goes first nor takes the gate's time on every
 /// attempt. Warns at an event's 1st, 2nd, 4th, 8th... attempt. Each whole,
 /// its `reason` as it was.
-async fn defer(pool: &PgPool, rows: &[Pending]) -> anyhow::Result<()> {
-    let whole: Vec<(&Pending, Defer, Option<Unsettled>)> =
-        rows.iter().map(|p| (p, Defer::Keep(None), None)).collect();
-    defer_each(pool, &whole).await
+async fn defer(
+    pool: &PgPool,
+    rows: &[&Pending],
+    deadline: std::time::Instant,
+    lock_cap: std::time::Duration,
+) -> anyhow::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let positions: Vec<(i64, i32)> = rows.iter().map(|p| (p.block, p.log_index)).collect();
+    let free = lock_free(&mut tx, &positions).await?;
+    let whole: Vec<(&Pending, Defer, Option<Unsettled>)> = rows
+        .iter()
+        .filter(|p| free.contains(&(p.block, p.log_index)))
+        .map(|p| (*p, Defer::Keep(None), None))
+        .collect();
+    defer_each(&mut tx, &whole).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// [`defer`], each row with what to do with its index and why it is
@@ -2306,7 +2434,7 @@ async fn defer(pool: &PgPool, rows: &[Pending]) -> anyhow::Result<()> {
 /// other write here: the row must still be the version read with its hash,
 /// so a row written again meanwhile takes no other row's failure.
 async fn defer_each(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     rows: &[(&Pending, Defer, Option<Unsettled>)],
 ) -> anyhow::Result<()> {
     let tried: Vec<(i32, i64, i32, String, Option<String>)> = sqlx::query_as(
@@ -2335,7 +2463,7 @@ async fn defer_each(
     )
     .bind(rows.iter().map(|(_, d, _)| matches!(d, Defer::Forget)).collect::<Vec<_>>())
     .bind(rows.iter().map(|(.., why)| why.map(Unsettled::name)).collect::<Vec<_>>())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let noted: Vec<&(i32, i64, i32, String, Option<String>)> = tried
         .iter()
@@ -2425,6 +2553,13 @@ struct Legacy {
     tx_hash: String,
     tx_index: i32,
     version: String,
+    /// Its retry is still ahead: taken with a due row at its position, it
+    /// takes their verdict, but a failed read leaves its retry state alone.
+    #[sqlx(default)]
+    waiting: bool,
+    /// The rows the selection matched, its cap aside.
+    #[sqlx(default)]
+    total: i64,
 }
 
 /// What the re-check concluded of a legacy row.
@@ -2543,7 +2678,7 @@ async fn recheck_share(
     // the other legacy rows of its transaction at its position, all with
     // their versions: one read of a position serves them all, and each
     // write is fenced on its own row.
-    let mut tx = bounded(pool, deadline).await?;
+    let mut tx = bounded(pool, deadline, cap).await?;
     let rows: Vec<Legacy> = sqlx::query_as(
         "WITH picked AS ( \
              SELECT block_number, tx_hash, tx_index, \
@@ -2554,30 +2689,35 @@ async fn recheck_share(
              ORDER BY attempts, block_number, log_index LIMIT $2), \
          positions AS ( \
              SELECT block_number, tx_hash, tx_index, min(rank) AS rank FROM picked GROUP BY 1, 2, 3) \
-         SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version \
+         SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
+                coalesce(x.retry_after > timezone('UTC', now()), false) AS waiting, \
+                count(*) OVER () AS total \
          FROM shop.collection_event_tx x \
          JOIN positions p ON p.block_number = x.block_number AND p.tx_hash = x.tx_hash \
                          AND p.tx_index = x.tx_index \
          WHERE x.network = $1 AND x.resolved AND x.curator IS NULL AND NOT x.strict \
-         ORDER BY p.rank, x.log_index",
+         ORDER BY p.rank, x.log_index LIMIT $3",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
+    .bind(rows_per_attempt(page) + 1)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let mut positions: Vec<Vec<Legacy>> = Vec::new();
-    for row in rows {
-        match positions.last_mut() {
-            Some(at)
-                if at[0].block_number == row.block_number
-                    && at[0].tx_index == row.tx_index
-                    && at[0].tx_hash == row.tx_hash =>
-            {
-                at.push(row);
-            }
-            _ => positions.push(vec![row]),
-        }
+    let total = rows.first().map_or(0, |r| r.total);
+    let (positions, left) = whole_groups(
+        rows,
+        casts::page(rows_per_attempt(page)),
+        casts::page(total),
+        |a, b| {
+            a.block_number == b.block_number && a.tx_index == b.tx_index && a.tx_hash == b.tx_hash
+        },
+    );
+    if left > 0 {
+        tracing::info!(
+            left,
+            "collections matic: legacy curation rows past the check's rows, left for a later attempt"
+        );
     }
     let mut positions = positions.into_iter().peekable();
     while positions.peek().is_some() {
@@ -2587,7 +2727,7 @@ async fn recheck_share(
         let rows: Vec<Legacy> = positions.by_ref().take(chunk.max(1)).flatten().collect();
         let rows = rows.as_slice();
         let verdicts = recheck_chunk(rpc, rows, calls_end, cap).await;
-        match save_recheck_by(pool, rows, &verdicts, deadline).await {
+        match save_recheck_by(pool, rows, &verdicts, deadline, cap).await {
             Ok(saved) => *done += saved,
             Err(e) => {
                 tracing::warn!(
@@ -2595,34 +2735,82 @@ async fn recheck_share(
                     rows = rows.len(),
                     "collections matic: saving a chunk of curation checks failed"
                 );
-                // Behind the others, while the share lasts.
-                let all: Vec<(&Legacy, Option<Unsettled>)> =
-                    rows.iter().map(|r| (r, None)).collect();
-                let mut tx = bounded(pool, deadline).await?;
-                defer_legacy(&mut tx, &all).await?;
-                tx.commit().await?;
+                // Its due rows behind the others, if the share and their
+                // locks allow; the next chunk runs either way.
+                let due: Vec<(&Legacy, Option<Unsettled>)> = rows
+                    .iter()
+                    .filter(|r| !r.waiting)
+                    .map(|r| (r, None))
+                    .collect();
+                let deferred = async {
+                    let mut tx = bounded(pool, deadline, cap).await?;
+                    let positions: Vec<(i64, i32)> = due
+                        .iter()
+                        .map(|(r, _)| (r.block_number, r.log_index))
+                        .collect();
+                    let free = lock_free(&mut tx, &positions).await?;
+                    let due: Vec<(&Legacy, Option<Unsettled>)> = due
+                        .iter()
+                        .copied()
+                        .filter(|(r, _)| free.contains(&(r.block_number, r.log_index)))
+                        .collect();
+                    defer_legacy(&mut tx, &due).await?;
+                    tx.commit().await?;
+                    anyhow::Ok(())
+                };
+                if let Err(e) = deferred.await {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "collections matic: deferring a chunk of curation checks failed"
+                    );
+                }
             }
         }
     }
     Ok(())
 }
 
-/// A transaction whose lock and statement waits end by `deadline`, as the
-/// repair's do; an error once it has passed.
+/// A transaction whose statements end by `deadline` and whose lock waits
+/// end by `lock_cap` too (`statement_timeout`, `lock_timeout`), as the
+/// repair's do, so a row another writer holds costs one wait, and the
+/// attempt goes on with the next chunk; an error once `deadline` has passed.
 async fn bounded(
     pool: &PgPool,
     deadline: std::time::Instant,
+    lock_cap: std::time::Duration,
 ) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
     let left = deadline.saturating_duration_since(std::time::Instant::now());
-    anyhow::ensure!(!left.is_zero(), "the check's share of the gate has passed");
+    anyhow::ensure!(!left.is_zero(), "the gate's curation time has passed");
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)",
+        "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
     )
+    .bind(format!("{}ms", left.min(lock_cap).as_millis().max(1)))
     .bind(format!("{}ms", left.as_millis().max(1)))
     .execute(&mut *tx)
     .await?;
     Ok(tx)
+}
+
+/// The rows at `positions` (block, log index) the transaction `conn` could
+/// lock now (`FOR UPDATE SKIP LOCKED`): a row another writer holds is
+/// skipped, never waited on, and left as it is for a later attempt.
+async fn lock_free(
+    conn: &mut PgConnection,
+    positions: &[(i64, i32)],
+) -> anyhow::Result<HashSet<(i64, i32)>> {
+    let locked: Vec<(i64, i32)> = sqlx::query_as(
+        "SELECT x.block_number, x.log_index FROM shop.collection_event_tx x \
+         JOIN UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
+           ON x.network = $1 AND x.block_number = u.b AND x.log_index = u.l \
+         FOR UPDATE OF x SKIP LOCKED",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(positions.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+    .bind(positions.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(locked.into_iter().collect())
 }
 
 /// Each of `rows`' verdicts, from one read per transaction position, the
@@ -2684,7 +2872,14 @@ async fn save_recheck(
     verdicts: &[Verdict],
 ) -> anyhow::Result<Rechecked> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    save_recheck_by(pool, rows, verdicts, deadline).await
+    save_recheck_by(
+        pool,
+        rows,
+        verdicts,
+        deadline,
+        std::time::Duration::from_secs(5),
+    )
+    .await
 }
 
 /// Saves a chunk's verdicts, the deferrals and the counts in one
@@ -2698,28 +2893,39 @@ async fn save_recheck_by(
     rows: &[Legacy],
     verdicts: &[Verdict],
     deadline: std::time::Instant,
+    lock_cap: std::time::Duration,
 ) -> anyhow::Result<Rechecked> {
     let net = ChainNet::Matic.db_name();
-    let kept: Vec<&Legacy> = rows
+    let mut tx = bounded(pool, deadline, lock_cap).await?;
+    let positions: Vec<(i64, i32)> = rows.iter().map(|r| (r.block_number, r.log_index)).collect();
+    let free = lock_free(&mut tx, &positions).await?;
+    let held: Vec<(&Legacy, &Verdict)> = rows
         .iter()
         .zip(verdicts)
+        .filter(|(r, _)| free.contains(&(r.block_number, r.log_index)))
+        .collect();
+    let kept: Vec<&Legacy> = held
+        .iter()
+        .copied()
         .filter_map(|(r, v)| (*v == Verdict::Keep).then_some(r))
         .collect();
-    let flipped: Vec<(&Legacy, Option<Unsettled>, bool)> = rows
+    let flipped: Vec<(&Legacy, Option<Unsettled>, bool)> = held
         .iter()
-        .zip(verdicts)
+        .copied()
         .filter_map(|(r, v)| match v {
             Verdict::Flip(why, forget) => Some((r, *why, *forget)),
             _ => None,
         })
         .collect();
-    let deferred: Vec<(&Legacy, Option<Unsettled>)> = rows
+    let deferred: Vec<(&Legacy, Option<Unsettled>)> = held
         .iter()
-        .zip(verdicts)
-        .filter_map(|(r, v)| (*v == Verdict::Defer).then_some((r, Some(Unsettled::Rpc))))
+        .copied()
+        // A row taken while its retry is ahead keeps its retry state.
+        .filter_map(|(r, v)| {
+            (*v == Verdict::Defer && !r.waiting).then_some((r, Some(Unsettled::Rpc)))
+        })
         .collect();
     let mut done = Rechecked::default();
-    let mut tx = bounded(pool, deadline).await?;
     if !kept.is_empty() {
         done.kept = sqlx::query(
             "UPDATE shop.collection_event_tx x SET strict = true, reason = NULL, retry_after = NULL \
@@ -6396,8 +6602,9 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         // Four blocks' logs and three transactions, one 100 ms request each,
-        // take longer than the budget; each request may wait 200 ms.
-        let budget = std::time::Duration::from_millis(600);
+        // take longer than the budget, whose last tenth is kept for the save;
+        // each request may wait a third of it.
+        let budget = std::time::Duration::from_millis(700);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 5 && passes.len() < 4 {
             passes.push(
@@ -11829,10 +12036,7 @@ mod tests {
         .await
         .expect("the curation step keeps to its budget");
         assert_eq!(resolved.unwrap(), 4, "the new events keep their share");
-        assert!(
-            rechecked.is_err(),
-            "the check is cut at its share: {rechecked:?}"
-        );
+        assert_eq!(rechecked.unwrap().checked, 0, "the locked row is skipped");
         writer.rollback().await.unwrap();
         assert_eq!(
             settlement_of(&pool, 97_163_148, 413).await,
@@ -12057,5 +12261,179 @@ mod tests {
         assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 1);
         let (resolved, curator, strict, _, _) = settlement_of(&pool, 97_732_792, 10).await;
         assert!(resolved && curator.is_some() && strict, "read again");
+    }
+
+    #[tokio::test]
+    async fn a_failed_transaction_cannot_block_on_a_sleeping_sibling() {
+        use std::time::Duration;
+        let pool = crate::db::scratch::isolated_pool(4).await.unwrap();
+        let fixture = curation_fixture();
+        let mut write = pool.acquire().await.unwrap();
+        insert_events(&mut write, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(write);
+        // The resolver has already deferred log 10; its sibling is due.
+        sqlx::query("UPDATE shop.collection_event_tx SET retry_after = now() + interval '6 hours' WHERE block_number = 97732792 AND log_index = 10").execute(&pool).await.unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM shop.collection_event_tx WHERE block_number = 97732792 AND log_index = 10 FOR UPDATE").execute(&mut *writer).await.unwrap();
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain.tx_errors.lock().unwrap().insert(97_732_792);
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        // Drive the normal gate entry; allow twice its configured budget.
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            curate_within(
+                &pool,
+                &rpc,
+                TXS_PER_GATE,
+                TXS_PER_CHUNK,
+                Duration::from_millis(1500),
+            ),
+        )
+        .await;
+        writer.rollback().await.unwrap();
+        let (_, new) = result.expect(
+            "one failing transaction waited for a non-due sibling past the whole gate budget",
+        );
+        assert_eq!(new.unwrap(), 3);
+    }
+    /// A row another writer holds is skipped, never waited on: it is left as
+    /// it is for a later attempt, and every other event resolves in the same
+    /// attempt, its transaction's other event included, while the lock is
+    /// held.
+    #[tokio::test]
+    async fn a_held_event_is_skipped_and_the_rest_resolve() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM shop.collection_event_tx \
+             WHERE block_number = 97732792 AND log_index = 10 FOR UPDATE",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        let (url, _) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let (_, resolved) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            curate_within(
+                &pool,
+                &rpc,
+                TXS_PER_GATE,
+                TXS_PER_CHUNK,
+                std::time::Duration::from_secs(3),
+            ),
+        )
+        .await
+        .expect("the gate keeps to its budget");
+        assert_eq!(resolved.unwrap(), 4, "every other event, under the lock");
+        writer.rollback().await.unwrap();
+        assert_eq!(
+            settlement_of(&pool, 97_732_792, 10).await,
+            (false, None, false, None, 0),
+            "the held event left for a later attempt"
+        );
+        let (resolved, curator, strict, _, _) = settlement_of(&pool, 97_732_792, 9).await;
+        assert!(resolved && curator.is_some() && strict);
+    }
+
+    /// A read that fails for a transaction settles nothing of its events
+    /// taken while their retry is ahead: their retry state is left as it was,
+    /// in the resolution and in the check alike; the due event is deferred.
+    #[tokio::test]
+    async fn a_failed_read_leaves_a_waiting_events_retry_alone() {
+        let fixture = curation_fixture();
+        for legacy in [false, true] {
+            let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+                return;
+            };
+            if legacy {
+                legacy_curations(&pool, &fixture).await;
+            } else {
+                let mut conn = pool.acquire().await.unwrap();
+                insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+                    .await
+                    .unwrap();
+            }
+            let later: chrono::NaiveDateTime = sqlx::query_scalar(
+                "UPDATE shop.collection_event_tx SET attempts = 2, \
+                     retry_after = timezone('UTC', now()) + interval '6 hours' \
+                 WHERE block_number = 97732792 AND log_index = 10 RETURNING retry_after",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let (url, chain) =
+                curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            chain.tx_errors.lock().unwrap().insert(97_732_792);
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            if legacy {
+                assert_eq!(recheck_curators(&pool, &rpc).await.unwrap().deferred, 1);
+            } else {
+                resolve_curators(&pool, &rpc).await.unwrap();
+            }
+            let rows: Vec<(i32, i32, Option<String>, Option<chrono::NaiveDateTime>)> =
+                sqlx::query_as(
+                    "SELECT log_index, attempts, reason, retry_after FROM shop.collection_event_tx \
+                 WHERE block_number = 97732792 ORDER BY log_index",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                (rows[0].1, rows[0].2.as_deref()),
+                (1, Some("rpc")),
+                "the due event deferred, legacy {legacy}"
+            );
+            assert_eq!(
+                (rows[1].1, rows[1].2.as_deref(), rows[1].3),
+                (2, None, Some(later)),
+                "the waiting event left as it was, legacy {legacy}"
+            );
+        }
+    }
+
+    /// An attempt takes whole transactions (or positions) up to its rows: a
+    /// group the cap cuts waits whole for a later attempt, unless it is the
+    /// first, which is taken up to the cap; the rows left out are counted.
+    #[test]
+    fn an_attempt_takes_whole_groups_up_to_its_rows() {
+        let same = |a: &(u8, u8), b: &(u8, u8)| a.0 == b.0;
+        assert_eq!(
+            whole_groups(vec![(1, 1), (2, 1), (2, 2)], 4, 3, same),
+            (vec![vec![(1, 1)], vec![(2, 1), (2, 2)]], 0),
+            "under the cap"
+        );
+        assert_eq!(
+            whole_groups(vec![(1, 1), (2, 1), (2, 2)], 2, 4, same),
+            (vec![vec![(1, 1)]], 3),
+            "the cut group waits whole"
+        );
+        assert_eq!(
+            whole_groups(vec![(1, 1), (1, 2), (2, 1)], 2, 3, same),
+            (vec![vec![(1, 1), (1, 2)]], 1),
+            "a cap at a group's end keeps it"
+        );
+        assert_eq!(
+            whole_groups(vec![(1, 1), (1, 2), (1, 3)], 2, 5, same),
+            (vec![vec![(1, 1), (1, 2)]], 3),
+            "a first group larger than the cap, up to it"
+        );
+        assert_eq!(rows_per_attempt(TXS_PER_GATE), 400);
+        assert_eq!(rows_per_attempt(recheck_page(TXS_PER_GATE)), 200);
     }
 }

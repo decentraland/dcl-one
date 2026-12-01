@@ -3989,8 +3989,13 @@ NULL, not `strict`) reads as unknown until the gate checks it again:
 - **Fenced and idempotent.** Every write requires the row as it was read. A
   checked row is `strict` or unresolved, so it is never read again, and a
   restart goes on with the rows left.
-- **Its share of the gate.** The check takes a third of the curation budget
-  and half the resolver's events at most, and the share bounds it whole:
+- **Its share of the gate.** The check takes a third of the curation budget.
+  It picks at most half the resolver's page of due rows (100), each with the
+  other unchecked rows at its position, due or not, and takes at most 200
+  rows in all: whole positions up to that, the first one partly only if it
+  alone is larger. Positions past it wait for a later attempt, and their
+  rows are logged at info. It reads 10 positions per chunk. The share bounds
+  it whole:
   - its requests stop a quarter of the share before its end, each waiting a
     quarter of the share at most, so a stalled batch and a stalled request
     still leave time for the requests after them and for the save;
@@ -4263,8 +4268,13 @@ correctly indexed view of the same Polygon deployment.
   means a Merkle proof of the block in its checkpoint (`bor_getRootHash` over
   sub-ranges), then receipt-trie and transaction-trie proofs.
 
-**Resolution.** The gate then reads the unresolved rows, up to 200 per
-attempt, the least tried first, then the oldest:
+**Resolution.** The gate then reads the unresolved rows. It picks up to 200
+due rows per attempt, the least tried first, then the oldest, and takes
+with each the other unresolved rows of its transaction in its block, due or
+not, each with its version: one read of a transaction serves all its rows.
+An attempt takes at most 400 rows in all: whole transactions up to that, the
+first one partly only if it alone is larger. Transactions past it wait for
+a later attempt, and their rows are logged at info.
 - A row without the transaction's index gets it from its block's
   `eth_getLogs`: the log at the event's index, from its collection, of its
   kind, and with its hash. Once found, the index is kept on the row, so a
@@ -4281,19 +4291,26 @@ attempt, the least tried first, then the oldest:
   each checked against its own hash.
 - The save requires the row to be the version read (`xmin`) and its hash
   unchanged: a rewind or a replacement between the read and the save leaves
-  the event unresolved, to be read again. The read transaction's other
-  unresolved rows in its block, outside the batch, resolve with it.
+  the event unresolved, to be read again. There is no other write: a
+  transaction's other rows resolve only through their own fenced writes.
+- A save first locks its rows with `FOR UPDATE SKIP LOCKED`: a row another
+  writer holds is skipped, never waited on, and read again by a later
+  attempt. A row taken while its retry was ahead keeps its retry state when
+  its transaction's read fails.
 - Each row has its own outcome, and every write to it is fenced by its
   version and hash, deferrals included. Only a row whose own request failed,
   timed out, or was answered without it has its `attempts` raised, so the
   others go first, and its next read put off (`retry_after`: 30 seconds,
   doubling per attempt, at most 6 hours), so a row that keeps failing does
   not take the gate's time on every attempt. The gate warns at its 1st, 2nd,
-  4th, 8th... attempt. A batch whose save fails is put off whole.
-- Rows are read and saved 10 at a time, and no request starts after 15
-  seconds. Each batch of reads is sent as one JSON-RPC batch, then, if the
-  endpoint refuses or stalls on it, as plain requests one by one, each
-  waiting 5 seconds at most: a stalled request fails on its own, and the
+  4th, 8th... attempt. A chunk whose save fails has its due rows put off.
+- Transactions are read and saved 10 at a time, with all their rows. The
+  resolution has what the check leaves of the 15-second budget (10 seconds
+  at least). No request starts in the last tenth of that window, which is
+  kept for the save, and every transaction's lock and statement waits end
+  with the window. Each batch of reads is sent as one JSON-RPC batch, then,
+  if the endpoint refuses or stalls on it, as plain requests one by one,
+  each waiting 5 seconds at most: a stalled request fails on its own, and the
   rows read with it are saved. A row not reached before the deadline, or
   whose request the deadline cut short, is left as it was, and what was
   read before it is saved, so the walk waits no longer and every attempt
