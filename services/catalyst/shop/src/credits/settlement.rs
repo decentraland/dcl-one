@@ -1057,7 +1057,7 @@ impl Revoker {
                     credit_hash,
                     tx_hash,
                     "recorded transaction looks dead but is too old to release; reconcile manually",
-                    false,
+                    true,
                 )
                 .await?;
                 Ok(RevocationStep::Error)

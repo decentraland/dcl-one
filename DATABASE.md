@@ -6041,11 +6041,12 @@ Invariants:
   at least 600 s after the first returns the row to `pending`, clearing
   `tx_hash`, `signed_tx`, `sent_at` and `dead_seen_at`, and the next pass
   signs a new transaction. A send recorded more than 7 days ago is never
-  released (nodes may prune their transaction index); it keeps `sent` with a
-  `last_error` for manual reconciliation.
-- A failed send of recorded bytes, re-sends, finality waits and dead looks
-  spend no attempt, so a recorded row stays in the sweep until its receipt
-  settles it. A receipt read error spends one.
+  released (nodes may prune their transaction index); each dead look at it
+  spends an attempt, so it leaves the sweep at the attempt limit and keeps
+  `sent` with a `last_error` for manual reconciliation.
+- A failed send of recorded bytes, re-sends, finality waits and dead looks at
+  a recent send spend no attempt, so a recorded row stays in the sweep until
+  its receipt settles it. A receipt read error spends one.
 - A row sent before migration `0096` has no `signed_tx`; it is polled for its
   receipt only.
 

@@ -20,18 +20,32 @@ use crate::evm::chain::ChainComponent;
 const CHAIN: i64 = 137;
 const MANAGER: &str = "0x0000000000000000000000000000000000000001";
 
-/// What the fake chain saw and answers: every raw transaction sent, and the
-/// receipt status (`0x1`, `0x0`) of the hashes that have one.
-#[derive(Default)]
+/// What the fake chain saw and answers: every raw transaction sent, the
+/// receipt status (`0x1`, `0x0`) of the hashes that have one, the relayer's
+/// transaction count at every block tag, and whether a transaction lookup
+/// finds nothing.
 struct Chain {
     sent: Vec<String>,
     receipts: HashMap<String, &'static str>,
+    count: u64,
+    unknown: bool,
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self {
+            sent: Vec::new(),
+            receipts: HashMap::new(),
+            count: 5,
+            unknown: false,
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Chain>>;
 
-/// A JSON-RPC endpoint with a 1559 fee market, nonce 5 at every block tag,
-/// and receipts only for the hashes the test settles.
+/// A JSON-RPC endpoint with a 1559 fee market, the test's transaction count
+/// at every block tag, and receipts only for the hashes the test settles.
 async fn fake_chain() -> (String, Shared) {
     let shared: Shared = Arc::default();
     async fn handle(
@@ -45,7 +59,10 @@ async fn fake_chain() -> (String, Shared) {
             "eth_estimateGas" => ok(json!("0x5208")),
             "eth_gasPrice" => ok(json!("0x3b9aca00")),
             "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
-            "eth_getTransactionCount" => ok(json!("0x5")),
+            "eth_getTransactionCount" => {
+                let count = chain.lock().unwrap().count;
+                ok(json!(format!("{count:#x}")))
+            }
             "eth_blockNumber" => ok(json!("0x50")),
             "eth_getBlockByNumber" => ok(
                 json!({ "number": "0x50", "baseFeePerGas": "0x3b9aca00", "timestamp": "0x6553f100" }),
@@ -65,7 +82,13 @@ async fn fake_chain() -> (String, Shared) {
                     None => ok(Value::Null),
                 }
             }
-            "eth_getTransactionByHash" => ok(json!({ "hash": req["params"][0] })),
+            "eth_getTransactionByHash" => {
+                if chain.lock().unwrap().unknown {
+                    ok(Value::Null)
+                } else {
+                    ok(json!({ "hash": req["params"][0] }))
+                }
+            }
             _ => Json(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
             ),
@@ -283,5 +306,129 @@ async fn a_dead_send_is_released_only_after_a_confirmed_look() {
         !release_dead_revocation(&db.pool, &hash, &tx).await.unwrap(),
         "once"
     );
+    db.drop().await;
+}
+
+/// `dead_seen_at` of a row.
+async fn dead_seen(pool: &sqlx::PgPool, hash: &str) -> Option<chrono::NaiveDateTime> {
+    sqlx::query_scalar("SELECT dead_seen_at FROM credits.revocations WHERE credit_hash = $1")
+        .bind(hash)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A recorded send that a finalized transaction outran (its nonce is taken,
+/// neither receipt nor transaction is found) is first noted; a look that
+/// finds it alive forgets the note; a second dead look ten minutes after the
+/// first returns the row to `pending`, and the next step signs a new
+/// transaction at the next nonce. A send recorded too long ago is never
+/// released and spends an attempt at each look.
+#[tokio::test]
+async fn a_send_that_can_never_mine_is_signed_again_after_two_looks() {
+    let Some(db) = OwnDatabase::create("revoke_dead_path").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xd4);
+    enqueue(&db.pool, &hash).await;
+    let pending = row(&hash, "pending", None, None);
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Sent);
+    let (_, first, first_raw, _) = state(&db.pool, &hash).await;
+    let (first, first_raw) = (first.unwrap(), first_raw.unwrap());
+    let sent = row(&hash, "sent", Some(&first), Some(&first_raw));
+
+    {
+        let mut chain = chain.lock().unwrap();
+        chain.count = 6;
+        chain.unknown = true;
+    }
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Nothing);
+    assert!(
+        dead_seen(&db.pool, &hash).await.is_some(),
+        "the first dead look is noted"
+    );
+
+    chain.lock().unwrap().unknown = false;
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Nothing);
+    assert!(
+        dead_seen(&db.pool, &hash).await.is_none(),
+        "an alive look forgets it"
+    );
+
+    chain.lock().unwrap().unknown = true;
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Nothing);
+    sqlx::query("UPDATE credits.revocations SET dead_seen_at = dead_seen_at - interval '11 minutes' WHERE credit_hash = $1")
+        .bind(&hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(revoker.step(&sent).await.unwrap(), RevocationStep::Released);
+    let (status, tx_hash, signed_tx, attempts) = state(&db.pool, &hash).await;
+    assert_eq!(
+        (status.as_str(), tx_hash, signed_tx, attempts),
+        ("pending", None, None, 0)
+    );
+    assert_eq!(
+        revoker.step(&sent).await.unwrap(),
+        RevocationStep::Nothing,
+        "a stale read of the released send changes nothing"
+    );
+
+    assert_eq!(revoker.step(&pending).await.unwrap(), RevocationStep::Sent);
+    let (status, second, second_raw, _) = state(&db.pool, &hash).await;
+    let (second, second_raw) = (second.unwrap(), second_raw.unwrap());
+    assert_eq!(status, "sent");
+    assert_ne!(second, first, "a new transaction at the next nonce");
+
+    {
+        let mut chain = chain.lock().unwrap();
+        chain.count = 7;
+        chain.unknown = true;
+    }
+    sqlx::query("UPDATE credits.revocations SET sent_at = sent_at - interval '8 days' WHERE credit_hash = $1")
+        .bind(&hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let old = row(&hash, "sent", Some(&second), Some(&second_raw));
+    assert_eq!(revoker.step(&old).await.unwrap(), RevocationStep::Error);
+    let (status, kept, _, attempts) = state(&db.pool, &hash).await;
+    assert_eq!(
+        (status.as_str(), kept.as_deref(), attempts),
+        ("sent", Some(second.as_str()), 1),
+        "too old to trust a missing receipt: kept for reconciliation"
+    );
+    db.drop().await;
+}
+
+/// A pass reads its page from the sweep, sends the pending row, and a later
+/// pass confirms it from its receipt.
+#[tokio::test]
+async fn passes_send_a_queued_revocation_then_confirm_it() {
+    let Some(db) = OwnDatabase::create("revoke_passes").await else {
+        return;
+    };
+    let (url, chain) = fake_chain().await;
+    let revoker = revoker(&db.pool, &url, &random_key());
+    let hash = credit_hash(0xe5);
+    enqueue(&db.pool, &hash).await;
+
+    let first = revoker.run_pass(None).await.unwrap();
+    assert_eq!((first.sent, first.errors), (1, 0));
+    let (_, tx_hash, signed_tx, _) = state(&db.pool, &hash).await;
+    let tx_hash = tx_hash.unwrap();
+    assert_eq!(chain.lock().unwrap().sent, [signed_tx.unwrap()]);
+
+    chain
+        .lock()
+        .unwrap()
+        .receipts
+        .insert(tx_hash.clone(), "0x1");
+    let second = revoker.run_pass(None).await.unwrap();
+    assert_eq!((second.sent, second.confirmed, second.errors), (0, 1, 0));
+    assert_eq!(state(&db.pool, &hash).await.0, "confirmed");
+    assert_eq!(chain.lock().unwrap().sent.len(), 1);
     db.drop().await;
 }
