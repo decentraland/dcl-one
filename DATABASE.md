@@ -1692,9 +1692,11 @@ Invariants:
   an item `missing_content` when it names a hash with no upload record by the
   wallet that wrote that name (`item_contents.named_by`), or when the `video`
   the item names has no video record by the wallet that named it
-  (`items.video_named_by`), and the standard publication refuses such an item
-  before it writes (test
-  `a_standard_publication_takes_only_files_each_names_writer_uploaded`).
+  (`items.video_named_by`), and both the standard publication and the
+  third-party publish refuse such an item before they write; the publish
+  reads the contents rule for itself (tests
+  `a_standard_publication_takes_only_files_each_names_writer_uploaded` and
+  `every_refusal_answers_before_anything_is_written`).
 
 Upgrade: step `0084_builder_item_contents_order` adds `item_contents.position`
 and drops the key from `item_contents.hash` to `uploaded_contents`. A step
