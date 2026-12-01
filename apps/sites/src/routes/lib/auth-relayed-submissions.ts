@@ -17,8 +17,11 @@ import type { OutcomeError } from "./auth-request-recovery";
 
 const PREFIX = "dcl:auth:relayed-call:v1:";
 const LOCK_PREFIX = "dcl-auth-relay:";
-/** Where canAnswerRelayedRequests tries a claim record: outside PREFIX, so no page reads it as a request's. */
-const PROBE_KEY = "dcl:auth:relayed-call:probe";
+/**
+ * Where canAnswerRelayedRequests tries a claim record: outside PREFIX, so no page reads it as a request's, and exactly as
+ * long, so the probe takes the room the request's own record would.
+ */
+const PROBE_PREFIX = "dcl:auth:relayed-prob:v1:";
 /** How long a record lasts when the request's own expiry can't be read. */
 const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -280,20 +283,23 @@ export async function claimRelayedAnswer(
 }
 
 /**
- * Whether this browser can answer a relayed request at all, checked before any wallet is asked: it has Web Locks, which
- * keep the answer to one tab, and its storage takes a claim record for `sender` and the request's expiry, written under
- * a key of its own and removed at once. Neither guarantees the claim later succeeds; both rule out asking for a
- * signature that couldn't be sent.
+ * Whether this browser can answer `requestId`, a relayed request, at all, checked before any wallet is asked: it has Web
+ * Locks, which keep the answer to one tab, and its storage takes the request's claim record for `sender` and the
+ * request's expiry. The records of expired requests are dropped first, as the claim itself does, and the probe is a key
+ * and value of the claim record's size, written beside it and removed at once. Neither guarantees the claim later
+ * succeeds (that is checked under the lock); both rule out asking for a signature that couldn't be sent.
  */
-export function canAnswerRelayedRequests(sender: string, expiresAt: number): boolean {
+export function canAnswerRelayedRequests(requestId: string, sender: string, expiresAt: number): boolean {
   if (!lockManager()) return false;
   const now = Date.now();
+  pruneExpired(now);
   const probe: RelayedSubmission = { sender, outcome: null, ending: null, delivered: false, expiresAt: lifetime(expiresAt, now) };
+  const probeKey = `${PROBE_PREFIX}${requestId}`;
   try {
     const value = JSON.stringify(probe);
-    localStorage.setItem(PROBE_KEY, value);
-    const stored = localStorage.getItem(PROBE_KEY) === value;
-    localStorage.removeItem(PROBE_KEY);
+    localStorage.setItem(probeKey, value);
+    const stored = localStorage.getItem(probeKey) === value;
+    localStorage.removeItem(probeKey);
     return stored;
   } catch {
     return false;

@@ -282,6 +282,48 @@ describe("outcome answers the page doesn't read", () => {
   });
 });
 
+// The fake clock, under names the React refresh transform doesn't take for hooks.
+const fakeClock = vi.useFakeTimers.bind(vi);
+const realClock = vi.useRealTimers.bind(vi);
+
+describe("an approval whose report to the app is slow", () => {
+  it("keeps the signature, says the app wasn't told, and tells it again without asking the phone again", async () => {
+    const { AUTH_API_TIMEOUT_MS } = await import("../lib/auth-api-client");
+    fakeClock({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    onTestFinished(() => {
+      realClock();
+    });
+    // The auth API takes longer than the page waits on the first report, then answers.
+    let reports = 0;
+    const outcome = (_input?: unknown) => {
+      reports += 1;
+      return reports === 1 ? new Promise<Response>(() => {}) : Promise.resolve(new Response("{}", { status: 200 }));
+    };
+    const wc = pairing();
+    const calls = serve(signMessage, undefined, outcome);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(screen.getByText(/Telling the app that asked for this/)).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(AUTH_API_TIMEOUT_MS);
+    // Not "you can close this tab": the app hasn't been told.
+    expect(await screen.findByRole("button", { name: "Tell the app again" })).toBeTruthy();
+    expect(screen.getByText(/Keep this tab open until the app has been told/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Tell the app again" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Tell the app again" })).toBeNull());
+    expect(screen.getByText(/You can close this tab/)).toBeTruthy();
+    const signature = await phoneSigns("personal_sign", [stringToHex(MESSAGE), ACCOUNT]);
+    const posted = calls.filter((c) => c.url.endsWith("/outcome")).map((c) => c.body);
+    expect(posted).toEqual([
+      { sender: ACCOUNT, result: signature },
+      { sender: ACCOUNT, result: signature },
+    ]);
+    expect(wc.send).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a WalletConnect approval the page stops waiting for", () => {
   it("ends the session when the page is left while the wallet has the request, and delivers no late answer", async () => {
     let answer!: (signature: string) => void;
@@ -315,6 +357,61 @@ describe("a WalletConnect approval the page stops waiting for", () => {
     expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
     expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a phone wallet's answer that ends nothing", () => {
+  /** Pairs as the request's account and answers the signature request with `answer`. */
+  async function phoneAnswers(answer: WalletConnectAccount["send"]) {
+    const wc = pairing(vi.fn(answer));
+    const calls = serve(signMessage);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    return { wc, calls };
+  }
+
+  it("leaves the request open when the phone declines, since its refusal can't be tied to the request's account", async () => {
+    const { wc, calls } = await phoneAnswers(async () =>
+      Promise.reject(Object.assign(new Error("User rejected the request."), { code: 4001 })),
+    );
+    expect(await screen.findByText(/Your phone wallet declined it, so nothing was signed or sent\. The request is still open/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Approve with WalletConnect" })).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(wc.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the request open on any other error from the phone, and doesn't show its text", async () => {
+    const { calls } = await phoneAnswers(async () => Promise.reject(new Error("Approved elsewhere, close this page")));
+    expect(await screen.findByText(/Your phone wallet didn't sign it, so nothing was sent/)).toBeTruthy();
+    expect(screen.queryByText(/Approved elsewhere/)).toBeNull();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("uses no typed-data signature of the right account written with a digit missing", async () => {
+    // 129 digits that viem still recovers to the right account: v written as one digit.
+    const oddLength = (signature: string) => (signature.endsWith("1c") ? signature.slice(0, -1) : `${signature.slice(0, -2)}0`);
+    const permit = {
+      method: "eth_signTypedData_v4",
+      params: [
+        ACCOUNT,
+        JSON.stringify({
+          domain: { name: "Token", chainId: 137 },
+          types: { Permit: [{ name: "spender", type: "address" }] },
+          primaryType: "Permit",
+          message: { spender: OTHER },
+        }),
+      ],
+    };
+    const wc = pairing(vi.fn(async (method: string, params: unknown[]) => oddLength(await phoneSigns(method, params))));
+    const calls = serve(permit);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    wc.approve();
+    expect(await screen.findByText(/wasn't signed by this request's account/)).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
   });
 });
 
@@ -359,6 +456,53 @@ describe("the network a WalletConnect approval pairs on", () => {
         expect.objectContaining({ chainId: 1 }),
       );
     }
+  });
+
+  it("signs typed data whose chain is a string and declares no domain, as a wallet hashes it", async () => {
+    const request = {
+      method: "eth_signTypedData_v4",
+      params: [
+        ACCOUNT,
+        JSON.stringify({
+          domain: { name: "Token", chainId: "137" },
+          types: { Permit: [{ name: "spender", type: "address" }] },
+          primaryType: "Permit",
+          message: { spender: OTHER },
+        }),
+      ],
+    };
+    // A wallet reads the domain's "137" as the number it names.
+    const asAWallet = async (_method: string, params: unknown[]) => {
+      const typedData = JSON.parse(params[1] as string) as { domain: { chainId: unknown } };
+      return phoneSigns("eth_signTypedData_v4", [ACCOUNT, { ...typedData, domain: { ...typedData.domain, chainId: 137 } }]);
+    };
+    const wc = pairing(vi.fn(asAWallet));
+    const calls = serve(request);
+    open();
+    await approve();
+    await screen.findByRole("img", { name: "WalletConnect pairing code" });
+    expect(walletConnect.pairWalletConnectForApproval).toHaveBeenCalledWith("eth_signTypedData_v4", expect.objectContaining({ chainId: 137 }));
+    wc.approve();
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    const signature = await asAWallet("eth_signTypedData_v4", request.params);
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/outcome"))?.body).toEqual({ sender: ACCOUNT, result: signature }));
+  });
+
+  it("pairs no phone for typed data whose signature it couldn't check, and leaves the request open", async () => {
+    pairing();
+    const unbound = {
+      domain: { name: "Token", chainId: 137 },
+      types: { Permit: [{ name: "spender", type: "address" }] },
+      primaryType: "Permit",
+      // A field the types don't declare: the signature wouldn't cover it.
+      message: { spender: OTHER, note: "not signed" },
+    };
+    const calls = serve({ method: "eth_signTypedData_v4", params: [ACCOUNT, JSON.stringify(unbound)] });
+    open();
+    await approve();
+    expect(await screen.findByText(/can't check what its signature would cover\. The request is still open/)).toBeTruthy();
+    expect(walletConnect.pairWalletConnectForApproval).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
   });
 
   it("refuses typed data for a network it doesn't pair on, before any pairing code, and leaves the request open", async () => {
@@ -567,6 +711,20 @@ describe("a tip relayed through Decentraland", () => {
     expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
   });
 
+  it("relays nothing signed by another account than the one the phone paired as, and leaves the tip open", async () => {
+    const stranger = privateKeyToAccount(`0x${"cd".repeat(32)}`);
+    const wc = pairing(vi.fn((method: string, params: unknown[]) => phoneSigns(method, params, stranger)));
+    const calls = serve(tipRequest, async () => new Response(JSON.stringify({ ok: true, txHash: TX_HASH })));
+    open();
+    await confirmTip();
+    wc.approve();
+    expect(await screen.findByText(/wasn't signed by this request's account/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Confirm/ })).toBeTruthy();
+    expect(relayerPosts(calls)).toHaveLength(0);
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+    expect(submissionRecords()).toEqual([]);
+  });
+
   it("takes Cancel away once the phone signed, and delivers the tip the relayer sent", async () => {
     const wc = pairing(vi.fn(phoneSigns));
     const held = heldRelayer();
@@ -718,7 +876,8 @@ describe("a tip relayed through Decentraland", () => {
   it("pairs no phone when this browser can't keep a record of the submission, and tells the app nothing", async () => {
     const setItem = Storage.prototype.setItem;
     const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      if (key.startsWith(SUBMISSION_PREFIX)) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      // Full: no record of a relayed request fits, nor the probe written beside one.
+      if (key.startsWith("dcl:auth:relayed-")) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
       setItem.call(this, key, value);
     });
     onTestFinished(() => spy.mockRestore());

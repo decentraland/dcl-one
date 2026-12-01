@@ -93,6 +93,7 @@ function node() {
   let accepted: unknown = null;
   let outcomeDown = false;
   let failedLookups = 0;
+  let outcomeGate: Promise<void> | null = null;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -112,6 +113,7 @@ function node() {
       }
       if (url.endsWith("/validation")) return json({ requiresValidation: false });
       if (url.endsWith("/outcome")) {
+        if (outcomeGate) await outcomeGate;
         if (outcomeDown) return json({ error: "unavailable" }, 503);
         if (status === "fulfilled") return fulfilled();
         if (status === "signed") return json({ error: `Request with id "${REQUEST_ID}" already has a response` }, 400);
@@ -142,6 +144,15 @@ function node() {
     /** Another device answered the request, and the app read that answer. */
     answerElsewhere: () => {
       status = "fulfilled";
+    },
+    /** Outcome posts wait until the returned function is called. */
+    holdOutcomes: () => {
+      let open!: () => void;
+      outcomeGate = new Promise<void>((done) => (open = done));
+      return () => {
+        outcomeGate = null;
+        open();
+      };
     },
     /** The next `count` lookups of the request fail (503). */
     failLookups: (count = 1) => {
@@ -736,7 +747,13 @@ describe("a relayed tip whose hash comes back to a page that then fails", () => 
     await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
     // Something the page reads after the relayer answers throws (here, the site's session, read for the tip notice).
     session.unreadable = true;
+    const answer = relay.holdOutcomes();
     relay.sendHash();
+    await waitFor(() => expect(relay.outcomes()).toHaveLength(1));
+    // While the owner is still telling the app, the page offers no retry of its own.
+    await new Promise((done) => setTimeout(done, 50));
+    expect(page.queryByRole("button", { name: "Tell the app again" })).toBeNull();
+    answer();
     await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
     await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
     expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: { result: TX_HASH }, delivered: true });

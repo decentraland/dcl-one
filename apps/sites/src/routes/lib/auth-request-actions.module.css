@@ -11,6 +11,18 @@
   line-height: 1.5;
 }
 
+/* A live region kept mounted while it is empty, so what it says later is announced; it takes no room until then. */
+.status {
+  margin: 0 0 var(--dcl-space-8);
+  color: var(--dcl-neutrals-silver);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+
+.status:empty {
+  margin: 0;
+}
+
 /* The pairing code is scanned from a screen: a white ground keeps it readable in any theme. */
 .qr {
   display: block;

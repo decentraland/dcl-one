@@ -64,7 +64,9 @@ import { runExclusive } from "../lib/auth-reentrancy";
 import { hasWalletConnect, pairWalletConnectForApproval } from "@/data/lib/auth/walletconnect";
 import {
   pairsPhoneWallet,
+  PhoneWalletDidNotSign,
   SignedByAnotherAccount,
+  walletConnectVerifiable,
   WALLETCONNECT_METHODS,
   walletConnectChainFor,
   walletConnectRequestProvider,
@@ -204,6 +206,15 @@ const WALLETCONNECT_TRANSACTION =
   "A wallet paired through WalletConnect can sign a message here, but can't send this transaction from here. The request is still open: approve it from a device with a wallet in its browser.";
 const WALLETCONNECT_CHAIN =
   "A wallet paired through WalletConnect can't sign for this request's network from here. The request is still open: approve it from a device with a wallet in its browser.";
+// Typed data whose signature this page couldn't check against the request's account (walletConnectVerifiable).
+const WALLETCONNECT_UNVERIFIABLE =
+  "A wallet paired through WalletConnect can't approve this request from here: this page can't check what its signature would cover. The request is still open: approve it from a device with a wallet in its browser.";
+// What the phone answered instead of a signature: nothing was sent, and nothing is told, since anyone who scans the code
+// can pair as the request's account.
+const PHONE_DECLINED =
+  "Your phone wallet declined it, so nothing was signed or sent. The request is still open: approve it again, or deny it here.";
+const PHONE_DID_NOT_SIGN =
+  "Your phone wallet didn't sign it, so nothing was sent. The request is still open: approve it again, or deny it here.";
 // The phone wallet's five minutes ran out before it answered, or as it did: nothing was sent, and nothing is told.
 const WALLETCONNECT_TIMED_OUT =
   "The phone wallet didn't answer in time, so nothing was signed or sent. The request is still open: approve it again to pair a new session.";
@@ -669,16 +680,31 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     [showSubmission, onLookAgain, loaded.id],
   );
 
-  // "Tell the app again" and "Check again": an outcome this document's owner holds is told again by it; any other is
-  // followed.
+  // A wallet's answer to a request that isn't relayed, kept once the wallet gave it: the app is told it, and told it
+  // again from here if that report didn't get through, without asking the wallet again.
+  const directAnswerRef = useRef<{ sender: string; result: unknown } | null>(null);
+  const deliverDirectAnswer = useCallback(async () => {
+    const answer = directAnswerRef.current;
+    if (!answer) return;
+    setDelivery("delivering");
+    const delivered = await authApi.deliverOutcome(loaded.id, answer);
+    if (mountedRef.current) setDelivery(delivered ? "delivered" : "failed");
+  }, [authApi, loaded.id]);
+
+  // "Tell the app again" and "Check again": an outcome this page or this document's owner holds is told again; any other
+  // is followed.
   const onFollowSubmission = useCallback(() => {
+    if (directAnswerRef.current) {
+      void deliverDirectAnswer();
+      return;
+    }
     const owner = owned?.owner;
     if (owner?.view().settlement) {
       owner.deliver();
       return;
     }
     void followSubmission(request?.sender ?? "");
-  }, [owned, followSubmission, request]);
+  }, [owned, followSubmission, request, deliverDirectAnswer]);
 
   // Gives the request a terminal answer that sends nothing through the relayer: a denial, the wallet's refusal, a
   // failure. For a relayed request, the page first claims the request (auth-relayed-submissions.ts): a page that loses
@@ -872,7 +898,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         return;
       }
       // Nothing in this browser could keep the call to one tab: no wallet is asked, and no phone is paired.
-      if (route?.kind === "relayed" && !canAnswerRelayedRequests(request.sender ?? ANY_ACCOUNT, Date.parse(request.expiration))) {
+      if (
+        route?.kind === "relayed" &&
+        !canAnswerRelayedRequests(loaded.id, request.sender ?? ANY_ACCOUNT, Date.parse(request.expiration))
+      ) {
         setError(RELAYED_NEEDS_LOCKS);
         setPhase("error");
         return;
@@ -934,9 +963,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               : WALLETCONNECT_METHODS.has(request.method)
                 ? walletConnectChainFor(request.method, request.params)
                 : null;
-          // Nothing a phone wallet could sign: the request stays open for a device that can approve it.
+          // Nothing a phone wallet could sign, or nothing this page could check its signature of: the request stays open
+          // for a device that can approve it.
           if (chainId === null) {
             setError(WALLETCONNECT_METHODS.has(request.method) ? WALLETCONNECT_CHAIN : WALLETCONNECT_TRANSACTION);
+            setPhase("error");
+            return;
+          }
+          if (!relayed && !walletConnectVerifiable(request.method, request.params)) {
+            setError(WALLETCONNECT_UNVERIFIABLE);
             setPhase("error");
             return;
           }
@@ -1086,15 +1121,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             void notifyTip(identity, result);
           }
           if (submission.owner) return;
-          // The app is told the wallet's answer; one the auth API already holds counts as told.
-          if (!(await authApi.deliverOutcome(loaded.id, { sender, result }))) {
-            throw new Error("The approval couldn't be recorded.");
-          }
-          setDelivery("delivered");
+          // The app is told the wallet's answer, which is kept: a report that doesn't get through is told again from here,
+          // without asking the wallet again.
+          directAnswerRef.current = { sender, result };
+          await deliverDirectAnswer();
         } catch (err) {
           if (executed) {
             console.error("Error delivering the outcome of an executed wallet interaction", err);
-            setDelivery("failed");
+            // A relayed call's owner tells the app on its own, and shows how that went.
+            if (!submission.owner) setDelivery("failed");
             return;
           }
           // The relay wraps what went wrong in a MetaTransactionError; the wallet's own error, when there was one, is its
@@ -1157,11 +1192,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
             if (mountedRef.current) setPhase("ready");
             return;
           }
-          // The phone wallet answered for another account than the one it paired as, or its session's five minutes ran
-          // out first: nothing was sent, and nothing is told, as for a pairing that timed out. The request still waits.
-          if (cause instanceof SignedByAnotherAccount || (pairingAborted !== null && isSessionTimeout(cause))) {
+          // The phone wallet answered with another account's signature, or with no signature at all (a refusal, an error,
+          // its session's five minutes running out): nothing was sent, and nothing is told, since whoever scans the code
+          // can pair as the request's account. The request still waits.
+          if (cause instanceof SignedByAnotherAccount || cause instanceof PhoneWalletDidNotSign) {
             if (mountedRef.current) {
-              setError(cause instanceof SignedByAnotherAccount ? cause.message : WALLETCONNECT_TIMED_OUT);
+              setError(phoneAnswerMessage(cause));
               setPhase("ready");
             }
             return;
@@ -1193,6 +1229,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     purchaseChainId,
     own,
     answerRequest,
+    deliverDirectAnswer,
     followSubmission,
     callbackAcknowledged,
     phase,
@@ -1491,7 +1528,16 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   }
 
   if (credits && (phase === "denied" || phase === "done")) {
-    return <CreditsPurchaseOutcome review={credits} outcome={phase === "done" ? "signed" : "cancelled"} delivery={delivery} />;
+    return (
+      <>
+        <CreditsPurchaseOutcome review={credits} outcome={phase === "done" ? "signed" : "cancelled"} delivery={delivery} />
+        {phase === "done" && delivery === "failed" ? (
+          <div style={card}>
+            <DeliveryRetry onRetry={onFollowSubmission} />
+          </div>
+        ) : null}
+      </>
+    );
   }
 
   if (transfer && (phase === "denied" || phase === "done")) {
@@ -1520,11 +1566,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
 
   if (phase === "done") {
     return (
-      <Terminal
-        title="Approved"
-        action={route?.kind === "relayed" && delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}
-      >
-        {"You're all set. Return to the app that asked for this. You can close this tab."}
+      <Terminal title="Approved" action={delivery === "failed" ? <DeliveryRetry onRetry={onFollowSubmission} /> : undefined}>
+        {delivery === "delivered"
+          ? "You're all set. Return to the app that asked for this. You can close this tab."
+          : delivery === "failed"
+            ? "Your wallet approved it. Keep this tab open until the app has been told."
+            : "Your wallet approved it. Telling the app that asked for this\u2026"}
       </Terminal>
     );
   }
@@ -1699,15 +1746,17 @@ function WalletConnectPanel({
       </div>
     );
   }
-  if (!waiting) return null;
+  // The status stays mounted, empty until the phone has the request, so screen readers announce the hint when it comes.
   return (
-    <div className={actions.panel} role="group" aria-label="Waiting for your phone wallet">
-      <p className={actions.hint} role="status">
-        Approve the request in your phone wallet. If it doesn&#x2019;t show it, cancel and try again.
+    <div className={waiting ? actions.panel : undefined}>
+      <p className={actions.status} role="status">
+        {waiting ? "Approve the request in your phone wallet. If it doesn\u2019t show it, cancel and try again." : null}
       </p>
-      <Button variant="outline" size="md" onClick={onCancel}>
-        Cancel WalletConnect
-      </Button>
+      {waiting ? (
+        <Button variant="outline" size="md" onClick={onCancel}>
+          Cancel WalletConnect
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -2153,6 +2202,14 @@ function shorten(address: string): string {
 /** A WalletConnect session's own deadline (web-core's `TimeoutError`), which came before anything was posted. */
 function isSessionTimeout(err: unknown): boolean {
   return (err as { name?: unknown } | null)?.name === "TimeoutError";
+}
+
+/** What the page says for a phone wallet's answer that ends nothing. */
+function phoneAnswerMessage(cause: SignedByAnotherAccount | PhoneWalletDidNotSign): string {
+  if (cause instanceof SignedByAnotherAccount) return cause.message;
+  if (isSessionTimeout(cause.walletError)) return WALLETCONNECT_TIMED_OUT;
+  if (isUserRejection(cause.walletError)) return PHONE_DECLINED;
+  return PHONE_DID_NOT_SIGN;
 }
 
 function isUserRejection(err: unknown): boolean {

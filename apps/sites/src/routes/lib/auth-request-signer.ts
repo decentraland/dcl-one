@@ -436,16 +436,55 @@ export class SignedByAnotherAccount extends Error {
   }
 }
 
+/**
+ * A phone wallet's answer that isn't a signature: a refusal, or an error. Whoever scans the pairing code can pair as the
+ * request's account, so nothing a wallet answers without a signature can be tied to that account: it ends nothing, and
+ * the request stays open. `walletError` is the wallet's own error, a session timeout included.
+ */
+export class PhoneWalletDidNotSign extends Error {
+  constructor(readonly walletError: unknown) {
+    super("The phone wallet didn't sign the request.");
+  }
+}
+
+/** A signature as `personal_sign` and EIP-712 give one: exactly 65 bytes (r, s, v), hex-encoded. */
+const SIGNATURE_RE = /^0x[0-9a-fA-F]{130}$/;
+
+/**
+ * The typed data a phone wallet's signature is checked against, or null for data this page can't bind to what the
+ * wallet shows: the same checks a page-signed account's typed data passes (its domain and message cover exactly what
+ * is shown), with the domain's chain id read as a number. A wallet hashes a chain id given as a string as the number it
+ * names, and so does this check; left a string, it would drop out of the domain viem infers.
+ */
+function verifiableTypedData(data: unknown): Eip712TypedData | null {
+  try {
+    return inAppTypedData(data).typedData;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a phone wallet's answer to this request can be checked against the request's account: a message, or typed
+ * data that passes verifiableTypedData. Anything else isn't asked of a phone at all.
+ */
+export function walletConnectVerifiable(method: string, params: unknown[]): boolean {
+  if (method === "personal_sign") return typeof params[0] === "string";
+  return verifiableTypedData(params[1]) !== null;
+}
+
 /** The account that signed `signature` for the request `method` and `args` asked for, or null when none can be read. */
 async function recoveredSigner(method: string, args: unknown[], signature: unknown): Promise<string | null> {
-  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(signature)) return null;
+  if (typeof signature !== "string" || !SIGNATURE_RE.test(signature)) return null;
   try {
     if (method === "personal_sign") {
       const message = args[0];
       if (typeof message !== "string") return null;
       return await recoverMessageAddress({ message: isHex(message) ? { raw: message } : message, signature: signature as Hex });
     }
-    const { domain, types, primaryType, message } = parseTypedData(args[1]);
+    const typedData = verifiableTypedData(args[1]);
+    if (!typedData) return null;
+    const { domain, types, primaryType, message } = typedData;
     return await recoverTypedDataAddress({
       domain,
       types,
@@ -461,8 +500,9 @@ async function recoveredSigner(method: string, args: unknown[], signature: unkno
 /**
  * A phone wallet paired through WalletConnect as the approval's wallet. It answers for the paired account only, and
  * forwards exactly the reviewed request to the wallet, which shows it in its own prompt; `beforeSign` runs right before
- * (the review still holds, the request hasn't expired). Its answer is used only when it was signed by that account
- * (SignedByAnotherAccount). A transaction is refused, as for the email and social accounts.
+ * (the review still holds, the request hasn't expired). Its answer is used only when it is a signature by that account
+ * (SignedByAnotherAccount); a refusal or an error from the wallet is PhoneWalletDidNotSign. A transaction is refused,
+ * as for the email and social accounts.
  */
 export function walletConnectRequestProvider(
   account: string,
@@ -482,7 +522,12 @@ export function walletConnectRequestProvider(
         case "eth_signTypedData_v4": {
           ownAccount(method === "personal_sign" ? args[1] : args[0], self);
           beforeSign();
-          const signature = await send(method, args);
+          let signature: unknown;
+          try {
+            signature = await send(method, args);
+          } catch (err) {
+            throw new PhoneWalletDidNotSign(err);
+          }
           if ((await recoveredSigner(method, args, signature))?.toLowerCase() !== self) throw new SignedByAnotherAccount();
           return signature;
         }

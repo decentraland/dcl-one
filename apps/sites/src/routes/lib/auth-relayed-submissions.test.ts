@@ -253,9 +253,37 @@ describe("the fake lock manager", () => {
   });
 });
 
+/**
+ * Storage that holds at most `quota` characters of keys and values in all, as a browser's quota does: a write that would
+ * pass it throws, whatever it replaces is counted out first.
+ */
+function storageQuota(quota: number) {
+  const setItem = Storage.prototype.setItem;
+  const used = (store: Storage) => {
+    let total = 0;
+    for (let i = 0; i < store.length; i++) {
+      const name = store.key(i) ?? "";
+      total += name.length + (store.getItem(name) ?? "").length;
+    }
+    return total;
+  };
+  return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name: string, value: string) {
+    const replaced = this.getItem(name);
+    const after = used(this) - (replaced === null ? 0 : name.length + replaced.length) + name.length + value.length;
+    if (after > quota) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    setItem.call(this, name, value);
+  });
+}
+
+/** The room the request's claim record takes: its key and its value. */
+function claimRoom(expiresAt: number): number {
+  const value = JSON.stringify({ sender: SENDER, outcome: null, ending: null, delivered: false, expiresAt });
+  return `dcl:auth:relayed-call:v1:${REQUEST}`.length + value.length;
+}
+
 describe("whether this browser can answer a relayed request", () => {
   it("can where it has Web Locks and storage takes a claim record, and leaves nothing behind", () => {
-    expect(canAnswerRelayedRequests(SENDER, later())).toBe(true);
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, later())).toBe(true);
     expect(localStorage.length).toBe(0);
   });
 
@@ -263,10 +291,37 @@ describe("whether this browser can answer a relayed request", () => {
     const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
     });
-    expect(canAnswerRelayedRequests(SENDER, later())).toBe(false);
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, later())).toBe(false);
     quota.mockRestore();
     locks.uninstall();
-    expect(canAnswerRelayedRequests(SENDER, later())).toBe(false);
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, later())).toBe(false);
+  });
+
+  it("agrees with the claim at the quota: room for the request's record exactly, or one character less", async () => {
+    const expiresAt = later();
+    const exact = storageQuota(claimRoom(expiresAt));
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, expiresAt)).toBe(true);
+    claimed(await claimRelayedSubmission(REQUEST, SENDER, expiresAt)).release();
+    exact.mockRestore();
+    localStorage.clear();
+    await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+
+    const short = storageQuota(claimRoom(expiresAt) - 1);
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, expiresAt)).toBe(false);
+    expect(await claimRelayedSubmission(REQUEST, SENDER, expiresAt)).toBe("unavailable");
+    short.mockRestore();
+  });
+
+  it("drops expired requests' records first, as the claim does, so their room counts", async () => {
+    const expiresAt = later();
+    const stale = JSON.stringify({ sender: SENDER, outcome: UNKNOWN, ending: "unknown", delivered: true, expiresAt: Date.now() - 1 });
+    localStorage.setItem("dcl:auth:relayed-call:v1:old-request", stale);
+    // Full with the expired record: there is room for the claim only once it is dropped.
+    const quota = storageQuota(claimRoom(expiresAt) + 10);
+    expect(canAnswerRelayedRequests(REQUEST, SENDER, expiresAt)).toBe(true);
+    expect(localStorage.getItem("dcl:auth:relayed-call:v1:old-request")).toBeNull();
+    claimed(await claimRelayedSubmission(REQUEST, SENDER, expiresAt)).release();
+    quota.mockRestore();
   });
 });
 
