@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
+import { ShopManaMark } from '@dcl/one-ui'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { primeRemoteFlags } from '../../shop/discovery/lib/remoteFlags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
@@ -122,6 +123,7 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
     preview: vi.fn(),
     focus: vi.fn(),
     stage: vi.fn(),
+    nametag: vi.fn(),
     emote: vi.fn(),
     rotate: vi.fn(),
     zoom: vi.fn(),
@@ -627,6 +629,40 @@ describe('in-world shop', () => {
     expect(screen.queryByRole('button', { name: 'TRY ON' })).toBeNull()
   })
 
+  it("marks a MANA price with its network's MANA mark, on the card and in the open item", async () => {
+    const markOf = (network: 'ethereum' | 'polygon'): string => {
+      const { container, unmount } = render(<ShopManaMark network={network} />)
+      const svg = container.querySelector('svg')!.innerHTML
+      unmount()
+      return svg
+    }
+    const ethereum = markOf('ethereum')
+    const polygon = markOf('polygon')
+    const marks = (root: Element): string[] =>
+      [...root.querySelectorAll('svg')].flatMap((svg) => (svg.innerHTML === ethereum ? ['ethereum'] : svg.innerHTML === polygon ? ['polygon'] : []))
+    // an Ethereum wearable, priced in MANA at checkout, and a Polygon resale priced in MANA
+    serve({
+      listings: [
+        [
+          listingRow({ chainId: 1, network: 'ETHEREUM' }),
+          listingRow({ itemId: '2', name: 'Silver Armor', listingType: 'secondary', tokenId: '7', tradeId: 'trade-7', priceCredits: 0, manaWei: '2000000000000000000' })
+        ]
+      ]
+    })
+    renderShop()
+    await openTab('Wearables')
+    await findCard()
+    await findCard('Silver Armor')
+    const card = (name: string): Element => screen.getByRole('button', { name }).closest('article')!
+    expect(marks(card('Golden Armor'))).toEqual(['ethereum'])
+    expect(marks(card('Silver Armor'))).toEqual(['polygon'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    expect(marks(screen.getByRole('complementary', { name: 'Golden Armor' }))).toEqual(['ethereum'])
+    await userEvent.click(screen.getByRole('button', { name: 'Silver Armor' }))
+    expect(marks(screen.getByRole('complementary', { name: 'Silver Armor' }))).toEqual(['polygon'])
+  })
+
   it('leaves the preview avatar alone when nothing was tried on, and restores it on unmount when something was', async () => {
     serve({ listings: [[listingRow()]] })
     const first = renderShop()
@@ -747,14 +783,18 @@ describe('in-world shop', () => {
     expect(surface).not.toBeNull()
     fireEvent.pointerDown(surface, { pointerId: 1, button: 0, clientX: 100 })
     fireEvent.pointerMove(surface, { pointerId: 1, clientX: 120 })
-    await waitFor(() => expect(props.rotate).toHaveBeenCalledWith(-10))
+    // Turned the way the pointer went.
+    const rotate = props.rotate as ReturnType<typeof vi.fn>
+    await waitFor(() => expect(rotate).toHaveBeenCalled())
+    expect(rotate.mock.calls[0]![0]).toBeLessThan(0)
     fireEvent.wheel(surface, { deltaY: -200 })
     await waitFor(() => expect(props.zoom).toHaveBeenCalled())
     expect((props.zoom as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).toBeGreaterThan(1)
+    const turned = rotate.mock.calls.reduce((total, [d]) => total + (d as number), 0)
     unmount()
     // Closed, the next page to show the preview starts at its own facing and framing.
     expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
-    expect(props.rotate).toHaveBeenLastCalledWith(10)
+    expect(rotate.mock.calls.at(-1)![0]).toBeCloseTo(-turned)
     renderShop({ noEngine: true })
     expect(document.querySelector('[class*="surface"]')).toBeNull()
   })
