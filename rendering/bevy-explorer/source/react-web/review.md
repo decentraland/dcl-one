@@ -574,8 +574,9 @@ applies the gates. Expectations:
   a scene or by hand: the engine answers `OPENED`, `WAS_ALREADY_OPEN` and the `opened` / `closed`
   events from it, as for the pages a key toggles.
 - **Decided on the next render, with nothing awaited.** The session keeps the request as received
-  and decides it in an effect, so the decision sees every panel opened before it, one a key press
-  opened in the same tick included: `unavailable` where the host has no in-world Shop
+  and decides it in a layout effect, so the decision sees every panel opened before it, one a key
+  press opened in the same tick included, and no later event comes between. It opens the Shop
+  outright (`showShop`), never as a toggle: `unavailable` where the host has no in-world Shop
   (`IN_WORLD_SHOP`; this host) or the scene editor holds the HUD, `busy` where a panel key would be
   dropped (not in the world, input locked, a popup, photo mode, a text field holding the focus) or
   a panel is up. A request never closes a panel. A repeated request id is decided once. The engine

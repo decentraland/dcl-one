@@ -125,6 +125,8 @@ pub struct SceneOpen {
     request_id: u32,
     panel: HudPanel,
     ask: Ask,
+    /// when the player action the request was admitted on reached the scene
+    action_at: f64,
 }
 
 /// An accepted request the HUD has been asked for: unanswered until the HUD reports the page,
@@ -318,13 +320,15 @@ pub fn open_explorer_ui(
             state.answer(&response, ui, OpenExplorerUiResult::RejectedNotCurrentScene);
             continue;
         }
-        if !scenes
+        let Some(action_at) = scenes
             .get(scene)
-            .is_ok_and(|context| recent_user_gesture(context, &time))
-        {
+            .ok()
+            .filter(|context| recent_user_gesture(context, &time))
+            .and_then(|context| context.last_action_event)
+        else {
             state.answer(&response, ui, OpenExplorerUiResult::RejectedNoUserGesture);
             continue;
-        }
+        };
         let Some((panel, ask)) = ExplorerUi::from_i32(ui).and_then(target) else {
             state.answer(&response, ui, OpenExplorerUiResult::RejectedFeatureDisabled);
             continue;
@@ -348,6 +352,7 @@ pub fn open_explorer_ui(
                     request_id,
                     panel,
                     ask,
+                    action_at,
                 },
                 response,
             ),
@@ -442,11 +447,15 @@ pub fn track_explorer_ui(
 }
 
 impl SceneOpen {
-    /// The page opened: the scene is told, and the player action that opened it is spent, so
-    /// the scene cannot open another page on it once this one closes.
+    /// The page opened: the scene is told, and the player action the request was admitted on is
+    /// spent, so the scene cannot open another page on it once this one closes. The same action
+    /// no longer admits a signature request or a clipboard copy either: they read the same field.
+    /// An action that reached the scene after the request was made is a new one and is kept.
     fn opened(&self, scenes: &mut Query<&mut RendererSceneContext>) {
         if let Ok(mut context) = scenes.get_mut(self.scene) {
-            context.last_action_event = None;
+            if context.last_action_event == Some(self.action_at) {
+                context.last_action_event = None;
+            }
             write_event(
                 &mut context,
                 self.ui,
@@ -728,6 +737,28 @@ mod tests {
         );
         assert!(hud.try_recv().is_ok());
         assert!(hud.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_player_action_after_the_request_is_kept_when_the_page_opens() {
+        let (mut app, scene) = app();
+        let _hud = listen(&mut app);
+        let mut response = ask(&mut app, scene, ExplorerUi::EuShop, 1);
+
+        // the player clicks again while the HUD is opening the page
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .last_action_event = Some(0.5);
+        shows(&mut app, Some(HudPanel::Shop));
+        assert_eq!(response.try_recv(), Ok(OpenExplorerUiResult::Opened));
+        assert_eq!(
+            app.world()
+                .get::<RendererSceneContext>(scene)
+                .unwrap()
+                .last_action_event,
+            Some(0.5)
+        );
     }
 
     #[test]

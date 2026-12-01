@@ -1,7 +1,7 @@
 // Top-level session orchestration: login → entering (scene loading) → world.
 // Owns the driver and exposes the login flow + scene-loading state + phase.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
@@ -3571,6 +3571,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [exclusive, ensure]
   )
+  // Opens the Shop for a scene's request. Never a toggle: a press of the Shop's own button handled
+  // between the decision and this update must not turn the opening into a close.
+  const showShop = useCallback(() => {
+    setChatOpen(false)
+    panelSetters.forEach((set) => {
+      if (set !== setShopOpen) set(false)
+    })
+    setShopOpen((open) => {
+      if (!open && IN_WORLD_SHOP && playerReadyRef.current) ensure('getWearables')
+      return true
+    })
+    // panelSetters are stable useState setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ensure])
   // the section a scene asked for lasts as long as the Shop it opened
   useEffect(() => {
     if (!shopOpen) setShopRequest(null)
@@ -5448,8 +5462,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // no such sections (or the editor holds the HUD), `busy` where a panel key would be dropped too
   // or a panel is already up, which the request must not close. It is decided here, on the render
   // that follows its receipt, and not in the message handler: this render holds every panel opened
-  // before the request, one a key press opened in the same tick included.
-  useEffect(() => {
+  // before the request, one a key press opened in the same tick included. A layout effect, so
+  // no later event is handled between that render and the decision.
+  useLayoutEffect(() => {
     if (shopAsk == null) return
     setShopAsk(null)
     const refuse = (reason: ShopRefusal): void => {
@@ -5465,9 +5480,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return
     }
     setShopRequest(shopAsk)
-    toggleShop()
+    showShop()
     // as a panel shortcut does, the request brings the whole UI back with the Shop
     setUiHidden('none')
+    // Fires once per received request and decides on the render that holds it: the rest is read
+    // from that render on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shopAsk])
 
   // Engine-authoritative hotkeys (the [M]/[Z]/… hints in the nav + sidebar): SystemAction

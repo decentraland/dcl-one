@@ -88,6 +88,16 @@ describe('shop request domain', () => {
     expect(h.session().shop.open).toBe(false)
   })
 
+  it('refuses as busy while the Shop is open by hand, and leaves it open with no section asked', async () => {
+    const h = await world()
+    act(() => h.session().shop.toggle())
+    expect(h.session().shop.open).toBe(true)
+    h.driver.emit(NAMES)
+    expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
+    expect(h.session().shop.open).toBe(true)
+    expect(h.session().shop.request).toBeNull()
+  })
+
   it('refuses as busy when a panel key in the same tick opened that panel first, and leaves it open', async () => {
     const h = await world()
     // both messages are handled before the session renders again
@@ -100,7 +110,7 @@ describe('shop request domain', () => {
     expect(h.session().shop.open).toBe(false)
   })
 
-  it('refuses as busy while a text field holds the focus, and leaves the chat as it is', async () => {
+  it('refuses as busy while a text field holds the focus, and leaves the focus there', async () => {
     const h = await world()
     const input = document.createElement('input')
     document.body.appendChild(input)

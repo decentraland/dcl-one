@@ -10210,7 +10210,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "36da0c8a83ef26de8c4ae2d0ce39a7cf4ee26aebe4785bd410af8f42bb0a3308"
+      "sha256": "ae0f62e05ec1a18e26b26dabbb59e118f97903b7ae806e92058a581dc5ccd024"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14445,7 +14445,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "566f4e766506a8d465abbaaece9586f80920d31fec6ad49448bad409d3918aea"
+      "sha256": "ae43a2047932a83490a6320dfc8307a8e8760ef3f55b5d85b2749f2d2297a81e"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -15257,7 +15257,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shopRequest.test.tsx",
-      "sha256": "136601509d3f24d1fa5e8ac31992f3bb1d8746c317b27e6c6a2f6744e1d33c7d"
+      "sha256": "5c71ef2daa125c77a67d9e79884dbb4eeb435535970a2975449abfb87147524a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",

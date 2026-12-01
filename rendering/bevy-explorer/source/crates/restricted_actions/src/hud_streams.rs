@@ -5,7 +5,7 @@ use common::rpc::RpcStreamSender;
 use serde::Serialize;
 
 /// The HUDs subscribed to one request stream. One that went away leaves a closed sender behind,
-/// dropped at the next send.
+/// dropped when the next HUD subscribes or the next request is sent.
 pub(crate) struct HudStreams<T>(Vec<RpcStreamSender<T>>);
 
 impl<T> Default for HudStreams<T> {
@@ -16,6 +16,7 @@ impl<T> Default for HudStreams<T> {
 
 impl<T: Serialize + Clone> HudStreams<T> {
     pub(crate) fn add(&mut self, stream: RpcStreamSender<T>) {
+        self.0.retain(|stream| !stream.is_closed());
         self.0.push(stream);
     }
 
