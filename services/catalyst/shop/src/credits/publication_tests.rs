@@ -45,6 +45,9 @@ const AMOY_COLLECTION_MANAGER: &str = "0x5309ae874fc4eb21adcd63f8b6c3f766cc3b184
 const COLLECTION_STORE: &str = "0x214ffc0f0103735728dc66b61a22e4f163e275ae";
 const FEE_CENTS: i64 = 2_005;
 const CHARGED_CENTS: i64 = 2_010;
+/// What the collection manager pulls for that fee at the rarities contract's
+/// own price: 20.05 USD of MANA at the same 0.5 USD/MANA the shop quotes.
+const SETTLES_WEI: &str = "40100000000000000000";
 
 /// The contract a draft deploys at, as the builder derives it from the
 /// publication's own arguments: one collection per set of arguments.
@@ -73,6 +76,8 @@ fn fresh_key() -> (String, Address) {
 struct OneDraft {
     creator: String,
     asked: Mutex<Vec<Vec<u8>>>,
+    /// What the collection manager pulls in MANA for the draft.
+    settles: Mutex<String>,
 }
 
 #[async_trait]
@@ -87,6 +92,7 @@ impl Publications for OneDraft {
         Ok(PublicationQuote {
             contract: collection_of(data),
             usd_cents: FEE_CENTS,
+            mana_wei: self.settles.lock().unwrap().clone(),
         })
     }
 }
@@ -193,6 +199,7 @@ async fn lane(without: Without) -> Option<Lane> {
     let quotes = Arc::new(OneDraft {
         creator: creator.address.clone(),
         asked: Mutex::default(),
+        settles: Mutex::new(SETTLES_WEI.to_string()),
     });
     if !without.builder {
         assert!(state.attach_publications(quotes.clone()));
@@ -643,9 +650,9 @@ async fn a_pledge_whose_rate_moved_is_still_taken_and_locks_nobody_out() {
 }
 
 /// A pledge whose credit is already on its way to the chain is left exactly
-/// as it is: the next request reserves its own, and neither the submitted
-/// pledge's binding nor its hold moves, so the relay still carries the call
-/// that was sent and the balance still answers for it.
+/// as it is: the next request is refused rather than given a second credit,
+/// and neither the submitted pledge's binding nor its hold moves, so the
+/// relay still carries the call that was sent.
 #[tokio::test]
 async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
     let Some(lane) = lane(Without::default()).await else {
@@ -688,10 +695,18 @@ async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
         )),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{next}");
-    assert_ne!(
-        next["credit"]["id"], first["credit"]["id"],
-        "a pledge on its way to the chain is not taken again"
+    assert_eq!(status, StatusCode::CONFLICT, "{next}");
+    assert!(
+        next["error"]
+            .as_str()
+            .unwrap()
+            .contains("already on its way to the chain"),
+        "the creator is told to wait for it: {next}"
+    );
+    assert_eq!(
+        authorizations(&lane.pool).await,
+        1,
+        "and no second credit is signed for the draft"
     );
     let (state, digest): (String, String) =
         sqlx::query_as("SELECT status, request_digest FROM credits.authorizations WHERE id = $1")
@@ -707,9 +722,139 @@ async fn a_pledge_already_in_flight_is_neither_rebound_nor_given_up() {
     let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
         .await
         .unwrap();
+    assert_eq!((spendable.held_cents, spendable.live), (CHARGED_CENTS, 1));
+}
+
+/// The app and the node must name the same CreditsManager: one that names
+/// another is told credits cannot pay here, naming the setting, so the app
+/// offers MANA instead of showing a refusal it cannot explain.
+#[tokio::test]
+async fn a_request_naming_another_credits_manager_is_answered_as_unavailable() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, v) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(with(
+            body(&lane.creator.address),
+            &["creditsManagerAddress"],
+            json!(SHARED_MANAGER),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["configure"].as_str(), Some("CREDITS_MANAGER_CONTRACT"));
+    assert_eq!(authorizations(&lane.pool).await, 0, "nothing is reserved");
+}
+
+/// A credit covers what the collection manager actually pulls: the fee in
+/// MANA at the rarities contract's own price, not the shop's MANA/USD rate,
+/// which prices the same fee differently.
+#[tokio::test]
+async fn a_credit_is_sized_at_the_price_the_publication_settles_at() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    *lane.quotes.settles.lock().unwrap() = "30000000000000000000".to_string();
+
+    let (status, v) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["credit"]["amount"], "30600000000000000000",
+        "30 MANA plus the 2% buffer, not the 40.1 MANA the shop's rate prices 20.05 USD at"
+    );
+    assert_eq!(
+        v["usdCents"], CHARGED_CENTS,
+        "the fee in credits is the quote's, whatever the MANA costs"
+    );
+}
+
+/// A publication that costs more MANA than its quote allows a credit to
+/// carry is not signed for: the two prices have moved apart, and the node
+/// says to try again rather than sign a credit the quote cannot justify.
+#[tokio::test]
+async fn a_publication_costing_more_than_its_quote_allows_is_not_signed_for() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    *lane.quotes.settles.lock().unwrap() = "41000000000000000000".to_string();
+
+    let (status, v) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(authorizations(&lane.pool).await, 0, "nothing is reserved");
+}
+
+/// A draft edited between two attempts deploys at another address, so it is
+/// another publication: the pledge of the first attempt is not taken for it
+/// and keeps its hold until it expires.
+#[tokio::test]
+async fn a_draft_edited_between_attempts_holds_a_pledge_for_each_address() {
+    let Some(lane) = lane(Without::default()).await else {
+        return;
+    };
+    let (status, first) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        LEGACY,
+        &[],
+        Some(body(&lane.creator.address)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+
+    let edited = with(
+        body(&lane.creator.address),
+        &["externalCall", "data"],
+        json!(format!(
+            "0x{}",
+            hex::encode(create_collection(
+                &lane.creator.address,
+                "Publication, renamed"
+            ))
+        )),
+    );
+    let (status, again) = call(
+        &lane.app,
+        &lane.creator,
+        "post",
+        CANONICAL,
+        &[],
+        Some(edited),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_ne!(
+        again["credit"]["id"], first["credit"]["id"],
+        "the edited draft publishes another collection"
+    );
+    let spendable = crate::credits::Credits::spendable_on(&lane.pool, &lane.creator.address)
+        .await
+        .unwrap();
     assert_eq!(
         (spendable.held_cents, spendable.live),
-        (2 * CHARGED_CENTS, 2)
+        (2 * CHARGED_CENTS, 2),
+        "both pledges hold until the first expires"
     );
 }
 
@@ -852,16 +997,6 @@ async fn a_request_the_rules_refuse_reserves_and_signs_nothing() {
             "Unsupported chain",
         ),
         (
-            "a shared manager",
-            with(
-                own(),
-                &["creditsManagerAddress"],
-                json!("0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5"),
-            ),
-            400,
-            "Invalid credits manager address",
-        ),
-        (
             "another target",
             with(own(), &["externalCall", "target"], json!(COLLECTION_STORE)),
             400,
@@ -957,6 +1092,7 @@ async fn a_request_the_rules_refuse_reserves_and_signs_nothing() {
     poor.attach_publications(Arc::new(OneDraft {
         creator: broke.address.clone(),
         asked: Mutex::default(),
+        settles: Mutex::new(SETTLES_WEI.to_string()),
     }));
     let (status, v) = call(
         &app(poor),

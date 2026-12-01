@@ -91,8 +91,8 @@ pub struct NewGroup<'a> {
 /// the call it co-signs; one that does not is retired and a fresh pledge
 /// reserved. Taking it binds it to `request_digest`, so the relay carries the
 /// call the client holds now; a request that already has a pledge of its own
-/// is answered before this, and a pledge whose credit is already in flight is
-/// left alone.
+/// is answered before this, and a request whose pledge is already in flight
+/// is refused rather than given a second credit.
 pub struct PledgeReuse<'a> {
     pub sale_kind: &'a str,
     pub asset_contract: &'a str,
@@ -496,9 +496,10 @@ impl Credits {
     /// until the sweep reads its expiry, and a fresh one reserved instead.
     /// Its own value is answered, so a rate that moved between the two
     /// requests costs nothing. A pledge whose credit is already on its way to
-    /// the chain is left exactly as it is, neither rebound nor given up. The
-    /// caller holds the wallet's row, so two first requests for one draft
-    /// reserve once.
+    /// the chain is left exactly as it is, neither rebound nor given up: the
+    /// request is refused instead, so one draft never holds a second credit
+    /// while the first can still be spent. The caller holds the wallet's row,
+    /// so two first requests for one draft reserve once.
     async fn take_live_pledge(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         g: &NewGroup<'_>,
@@ -527,7 +528,9 @@ impl Credits {
             return Ok(None);
         };
         if in_flight {
-            return Ok(None);
+            return Err(ApiError::conflict(
+                "A publication of this collection is already on its way to the chain. Wait for it to finish; if it does not, its credit frees itself when it expires.",
+            ));
         }
         if !fits {
             sqlx::query(

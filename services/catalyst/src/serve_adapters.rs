@@ -320,23 +320,77 @@ impl shop::credits::publication::Publications for BuilderPublications {
         use shop::credits::errors::ApiError;
         let fee = builder::publication_fee::for_call(&self.0, signer, data)
             .await
-            .map_err(|refusal| {
-                let message = refusal.to_string();
-                match refusal.status() {
-                    400 => ApiError::bad_request(message),
-                    401 | 403 => ApiError::forbidden(message),
-                    404 => ApiError::not_found(message),
-                    409 | 423 => ApiError::conflict(message),
-                    429 | 503 => ApiError::service_unavailable(message),
-                    _ => ApiError::Internal(message),
-                }
-            })?;
+            .map_err(publication_refusal)?;
         let contract = shop::EvmAddress::parse(&fee.contract)
             .map_err(|e| ApiError::Internal(format!("the collection's contract: {e}")))?;
         Ok(shop::credits::publication::PublicationQuote {
             contract,
             usd_cents: fee.usd_cents,
+            mana_wei: fee.mana_wei,
         })
+    }
+}
+
+/// A builder refusal as the credits route answers it: each status stays
+/// itself, so a collection the node is already publishing reaches the app as
+/// locked rather than as a conflict it can only call generic.
+fn publication_refusal(refusal: builder::http::ApiError) -> shop::credits::errors::ApiError {
+    use shop::credits::errors::ApiError;
+    let message = refusal.to_string();
+    match refusal.status() {
+        400 => ApiError::bad_request(message),
+        401 | 403 => ApiError::forbidden(message),
+        404 => ApiError::not_found(message),
+        409 => ApiError::conflict(message),
+        423 => ApiError::locked(message),
+        429 | 503 => ApiError::service_unavailable(message),
+        _ => ApiError::Internal(message),
+    }
+}
+
+#[cfg(test)]
+mod publication_refusal_tests {
+    use super::*;
+    use builder::http::{ApiError as BuilderError, Subject};
+
+    /// Each refusal the fee reader can answer keeps its status on the way to
+    /// the credits route, so the app tells a locked collection, a conflict
+    /// and a source it must wait for apart.
+    #[test]
+    fn a_builder_refusal_keeps_its_status_for_the_credits_route() {
+        for (case, refusal, status) in [
+            (
+                "a collection the node is publishing",
+                BuilderError::locked(Subject::Collection, "c1", "published"),
+                423,
+            ),
+            (
+                "a price the chain gave that is not a number",
+                BuilderError::service_unavailable("The price of the rarity rare is not a number."),
+                503,
+            ),
+            (
+                "a call that is not a publication",
+                BuilderError::bad_request("The call is not a publication"),
+                400,
+            ),
+            (
+                "another wallet's draft",
+                BuilderError::forbidden("The publication names another wallet as its creator"),
+                403,
+            ),
+            (
+                "no collection of the signer's",
+                BuilderError::not_found("No collection of yours publishes with this call"),
+                404,
+            ),
+        ] {
+            assert_eq!(
+                publication_refusal(refusal).status().as_u16(),
+                status,
+                "{case}"
+            );
+        }
     }
 }
 

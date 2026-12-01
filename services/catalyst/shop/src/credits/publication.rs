@@ -59,6 +59,7 @@ pub const ASSET_KIND: &str = "collection";
 pub const SOURCE: &str = "credits-publication";
 pub const SIGNER_CONFIGURE: &str = "CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE";
 pub const TTL_CONFIGURE: &str = "CREDITS_TTL_SECONDS";
+pub const MANAGER_CONFIGURE: &str = "CREDITS_MANAGER_CONTRACT";
 
 /// The window the creators app signs its call for (`EXTERNAL_CALL_TTL_MS`).
 /// A node whose credits live shorter than this can co-sign none of its calls,
@@ -82,6 +83,9 @@ pub struct PublicationQuote {
     /// The address the collection deploys at.
     pub contract: EvmAddress,
     pub usd_cents: i64,
+    /// What the collection manager pulls in MANA wei, at the rarities
+    /// contract's own oracle: the settlement the credit has to cover.
+    pub mana_wei: String,
 }
 
 /// The builder's answer for a publication: `serve` attaches it.
@@ -194,6 +198,12 @@ fn unavailable(configure: &'static str, message: impl Into<String>) -> Authorize
         configure,
         message: message.into(),
     }
+}
+
+/// The chain's own prices put the fee beyond what a credit can carry: the
+/// node, not the caller, cannot sign for it.
+fn fee_out_of_range() -> ApiError {
+    ApiError::service_unavailable("The publication fee is out of range. Try again later.")
 }
 
 fn bad_request(message: &str) -> AuthorizeError {
@@ -311,7 +321,10 @@ pub async fn authorize(
         return Err(bad_request("Unsupported chain"));
     }
     if request.manager != manager.address() {
-        return Err(bad_request("Invalid credits manager address"));
+        return Err(unavailable(
+            MANAGER_CONFIGURE,
+            "a publication cannot be paid with credits on this node: the app and this node name different CreditsManager contracts",
+        ));
     }
     let collection_manager = manager_routes(chain_id)
         .map(|routes| routes.collection_manager)
@@ -400,9 +413,7 @@ pub async fn authorize(
         });
     }
     let quoted = UsdCents::new(quote.usd_cents);
-    let charged = quoted
-        .charge_for_quote()
-        .ok_or_else(|| ApiError::bad_request("The publication fee is out of range"))?;
+    let charged = quoted.charge_for_quote().ok_or_else(fee_out_of_range)?;
     let mana_usd = state.pricing.fetch_mana_usd().await?;
     let rate = ManaUsdRate::parse_usd_per_mana(&mana_usd).ok_or_else(|| {
         ApiError::Internal(format!(
@@ -419,9 +430,30 @@ pub async fn authorize(
             "CREDITS_CAP_HEADROOM_PCT or CREDITS_ORACLE_BUFFER_BPS out of range".to_string(),
         )
     })?;
+    let reference: ManaWei = sizing.cap(quoted).ok_or_else(fee_out_of_range)?;
+    let settles = ManaWei::new(
+        alloy_primitives::U256::from_str_radix(&quote.mana_wei, 10).map_err(|_| {
+            ApiError::Internal(format!(
+                "the publication's MANA price {:?} is not a number",
+                quote.mana_wei
+            ))
+        })?,
+    );
+    if settles > reference {
+        return Err(AuthorizeError::Unavailable {
+            source: super::feed::DIVERGED_SOURCE,
+            configure: super::feed::DIVERGED_CONFIGURE,
+            message: format!(
+                "at the rarities contract's own price this publication needs {} wei, above the {} wei its quote allows a credit to carry; try again later",
+                settles.get(),
+                reference.get()
+            ),
+        });
+    }
     let value: ManaWei = sizing
-        .cap(quoted)
-        .ok_or_else(|| ApiError::bad_request("The publication fee is out of range"))?;
+        .cap_for_need(settles)
+        .ok_or_else(fee_out_of_range)?
+        .min(reference);
     let recorded_rate = sizing.recorded_rate();
 
     let collection = quote.contract.to_string();

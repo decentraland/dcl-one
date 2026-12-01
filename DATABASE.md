@@ -3694,7 +3694,8 @@ second writer of that column, and the only one that writes it outside the
 insert. Only a request with no pledge of its own reaches that rebinding, so a
 late duplicate cannot send the relay back to the call it carries. A pledge
 whose `submitted_tx_hash` is set is left exactly as it is, neither rebound
-nor given up, and the request reserves its own. One that no longer fits is
+nor given up: the request is refused instead, so one draft never holds a
+second credit while the first can still be spent. One that no longer fits is
 `retired` there and a fresh pledge reserved; the retired row stays in the
 hold (`SUM(usd_cents)` over `authorized` and `retired`) until the sweep reads
 its expiry, because its credit can still be spent on chain until then. Two
