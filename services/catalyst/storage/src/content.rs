@@ -49,15 +49,11 @@ pub struct Storage {
 
 impl Storage {
     /// `root` is `STORAGE_ROOT_FOLDER`; blobs live under `<root>/contents/<shard>/<cid>`, the tree
-    /// the nginx `X-Accel-Redirect` alias serves from. Creates the tree and kicks off the orphaned
-    /// staging-file sweep in the background.
+    /// the nginx `X-Accel-Redirect` alias serves from. Creates the tree; opening it sweeps nothing
+    /// (see [`sweep_stale_staging`](Self::sweep_stale_staging)).
     pub async fn from_config(root: &Path) -> Result<Self, StorageError> {
         let (root, kind) = (root.join("contents"), "content");
         tokio::fs::create_dir_all(&root).await?;
-        let sweep_root = root.clone();
-        tokio::spawn(async move {
-            super::sweep_stale_staging(&sweep_root, kind).await;
-        });
         debug!(kind, root = %root.display(), "storage initialized");
         Ok(Self {
             known_shards: KnownShards::new(root.clone()),
@@ -70,6 +66,15 @@ impl Storage {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Removes the staging files of writers that died before their rename, answering how many.
+    /// Only files older than an hour go, and a process holding one open longer keeps it younger
+    /// ([`StagingGuard::keep_fresh`](crate::StagingGuard::keep_fresh)). `serve` runs it as the
+    /// leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one process per store
+    /// walks the shards.
+    pub async fn sweep_stale_staging(&self) -> usize {
+        super::sweep_stale_staging(&self.root, self.kind).await
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including
@@ -573,7 +578,7 @@ fn link_unsupported(error: &std::io::Error) -> bool {
 
 #[cfg(unix)]
 #[allow(unsafe_code, reason = "sets file times by path through libc")]
-fn set_times_to_now(path: &Path) -> std::io::Result<()> {
+pub(crate) fn set_times_to_now(path: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
 
     let path =
@@ -588,7 +593,7 @@ fn set_times_to_now(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_times_to_now(path: &Path) -> std::io::Result<()> {
+pub(crate) fn set_times_to_now(path: &Path) -> std::io::Result<()> {
     std::fs::File::options()
         .write(true)
         .open(path)?

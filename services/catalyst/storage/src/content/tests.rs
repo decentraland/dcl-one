@@ -552,9 +552,10 @@ async fn a_destroyed_shard_is_reported_to_every_concurrent_reader() {
 async fn cancelled_store_leaves_no_staging_file() {
     let (tmp, storage) = fresh("cancel").await;
     let tasks = tokio::runtime::Handle::current().metrics();
-    assert!(
-        catalyst_shared::test_wait::until(async || tasks.num_alive_tasks() == 0).await,
-        "the startup sweep never finished"
+    assert_eq!(
+        tasks.num_alive_tasks(),
+        0,
+        "opening the store spawns nothing"
     );
     let payload = Bytes::from(vec![3u8; 64 * 1024 * 1024]);
     let mut store = Box::pin(storage.store(HASH, payload));

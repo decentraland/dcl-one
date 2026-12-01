@@ -7,6 +7,10 @@
 //! Locally generated snapshots (`content::snapshot_gen`) are content-addressed
 //! and stored beside the other blobs. Peer snapshots use temporary staging files.
 //!
+//! Several processes may share one root. Staging names carry a random token per [`Storage`]
+//! ([`Storage::staging_path`]), and the staging sweep runs as the leased job
+//! [`STAGING_SWEEP_JOB`], never when a store opens.
+//!
 //! One guard: the store owns the moderation projection ([`Denylist`]) and every read that
 //! hands out bytes answers a listed hash as a miss ([`Storage`]), so the routes that serve the ONE
 //! store by hash (the content server, the worlds nest, the builder, the camera reel, the community
@@ -44,6 +48,7 @@ mod file_ids;
 pub mod gc;
 pub mod upload_spool;
 
+use content::set_times_to_now;
 pub use content::{FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
 pub use denylist::Denylist;
 pub use file_ids::FileIds;
@@ -337,19 +342,31 @@ async fn classify_absence(
 /// contains a `.`, so enumeration filters these out by the same rule that rejects any other junk).
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
-/// How old a staging file must be before the startup sweep treats it as an orphan.
+/// How old a staging file must be before the sweep ([`Storage::sweep_stale_staging`]) treats it
+/// as an orphan.
 ///
 /// A staging name says nothing about whether its writer is alive (its token is random and the
-/// writer may run on another host sharing the store), so age is the discriminator. Unlinking a live writer's staging file does not corrupt anything -- on
-/// POSIX its descriptor stays valid against the now-unnamed inode -- but the store then FAILS at the
-/// rename with `ENOENT`, so a careless sweep turns another process's healthy in-flight write into a
-/// spurious error. The threshold clears any plausible single-file write (a multi-GB asset onto a slow
-/// disk) and matches upstream's `ONE_HOUR_IN_MS`.
+/// writer may run on another host sharing the store), so age is the discriminator. Unlinking a
+/// live writer's staging file fails its store at the rename with `ENOENT`, and on a network file
+/// system it can also fail a reader holding the file open. The threshold clears any plausible
+/// single-file write (a multi-GB asset onto a slow disk) and matches upstream's `ONE_HOUR_IN_MS`;
+/// a file kept open longer than that is kept young by its holder ([`StagingGuard::keep_fresh`]).
 ///
 /// The sweep also backstops what [`create_staging_file`]'s hand-off cannot cover: a cancellation
-/// during runtime shutdown, where the task owning the guard may never be polled again, leaves residue
-/// that only the next start reclaims.
+/// during runtime shutdown, where the task owning the guard may never be polled again, leaves
+/// residue that only a later sweep reclaims.
 pub(crate) const STAGING_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// The leased job that runs [`Storage::sweep_stale_staging`]: one process per store walks it.
+pub const STAGING_SWEEP_JOB: &str = "storage-staging-sweep";
+
+/// Pause between two sweeps. Orphans come only from crashed or cancelled writers, and a sweep
+/// lists every shard directory, which a network file system bills per metadata operation.
+pub const STAGING_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// How often [`StagingGuard::keep_fresh`] sets its file's modified time to now: well inside
+/// [`STAGING_ORPHAN_AGE`], so a late or slow refresh still lands before the sweep would act.
+const STAGING_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Names one [`Storage`]'s staging files `<base>.<token>.<seq>.tmp`. The token is random per
 /// instance, so processes sharing a store never pick the same name, even when every one of them
@@ -389,11 +406,16 @@ impl StagingNames {
 pub struct StagingGuard {
     path: PathBuf,
     armed: bool,
+    refresh: Option<tokio::task::AbortHandle>,
 }
 
 impl StagingGuard {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+        Self {
+            path,
+            armed: true,
+            refresh: None,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -404,10 +426,31 @@ impl StagingGuard {
     pub fn disarm(&mut self) {
         self.armed = false;
     }
+
+    /// Keeps the staging file younger than [`STAGING_ORPHAN_AGE`] for as long as this guard lives,
+    /// so the sweep leaves it: for a file held open after its write, which no longer updates its
+    /// modified time (the peer-snapshot spool, read for as long as its pass runs).
+    pub fn keep_fresh(&mut self) {
+        let path = self.path.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(STAGING_REFRESH_INTERVAL).await;
+                let path = path.clone();
+                let refreshed = tokio::task::spawn_blocking(move || set_times_to_now(&path)).await;
+                if let Ok(Err(error)) = refreshed {
+                    warn!(%error, "could not refresh a held staging file");
+                }
+            }
+        });
+        self.refresh = Some(task.abort_handle());
+    }
 }
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
+        if let Some(refresh) = &self.refresh {
+            refresh.abort();
+        }
         if !self.armed {
             return;
         }
@@ -453,10 +496,11 @@ pub async fn create_staging_file(
     }
 }
 
-/// Removes staging files left behind by writers that died before their rename.
+/// Removes staging files older than [`STAGING_ORPHAN_AGE`], left behind by writers that died
+/// before their rename. See [`Storage::sweep_stale_staging`].
 ///
-/// Best effort: every error is skipped, because a store that cannot be swept is still a store that
-/// must open. Costs one `readdir` per EXISTING shard, once per process -- bounded by 65,536.
+/// Best effort: every error is skipped. Costs one `readdir` per EXISTING shard -- bounded by
+/// 65,536.
 pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
     let started = std::time::Instant::now();
     let mut swept = 0usize;
@@ -506,7 +550,7 @@ pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
             root = %root.display(),
             swept,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "removed orphaned staging files from a previous run"
+            "removed orphaned staging files"
         );
     }
     swept
@@ -685,6 +729,64 @@ mod tests {
             "a staging file young enough to be a live write from another process is kept"
         );
         assert!(content.exists(), "real content is never touched");
+
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    /// A staging file held open past its write (the peer-snapshot spool) outlives the orphan age
+    /// while its guard lives, so another process's sweep leaves it; once dropped, it is removed.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_staging_file_stays_young_until_its_guard_drops() {
+        let root =
+            std::env::temp_dir().join(format!("catalyst-held-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&root).await.unwrap();
+        let blob = resolve_file_path(
+            storage.root(),
+            "QmcoQSrVoi8CKSwiRyJ3MPYyN1AUiLjHiAtYCUGoBr8JM4",
+        )
+        .unwrap();
+        tokio::fs::create_dir_all(blob.parent().unwrap())
+            .await
+            .unwrap();
+        let (file, mut guard) = create_staging_file(storage.staging_path(&blob, "held"))
+            .await
+            .unwrap();
+        drop(file);
+        guard.keep_fresh();
+        let path = guard.path().to_path_buf();
+        let aged = || {
+            std::fs::metadata(&path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .unwrap_or_default()
+                >= STAGING_ORPHAN_AGE
+        };
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * STAGING_ORPHAN_AGE)
+            .unwrap();
+        assert!(aged());
+
+        // Let the refresher start its wait before the clock moves past it.
+        tokio::task::yield_now().await;
+        tokio::time::advance(STAGING_REFRESH_INTERVAL).await;
+        for _ in 0..500 {
+            tokio::task::yield_now().await;
+            if !aged() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!aged(), "the holder refreshed it");
+        assert_eq!(storage.sweep_stale_staging().await, 0);
+        assert!(path.exists());
+
+        drop(guard);
+        assert!(!path.exists(), "the guard still removes it");
 
         let _ = tokio::fs::remove_dir_all(&root).await;
     }

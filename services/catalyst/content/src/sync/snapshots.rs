@@ -709,7 +709,7 @@ pub async fn deploy_entities_from_snapshot(
     };
 
     tokio::pin!(cancelled);
-    let file = tokio::select! {
+    let mut file = tokio::select! {
         biased;
         _ = &mut cancelled => return Err(SyncError::Stopped),
         result = download_snapshot_file(
@@ -721,6 +721,8 @@ pub async fn deploy_entities_from_snapshot(
             retry_wait_ms,
         ) => result?,
     };
+    // Reading it can outlast the staging sweep's age floor on a first sync.
+    file.keep_fresh();
     if storage.withholds(snapshot_hash) {
         return Err(SyncError::EntityNotFound {
             entity_id: snapshot_hash.to_string(),
@@ -866,8 +868,9 @@ impl DecodedSink for SnapshotSpool {
 }
 
 /// A snapshot body streamed into a staging file and hashed as it is decoded.
-/// The reader owns the guard, which unlinks the file when reading ends. The
-/// store's startup sweep reclaims abandoned staging files after a crash.
+/// The reader owns the guard, which keeps the file young while it is read
+/// and unlinks it when reading ends. The store's leased staging sweep
+/// reclaims abandoned staging files after a crash.
 struct SpooledSnapshot {
     guard: StagingGuard,
     stats: BodyStats,

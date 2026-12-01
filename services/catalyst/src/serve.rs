@@ -658,6 +658,23 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             content::create_entity::reclaim_stale_spool(&spool_root, stale_after).await;
         });
     }
+    // Staging files of blob writers that died before their rename: one
+    // process per store walks it, since every pod sharing the store would
+    // otherwise list all of its shards.
+    {
+        let storage = storage.clone();
+        jobs.spawn_periodic_leased(
+            storage::STAGING_SWEEP_JOB,
+            jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
+            move |_ctx| {
+                let storage = storage.clone();
+                async move {
+                    storage.sweep_stale_staging().await;
+                    Ok(())
+                }
+            },
+        );
+    }
     // Expired partial uploads (content::partial_deployments) are reclaimed
     // only where they can be made: a node taking local writes.
     if config.writes.content_writes() {
