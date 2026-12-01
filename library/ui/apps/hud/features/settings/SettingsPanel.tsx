@@ -93,8 +93,9 @@ function TabGlyph({ category }: { category: string }): React.JSX.Element {
 // takes goes under the heading without a `match` (the last heading if every one has a `match`), so
 // no row is ever left out. A category without a table is one unheaded grid (as the reference's
 // Chat tab is).
-// The four scene loading rings, which count parcels.
-const SCENE_LOADING_ROWS = /^(live scene|near lod|far lod|imposter) ring$/i
+// The four scene loading rings, which count parcels; their section also holds the switch above them.
+const RING_NAMES = '(live scene|near lod|far lod|imposter) ring'
+const SCENE_LOADING_ROWS = new RegExp(`^${RING_NAMES}$`, 'i')
 const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   graphics: [
     { title: 'Experimental', match: /experimental/i },
@@ -112,7 +113,7 @@ const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   performance: [
     { title: 'General' },
     { title: 'Avatars', match: /avatars/i },
-    { title: 'Scene Loading', match: /^((live scene|near lod|far lod|imposter) ring|distant scene rendering)$/i }
+    { title: 'Scene Loading', match: new RegExp(`^(${RING_NAMES}|distant scene rendering)$`, 'i') }
   ],
   controls: [{ title: 'Mouse' }, { title: 'Point At', match: /point|marker/i }]
 }
