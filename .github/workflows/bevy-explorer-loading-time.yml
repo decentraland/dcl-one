@@ -103,7 +103,9 @@ jobs:
         run: |
           node scripts/loading-time.ts
           Get-Content report/loading-time/summary.md | Add-Content -Path $env:GITHUB_STEP_SUMMARY
-      # Kept per run: a week of runs is the comparison the thresholds are set from.
+      # Kept per run: a week of runs is the comparison the thresholds are set from. A re-run of
+      # this job replaces the run's readings (the artifact name stays the run's), so the issue job
+      # never files from an earlier attempt's.
       - name: Upload the readings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,6 +113,7 @@ jobs:
           name: bevy-explorer-loading-time-${{ github.run_id }}
           path: apps/bevy-explorer/e2e/report/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 90
   # timeout-minutes counts only once a job starts: a measuring job that never leaves the queue (the
   # runner offline, or busy with the scenarios job) would wait 24 hours and file nothing. Past the
