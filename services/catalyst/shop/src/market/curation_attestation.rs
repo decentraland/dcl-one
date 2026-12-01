@@ -2456,7 +2456,9 @@ fn by_event<'c>(
 /// Records each disagreement of `verdicts` under `scan`, one row per event
 /// (an event seen again keeps one, with its latest reason and scan), and
 /// drops its deferral: only for a candidate the scan still covers as it was
-/// judged ([`covered`]). The disagreements recorded.
+/// judged ([`covered`]), and not for one that has its row (written by
+/// another attempt meanwhile): a row stands, as a dispute does. The
+/// disagreements recorded.
 async fn record_disagreements<'c>(
     tx: &mut PgConnection,
     scan: &Scan,
@@ -2473,6 +2475,8 @@ async fn record_disagreements<'c>(
              WHERE EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
                            WHERE v.network = $1 AND v.scan_id = $5 AND v.block_number = u.b \
                              AND v.log_index = u.l AND v.event_digest = u.d) \
+               AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x \
+                               WHERE x.network = $1 AND x.block_number = u.b AND x.log_index = u.l) \
              ON CONFLICT (network, block_number, log_index) DO UPDATE SET reason = EXCLUDED.reason, \
                  scan_id = EXCLUDED.scan_id, seen_at = timezone('UTC', now()) \
              RETURNING block_number, log_index), \
@@ -2521,6 +2525,8 @@ struct Saved {
 /// ([`fenced`]): each confirmed row written, resolved, if its stored event
 /// is still the one confirmed (every field the confirmation compared, and
 /// its block time), if the scan still covers that candidate ([`covered`]),
+/// if this scan has not disputed it (a dispute is final within its scan; a
+/// later scan's confirmation clears an earlier scan's dispute),
 /// and, when its log came from kept evidence, if that kept row is still
 /// there for this candidate (its position, transaction and checked
 /// identity), with that event's disagreement and deferral cleared in the
@@ -2649,6 +2655,9 @@ async fn save(
                    AND EXISTS (SELECT 1 FROM shop.curation_attestation_covered v \
                                WHERE v.network = $1 AND v.scan_id = $16 AND v.block_number = u.b \
                                  AND v.log_index = u.l AND v.event_digest = u.d) \
+                   AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement s \
+                                   WHERE s.network = $1 AND s.scan_id = $16 AND s.block_number = u.b \
+                                     AND s.log_index = u.l) \
                  ON CONFLICT (network, block_number, log_index) DO NOTHING \
                  RETURNING block_number, log_index), \
              cleared AS ( \

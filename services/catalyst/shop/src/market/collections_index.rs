@@ -9212,6 +9212,73 @@ mod tests {
         }
     }
 
+    /// A settlement in flight does not undo another attempt's of the same
+    /// scan: a confirmation landing after a dispute of this scan publishes
+    /// nothing and leaves the dispute standing (until a later scan confirms
+    /// the event, which clears it), and a contradiction landing after the
+    /// event got its row disputes nothing. Each other write lands as this
+    /// attempt's log read is answered.
+    #[tokio::test]
+    async fn a_settlement_in_flight_does_not_undo_another() {
+        let fixture = curation_fixture();
+        let later = fixture_hash(&fixture, "0x3c860d157e");
+        for case in [
+            "a confirmation after a dispute",
+            "a contradiction after a row",
+        ] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            pre_upgrade(&pool, &fixture).await;
+            let mut txs = fixture["transactions"].clone();
+            let meanwhile = if case == "a confirmation after a dispute" {
+                "INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
+                 SELECT 'matic', 97780435, 8, 'missing: another attempt', scan_id FROM shop.curation_attestation"
+                    .to_string()
+            } else {
+                txs[&later]["input"] = json!(format!("0x81c9308e{}", "00".repeat(32)));
+                txs[&later]["from"] = json!(OLDER);
+                format!(
+                    "INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved) \
+                     VALUES ('matic', 97780435, 8, '{}', 0, true)",
+                    later.to_ascii_lowercase()
+                )
+            };
+            let (rpc_url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
+            let (graph_url, _) = graph_rpc(graph_of(&fixture)).await;
+            *chain.meanwhile.lock().unwrap() = Some((pool.clone(), vec![meanwhile]));
+            repair(&pool, &rpc_url, &graph_url, 1000).await;
+            assert!(chain.meanwhile.lock().unwrap().is_none(), "{case}: landed");
+            let state = || async {
+                sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT (SELECT count(*) FROM shop.collection_event_tx \
+                             WHERE block_number = 97780435 AND log_index = 8 AND resolved), \
+                            (SELECT count(*) FROM shop.curation_disagreement \
+                             WHERE block_number = 97780435 AND log_index = 8)",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            if case == "a confirmation after a dispute" {
+                assert_eq!(state().await, (0, 1), "{case}: (row, dispute)");
+                // The next scan confirms it, and clears the dispute.
+                sqlx::query(
+                    "UPDATE shop.curation_attestation \
+                     SET negatives_at = timezone('UTC', now()) - interval '2 days', debt_checked_at = NULL",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(repair(&pool, &rpc_url, &graph_url, 1000).await.confirmed, 1);
+                assert_eq!(state().await, (1, 0), "{case}: recovered by the next scan");
+                assert_eq!(scan_id(&pool).await, 2);
+            } else {
+                assert_eq!(state().await, (1, 0), "{case}: (row, dispute)");
+            }
+        }
+    }
+
     /// A read that finds the event's log ends its run of empty answers,
     /// though the attempt's time runs out before the log's transaction is
     /// read: the log's evidence is kept, and the run is gone.
