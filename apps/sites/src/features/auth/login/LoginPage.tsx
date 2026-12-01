@@ -351,7 +351,8 @@ export default function LoginPage({
       // Closing the wait, or starting another way in, moves the attempt on: this check's answer is then dropped.
       void checkClockSync(authApiUrl).then((inSync) => {
         if (attempt.current !== mine) return;
-        if (inSync) {
+        // Only a clock the relay disagrees with is said; one it couldn't check for (null) goes on.
+        if (inSync !== false) {
           goOn(identity);
           return;
         }

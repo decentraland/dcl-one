@@ -31,14 +31,14 @@ describe("checkClockSync", () => {
     expect(await checkClockSync("/auth-api", answer({ timestamp: Date.now() + 2 * 60_000 }) as unknown as typeof fetch)).toBe(false);
   });
 
-  it("never stands in the way when it can't tell: an error, a failed answer, no timestamp", async () => {
+  it("says it couldn't tell (null), never that the clocks agree, on an error, a failed answer or no timestamp", async () => {
     const failing = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
     });
-    expect(await checkClockSync("/auth-api", failing as unknown as typeof fetch)).toBe(true);
-    expect(await checkClockSync("/auth-api", answer({ error: "down" }, 503) as unknown as typeof fetch)).toBe(true);
-    expect(await checkClockSync("/auth-api", answer({ timestamp: "soon" }) as unknown as typeof fetch)).toBe(true);
-    expect(await checkClockSync("/auth-api", answer(null) as unknown as typeof fetch)).toBe(true);
+    expect(await checkClockSync("/auth-api", failing as unknown as typeof fetch)).toBeNull();
+    expect(await checkClockSync("/auth-api", answer({ error: "down" }, 503) as unknown as typeof fetch)).toBeNull();
+    expect(await checkClockSync("/auth-api", answer({ timestamp: "soon" }) as unknown as typeof fetch)).toBeNull();
+    expect(await checkClockSync("/auth-api", answer(null) as unknown as typeof fetch)).toBeNull();
   });
 
   // A fetch that answers only when its signal aborts, or never, as a stalled connection would.
@@ -72,7 +72,7 @@ describe("checkClockSync", () => {
         for (const [name, make] of [["no headers", stalled], ["no end to the body", endlessBody], ["a deaf fetch", deaf]] as const) {
           const fetchImpl = make();
           const run = () => {
-            let settled: boolean | undefined;
+            let settled: boolean | null | undefined;
             const check = checkClockSync("/auth-api", fetchImpl as unknown as typeof fetch).then((inSync) => (settled = inSync));
             return { check, settled: () => settled };
           };
@@ -81,7 +81,7 @@ describe("checkClockSync", () => {
           expect(settled(), `${name}, legacy ${legacy}: still waiting`).toBeUndefined();
           await vi.advanceTimersByTimeAsync(1);
           await check;
-          expect(settled(), `${name}, legacy ${legacy}`).toBe(true);
+          expect(settled(), `${name}, legacy ${legacy}`).toBeNull();
           const signal = (fetchImpl.mock.calls[0] as unknown[] | undefined)?.[1] as RequestInit | undefined;
           expect(signal?.signal?.aborted, `${name}, legacy ${legacy}: request aborted`).toBe(true);
         }
@@ -105,7 +105,7 @@ describe("checkClockSync", () => {
   it("lets go of a failed answer's unread body", async () => {
     const res = new Response(JSON.stringify({ error: "down" }), { status: 503 });
     const cancel = vi.spyOn(res.body!, "cancel");
-    expect(await checkClockSync("/auth-api", vi.fn(async () => res) as unknown as typeof fetch)).toBe(true);
+    expect(await checkClockSync("/auth-api", vi.fn(async () => res) as unknown as typeof fetch)).toBeNull();
     expect(cancel).toHaveBeenCalledOnce();
   });
 });
