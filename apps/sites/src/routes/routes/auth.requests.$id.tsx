@@ -62,6 +62,8 @@ import {
 import { runExclusive } from "../lib/auth-reentrancy";
 import { hasWalletConnect, pairWalletConnectForApproval } from "@/data/lib/auth/walletconnect";
 import {
+  pairsPhoneWallet,
+  SignedByAnotherAccount,
   WALLETCONNECT_METHODS,
   walletConnectChainFor,
   walletConnectRequestProvider,
@@ -194,14 +196,15 @@ const INVALID_DEEP_LINK_ID_MESSAGE = "The sign-in link is invalid.";
 const SIGN_OUT_FAILED_MESSAGE =
   "This browser couldn't sign out of its current account. Sign out, then start the sign-in again from the app.";
 
-/** Whether the app asked for WalletConnect (`?loginMethod=`), in any of the spellings upstream accepts. */
-function isWalletConnectMethod(loginMethod: string): boolean {
-  return ["walletconnect", "wallet-connect", "wallet_connect"].includes(loginMethod.toLowerCase());
-}
-
+// What a phone wallet can't approve from here. Nothing is told for it: the request stays open, to be approved from a
+// device whose browser has a wallet.
 const WALLETCONNECT_TRANSACTION =
-  "A wallet paired through WalletConnect can sign a message here, but can't send this transaction from here.";
-const WALLETCONNECT_CHAIN = "A wallet paired through WalletConnect can't sign for this request's network from here.";
+  "A wallet paired through WalletConnect can sign a message here, but can't send this transaction from here. The request is still open: approve it from a device with a wallet in its browser.";
+const WALLETCONNECT_CHAIN =
+  "A wallet paired through WalletConnect can't sign for this request's network from here. The request is still open: approve it from a device with a wallet in its browser.";
+// The phone wallet's five minutes ran out before it answered, or as it did: nothing was sent, and nothing is told.
+const WALLETCONNECT_TIMED_OUT =
+  "The phone wallet didn't answer in time, so nothing was signed or sent. The request is still open: approve it again to pair a new session.";
 
 const RDNS_BY_METHOD: Record<string, string> = {
   metamask: "io.metamask",
@@ -814,11 +817,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   }, [request, purchaseDeadline]);
 
   // A wallet account approves through WalletConnect when the app asked for it, or when this browser has no wallet of its
-  // own: a phone wallet pairs through a code, for this approval only.
-  const viaWalletConnect =
-    walletConnectReady &&
-    (isWalletConnectMethod(loaded.loginMethod) || walletName === null) &&
-    (route?.kind === "relayed" || !request || WALLETCONNECT_METHODS.has(request.method) || walletName === null);
+  // own: a phone wallet pairs through a code, for this approval only. The approval follows the same rule
+  // (pairsPhoneWallet), read again when it starts.
+  const viaWalletConnect = pairsPhoneWallet({
+    offered: walletConnectReady,
+    loginMethod: loaded.loginMethod,
+    browserWallet: walletName !== null,
+    relayed: route?.kind === "relayed",
+    method: request?.method ?? null,
+  });
 
   const onApprove = useCallback(async () => {
     if (!request) return;
@@ -888,10 +895,13 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       // A relayed call is a signature (the relay's MetaTransaction), which a phone wallet can give; a plain transaction
       // can't go over WalletConnect, so it stays with this browser's wallet when there is one.
       const relayed = route?.kind === "relayed" ? route : null;
-      const pairsPhone =
-        walletConnectReady &&
-        (isWalletConnectMethod(loaded.loginMethod) || !walletHere) &&
-        (relayed !== null || WALLETCONNECT_METHODS.has(request.method) || !walletHere);
+      const pairsPhone = pairsPhoneWallet({
+        offered: walletConnectReady,
+        loginMethod: loaded.loginMethod,
+        browserWallet: walletHere,
+        relayed: relayed !== null,
+        method: request.method,
+      });
       try {
         if (signer.kind === "browser" && pairsPhone) {
           // Paired for the signature the wallet is asked for, on the chain it signs for, so the wallet's own check of the
@@ -906,12 +916,9 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
               : WALLETCONNECT_METHODS.has(request.method)
                 ? walletConnectChainFor(request.method, request.params)
                 : null;
+          // Nothing a phone wallet could sign: the request stays open for a device that can approve it.
           if (chainId === null) {
-            const message = WALLETCONNECT_METHODS.has(request.method) ? WALLETCONNECT_CHAIN : WALLETCONNECT_TRANSACTION;
-            if (request.sender) {
-              await authApi.reportOutcome(loaded.id, { sender: request.sender, error: { code: UNSUPPORTED_METHOD, message } });
-            }
-            setError(message);
+            setError(WALLETCONNECT_METHODS.has(request.method) ? WALLETCONNECT_CHAIN : WALLETCONNECT_TRANSACTION);
             setPhase("error");
             return;
           }
@@ -1130,6 +1137,15 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           // waits. A Cancel goes back to the request; a page that left has nothing to show.
           if (pairingAborted?.aborted) {
             if (mountedRef.current) setPhase("ready");
+            return;
+          }
+          // The phone wallet answered for another account than the one it paired as, or its session's five minutes ran
+          // out first: nothing was sent, and nothing is told, as for a pairing that timed out. The request still waits.
+          if (cause instanceof SignedByAnotherAccount || (pairingAborted !== null && isSessionTimeout(cause))) {
+            if (mountedRef.current) {
+              setError(cause instanceof SignedByAnotherAccount ? cause.message : WALLETCONNECT_TIMED_OUT);
+              setPhase("ready");
+            }
             return;
           }
           // The wallet refused, or failed before anything was sent. For a relayed request that answer goes through its
@@ -2116,6 +2132,11 @@ function shorten(address: string): string {
       ? address
       : `${address.slice(0, 6)}\u{2026}${address.slice(-4)}`;
   return escapeUnreadableTypedDataText(cut);
+}
+
+/** A WalletConnect session's own deadline (web-core's `TimeoutError`), which came before anything was posted. */
+function isSessionTimeout(err: unknown): boolean {
+  return (err as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
 function isUserRejection(err: unknown): boolean {
