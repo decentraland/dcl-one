@@ -82,6 +82,55 @@ describe('Avatar', () => {
     expect(FakeImage.probes).toHaveLength(1)
   })
 
+  describe('when the last Avatar showing a failed picture unmounts', () => {
+    it('should leave no retry timer that builds a probe after teardown', () => {
+      const { unmount } = render(<Avatar src="https://faces/f.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      unmount()
+      // the test environment is gone: a probe built now throws, as it did after a test file's teardown
+      vi.stubGlobal('Image', undefined)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(() => vi.advanceTimersByTime(600_000)).not.toThrow()
+      expect(FakeImage.probes).toHaveLength(0)
+    })
+
+    it('should keep probing while another Avatar still shows it', () => {
+      const { unmount } = render(<Avatar src="https://faces/g.png" name="robtfm" />)
+      render(<Avatar src="https://faces/g.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      unmount()
+      act(() => nextProbe().onload?.())
+      expect(imgs()).toHaveLength(1)
+    })
+
+    it('should resume the retry when the picture is shown again', () => {
+      const { unmount } = render(<Avatar src="https://faces/h.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      unmount()
+      act(() => vi.advanceTimersByTime(600_000))
+      expect(FakeImage.probes).toHaveLength(0)
+
+      render(<Avatar src="https://faces/h.png" name="robtfm" />)
+      expect(imgs()).toHaveLength(0)
+      act(() => nextProbe().onload?.())
+      expect(imgs()).toHaveLength(1)
+    })
+
+    it('should schedule nothing when a probe in flight fails after the unmount, and resume on the next mount', () => {
+      const { unmount } = render(<Avatar src="https://faces/i.png" name="robtfm" />)
+      fireEvent.error(imgs()[0])
+      const probe = nextProbe()
+      unmount()
+      probe.onerror?.()
+      expect(vi.getTimerCount()).toBe(0)
+
+      render(<Avatar src="https://faces/i.png" name="robtfm" />)
+      expect(imgs()).toHaveLength(0)
+      act(() => nextProbe().onload?.())
+      expect(imgs()).toHaveLength(1)
+    })
+  })
+
   it('shows a different picture straight away', () => {
     const { rerender } = render(<Avatar src="https://faces/c.png" name="robtfm" />)
     fireEvent.error(imgs()[0])
