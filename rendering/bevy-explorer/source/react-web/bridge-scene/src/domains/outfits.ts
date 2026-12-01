@@ -11,7 +11,8 @@
 //          a preview's and an equip's lasts until the Backpack's avatar has loaded the outfit
 //   pictures → localStorage, per account and slot: kept on this device, never deployed. A missing
 //              one (another device's outfit, another explorer's) is taken off screen while the
-//              Saved Outfits are shown (showOutfits), or once the outfit is on the avatar
+//              Saved Outfits are shown (showOutfits), or once the outfit is on the avatar. Outfits
+//              are shown at once; pictures the storage was not open for follow when it opens
 //   preview → the Backpack's look, as an equip, until restoreOutfitPreview puts back the look from
 //             before the first preview (the page: leaving Saved Outfits, closing the Backpack);
 //             revertAvatar (the page, Revert) forgets that look with the draft it drops
@@ -92,7 +93,6 @@ function storageOpen(): boolean {
   }
 }
 
-// The first read starts the storage's opening.
 async function storageReady(): Promise<boolean> {
   for (let waited = 0; ; waited += STORAGE_PROBE_FRAMES) {
     if (storageOpen()) return true
@@ -232,9 +232,12 @@ function forgetPreview(): void {
 // Bumped when the Saved Outfits show or hide and on account changes: only the latest walk over the
 // missing pictures goes on.
 let picturing = 0
+// Counts account changes: pictures that turn up late for an earlier account are not shown.
+let accounts = 0
 identity.onChange(() => {
   forgetPreview()
   picturing++
+  accounts++
 })
 
 // A stored colour's alpha never reaches the look.
@@ -303,12 +306,21 @@ export function registerOutfits(ctx: Ctx): void {
       console.error('[outfits] read failed', e)
       return EMPTY
     })
-    // The page asks once: pictures read before the storage opened would never show.
-    await storageReady()
+    const open = storageOpen()
     await emit(me.userId, metadata)
+    if (open) return
+    // The page asks once: the pictures follow when the storage opens, if it does. A save or delete
+    // meanwhile has shown its own.
+    const account = accounts
+    if (!(await storageReady()) || account !== accounts) return
+    await serially(async () => {
+      const now = await loadMetadata(me.userId, me.isGuest).catch(() => null)
+      if (now == null || account !== accounts) return
+      if (!now.outfits.some((o) => thumbnailOf(me.userId, o.slot, o.outfit) != null)) return
+      await emit(me.userId, now)
+    })
   })
 
-  // One picture at a time; hiding the Saved Outfits, or another account, stops the walk.
   ctx.on('showOutfits', async (msg) => {
     const walk = ++picturing
     if (!msg.shown) return

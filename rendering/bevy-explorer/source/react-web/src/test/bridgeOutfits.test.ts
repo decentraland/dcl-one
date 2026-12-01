@@ -46,7 +46,6 @@ function storedPicture(value: string): string {
 function keep(slot: number, wearables: string[], picture: string = PICTURE): void {
   storage.set(`outfit-thumb:0xa:${slot}`, JSON.stringify({ outfit: lookPrint(wearables), picture }))
 }
-/** The picture this device keeps for slot `slot` of player 0xA. */
 function pictureIn(slot: number): string | undefined {
   const value = storage.get(`outfit-thumb:0xa:${slot}`)
   return value == null ? undefined : storedPicture(value)
@@ -73,11 +72,12 @@ vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({
 const captureAvatarThumbnail = vi.fn<() => Promise<string | null>>()
 const lookShown = vi.fn<() => Promise<void>>()
 const renderOutfitPicture = vi.fn<(look: Partial<AvatarLook>) => Promise<string | null>>()
+const waitFrames = vi.fn<() => Promise<void>>()
 vi.mock('../../bridge-scene/src/domains/avatarPreview', () => ({
   captureAvatarThumbnail: () => captureAvatarThumbnail(),
   lookShown: () => lookShown(),
   renderOutfitPicture: (look: Partial<AvatarLook>) => renderOutfitPicture(look),
-  waitFrames: async () => {}
+  waitFrames: () => waitFrames()
 }))
 let accountChanged: () => void = () => {}
 vi.mock('../../bridge-scene/src/identity', () => ({
@@ -143,6 +143,7 @@ describe('the bridge outfits domain', () => {
     captureAvatarThumbnail.mockResolvedValue(PICTURE)
     renderOutfitPicture.mockResolvedValue(PICTURE)
     lookShown.mockResolvedValue(undefined)
+    waitFrames.mockResolvedValue(undefined)
     editLook.mockImplementation((change) => {
       if (look != null) look = { ...look, ...change }
     })
@@ -577,6 +578,15 @@ describe('the bridge outfits domain', () => {
       expect(lastOutfits()).toEqual(shown(stored))
     })
 
+    it('should show them without waiting for the storage, and once', async () => {
+      const { request, sent } = await bridge()
+      // the wait for the storage never ends
+      waitFrames.mockReturnValue(new Promise(() => {}))
+      void request({ kind: 'getOutfits' })
+      await vi.waitFor(() => expect(waitFrames).toHaveBeenCalled())
+      expect(sent.filter((m) => m.kind === 'outfits')).toEqual([{ kind: 'outfits', metadata: shown(stored) }])
+    })
+
     it('should take no picture while the Saved Outfits are shown', async () => {
       const { request } = await bridge()
       await request({ kind: 'showOutfits', shown: true })
@@ -600,10 +610,52 @@ describe('the bridge outfits domain', () => {
       localStorage.getItem.mockImplementation((key: string) => storage.get(key) ?? null)
     })
 
-    it('should show the outfits with the pictures kept on this device', async () => {
-      const { request, lastOutfits } = await bridge()
+    /** The storage stays closed, the wait for it pending, until the returned function is called. */
+    const closedUntilOpened = (): (() => void) => {
+      let open = false
+      let waited: () => void = () => {}
+      localStorage.getItem.mockImplementation((key: string) => {
+        if (!open) throw new Error("localStorage is not available: the player's storage is not open")
+        return storage.get(key) ?? null
+      })
+      waitFrames.mockReturnValueOnce(new Promise((resolve) => (waited = resolve)))
+      return () => {
+        open = true
+        waited()
+      }
+    }
+
+    it('should show the outfits at once, then with the pictures kept on this device', async () => {
+      const { request, sent } = await bridge()
       await request({ kind: 'getOutfits' })
-      expect(lastOutfits()?.outfits.find((o) => o.slot === 0)?.thumbnail).toBe(PICTURE)
+      const pictures = sent.flatMap((m) => (m.kind === 'outfits' ? [m.metadata.outfits.find((o) => o.slot === 0)?.thumbnail] : []))
+      expect(pictures).toEqual([undefined, PICTURE])
+    })
+
+    describe('and the player saves an outfit before it has opened', () => {
+      it('should show the saved outfit with the pictures', async () => {
+        const { request, lastOutfits } = await bridge()
+        const opened = closedUntilOpened()
+        const asked = request({ kind: 'getOutfits' })
+        await vi.waitFor(() => expect(waitFrames).toHaveBeenCalled())
+        await request({ kind: 'saveOutfit', slot: 1 })
+        opened()
+        await asked
+        expect(lastOutfits()?.outfits.map((o) => [o.slot, o.thumbnail])).toEqual([[0, PICTURE], [1, PICTURE]])
+      })
+    })
+
+    describe('and another account signs in before it has opened', () => {
+      it('should not show the earlier account its pictures', async () => {
+        const { request, sent } = await bridge()
+        const opened = closedUntilOpened()
+        const asked = request({ kind: 'getOutfits' })
+        await vi.waitFor(() => expect(waitFrames).toHaveBeenCalled())
+        accountChanged()
+        opened()
+        await asked
+        expect(sent.filter((m) => m.kind === 'outfits')).toHaveLength(1)
+      })
     })
   })
 

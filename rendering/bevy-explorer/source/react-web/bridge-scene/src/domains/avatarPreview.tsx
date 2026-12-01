@@ -1020,8 +1020,10 @@ function applyFraming(f: { range: number; centerY: number }, z: number = zoom, s
   Transform.getMutable(cameraEntity).position = Vector3.create(8, centre + PITCH_DROP, 8 - CAMERA_DISTANCE)
 }
 
-// One picture at a time: the engine captures the first camera it finds on the capture layer.
+// One picture at a time on each layer: the engine captures the first camera it finds on the layer it
+// is asked for. An off-screen picture waits for its avatar to load, so the Backpack's have their own queue.
 let capturing: Promise<unknown> = Promise.resolve()
+let picturingOutfits: Promise<unknown> = Promise.resolve()
 
 /** The Backpack's preview avatar, whole body, from its front, without the podium, as a PNG data URL — or
  *  null when the Backpack's preview isn't open or the engine can't capture. The preview on show stays as
@@ -1043,11 +1045,10 @@ async function takeThumbnail(): Promise<string | null> {
 }
 
 /** `look`'s picture, framed as the Backpack's, taken off screen as a PNG data URL. Null when the
- *  avatar didn't load whole, so no picture shows an outfit with parts missing. Shares the capture
- *  queue with the Backpack's pictures. */
+ *  avatar didn't load whole, so no picture shows an outfit with parts missing. */
 export async function renderOutfitPicture(look: WornLook): Promise<string | null> {
-  const picture = capturing.then(async () => await takeOutfitPicture(look))
-  capturing = picture.catch(() => null)
+  const picture = picturingOutfits.then(async () => await takeOutfitPicture(look))
+  picturingOutfits = picture.catch(() => null)
   return await picture
 }
 
