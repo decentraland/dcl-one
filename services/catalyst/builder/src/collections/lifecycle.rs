@@ -222,6 +222,7 @@ struct Snapshot {
 async fn snapshot(
     conn: &mut sqlx::PgConnection,
     clock: &chain_state::Clock,
+    chain: i64,
     id: Uuid,
 ) -> Result<Snapshot, ApiError> {
     let view = chain_state::for_decision(conn, clock, chain).await?;
@@ -333,7 +334,13 @@ pub async fn publish(
             chain_state::for_decision(&mut tx, &state.items.clock, state.settings.network.chain_id)
                 .await?;
         access::confirm_collection_sync(&mut tx, &view, state, sync).await?;
-        let now = snapshot(&mut tx, &state.items.clock, id).await?;
+        let now = snapshot(
+            &mut tx,
+            &state.items.clock,
+            state.settings.network.chain_id,
+            id,
+        )
+        .await?;
         let same_items = now
             .items
             .iter()

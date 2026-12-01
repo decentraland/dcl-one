@@ -977,6 +977,7 @@ pub async fn read_collection(
             return match own_draft_while_stale(
                 &mut conn,
                 &state.items.clock,
+                chain,
                 signer,
                 id,
                 providers(&registry),
