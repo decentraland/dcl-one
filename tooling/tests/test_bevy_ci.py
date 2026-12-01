@@ -496,7 +496,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('${{', script)
         own = '0.1.0-102.commit-bbbbbbb'
 
-        def run(next_tag, version=own, reachable=True):
+        def run(next_tag, version=own, reachable=True, body=None):
             with tempfile.TemporaryDirectory() as directory:
                 stub, output = Path(directory, 'curl'), Path(directory, 'output')
                 stub.write_text('#!/bin/sh\n[ "$REACHABLE" = 1 ] || exit 22\nprintf %s "$TAGS"\n')
@@ -504,22 +504,27 @@ class WorkflowTest(unittest.TestCase):
                 output.write_text('')
                 tags = {'latest': '0.1.0-1.commit-0000000', **({'next': next_tag} if next_tag else {})}
                 env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'VERSION': version,
-                       'TAGS': json.dumps(tags), 'REACHABLE': '1' if reachable else '0',
+                       'TAGS': json.dumps(tags) if body is None else body, 'REACHABLE': '1' if reachable else '0',
                        'GITHUB_OUTPUT': str(output)}
                 result = subprocess.run(['bash', '-e', '-c', script], env=env, capture_output=True, text=True,
                                         timeout=30)
-                return result.returncode, output.read_text()
+                return result.returncode, output.read_text(), result.stdout
 
-        self.assertEqual(run('0.1.0-100.commit-aaaaaaa'), (0, 'rollout=true\n'))
-        self.assertEqual(run(own), (0, 'rollout=true\n'))
-        self.assertEqual(run('0.1.0-103.commit-ccccccc'), (0, 'rollout=false\n'))
+        self.assertEqual(run('0.1.0-100.commit-aaaaaaa')[:2], (0, 'rollout=true\n'))
+        self.assertEqual(run(own)[:2], (0, 'rollout=true\n'))
+        code, output, log = run('0.1.0-103.commit-ccccccc')
+        self.assertEqual((code, output), (0, 'rollout=false\n'))
+        self.assertIn('::warning::', log)
         for case in ({'next_tag': '0.2.0'}, {'next_tag': '1.0.0-rc.1'}, {'next_tag': None},
+                     {'next_tag': None, 'body': 'not json'},
                      {'next_tag': '0.1.0-100.commit-aaaaaaa', 'version': '0.2.0'},
                      {'next_tag': '0.1.0-100.commit-aaaaaaa', 'reachable': False}):
             with self.subTest(**case):
-                code, output = run(**case)
+                code, output, log = run(**case)
                 self.assertNotEqual(code, 0)
                 self.assertEqual(output, '')
+                self.assertIn('::error::', log)
+                self.assertIn('bevy-explorer-rollout-manual.yml', log)
 
     def test_the_gate_requires_every_check_build_and_test(self):
         workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')

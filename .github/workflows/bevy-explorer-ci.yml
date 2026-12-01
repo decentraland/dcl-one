@@ -1474,9 +1474,12 @@ jobs:
         env:
           VERSION: ${{ needs.publish-web.outputs.version }}
         run: |
-          tags=$(curl -fsS --retry 5 --retry-connrefused --retry-delay 15 --retry-max-time 120 --max-time 10 \
-            'https://registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags')
-          next=$(jq -er .next <<< "$tags")
+          if ! tags=$(curl -fsS --retry 5 --retry-connrefused --retry-delay 15 --retry-max-time 120 --max-time 10 \
+            'https://registry.npmjs.org/-/package/@dcl-regenesislabs%2Fbevy-explorer-web/dist-tags'); then
+            echo '::error::Cannot read the npm dist-tags: re-run this job, or roll out with bevy-explorer-rollout-manual.yml'
+            exit 1
+          fi
+          next=$(jq -r '.next // empty' <<< "$tags" 2>/dev/null) || next=
           run_id='^[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)\.commit-'
           [[ $next =~ $run_id ]] && newest=${BASH_REMATCH[1]} || newest=
           [[ $VERSION =~ $run_id ]] && own=${BASH_REMATCH[1]} || own=
