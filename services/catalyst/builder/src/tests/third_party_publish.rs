@@ -386,6 +386,42 @@ async fn every_refusal_answers_before_anything_is_written() {
     .execute(&w.pool)
     .await
     .unwrap();
+    let unkept = item(
+        &w,
+        id,
+        &format!("{provider}:c{}:unkept", id.simple()),
+        Some(12),
+    )
+    .await;
+    let clip = dcl_auth::hash_bytes_v1(b"a video no videos route took");
+    sqlx::query(
+        "WITH recorded AS (INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($2, 1, $3)) \
+         UPDATE builder.items SET name = 'Unkept', video = $2, video_named_by = $3 WHERE id = $1",
+    )
+    .bind(unkept)
+    .bind(&clip)
+    .bind(address(MANAGER_KEY))
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    let unstored = item(
+        &w,
+        id,
+        &format!("{provider}:c{}:unstored", id.simple()),
+        Some(13),
+    )
+    .await;
+    let reel = dcl_auth::hash_bytes_v1(b"a video recorded, never stored");
+    sqlx::query(
+        "WITH recorded AS (INSERT INTO builder.uploaded_contents (hash, size, uploaded_by, video) VALUES ($2, 1, $3, true)) \
+         UPDATE builder.items SET name = 'Unstored', video = $2, video_named_by = $3 WHERE id = $1",
+    )
+    .bind(unstored)
+    .bind(&reel)
+    .bind(address(MANAGER_KEY))
+    .execute(&w.pool)
+    .await
+    .unwrap();
     let lost = item(
         &w,
         id,
@@ -617,6 +653,24 @@ async fn every_refusal_answers_before_anything_is_written() {
             (
                 400,
                 "Unchecked: upload missing content before publishing".into(),
+            ),
+        ),
+        (
+            "an item whose own video the videos route never took",
+            Some(MANAGER_KEY),
+            json!({ "itemIds": [items[0], unkept], "cheque": good(2) }),
+            (
+                400,
+                "Unkept: upload missing content before publishing".into(),
+            ),
+        ),
+        (
+            "an item whose recorded own video the store doesn't hold",
+            Some(MANAGER_KEY),
+            json!({ "itemIds": [items[0], unstored], "cheque": good(2) }),
+            (
+                400,
+                "Unstored: upload missing content before publishing".into(),
             ),
         ),
         (

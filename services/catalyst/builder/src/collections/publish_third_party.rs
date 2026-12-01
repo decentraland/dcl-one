@@ -152,9 +152,11 @@ pub async fn publish(
     .await?;
     let named: Vec<Named> = sqlx::query_as(
         "SELECT i.id, i.name, i.collection_id, i.local_content_hash, i.mappings IS NOT NULL AS mapped, \
-           EXISTS (SELECT 1 FROM builder.item_contents ic WHERE ic.item_id = i.id AND NOT EXISTS ( \
+           (EXISTS (SELECT 1 FROM builder.item_contents ic WHERE ic.item_id = i.id AND NOT EXISTS ( \
              SELECT 1 FROM builder.uploaded_contents u WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by \
              AND (u.video OR ic.file <> 'video.mp4'))) \
+           OR (i.video IS NOT NULL AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+             WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video))) \
            AS missing_content \
          FROM builder.items i WHERE i.id = ANY($1) ORDER BY i.created_at, i.id",
     )
@@ -206,11 +208,13 @@ pub async fn publish(
             id,
         ));
     }
-    let named_hashes: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT item_id, hash FROM builder.item_contents WHERE item_id = ANY($1)")
-            .bind(&request.items)
-            .fetch_all(&mut *tx)
-            .await?;
+    let named_hashes: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT item_id, hash FROM builder.item_contents WHERE item_id = ANY($1) \
+         UNION SELECT id, video FROM builder.items WHERE id = ANY($1) AND video IS NOT NULL",
+    )
+    .bind(&request.items)
+    .fetch_all(&mut *tx)
+    .await?;
     let hashes: std::collections::BTreeSet<&str> =
         named_hashes.iter().map(|(_, hash)| hash.as_str()).collect();
     let held = state
