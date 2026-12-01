@@ -118,9 +118,6 @@ import { escapeUnreadableTypedDataText, truncateForDisplay } from "../lib/auth-t
 
 import type { Route } from "./+types/auth.requests.$id";
 
-// The generic review and the deep-link card, as their tests render them on their own.
-export { ApprovalCard, DeepLinkContinueCard, describeRequest, previewIncomplete } from "../lib/auth-request-views";
-
 export function meta(_args: Route.MetaArgs) {
   return [{ title: "Approve sign-in request \u{2014} Decentraland" }];
 }
