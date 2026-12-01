@@ -3,7 +3,7 @@
 // stylesheet).
 
 import { formatMana, type ManaWei } from '@shop/model/money'
-import { ShopManaMark } from '../ShopManaMark'
+import { ShopManaMark } from '@dcl/one-ui'
 import styles from './CreditsPill.module.css'
 
 export function ManaPill({ mana, className }: { mana: ManaWei; className?: string }): React.JSX.Element {

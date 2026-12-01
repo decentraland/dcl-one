@@ -6,7 +6,7 @@ import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana } from '@shop/model/money'
-import { ShopManaMark } from '../ShopManaMark'
+import { ShopManaMark } from '@dcl/one-ui'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 
 export function PriceTag({
