@@ -1056,6 +1056,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                 })
               : await provider.request(wallet.request);
           executed = true;
+          // A relayed call's hash goes to its owner before anything else here can throw: the owner records it, tells the
+          // app, and lets go of the lock (a report that doesn't get through is delivered again, from this page or after
+          // a reload, and never by relaying the call a second time).
+          submission.owner?.settle({ outcome: { result: String(result) }, ending: "sent" });
           // The page left, or the reader cancelled, while a phone wallet had a signature to give: its late answer is not
           // delivered. A relayed call that got this far was submitted, so its outcome still is.
           if (pairingAborted?.aborted && route?.kind !== "relayed") return;
@@ -1067,12 +1071,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           if (transfer?.kind === "tip" && typeof result === "string" && identity && isSameAccount(identity.signer, sender)) {
             void notifyTip(identity, result);
           }
-          // A relayed call's hash is recorded before the app is told: a report that doesn't get through is delivered
-          // again, from this page or after a reload, and never by relaying the call a second time.
-          if (submission.owner) {
-            submission.owner.settle({ outcome: { result: String(result) }, ending: "sent" });
-            return;
-          }
+          if (submission.owner) return;
           const res = await authApi.postOutcome(loaded.id, { sender, result });
           if (res.ok) authApi.discardBody(res);
           if (!res.ok) {

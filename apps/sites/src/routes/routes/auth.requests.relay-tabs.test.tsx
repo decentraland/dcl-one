@@ -43,6 +43,19 @@ vi.mock("../lib/auth-relayed-owner", async (importOriginal) => {
   };
 });
 
+// The site's session, which a test can make unreadable from a given moment.
+const session = vi.hoisted(() => ({ unreadable: false }));
+vi.mock("@/data/lib/auth/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/data/lib/auth/session")>();
+  return {
+    ...actual,
+    getIdentity: () => {
+      if (session.unreadable) throw new Error("The session can't be read.");
+      return actual.getIdentity();
+    },
+  };
+});
+
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => ({ disconnect: vi.fn(async () => {}) }) }));
 vi.mock("@/data/lib/auth/walletconnect", () => ({ hasWalletConnect: () => false, pairWalletConnectForApproval: vi.fn() }));
 
@@ -202,6 +215,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  session.unreadable = false;
   submitterWait.ms = null;
   documents.shared = false;
   locks.uninstall();
@@ -625,6 +639,24 @@ describe("a relayed tip declined in storage that holds a claim but not the answe
     expect(relay.relayPosts()).toHaveLength(0);
     expect(relay.outcomes()).toHaveLength(0);
     expect(locks.isHeld(LOCK)).toBe(false);
+  });
+});
+
+describe("a relayed tip whose hash comes back to a page that then fails", () => {
+  it("still records and delivers the hash, and lets go of the lock", async () => {
+    const relay = node();
+    const wallet = browserWallet();
+    const page = openPage();
+    await confirm(page);
+    await waitFor(() => expect(wallet.signatures()).toBe(1));
+    wallet.sign();
+    await waitFor(() => expect(relay.relayPosts()).toHaveLength(1));
+    // Something the page reads after the relayer answers throws (here, the site's session, read for the tip notice).
+    session.unreadable = true;
+    relay.sendHash();
+    await waitFor(() => expect(relay.accepted()).toEqual({ sender: ACCOUNT, result: TX_HASH }));
+    await waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+    expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ outcome: { result: TX_HASH }, delivered: true });
   });
 });
 
