@@ -18004,13 +18004,18 @@ CREATE TABLE shop.collection_event_tx (
     CONSTRAINT collection_event_tx_index CHECK (tx_index >= 0),
     CONSTRAINT collection_event_tx_attempts CHECK (attempts >= 0),
     CONSTRAINT collection_event_tx_resolved CHECK (NOT resolved OR tx_index IS NOT NULL),
-    CONSTRAINT collection_event_tx_curator CHECK (curator IS NULL OR (resolved AND curator ~ '^0x[0-9a-f]{40}$'))
+    CONSTRAINT collection_event_tx_curator CHECK (curator IS NULL OR (resolved AND curator ~ '^0x[0-9a-f]{40}$')),
+    CONSTRAINT collection_event_tx_strict CHECK (NOT strict OR resolved)
 );
 CREATE INDEX collection_event_tx_unresolved_idx
     ON shop.collection_event_tx (network, attempts, block_number, log_index) WHERE NOT resolved;
 -- The other unresolved events of a transaction the gate read.
 CREATE INDEX collection_event_tx_hash_idx
     ON shop.collection_event_tx (network, tx_hash) WHERE NOT resolved;
+-- The rows whose last read settled nothing, counted by reason for
+-- `/v1/indexes`.
+CREATE INDEX collection_event_tx_reason_idx
+    ON shop.collection_event_tx (network, reason) WHERE reason IS NOT NULL;
 -- The rows resolved with a NULL curator before the strict rule, which the
 -- gate checks again.
 CREATE INDEX collection_event_tx_unchecked_idx

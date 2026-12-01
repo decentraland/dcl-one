@@ -432,7 +432,7 @@ pub async fn insert_events(
 
 /// The rows of the curation-kind events this insert wrote (`inserted`, the
 /// positions its event insert returned), unresolved for the gate
-/// ([`resolve_curators`]), each with its log's transaction hash: the walked
+/// ([`resolve_curators_until`]), each with its log's transaction hash: the walked
 /// branch's own evidence, the only one a row ever takes. An event the insert
 /// found already stored (another write's) gets no row here, nor does a log
 /// without a well-formed hash; its collection's curations stay unknown until
@@ -1918,8 +1918,26 @@ pub(super) async fn curation_envelopes(
     out
 }
 
-/// Reads the transactions not resolved yet, [`TXS_PER_GATE`] events at
-/// most, the least tried first, then the oldest: each one's curator by the
+/// [`resolve_curators_until`] with the whole [`CURATION_BUDGET`], for a test.
+#[cfg(test)]
+pub async fn resolve_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
+    resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, CURATION_BUDGET).await
+}
+
+#[cfg(test)]
+async fn resolve_curators_within(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    page: i64,
+    chunk: usize,
+    budget: std::time::Duration,
+) -> anyhow::Result<usize> {
+    let deadline = std::time::Instant::now() + budget;
+    resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3).await
+}
+
+/// Reads the transactions not resolved yet, `page` events at
+/// most ([`TXS_PER_GATE`] in the gate), the least tried first, then the oldest: each one's curator by the
 /// subgraph's rule, read strictly ([`curations::committee_call`]).
 ///
 /// - **Settled only when proven.** A committee call naming a curator
@@ -1947,35 +1965,20 @@ pub(super) async fn curation_envelopes(
 ///   forgotten, so the next attempt finds the event in the logs again.
 /// - **The write** requires the row to be the version read and its hash
 ///   unchanged: a rewind or a replacement since the read leaves the event
-///   unresolved, to be read again. The read transaction's other unresolved
-///   events in its block, outside the chunk, resolve with it, only when it
-///   settles: an unsettled transaction resolves none of them.
+///   unresolved, to be read again. The selection takes, with each event, the
+///   other unresolved events of its transaction in its block (due or not,
+///   past the page or not), each with its version, and a chunk holds whole
+///   transactions: one read serves them, each checked against its own log
+///   and hash and written through its own fenced write. There is no other
+///   write: an event changed since the selection gets nothing.
 /// - **Fairness.** Each event has its own outcome ([`Outcome`]): only one
 ///   whose own request failed, timed out or was answered without it is
 ///   deferred ([`defer`]), so a stalled block or transaction never holds
 ///   the events read with it. A chunk whose save fails is deferred whole,
 ///   and the next chunk runs.
 /// - **Time.** Events are read and saved [`TXS_PER_CHUNK`] at a time. No
-///   request starts at or past [`CURATION_BUDGET`], each waits a third of
-///   it at most ([`curation_envelopes`]), and what a chunk read before the
+///   request starts at or past `deadline`, each waits `cap` at most ([`curation_envelopes`]), and what a chunk read before the
 ///   deadline is saved: an event not reached is left as it was.
-pub async fn resolve_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
-    resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, CURATION_BUDGET).await
-}
-
-async fn resolve_curators_within(
-    pool: &PgPool,
-    rpc: &Rpc<'_>,
-    page: i64,
-    chunk: usize,
-    budget: std::time::Duration,
-) -> anyhow::Result<usize> {
-    let deadline = std::time::Instant::now() + budget;
-    resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3).await
-}
-
-/// [`resolve_curators`] until `deadline`, each request waiting `cap` at
-/// most.
 async fn resolve_curators_until(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1984,15 +1987,27 @@ async fn resolve_curators_until(
     deadline: std::time::Instant,
     cap: std::time::Duration,
 ) -> anyhow::Result<usize> {
+    // The events due, the least tried first, then the oldest, and with each
+    // the other unresolved events of its transaction in its block, all with
+    // their versions: one read of the transaction serves them all, and each
+    // write is fenced on its own row.
     let rows = sqlx::query(
-        "SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
+        "WITH picked AS ( \
+             SELECT block_number, tx_hash, \
+                    row_number() OVER (ORDER BY attempts, block_number, log_index) AS rank \
+             FROM shop.collection_event_tx \
+             WHERE network = $1 AND NOT resolved \
+               AND (retry_after IS NULL OR retry_after <= timezone('UTC', now())) \
+             ORDER BY attempts, block_number, log_index LIMIT $2), \
+         txs AS (SELECT block_number, tx_hash, min(rank) AS rank FROM picked GROUP BY 1, 2) \
+         SELECT x.block_number, x.log_index, x.tx_hash, x.tx_index, x.xmin::text AS version, \
                 e.kind, e.contract_address \
          FROM shop.collection_event_tx x \
+         JOIN txs t ON t.block_number = x.block_number AND t.tx_hash = x.tx_hash \
          JOIN shop.collection_event e \
            ON e.network = x.network AND e.block_number = x.block_number AND e.log_index = x.log_index \
          WHERE x.network = $1 AND NOT x.resolved \
-           AND (x.retry_after IS NULL OR x.retry_after <= timezone('UTC', now())) \
-         ORDER BY x.attempts, x.block_number, x.log_index LIMIT $2",
+         ORDER BY t.rank, x.log_index",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(page)
@@ -2015,11 +2030,22 @@ async fn resolve_curators_until(
             version: row.try_get("version")?,
         });
     }
+    // Chunks of whole transactions, so a transaction's events share its read.
+    let mut txs: Vec<Vec<Pending>> = Vec::new();
+    for p in pending {
+        match txs.last_mut() {
+            Some(at) if at[0].block == p.block && at[0].tx_hash == p.tx_hash => at.push(p),
+            _ => txs.push(vec![p]),
+        }
+    }
+    let mut txs = txs.into_iter().peekable();
     let mut resolved = 0;
-    for rows in pending.chunks(chunk.max(1)) {
+    while txs.peek().is_some() {
         if std::time::Instant::now() >= deadline {
             break;
         }
+        let rows: Vec<Pending> = txs.by_ref().take(chunk.max(1)).flatten().collect();
+        let rows = rows.as_slice();
         let outcomes = read_chunk(rpc, rows, deadline, cap).await;
         // A chunk whose save fails goes behind the others like any unread
         // event, and the next chunk still runs.
@@ -2174,8 +2200,7 @@ async fn read_chunk(
 }
 
 /// Saves a chunk's outcomes: each read event resolved, if its row is still
-/// the version read with the same hash, with the other unresolved events of
-/// its transaction in its block; each index found in the logs kept on its
+/// the version read with the same hash; each index found in the logs kept on its
 /// row, and each mislaid one forgotten (same fence); each failed or mislaid
 /// event deferred ([`defer`]); an event not reached left as it was. The
 /// events resolved.
@@ -2209,30 +2234,6 @@ async fn save_chunk(
         .bind(read.iter().map(|(_, t, _)| *t).collect::<Vec<_>>())
         .bind(read.iter().map(|(.., c)| *c).collect::<Vec<_>>())
         .bind(read.iter().map(|(p, ..)| p.version.as_str()).collect::<Vec<_>>())
-        .execute(pool)
-        .await?
-        .rows_usize();
-        // The transaction's other events, walked with its hash from their
-        // own logs in its block; the chunk's own events only through the
-        // fenced save above.
-        resolved += sqlx::query(
-            "UPDATE shop.collection_event_tx x SET tx_index = u.t, resolved = true, curator = u.c, strict = true, reason = NULL \
-             FROM UNNEST($2::text[], $3::bigint[], $4::int[], $5::text[]) AS u(h, b, t, c) \
-             WHERE x.network = $1 AND NOT x.resolved AND x.tx_hash = u.h AND x.block_number = u.b \
-               AND (x.block_number, x.log_index) NOT IN \
-                   (SELECT * FROM UNNEST($6::bigint[], $7::int[]))",
-        )
-        .bind(net)
-        .bind(
-            read.iter()
-                .map(|(p, ..)| p.tx_hash.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(read.iter().map(|(p, ..)| p.block).collect::<Vec<_>>())
-        .bind(read.iter().map(|(_, t, _)| *t).collect::<Vec<_>>())
-        .bind(read.iter().map(|(.., c)| *c).collect::<Vec<_>>())
-        .bind(rows.iter().map(|p| p.block).collect::<Vec<_>>())
-        .bind(rows.iter().map(|p| p.log_index).collect::<Vec<_>>())
         .execute(pool)
         .await?
         .rows_usize();
@@ -2354,7 +2355,7 @@ async fn defer_each(
     Ok(())
 }
 
-/// The gate's curation step: [`recheck_curators`] and [`resolve_curators`]
+/// The gate's curation step: [`recheck_until`] and [`resolve_curators_until`]
 /// within one [`CURATION_BUDGET`], each with its own share, so neither
 /// starves the other. The re-check takes at most half the resolver's events
 /// ([`TXS_PER_GATE`]) and a third of the budget, bounded whole (its requests
@@ -2378,13 +2379,19 @@ async fn curate_within(
     budget: std::time::Duration,
 ) -> (anyhow::Result<Rechecked>, anyhow::Result<usize>) {
     let started = std::time::Instant::now();
-    let rechecked = recheck_until(pool, rpc, (page / 2).max(1), chunk, started + budget / 3).await;
+    let rechecked = recheck_until(pool, rpc, recheck_page(page), chunk, started + budget / 3).await;
     let resolved =
         resolve_curators_until(pool, rpc, page, chunk, started + budget, budget / 3).await;
     (rechecked, resolved)
 }
 
-/// What one attempt of [`recheck_curators`] did: the rows it read and
+/// The rows the re-check takes per attempt for a resolver's `page`: half of
+/// it, one at least.
+fn recheck_page(page: i64) -> i64 {
+    (page / 2).max(1)
+}
+
+/// What one attempt of [`recheck_until`] did: the rows it read and
 /// classified (`checked`, its siblings in their transactions included), those
 /// kept and marked strict, those returned to unresolved (`flipped`), the
 /// flipped ones whose position gave an answer not well-formed, another
@@ -2435,6 +2442,21 @@ enum Verdict {
     Untried,
 }
 
+/// [`recheck_until`] with its share of the whole [`CURATION_BUDGET`], for a
+/// test.
+#[cfg(test)]
+pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Rechecked> {
+    let started = std::time::Instant::now();
+    recheck_until(
+        pool,
+        rpc,
+        recheck_page(TXS_PER_GATE),
+        TXS_PER_CHUNK,
+        started + CURATION_BUDGET / 3,
+    )
+    .await
+}
+
 /// Checks again the rows resolved with a NULL curator before the strict
 /// rule (`NOT strict`), which may hide a committee call the old reading
 /// could not tell from no call. Every node can: each is read by its stored
@@ -2449,7 +2471,11 @@ enum Verdict {
 ///   curator or without one (`undecodable`), an answer not well-formed
 ///   (`malformed`), another transaction or none at the position (`other_tx`,
 ///   `no_tx`; the index is forgotten and found again in the logs). A
-///   returned row goes behind the events never tried (`attempts` 1).
+///   returned row goes behind the events never tried (`attempts` at least
+///   1, never lowered, so a row an older binary resolves again during a
+///   rolling deploy comes back on its backoff). One whose transaction an
+///   immediate read cannot settle (`undecodable`, `malformed`) waits its
+///   backoff; a curator, another transaction or none is read at once.
 /// - A failed request leaves it unchecked: it keeps reading as unknown, and
 ///   is deferred on its own backoff (`reason` `rpc`), so the next attempt
 ///   reads the rows behind it.
@@ -2470,18 +2496,6 @@ enum Verdict {
 /// never read again: the step is idempotent, and a restart goes on with
 /// the rows left. The counts are raised in `shop.curation_recheck` in the
 /// transaction that writes the rows.
-pub async fn recheck_curators(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<Rechecked> {
-    let started = std::time::Instant::now();
-    recheck_until(
-        pool,
-        rpc,
-        TXS_PER_GATE / 2,
-        TXS_PER_CHUNK,
-        started + CURATION_BUDGET / 3,
-    )
-    .await
-}
-
 async fn recheck_until(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -2657,7 +2671,9 @@ async fn recheck_chunk(
 /// Whether a flip's reason makes it unclassifiable: its position gave no
 /// well-formed answer for its own transaction.
 fn unclassifiable(reason: Option<&str>) -> bool {
-    matches!(reason, Some("malformed" | "other_tx" | "no_tx"))
+    [Unsettled::Malformed, Unsettled::OtherTx, Unsettled::NoTx]
+        .iter()
+        .any(|why| reason == Some(why.name()))
 }
 
 /// [`save_recheck_by`] with five seconds to run, for a test.
@@ -2725,7 +2741,10 @@ async fn save_recheck_by(
     if !flipped.is_empty() {
         let returned: Vec<Option<String>> = sqlx::query_scalar(
             "UPDATE shop.collection_event_tx x SET resolved = false, curator = NULL, strict = false, \
-                 reason = u.r, attempts = 1, retry_after = NULL, \
+                 reason = u.r, attempts = greatest(x.attempts, 1), \
+                 retry_after = CASE WHEN u.r IN ('undecodable', 'malformed') \
+                     THEN timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(x.attempts, 20)), interval '6 hours') \
+                 END, \
                  tx_index = CASE WHEN u.forget THEN NULL ELSE x.tx_index END \
              FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::bool[]) \
                   AS u(b, l, h, t, v, r, forget) \
@@ -2811,7 +2830,8 @@ async fn defer_legacy(
 pub(super) async fn curation_settlement(conn: &mut PgConnection) -> sqlx::Result<Value> {
     let by: Vec<(String, i64)> = sqlx::query_as(
         "SELECT reason, count(*) FROM shop.collection_event_tx \
-         WHERE network = 'matic' AND reason IS NOT NULL GROUP BY reason",
+         WHERE network = 'matic' AND reason IS NOT NULL \
+           AND (NOT resolved OR (curator IS NULL AND NOT strict)) GROUP BY reason",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -11333,6 +11353,13 @@ mod tests {
         txs[&fixture_hash(&fixture, "0x08a1d33095")]["input"] =
             json!(format!("0xa9059cbb{}", "00".repeat(64)));
         txs[&fixture_hash(&fixture, "0xa920b411d3")]["input"] = json!("0x0c53c51c00");
+        // Tried three times already: a flip keeps that.
+        sqlx::query(
+            "UPDATE shop.collection_event_tx SET attempts = 3 WHERE block_number = 97732808",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let later = fixture_hash(&fixture, "0x3c860d157e");
         let (url, chain) = curation_rpc(txs, curation_logs_of(&fixture)).await;
         chain
@@ -11366,7 +11393,27 @@ mod tests {
         }
         assert_eq!(
             settlement_of(&pool, 97_732_808, 165).await,
-            unsettled("undecodable", 1)
+            unsettled("undecodable", 3)
+        );
+        // An undecodable call waits its backoff; a curator is read at once.
+        let waits: Vec<(i64, i32, bool)> = sqlx::query_as(
+            "SELECT block_number, log_index, retry_after > timezone('UTC', now()) \
+             FROM shop.collection_event_tx WHERE NOT resolved AND block_number IN (97732792, 97732808) \
+             ORDER BY 1, 2",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(b, l, w): (i64, i32, Option<bool>)| (b, l, w.unwrap_or(false)))
+        .collect();
+        assert_eq!(
+            waits,
+            [
+                (97_732_792, 9, false),
+                (97_732_792, 10, false),
+                (97_732_808, 165, true)
+            ]
         );
         assert_eq!(
             settlement_of(&pool, 97_780_435, 8).await,
@@ -11584,6 +11631,17 @@ mod tests {
             latest_at(&pool, CREATED, 97_895_000).await,
             Some(Some(subgraph_curation(&fixture, "-9")))
         );
+        // A reason an older binary left on a row it then settled is not counted.
+        sqlx::query(
+            "UPDATE shop.collection_event_tx SET reason = 'undecodable' \
+             WHERE block_number = 97732792 AND log_index = 9",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let status = curation_settlement(&mut conn).await.unwrap();
+        assert_eq!(status["reasons"]["undecodable"], 0, "{status}");
     }
 
     /// Many legacy rows never starve the resolver of new events: with the
@@ -11639,7 +11697,27 @@ mod tests {
             5,
             "every new event, read past the stalled check"
         );
-        assert_eq!(rechecked.unwrap().checked, 0);
+        let rechecked = rechecked.unwrap();
+        assert_eq!(rechecked.checked, 0);
+        assert!(rechecked.deferred > 0, "{rechecked:?}");
+        let (deferred, due): (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE reason = 'rpc' AND attempts = 1 \
+                                     AND retry_after > timezone('UTC', now())), \
+                    count(*) FILTER (WHERE retry_after IS NULL OR retry_after <= timezone('UTC', now())) \
+             FROM shop.collection_event_tx WHERE resolved AND curator IS NULL AND NOT strict",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            deferred, rechecked.deferred,
+            "each stalled row reached is backed off"
+        );
+        assert_eq!(
+            due + deferred,
+            legacy.len() as i64,
+            "the rest untouched, due"
+        );
         assert_eq!(repair_counts_now(&pool).await.unresolved, 0);
 
         chain.tx_stalled.lock().unwrap().clear();
@@ -11929,5 +12007,55 @@ mod tests {
             1,
             "the others wait their turn"
         );
+    }
+
+    /// The resolver writes each row only as the selection took it, the
+    /// transaction's other events included: an event of a transaction
+    /// replaced (the same fields, a new version) while the attempt reads gets
+    /// nothing, and the next attempt reads it.
+    #[tokio::test]
+    async fn a_replaced_event_of_a_transaction_is_left_for_its_own_read() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let fixture = curation_fixture();
+        let mut conn = pool.acquire().await.unwrap();
+        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+            .await
+            .unwrap();
+        drop(conn);
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        *chain.meanwhile.lock().unwrap() = Some((
+            pool.clone(),
+            vec![
+                "CREATE TABLE replaced_event AS SELECT * FROM shop.collection_event_tx \
+                 WHERE block_number = 97732792 AND log_index = 10"
+                    .into(),
+                "DELETE FROM shop.collection_event_tx WHERE block_number = 97732792 AND log_index = 10"
+                    .into(),
+                "INSERT INTO shop.collection_event_tx SELECT * FROM replaced_event".into(),
+            ],
+        ));
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        // One transaction per chunk: the first one's logs are answered while
+        // the other transaction's event 10 is replaced.
+        assert_eq!(
+            resolve_curators_within(&pool, &rpc, TXS_PER_GATE, 1, CURATION_BUDGET)
+                .await
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            settlement_of(&pool, 97_732_792, 10).await,
+            (false, None, false, None, 0),
+            "written nothing"
+        );
+        let (resolved, curator, strict, _, _) = settlement_of(&pool, 97_732_792, 9).await;
+        assert!(resolved && curator.is_some() && strict);
+        assert_eq!(resolve_curators(&pool, &rpc).await.unwrap(), 1);
+        let (resolved, curator, strict, _, _) = settlement_of(&pool, 97_732_792, 10).await;
+        assert!(resolved && curator.is_some() && strict, "read again");
     }
 }

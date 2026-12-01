@@ -6,3 +6,5 @@
 ALTER TABLE IF EXISTS shop.collection_event_tx ADD COLUMN IF NOT EXISTS strict boolean NOT NULL DEFAULT false;
 ALTER TABLE IF EXISTS shop.collection_event_tx ADD COLUMN IF NOT EXISTS reason text CONSTRAINT collection_event_tx_reason
     CHECK (reason IN ('undecodable', 'malformed', 'other_tx', 'no_tx', 'rpc'));
+ALTER TABLE IF EXISTS shop.collection_event_tx DROP CONSTRAINT IF EXISTS collection_event_tx_strict;
+ALTER TABLE IF EXISTS shop.collection_event_tx ADD CONSTRAINT collection_event_tx_strict CHECK (NOT strict OR resolved);

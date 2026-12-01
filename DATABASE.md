@@ -4001,7 +4001,21 @@ NULL, not `strict`) reads as unknown until the gate checks it again:
   first (a returned row counts one attempt). So no number of old rows, no
   stalled position and no lock on one holds new events back.
 - **Rolling deploys.** A binary without the rule never marks a row, so the
-  rows it resolves get checked too.
+  rows it resolves get checked too. A returned row keeps its `attempts` (one
+  at least), and one an immediate read cannot settle (`undecodable`,
+  `malformed`) waits its backoff, so a row an older binary resolves again
+  comes back on that backoff. The counts below can still count such a row
+  more than once while two versions run.
+- **After the deploy.** `unknownCollections` rises at once: every collection
+  with an unchecked row reads unknown until the check reaches it, and falls
+  as the check goes. Nothing reads the native curations in production before
+  step B, but an alert on that count should expect the jump.
+- **Rows that stay unknown.** A committee call the rule names no curator for
+  stays unresolved for good, read again on its backoff (6 hours at most),
+  and keeps `complete()` false: the native read must answer unknown for its
+  collection, and the repair writes no row over an existing one. Step B needs
+  an operator decision for each such row (`reasons.undecodable` in
+  `/v1/indexes` counts them) before it can go ahead.
 - **Counts.** `shop.curation_recheck` keeps the step's counts across
   restarts, raised with the rows: `checked`, `kept`, `flipped`, and
   `unclassifiable` (flipped on an answer not well-formed, another
