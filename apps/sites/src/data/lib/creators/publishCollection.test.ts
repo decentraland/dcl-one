@@ -351,6 +351,12 @@ describe('toPublishError', () => {
     expect(toPublishError(new PublishCollectionError('unsynced')).reason).toBe('unsynced')
   })
 
+  describe('when the node answers that the collection is already being published', () => {
+    it('should name it locked, whichever of its routes answered', () => {
+      expect(toPublishError(new CreditsServerError('The collection is locked.', 423)).reason).toBe('locked')
+    })
+  })
+
   it('tells a wallet on another account or network apart, so the creator is asked to switch it back', () => {
     expect(toPublishError(new WrongAccountError('0xme', '0xother')).reason).toBe('wallet')
     expect(toPublishError(new WrongChainError(137, 1)).reason).toBe('wallet')

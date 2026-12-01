@@ -243,7 +243,10 @@ export function toPublishError(error: unknown): PublishCollectionError {
   if (error instanceof CreditsServerError && error.status === CREDITS_UNAVAILABLE_STATUS) {
     return new PublishCollectionError('credits_unavailable', error.message)
   }
-  if (error instanceof BuilderServerError && error.status === COLLECTION_LOCKED_STATUS) {
+  if (
+    (error instanceof BuilderServerError || error instanceof CreditsServerError) &&
+    error.status === COLLECTION_LOCKED_STATUS
+  ) {
     return new PublishCollectionError('locked', error.message)
   }
   const message = error instanceof Error ? error.message : String(error)
