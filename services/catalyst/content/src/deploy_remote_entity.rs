@@ -399,6 +399,16 @@ fn verify_cached_entity(bytes: &[u8], entity_id: &str) -> CachedEntityVerificati
 /// because a queued exclusive request holds back every deploy that asks for the shared side.
 pub(crate) const EVICTION_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// After a corrupt-file eviction of an entity found the store lock busy, how long this process
+/// keeps the file without asking for the lock again: under steady flush load each retry of the
+/// entity would otherwise queue another exclusive request.
+const EVICTION_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Entities whose corrupt-file eviction last found the store lock busy, with when.
+static EVICTION_DEFERRED: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// Re-reads, re-verifies and unlinks a corrupt entity file under the exclusive store lock, so
 /// evictions in every process run one at a time, and a writer under the shared side (the sync
 /// flush, which stores a removed entity file again) runs before or after this one, never during.
@@ -407,11 +417,30 @@ async fn evict_corrupt_entity_file(
     storage: &Storage,
     entity_id: &str,
 ) -> &'static str {
-    let Ok(lock) = crate::storage::gc::lock_store_exclusive_within(pool, EVICTION_LOCK_WAIT).await
-    else {
-        return "the store lock was not available; \
-                the copy was kept and a later retry will re-check it";
-    };
+    const KEPT: &str = "the store lock was not available; \
+                        the copy was kept and a later retry will re-check it";
+    {
+        let mut deferred = EVICTION_DEFERRED.lock();
+        deferred.retain(|_, at| at.elapsed() < EVICTION_BACKOFF);
+        if deferred.contains_key(entity_id) {
+            return KEPT;
+        }
+    }
+    let lock =
+        match crate::storage::gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT).await {
+            Ok(lock) => lock,
+            Err(e) => {
+                if matches!(e, crate::storage::gc::GcError::LockTimeout) {
+                    crate::metrics::EVICTION_LOCK_TIMEOUTS
+                        .handle(["corrupt"])
+                        .increment(1);
+                    EVICTION_DEFERRED
+                        .lock()
+                        .insert(entity_id.to_string(), std::time::Instant::now());
+                }
+                return KEPT;
+            }
+        };
     let outcome = evict_corrupt_entity_file_locked(storage, entity_id).await;
     if let Err(e) = lock.rollback().await {
         warn!(entity_id, error = %e, "releasing the store lock after a corrupt-file eviction");
@@ -2437,6 +2466,15 @@ mod tests {
         assert!(storage.exist(&entity_id).await.unwrap());
 
         writer.rollback().await.unwrap();
+        // Within the backoff this process does not ask for the lock again.
+        let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
+        assert!(
+            outcome.starts_with("the store lock was not available"),
+            "{outcome}"
+        );
+        assert!(storage.exist(&entity_id).await.unwrap());
+
+        EVICTION_DEFERRED.lock().remove(&entity_id);
         let outcome = evict_corrupt_entity_file(&pool, &storage, &entity_id).await;
         assert_eq!(
             outcome,

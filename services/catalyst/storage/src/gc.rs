@@ -125,8 +125,22 @@ pub async fn lock_store_exclusive(
     lock_store_exclusive_within(pool, STORE_LOCK_TIMEOUT).await
 }
 
-/// [`lock_store_exclusive`], waiting at most `timeout` ([`GcError::LockTimeout`] after it).
+/// [`lock_store_exclusive`], waiting at most `timeout` ([`GcError::LockTimeout`] after it, counted
+/// in [`LOCK_WRITER_TIMEOUTS`]).
 pub async fn lock_store_exclusive_within(
+    pool: &PgPool,
+    timeout: Duration,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
+    let locked = lock_store_exclusive_uncounted(pool, timeout).await;
+    if matches!(locked, Err(GcError::LockTimeout)) {
+        LOCK_WRITER_TIMEOUTS.handle([]).increment(1);
+    }
+    locked
+}
+
+/// [`lock_store_exclusive_within`] without counting a timeout in [`LOCK_WRITER_TIMEOUTS`], for a
+/// caller that counts its own (content's single-file evictions).
+pub async fn lock_store_exclusive_uncounted(
     pool: &PgPool,
     timeout: Duration,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
@@ -146,7 +160,6 @@ pub async fn lock_store_exclusive_within(
     {
         Ok(_) => Ok(tx),
         Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
-            LOCK_WRITER_TIMEOUTS.handle([]).increment(1);
             Err(GcError::LockTimeout)
         }
         Err(e) => Err(e.into()),

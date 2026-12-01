@@ -969,7 +969,15 @@ impl Upstream {
 async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<(), gc::GcError> {
     let keys = [id.to_string()];
     let scan = gc::scan_scenes(pool, &keys).await?;
-    let mut lock = gc::lock_store_exclusive_within(pool, EVICTION_LOCK_WAIT).await?;
+    let mut lock = gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT)
+        .await
+        .inspect_err(|e| {
+            if matches!(e, gc::GcError::LockTimeout) {
+                crate::metrics::EVICTION_LOCK_TIMEOUTS
+                    .handle(["refused"])
+                    .increment(1);
+            }
+        })?;
     sqlx::query("DELETE FROM content.failed_deployments WHERE entity_id = $1")
         .bind(id)
         .execute(&mut *lock)
