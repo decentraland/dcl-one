@@ -65,6 +65,12 @@ export interface ContextMenuProps {
 /** Whether a row sits in a ContextMenu: a Submenu row there takes the menu's icon box and chevron. */
 const InMenu = createContext(false)
 
+/** Closes the list a `Submenu` opened, from the keyboard: Left in that list. Null in a menu no row opened. */
+const CloseList = createContext<(() => void) | null>(null)
+
+/** The keys a menu moves the focus with. It takes every one of them, keydown and keyup, even where one does nothing. */
+const MENU_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'])
+
 function shortAddress(address: string): string {
   if (address.length <= 13) return address
   return `${address.slice(0, 6)}…${address.slice(-4)}`
@@ -93,8 +99,8 @@ export const FIRST_ROW = '[role^="menuitem"]:not([aria-disabled="true"]):not(:di
 /**
  * A stacked menu surface: a header, titles, captions, separators, items, switches, exclusive options and rows that open
  * a list. It is one Tab stop: Up and Down move between its enabled rows and wrap, Home and End go to the first and the
- * last, Right opens a row's list and Left closes it. The keys it handles go no further, so the Explorer HUD's engine
- * does not hear them as movement.
+ * last, Right opens a row's list and Left closes it. Those keys go no further, their keyups included, even where one
+ * does nothing, so the Explorer HUD's engine page never forwards them as camera keys (react-web/review.md, section 7).
  */
 export function ContextMenu({
   items,
@@ -104,6 +110,7 @@ export function ContextMenu({
   onBack,
   'aria-label': ariaLabel
 }: ContextMenuProps) {
+  const closeList = useContext(CloseList)
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
@@ -120,18 +127,19 @@ export function ContextMenu({
           if (row != null && row.closest('[role="menu"]') === event.currentTarget) setCurrent(Number(row.dataset.menuRow))
         }}
         onKeyDown={(event) => {
+          if (!MENU_KEYS.has(event.key)) return
           const rows = rowsOf(event.currentTarget)
           const at = rows.findIndex((row) => row.contains(document.activeElement))
-          let next: HTMLElement | undefined
-          if (event.key === 'ArrowDown') next = rows[(at + 1) % rows.length]
-          else if (event.key === 'ArrowUp') next = rows[(at <= 0 ? rows.length : at) - 1]
-          else if (event.key === 'Home') next = rows[0]
-          else if (event.key === 'End') next = rows[rows.length - 1]
-          else if (event.key === 'ArrowLeft' && onBack != null) onBack()
-          else return
-          next?.focus()
+          if (event.key === 'ArrowDown') rows[(at + 1) % rows.length]?.focus()
+          else if (event.key === 'ArrowUp') rows[(at <= 0 ? rows.length : at) - 1]?.focus()
+          else if (event.key === 'Home') rows[0]?.focus()
+          else if (event.key === 'End') rows[rows.length - 1]?.focus()
+          else if (event.key === 'ArrowLeft') (onBack ?? closeList)?.()
           event.preventDefault()
           event.stopPropagation()
+        }}
+        onKeyUp={(event) => {
+          if (MENU_KEYS.has(event.key)) event.stopPropagation()
         }}
       >
         {items.map((item, index) => {
@@ -266,6 +274,8 @@ function ToggleItem({
     setGiven(item.checked)
     setOn(!!item.checked)
   }
+  // The keys whose keydown the row took, so it takes their keyup and no other.
+  const taken = useRef(new Set<string>())
   const change = (next: boolean): void => {
     if (item.disabled === true) return
     setOn(next)
@@ -296,8 +306,13 @@ function ToggleItem({
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         change(!on)
+        taken.current.add(event.key)
         event.preventDefault()
         event.stopPropagation()
+      }}
+      // The keyup of a press the row took stays here too: the engine page would forward it as a release with no press.
+      onKeyUp={(event) => {
+        if (taken.current.delete(event.key)) event.stopPropagation()
       }}
     >
       {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
@@ -403,6 +418,11 @@ export function Submenu({
     setOpen(false)
     if (fromKeyboard.current) row.current?.focus()
   }
+  // Left in the list, or Escape without a host's cancel: the focus goes back to the row.
+  const closeFromKeyboard = (): void => {
+    fromKeyboard.current = true
+    close()
+  }
   const openFromKeyboard = (): void => {
     fromKeyboard.current = true
     setFocusFirst(true)
@@ -473,15 +493,13 @@ export function Submenu({
           ref={flyout}
           className={classes(styles.flyout, flip?.left && styles.flyoutLeft, flip?.up && styles.flyoutUp)}
           onKeyDown={(event) => {
-            if (event.key !== 'ArrowLeft' && (event.key !== 'Escape' || opened.current != null)) return
-            // Left closes the list from the keyboard, which gives the focus back to the row.
-            fromKeyboard.current = true
-            close()
-            event.preventDefault()
+            // Without the host's cancel, Escape closes the list as Left does.
+            if (event.key !== 'Escape' || opened.current != null) return
+            closeFromKeyboard()
             event.stopPropagation()
           }}
         >
-          {children}
+          <CloseList.Provider value={closeFromKeyboard}>{children}</CloseList.Provider>
         </div>
       )}
     </div>

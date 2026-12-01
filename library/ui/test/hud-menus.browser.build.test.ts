@@ -134,10 +134,9 @@ describe('the chat conversation options from the keyboard', () => {
       expect(await focused()).toBe('Notification Ping')
       await press('End')
       expect(await focused()).toBe('Delete Chat History')
-      // The arrows are the menu's: none reaches the engine, where they would move the avatar.
-      expect(await evaluate<string[]>('window.engineKeys')).not.toEqual(
-        expect.arrayContaining(['ArrowDown'])
-      )
+      // The arrows are the menu's: neither their keydown nor their keyup reaches the engine's camera keys.
+      const heard = await evaluate<string[]>('window.engineKeys')
+      expect(heard.filter((key) => /^(Arrow|Home|End)/.test(key))).toEqual([])
     },
     TIMEOUT
   )
@@ -152,6 +151,21 @@ describe('the chat conversation options from the keyboard', () => {
         "[...document.querySelectorAll('[role=menu] [tabindex=\"0\"],[role=menu] button:not([tabindex])')].map(e=>e.getAttribute('aria-label')||e.textContent)"
       )
       expect(stops).toEqual(['Notification Ping'])
+    },
+    TIMEOUT
+  )
+
+  it(
+    'should keep Left and Right from the engine on rows that do nothing with them',
+    async () => {
+      await evaluate(`document.querySelector('${KEBAB}').focus()`)
+      await press('Enter')
+      await press('ArrowDown')
+      await evaluate('window.engineKeys=[]')
+      await press('ArrowLeft')
+      await press('ArrowRight')
+      expect(await focused()).toBe('Auto-Translate')
+      expect(await evaluate<string[]>('window.engineKeys')).toEqual([])
     },
     TIMEOUT
   )

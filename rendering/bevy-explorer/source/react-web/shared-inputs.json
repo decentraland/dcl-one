@@ -14717,7 +14717,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
-      "sha256": "a6e758c5852e8676ef2a28696398a9b7b4502b89824f96dcd4ca939db01c1550"
+      "sha256": "1a3b23aed8ebc627fb1987a22faca3ee227430a770ce0762663935789127faf2"
     },
     {
       "path": "library/ui/apps/hud/test/browser/saved-outfits.tsx",
@@ -17293,7 +17293,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "02d2b3c2056636034d132a5d8ada0bbed4a800dc9a94140de4d05ebf58211b3e"
+      "sha256": "e1c4e1b482d69d33fa4a11756bf2d6e41d267a29de85a623c035cf66ca0cb1b4"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
