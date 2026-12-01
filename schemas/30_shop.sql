@@ -17993,6 +17993,115 @@ CREATE INDEX collection_event_tx_unresolved_idx
 CREATE INDEX collection_event_tx_hash_idx
     ON shop.collection_event_tx (network, tx_hash) WHERE NOT resolved;
 
+-- The repair of pre-upgrade curation history (#2806): the scan of the
+-- collections subgraph that attests the transaction and curator of each
+-- candidate event the walk stored before `shop.collection_event_tx`
+-- existed. `scan_id` names the scan (raised by every pin); `walk_owner` and
+-- `walk_epoch` are the collections walk's owner generation and epoch it was
+-- pinned on (once either moves, a new scan is pinned). Every page is read
+-- at one finalized block the collections walk retained (`block_number`,
+-- `block_hash`), of one deployment (`deployment`); `last_id` is the last
+-- curation id read (a scheduling hint, never a proof of completeness),
+-- `finished_at` when the scan ended, `negatives_at` when the candidates the
+-- subgraph has no curation for were checked, and `retry_after` and
+-- `failures` the repair's own backoff, apart from the walk's (kept even
+-- before a scan is pinned, when the pin columns are NULL; three failures in
+-- a row pin an unfinished scan again). `confirm_chunk` is the size of the
+-- confirmation's rounds, halved after a round a slow endpoint cut with
+-- nothing settled and doubled back, to 100, after a whole one.
+CREATE TABLE shop.curation_attestation (
+    network text PRIMARY KEY,
+    scan_id bigint NOT NULL DEFAULT 0,
+    walk_owner bigint,
+    walk_epoch bigint,
+    deployment text,
+    block_number bigint,
+    block_hash text,
+    last_id text NOT NULL DEFAULT '',
+    finished_at timestamp without time zone,
+    negatives_at timestamp without time zone,
+    retry_after timestamp without time zone,
+    failures integer NOT NULL DEFAULT 0,
+    confirm_chunk integer NOT NULL DEFAULT 100,
+    CONSTRAINT curation_attestation_network CHECK (network = 'matic'),
+    CONSTRAINT curation_attestation_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT curation_attestation_pinned CHECK (num_nulls(walk_owner, walk_epoch, deployment, block_number, block_hash) IN (0, 5)),
+    CONSTRAINT curation_attestation_failures CHECK (failures >= 0),
+    CONSTRAINT curation_attestation_chunk CHECK (confirm_chunk > 0)
+);
+
+-- The attestations the current scan of `shop.curation_attestation` read,
+-- staged until the whole pinned view is read: an event with exactly one is
+-- confirmed through the RPC and written; one with more is a disagreement.
+-- `block_time` and `is_approved` are the curation's own: the event must
+-- still match them to be confirmed on it. Cleared when a new scan is
+-- pinned; it goes with its event.
+CREATE TABLE shop.curation_attestation_staged (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    curation_id text NOT NULL,
+    tx_hash text NOT NULL,
+    curator text NOT NULL,
+    block_time bigint NOT NULL,
+    is_approved boolean NOT NULL,
+    PRIMARY KEY (network, block_number, log_index, curation_id),
+    CONSTRAINT curation_attestation_staged_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
+);
+
+-- The block hash the collections subgraph names at a negative's height
+-- (`_meta(block: { number })`), proven for the current scan (its pinned
+-- deployment, no indexing errors, a well-formed hash): kept as soon as it is
+-- read, so an attempt cut after it asks only the RPC again. Cleared when a
+-- new scan is pinned.
+CREATE TABLE shop.curation_attestation_height (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    block_hash text NOT NULL,
+    PRIMARY KEY (network, block_number),
+    CONSTRAINT curation_attestation_height_hash CHECK (block_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT curation_attestation_height_scan FOREIGN KEY (network)
+        REFERENCES shop.curation_attestation (network) ON DELETE CASCADE
+);
+
+-- A candidate event of the current scan whose evidence a request did not
+-- give (it failed, or answered without what the check needs): read again
+-- once `retry_after` passes (30 seconds, doubling with `attempts`, at most
+-- an hour), the least tried first, so no event whose evidence is missing
+-- holds back another. Missing evidence is no disagreement: the event stays
+-- unknown. Cleared when a new scan is pinned; it goes with its event.
+CREATE TABLE shop.curation_attestation_retry (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    attempts integer NOT NULL,
+    retry_after timestamp without time zone NOT NULL,
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT curation_attestation_retry_attempts CHECK (attempts > 0),
+    CONSTRAINT curation_attestation_retry_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
+);
+
+-- A candidate event on which the subgraph's attestation and the chain, read
+-- through the walk's RPC, disagree, or which they leave ambiguous: no row is
+-- written for it from either alone, so its collection reads as unknown.
+-- `reason` names both observations, or the one missing; `scan_id` is the
+-- scan that last found it. A later scan reads the event again: agreement
+-- writes its row and deletes this one in the same statement, a disagreement
+-- again updates it. It goes with its event.
+CREATE TABLE shop.curation_disagreement (
+    network text NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    reason text NOT NULL,
+    scan_id bigint NOT NULL,
+    seen_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    PRIMARY KEY (network, block_number, log_index),
+    CONSTRAINT curation_disagreement_event FOREIGN KEY (network, block_number, log_index)
+        REFERENCES shop.collection_event (network, block_number, log_index) ON DELETE CASCADE
+);
+
 -- The collections each factory lists (`collections(i)` at index `idx`), read
 -- by the collections index's gate before each attempt: the walk's address
 -- filter, a superset of the collections a window can create (a hint is not

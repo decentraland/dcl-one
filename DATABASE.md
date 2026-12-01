@@ -3960,11 +3960,111 @@ branch's own evidence. Nothing else supplies a hash:
 - So does an event a walk found already stored at its position (another
   write's), or a log without a hash.
 
-The native curation read answers None for collections with pre-upgrade
-curations until the collections walk is replayed: a walk that reads those
-events again writes their rows, with the hash of their own logs. Nothing
-reads curations yet. How to replay without withdrawing the published
-catalogue is settled before the Builder's curation queue reads them (#2806).
+**Repairing pre-upgrade curations** (`market::curation_attestation`). Nothing
+stored names the block the walk saw for an event stored before the table, so a
+step of the gate (after the creation reads, before the resolution) takes the
+evidence from two independent stacks and writes a row only where they agree.
+It assumes that the configured collections subgraph is an independent,
+correctly indexed view of the same Polygon deployment.
+- **Attest.** The subgraph's `Curation` names the transaction and the curator.
+  - Every page and its `_meta` are read at one finalized block the walk
+    retained: the newest `shop.chain_checkpoint` of the collections walk the
+    subgraph serves. It is at or below the finalized block and the
+    subgraph's own indexed block, and at or above every candidate. The four
+    newest such checkpoints are tried in turn.
+  - They come from one deployment, with no indexing errors and no GraphQL
+    errors. The scan is kept in `shop.curation_attestation`; its position
+    there is only a scheduling hint.
+  - A curation matches a candidate with no row by collection, log index and
+    block time. Its id, hash field and approval must agree with the event.
+  - Only candidates at or below the pin are the scan's. An attempt reads
+    the candidates and the walk on one snapshot, and pins only on that
+    walk.
+- **Read whole or not at all.** A page must be a list of curations in
+  increasing id order past the scan's position. A curation that cannot be
+  read but whose id names an event disputes that event. One whose id names
+  no event makes the page unreadable: the scan keeps its position and the
+  repair backs off.
+- **Unique across the view.** Every page is staged first
+  (`shop.curation_attestation_staged`), with no RPC and no row written. Only
+  once the whole pinned view is read is an event that exactly one curation
+  attests confirmed. One that more than one curation attests is a
+  disagreement, counted once, whatever page each came from.
+- **Confirm.** The walk's RPC must show, at the event's block and log index,
+  a log from the event's collection, of its kind, decoding to the stored
+  event, with the attested hash. The transaction at that log's position must
+  carry that hash, and the curator it gives must be the attested one. A
+  staged curation is used only for the event it matched, with the same
+  block time and approval. Only then is the row written, resolved: no
+  provisional row exists for another resolver to finish.
+- **Negatives.** A candidate whose transaction calls no committee function
+  has no `Curation`. Once the scan is done, the subgraph's own `_meta` at
+  each remaining event's height (`_meta(block: { number })`) must come from
+  the pinned deployment, without indexing errors, at that height, and name a
+  well-formed block hash, which must be the RPC log's block hash. Otherwise
+  the event stays unknown, deferred. A proven height is kept for the scan
+  (`shop.curation_attestation_height`) as soon as it is read, so an attempt
+  cut after it asks only the RPC again. The event and its transaction are then
+  confirmed as above. Only a well-formed transaction calling no committee
+  function is resolved with no curator. A committee call contradicts the
+  subgraph, whether the rule can read its curator or not, and a sender or
+  an input that is not well-formed proves nothing (deferred).
+- **Fail closed.** A disagreement or an ambiguity writes no row. It is
+  recorded in `shop.curation_disagreement`, one row per event, counted, and
+  logged; neither side is taken alone. Its reason gives both observations,
+  or says which one is missing (`missing:`, `contradicts:`, `ambiguous:`,
+  `malformed:`).
+- **Missing evidence is no disagreement.** An event whose evidence a request
+  did not give (it failed, or answered without what the check needs) is
+  deferred on its own backoff (`shop.curation_attestation_retry`, 30 seconds
+  doubling, at most an hour). The confirmation takes the least tried events
+  first, so one deferred event holds back no other, positive or negative.
+- **Fences.** A scan belongs to the walk it was pinned on: its owner
+  generation and epoch are stored with the pin, and once either moves a new
+  scan is pinned, in one transaction that drops the old scan's staging and
+  deferrals. An unfinished scan is also pinned again after three failed
+  attempts in a row, since its pin may be one the subgraph no longer
+  serves. Every write first locks the scan's row, then takes the walk's
+  reads lock, shared (a rewind holds it exclusive), and requires the same
+  scan and the same walk. A row also requires its stored event to still be
+  the one confirmed, block time included.
+- **Bounded.** An attempt spends at most 10 seconds, its database waits
+  included: the whole attempt is cut at its deadline, and each of its
+  transactions sets `lock_timeout` and `statement_timeout` to the time left,
+  so no statement of a cut attempt goes on waiting. Network calls stop a
+  fifth of the budget early, so every round they complete is saved. Each
+  subgraph call takes at most half the budget, each RPC request a third.
+  The confirmation's rounds (`confirm_chunk`, 100 at most) halve after a
+  round a slow endpoint cut with nothing settled, and double back after a
+  whole one. A subgraph that fails or stalls backs the repair
+  off on its own (`retry_after`, 30 seconds doubling, at most an hour), and
+  the walk goes on publishing.
+- **Re-scans.** A finished scan starts again, at a newer pin, at most once a
+  day while candidates still have no row: a day after its negatives check,
+  or after its end while some negative was never proven. It reads disputed
+  events again: agreement writes the row and clears the dispute in one
+  statement.
+- **No subgraph, no repair.** Without a collections subgraph the step does
+  nothing, and the native curation read answers None for collections with
+  pre-upgrade curations. A node that owns the Polygon catalogue logs an
+  error-level line at startup while any remain. Dropping the subgraph URLs
+  waits for both counts below to reach 0.
+- **Counts.** `/v1/indexes` reports `curations`, read in one snapshot:
+  - `rowless`: candidates with no row;
+  - `unresolved`: candidates with a row not resolved;
+  - `unknownCollections`: the collections either leaves unknown;
+  - `disagreed`;
+  - `deferred`;
+  - the scan.
+
+  A count that cannot be read is null, never 0; so is every count while the
+  collections walk has no cursor.
+
+  The Builder's queue reads per-collection readiness, not these counts.
+- **The fallback**, if this assumption is ever refused, is to prove each log
+  against Polygon's checkpoints on Ethereum (`RootChain.headerBlocks`). That
+  means a Merkle proof of the block in its checkpoint (`bor_getRootHash` over
+  sub-ranges), then receipt-trie and transaction-trie proofs.
 
 **Resolution.** The gate then reads the unresolved rows, up to 200 per
 attempt, the least tried first, then the oldest:
@@ -3972,8 +4072,9 @@ attempt, the least tried first, then the oldest:
   `eth_getLogs`: the log at the event's index, from its collection, of its
   kind, and with its hash. Once found, the index is kept on the row, so a
   later attempt reads only the transaction. A kept index whose position
-  then gives another transaction, or none, is forgotten, and the next
-  attempt finds the event in the logs again.
+  then gives another transaction, or none (a `null` answer), is forgotten,
+  and the next attempt finds the event in the logs again; a read that fails
+  keeps it.
 - The transaction is read by its position, with
   `eth_getTransactionByBlockNumberAndIndex`. An endpoint answers that from
   the block's own data; a pruned node keeps the hash lookup only for recent
@@ -3985,7 +4086,8 @@ attempt, the least tried first, then the oldest:
   unchanged: a rewind or a replacement between the read and the save leaves
   the event unresolved, to be read again. The read transaction's other
   unresolved rows in its block, outside the batch, resolve with it.
-- Each row has its own outcome. Only a row whose own request failed,
+- Each row has its own outcome, and every write to it is fenced by its
+  version and hash, deferrals included. Only a row whose own request failed,
   timed out, or was answered without it has its `attempts` raised, so the
   others go first, and its next read put off (`retry_after`: 30 seconds,
   doubling per attempt, at most 6 hours), so a row that keeps failing does

@@ -1,0 +1,1932 @@
+//! The repair of pre-upgrade curation history (#2806).
+//!
+//! The collections walk writes each `SetApproved` and `RescueItem` event's
+//! `shop.collection_event_tx` row from the log it read the event from. An
+//! event stored before that table existed has no row, so its collection's
+//! curations read as unknown ([`curations::curations`]). Nothing stored names
+//! the block the walk saw for such an event, so this repair takes its
+//! evidence from two independent stacks and writes a row only where they
+//! agree, under this trust assumption: the configured collections subgraph
+//! is an independent, correctly indexed view of the same Polygon deployment.
+//!
+//! - **Attest.** The subgraph's `Curation` names the transaction and the
+//!   curator of a candidate event. Every page, with its `_meta`, is read at
+//!   one finalized block the walk retained (a `shop.chain_checkpoint` of the
+//!   collections walk, the newest the subgraph serves), of one deployment,
+//!   without indexing errors. A
+//!   curation matches a candidate with no row by collection, log index and
+//!   block time; its id, its hash field and its approval must agree with the
+//!   event. Two candidates for one curation, or none, are no match.
+//! - **Read whole or not at all.** A page must be a list of curations in
+//!   increasing id order past the scan's position. A curation that cannot
+//!   be read but whose id names an event disputes that event; one that
+//!   names none makes the page unreadable: the scan keeps its position and
+//!   backs off.
+//! - **Unique across the view.** Every page is staged first
+//!   (`shop.curation_attestation_staged`), with no RPC and no row written;
+//!   only once the whole pinned view is read is an event attested by one
+//!   curation confirmed, and one attested by more becomes one disagreement.
+//! - **Confirm.** The walk's RPC must show, at the event's block and log
+//!   index, a log from the event's collection, of its kind, decoding to the
+//!   stored event, with the attested hash; the transaction at that log's
+//!   position must carry that hash, and the curator it gives
+//!   ([`curations::committee_call`]) must be the attested one. A staged
+//!   curation is used only for the event it matched: the same block time
+//!   and approval.
+//! - **Negatives.** A candidate whose transaction calls no committee function
+//!   has no `Curation`. For those left after a full scan, the subgraph's own
+//!   `_meta` at the event's height, of the pinned deployment and without
+//!   indexing errors, must name the RPC log's block hash (kept for the scan
+//!   once proven); the event and its
+//!   transaction are then confirmed as above. Only a well-formed transaction
+//!   calling no committee function is resolved with no curator; a committee
+//!   call, whether the rule can read its curator or not, contradicts the
+//!   subgraph, and an answer not well-formed proves nothing.
+//! - **Fail closed.** Any disagreement or ambiguity writes no row; it is
+//!   recorded in `shop.curation_disagreement` with the reason (both
+//!   observations, or which one is missing), counted and logged. Neither side
+//!   is ever taken alone. The next scan reads a disputed event again; its
+//!   row and the clearing of its dispute are one write.
+//! - **Missing evidence is no disagreement.** An event whose evidence a
+//!   request did not give is deferred on its own backoff
+//!   (`shop.curation_attestation_retry`), so it holds back no other.
+//! - **Atomic and fenced.** An attempt reads its candidates and the walk on
+//!   one snapshot, and pins only on that walk. A scan belongs to the walk it
+//!   was pinned on (its owner generation and epoch): once the walk moves, a
+//!   new scan is pinned; so is an unfinished one after three failed
+//!   attempts in a row (a pin the subgraph no longer serves).
+//!   Every write locks the scan, then takes the walk's reads lock, shared (a
+//!   rewind holds it exclusive), and requires both unmoved, and a row
+//!   requires its stored event to still be the one confirmed, block time
+//!   included. No provisional row ever exists for another resolver to
+//!   finish.
+//! - **Bounded and local.** Each gate attempt spends at most
+//!   [`ATTEST_BUDGET`], its database waits included (each transaction's
+//!   `lock_timeout` and `statement_timeout` end by the deadline); a failure
+//!   backs the repair off on its own (`retry_after`), and the walk goes on
+//!   publishing. Its network calls stop a fifth of the budget early, so
+//!   every round they complete is saved, and a round a slow endpoint cut
+//!   with nothing settled is halved for the next.
+//!
+//! The fallback, if this assumption is ever refused, is proving each log
+//! against Polygon's checkpoints on Ethereum (a Merkle proof of the block in
+//! its checkpoint, then receipt and transaction trie proofs).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool, Row};
+
+use super::chain_walk::ChainNet;
+use super::collections_index::{
+    CollectionEvent, READS_LOCK, Reply, curation_envelopes, decode_log, hex_field, is_tx_hash,
+    reads_token, tx_kind_topic,
+};
+use crate::chain_index::ChainIndex;
+use crate::chain_index::curations::{self, Candidate, Committee};
+use crate::chain_index::rpc::{Rpc, RpcLog};
+
+/// The share of a gate attempt the repair may take.
+pub const ATTEST_BUDGET: Duration = Duration::from_secs(10);
+
+/// Curations per subgraph page.
+const PAGE: i64 = 1000;
+
+/// Events confirmed per round of the confirmation (blocks per round of the
+/// negatives check), at most. The round in use (`confirm_chunk`) halves
+/// after a round whose network calls ran out of time with nothing settled,
+/// and doubles back after a whole round read in time.
+const CONFIRM_CHUNK: i64 = 100;
+
+/// Failed attempts in a row after which an unfinished scan is pinned again:
+/// its pin may be one the subgraph no longer serves.
+const REPIN_AFTER_FAILURES: i32 = 3;
+
+/// Checkpoints a pin tries, newest first, at most.
+const PIN_CANDIDATES: i64 = 4;
+
+/// Blocks per subgraph `_meta` batch of the negatives check.
+const META_BATCH: usize = 50;
+
+/// A finished scan is started again, at a newer pin, at most this often while
+/// candidates still have no row: counted from its negatives check, or from
+/// its end while some negative was never proven, so a disputed event is
+/// always read again.
+const RESCAN_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// One page of the pinned view, with its `_meta`.
+const PAGE_QUERY: &str = "query($h: Bytes!, $last: String!, $n: Int!) { \
+       _meta(block: { hash: $h }) { deployment hasIndexingErrors block { number hash } } \
+       curations(first: $n, block: { hash: $h }, where: { id_gt: $last }, orderBy: id, orderDirection: asc) { \
+         id txHash isApproved timestamp curator { id } collection { id } } }";
+
+type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
+
+/// The collections subgraph the repair reads.
+#[derive(Clone, Copy)]
+pub struct Graph<'a> {
+    pub index: &'a ChainIndex,
+    pub url: &'a str,
+}
+
+/// What one attempt did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attested {
+    pub pages: usize,
+    pub confirmed: usize,
+    pub negatives: usize,
+    pub disagreed: usize,
+}
+
+/// The scan: its id (raised by every pin), the walk it was pinned on (owner
+/// generation, epoch), its pin, and its progress.
+#[derive(Clone, Debug)]
+struct Scan {
+    id: i64,
+    walk: (i64, i64),
+    deployment: String,
+    block_number: i64,
+    block_hash: String,
+    last_id: String,
+    finished: bool,
+    negatives_done: bool,
+}
+
+/// What the confirmation of one candidate gave.
+#[derive(Clone, Debug, PartialEq)]
+enum Verdict {
+    /// Both stacks agree: the row to write.
+    Confirmed {
+        tx_hash: String,
+        tx_index: i32,
+        curator: Option<String>,
+    },
+    /// They disagree, or leave it ambiguous: why, with what each gave.
+    Disagreed(String),
+    /// Evidence missing: a request failed, or answered without what the
+    /// check needs. The event is deferred on its own backoff.
+    Unsettled,
+    /// Not read: the attempt's budget ran out first.
+    Untried,
+}
+
+/// The repair's database within one attempt: every transaction it opens
+/// ends its statements and its lock waits by the attempt's deadline, so an
+/// attempt cut short leaves no statement waiting behind it either. Its
+/// network calls stop at `calls_end`, a fifth of the budget earlier, so what
+/// they read is saved before the deadline, and each RPC request waits
+/// `call_cap` (a third of the budget) at most: one cut short by `calls_end`
+/// first was not tried, one past `call_cap` failed.
+#[derive(Clone, Copy)]
+struct Db<'a> {
+    pool: &'a PgPool,
+    deadline: Instant,
+    calls_end: Instant,
+    call_cap: Duration,
+}
+
+impl Db<'_> {
+    async fn begin(&self) -> anyhow::Result<Tx> {
+        self.open(false).await
+    }
+
+    /// A read-only transaction on one snapshot (repeatable read).
+    async fn snapshot(&self) -> anyhow::Result<Tx> {
+        self.open(true).await
+    }
+
+    async fn open(&self, snapshot: bool) -> anyhow::Result<Tx> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(OutOfBudget.into());
+        }
+        let mut tx = self.pool.begin().await?;
+        if snapshot {
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)",
+        )
+        .bind(format!("{}ms", left.as_millis().max(1)))
+        .execute(&mut *tx)
+        .await?;
+        Ok(tx)
+    }
+}
+
+/// Runs the repair for one gate attempt ([`ATTEST_BUDGET`]) on the Polygon
+/// catalogue at or below the finalized block `finalized`. A no-op without a
+/// subgraph (`graph` `None`), while backed off, or once no candidate lacks a
+/// row.
+pub async fn attest(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    graph: Option<Graph<'_>>,
+    finalized: u64,
+) -> anyhow::Result<Attested> {
+    attest_within(pool, rpc, graph, finalized, ATTEST_BUDGET, PAGE, usize::MAX).await
+}
+
+pub(super) async fn attest_within(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    graph: Option<Graph<'_>>,
+    finalized: u64,
+    budget: Duration,
+    page: i64,
+    max_pages: usize,
+) -> anyhow::Result<Attested> {
+    let mut done = Attested::default();
+    let Some(graph) = graph else {
+        return Ok(done);
+    };
+    let finalized = i64::try_from(finalized)?;
+    let now = Instant::now();
+    let db = Db {
+        pool,
+        deadline: now + budget,
+        calls_end: now + budget - budget / 5,
+        call_cap: budget / 3,
+    };
+    let graph = Budgeted {
+        graph,
+        deadline: db.calls_end,
+        cap: budget / 2,
+    };
+    // The whole attempt, its SQL and its bookkeeping included, ends by the
+    // deadline: the gate awaits it before the walk's own pass. A transaction
+    // cut short is rolled back as its connection returns to the pool.
+    let attempt = tokio::time::timeout(budget, async {
+        if backed_off(db).await? {
+            return Ok(());
+        }
+        let result = run(db, rpc, graph, finalized, page, max_pages, &mut done).await;
+        settle(db, result).await
+    })
+    .await;
+    match attempt {
+        Ok(Err(e)) if !out_of_budget(&e) => Err(e),
+        _ => Ok(done),
+    }
+}
+
+/// The attempt ran out of its budget: not a failure of either source, so
+/// the repair does not back off for it.
+#[derive(Debug, thiserror::Error)]
+#[error("the curation repair's budget ran out")]
+struct OutOfBudget;
+
+/// Whether `e` is the budget running out: [`OutOfBudget`], or a statement or
+/// a lock wait the attempt's own timeouts cut short.
+fn out_of_budget(e: &anyhow::Error) -> bool {
+    e.is::<OutOfBudget>()
+        || e.chain().any(|cause| {
+            cause
+                .downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03" || code == "57014")
+        })
+}
+
+async fn backed_off(db: Db<'_>) -> anyhow::Result<bool> {
+    let mut tx = db.begin().await?;
+    let backed_off: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.curation_attestation \
+                        WHERE network = $1 AND retry_after > timezone('UTC', now()))",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(backed_off)
+}
+
+/// After an attempt: a clean one clears the repair's backoff, a failure of
+/// either source backs it off (30 seconds, doubling, at most an hour); a
+/// budget that ran out changes nothing.
+async fn settle(db: Db<'_>, result: anyhow::Result<()>) -> anyhow::Result<()> {
+    let net = ChainNet::Matic.db_name();
+    match result {
+        Ok(()) => {
+            let mut tx = db.begin().await?;
+            sqlx::query(
+                "UPDATE shop.curation_attestation SET failures = 0, retry_after = NULL \
+                 WHERE network = $1 AND (failures > 0 OR retry_after IS NOT NULL)",
+            )
+            .bind(net)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+        Err(e) if out_of_budget(&e) => {}
+        Err(e) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "collections matic: the curation repair backs off; the walk goes on"
+            );
+            let mut tx = db.begin().await?;
+            sqlx::query(
+                "INSERT INTO shop.curation_attestation AS a (network, failures, retry_after) \
+                 VALUES ($1, 1, timezone('UTC', now()) + interval '30 seconds') \
+                 ON CONFLICT (network) DO UPDATE SET failures = a.failures + 1, \
+                     retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(a.failures, 10)), interval '1 hour')",
+            )
+            .bind(net)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}
+
+/// What an attempt starts from, read on one snapshot, so the candidates are
+/// the walk's as it reads: the candidates with no row at or below the
+/// finalized block, the walk (owner generation, epoch), the scan, whether a
+/// finished scan may start again, the failed attempts in a row, and the
+/// round in use.
+struct Start {
+    owed: Vec<Candidate>,
+    walk: (i64, i64),
+    scan: Option<Scan>,
+    rescan_due: bool,
+    failures: i32,
+    chunk: i64,
+}
+
+async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
+    let mut tx = db.snapshot().await?;
+    let owed =
+        curations::rowless_candidates(&mut tx, ChainNet::Matic.chain_id(), finalized, i64::MAX)
+            .await?;
+    let walk = reads_token(&mut *tx, ChainNet::Matic).await?;
+    let (Some(walk), false) = (walk, owed.is_empty()) else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let scan = load_scan(&mut tx).await?;
+    let (rescan_due, failures, chunk): (bool, i32, i64) = sqlx::query_as(
+        "SELECT coalesce(bool_and(coalesce(negatives_at, finished_at) < timezone('UTC', now()) - make_interval(secs => $2)), true), \
+                coalesce(max(failures), 0), coalesce(max(confirm_chunk), $3)::bigint \
+         FROM shop.curation_attestation WHERE network = $1",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(RESCAN_AFTER.as_secs_f64())
+    .bind(CONFIRM_CHUNK)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Start {
+        owed,
+        walk,
+        scan,
+        rescan_due,
+        failures,
+        chunk,
+    }))
+}
+
+async fn run(
+    db: Db<'_>,
+    rpc: &Rpc<'_>,
+    graph: Budgeted<'_>,
+    finalized: i64,
+    page: i64,
+    max_pages: usize,
+    done: &mut Attested,
+) -> anyhow::Result<()> {
+    let Some(start) = start(db, finalized).await? else {
+        return Ok(());
+    };
+    // The scan goes on while the walk it was pinned on stands; a finished
+    // one starts again once due, an unfinished one after failing
+    // [`REPIN_AFTER_FAILURES`] attempts in a row.
+    let mut scan = match start.scan {
+        Some(scan)
+            if scan.walk == start.walk
+                && !(scan.finished && start.rescan_due)
+                && (scan.finished || start.failures < REPIN_AFTER_FAILURES) =>
+        {
+            scan
+        }
+        _ => match pin(db, graph, finalized, &start.owed, start.walk).await? {
+            Some(scan) => scan,
+            None => return Ok(()),
+        },
+    };
+    let mut chunk = start.chunk;
+    // Only what the pinned view can attest: at or below its block.
+    let owed: Vec<Candidate> = start
+        .owed
+        .into_iter()
+        .filter(|c| c.block_number <= scan.block_number)
+        .collect();
+    if !read_pages(db, graph, page, max_pages, &owed, &mut scan, done).await? {
+        return Ok(());
+    }
+    if !confirm_staged(db, rpc, page, &owed, &scan, &mut chunk, done).await? {
+        return Ok(());
+    }
+    if !scan.negatives_done {
+        settle_negatives(db, rpc, graph, &scan, &mut chunk, done).await?;
+    }
+    Ok(())
+}
+
+async fn load_scan(conn: &mut PgConnection) -> anyhow::Result<Option<Scan>> {
+    let row = sqlx::query(
+        "SELECT scan_id, walk_owner, walk_epoch, deployment, block_number, block_hash, last_id, \
+                finished_at IS NOT NULL AS finished, negatives_at IS NOT NULL AS negatives_done \
+         FROM shop.curation_attestation WHERE network = $1 AND deployment IS NOT NULL",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(|r| {
+        Ok(Scan {
+            id: r.try_get("scan_id")?,
+            walk: (r.try_get("walk_owner")?, r.try_get("walk_epoch")?),
+            deployment: r.try_get("deployment")?,
+            block_number: r.try_get("block_number")?,
+            block_hash: r.try_get("block_hash")?,
+            last_id: r.try_get("last_id")?,
+            finished: r.try_get("finished")?,
+            negatives_done: r.try_get("negatives_done")?,
+        })
+    })
+    .transpose()
+}
+
+/// Opens a write of `scan`: locks the scan's row, then takes the walk's
+/// reads lock, shared (a rewind, a rebuild or a new owner holds it
+/// exclusive), and checks that neither moved since the scan was pinned: the
+/// same scan id, the walk's same owner generation and epoch. `None`, with
+/// nothing held, when either moved.
+async fn fenced(db: Db<'_>, scan: &Scan) -> anyhow::Result<Option<Tx>> {
+    let mut tx = db.begin().await?;
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT scan_id FROM shop.curation_attestation \
+         WHERE network = $1 AND deployment IS NOT NULL FOR UPDATE",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if id != Some(scan.id) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+        .bind(READS_LOCK)
+        .bind(ChainNet::Matic.chain_id_i32())
+        .execute(&mut *tx)
+        .await?;
+    if reads_token(&mut *tx, ChainNet::Matic).await? != Some(scan.walk) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    Ok(Some(tx))
+}
+
+/// Pins a new scan at a checkpoint of the collections walk that the
+/// subgraph serves: at or below `finalized` and the subgraph's own indexed
+/// block (a subgraph trailing the walk serves none past it), at or above
+/// every owed event, the newest first, [`PIN_CANDIDATES`] at most. The
+/// checkpoints are read with the walk's owner generation and epoch in one
+/// statement, and pinned only on the walk the candidates `owed` were read on
+/// (`walk`). The first the subgraph's `_meta` at its hash confirms (same
+/// number and hash, no indexing errors, the deployment it answers from,
+/// which every page must then share) is written in one transaction fenced
+/// like [`fenced`] by that walk, under a new scan id, with the old scan's
+/// staging, deferrals and proven heights dropped. `None` when the walk moved
+/// since.
+async fn pin(
+    db: Db<'_>,
+    graph: Budgeted<'_>,
+    finalized: i64,
+    owed: &[Candidate],
+    walk: (i64, i64),
+) -> anyhow::Result<Option<Scan>> {
+    let net = ChainNet::Matic.db_name();
+    let highest = owed.iter().map(|c| c.block_number).max().unwrap_or(0);
+    let head = graph
+        .call(
+            "{ _meta { deployment hasIndexingErrors block { number } } }",
+            json!({}),
+        )
+        .await?;
+    let head = &head["_meta"];
+    anyhow::ensure!(
+        head["hasIndexingErrors"] == Value::Bool(false),
+        "the subgraph reports indexing errors"
+    );
+    let deployment = head["deployment"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("the subgraph names no deployment"))?
+        .to_string();
+    let indexed = head["block"]["number"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("the subgraph names no indexed block"))?;
+    let mut tx = db.begin().await?;
+    let found: Option<(i64, i64, Vec<i64>, Vec<String>)> = sqlx::query_as(
+        "SELECT c.owner_generation, coalesce(w.epoch, 0), \
+                coalesce(k.numbers, '{}'::bigint[]), coalesce(k.hashes, '{}'::text[]) \
+         FROM shop.chain_cursor c \
+         LEFT JOIN shop.collection_walk w ON w.network = c.network \
+         LEFT JOIN LATERAL ( \
+             SELECT array_agg(p.block_number ORDER BY p.block_number DESC) AS numbers, \
+                    array_agg(p.block_hash ORDER BY p.block_number DESC) AS hashes \
+             FROM (SELECT q.block_number, q.block_hash FROM shop.chain_checkpoint q \
+                   WHERE q.indexer = c.indexer AND q.network = c.network \
+                     AND q.block_number <= $2 AND q.block_number >= $3 \
+                   ORDER BY q.block_number DESC LIMIT $4) p) k ON true \
+         WHERE c.indexer = 'collections' AND c.network = $1",
+    )
+    .bind(net)
+    .bind(finalized.min(indexed))
+    .bind(highest)
+    .bind(PIN_CANDIDATES)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let Some((owner, epoch, numbers, hashes)) = found else {
+        anyhow::bail!("the collections walk has no cursor");
+    };
+    if (owner, epoch) != walk {
+        return Ok(None);
+    }
+    let mut refused: Vec<String> = Vec::new();
+    let mut pinned: Option<Scan> = None;
+    for (block_number, block_hash) in numbers.into_iter().zip(hashes) {
+        let candidate = Scan {
+            id: 0,
+            walk,
+            deployment: deployment.clone(),
+            block_number,
+            block_hash: block_hash.to_ascii_lowercase(),
+            last_id: String::new(),
+            finished: false,
+            negatives_done: false,
+        };
+        let served = graph
+            .call(
+                "query($h: Bytes!) { _meta(block: { hash: $h }) { deployment hasIndexingErrors block { number hash } } }",
+                json!({ "h": candidate.block_hash }),
+            )
+            .await;
+        match served.and_then(|data| check_meta(&data["_meta"], &candidate)) {
+            Ok(()) => {
+                pinned = Some(candidate);
+                break;
+            }
+            Err(e) if out_of_budget(&e) => return Err(e),
+            Err(e) => refused.push(format!("{block_number}: {e:#}")),
+        }
+    }
+    let Some(mut scan) = pinned else {
+        anyhow::bail!(
+            "the subgraph (indexed to {indexed}) serves no checkpoint of the collections walk covering the owed history{}{}",
+            if refused.is_empty() { "" } else { ": " },
+            refused.join("; ")
+        );
+    };
+    let (owner, epoch) = walk;
+    let mut tx = db.begin().await?;
+    // The scan's row first, then the reads lock, as every write takes them.
+    sqlx::query("SELECT 1 FROM shop.curation_attestation WHERE network = $1 FOR UPDATE")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+        .bind(READS_LOCK)
+        .bind(ChainNet::Matic.chain_id_i32())
+        .execute(&mut *tx)
+        .await?;
+    if reads_token(&mut *tx, ChainNet::Matic).await? != Some(scan.walk) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    scan.id = sqlx::query_scalar(
+        "INSERT INTO shop.curation_attestation AS a \
+             (network, scan_id, walk_owner, walk_epoch, deployment, block_number, block_hash, last_id) \
+         VALUES ($1, 1, $2, $3, $4, $5, $6, '') \
+         ON CONFLICT (network) DO UPDATE SET scan_id = a.scan_id + 1, \
+             walk_owner = EXCLUDED.walk_owner, walk_epoch = EXCLUDED.walk_epoch, \
+             deployment = EXCLUDED.deployment, block_number = EXCLUDED.block_number, \
+             block_hash = EXCLUDED.block_hash, last_id = '', finished_at = NULL, negatives_at = NULL \
+         RETURNING scan_id",
+    )
+    .bind(net)
+    .bind(owner)
+    .bind(epoch)
+    .bind(&scan.deployment)
+    .bind(scan.block_number)
+    .bind(&scan.block_hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    // What an earlier scan staged, deferred or proved belongs to its own pin.
+    sqlx::query("DELETE FROM shop.curation_attestation_staged WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM shop.curation_attestation_retry WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM shop.curation_attestation_height WHERE network = $1")
+        .bind(net)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(scan))
+}
+
+/// The subgraph's `_meta` answer must be the pinned block of the pinned
+/// deployment, without indexing errors.
+fn check_meta(meta: &Value, scan: &Scan) -> anyhow::Result<()> {
+    let number = meta["block"]["number"].as_i64();
+    let hash = meta["block"]["hash"].as_str().map(str::to_ascii_lowercase);
+    anyhow::ensure!(
+        meta["hasIndexingErrors"] == Value::Bool(false),
+        "the subgraph reports indexing errors"
+    );
+    anyhow::ensure!(
+        meta["deployment"].as_str() == Some(scan.deployment.as_str()),
+        "the subgraph answered from deployment {:?}, not the pinned {}",
+        meta["deployment"],
+        scan.deployment
+    );
+    anyhow::ensure!(
+        number == Some(scan.block_number) && hash.as_deref() == Some(scan.block_hash.as_str()),
+        "the subgraph answered at block {number:?} {hash:?}, not the pinned {} {}",
+        scan.block_number,
+        scan.block_hash
+    );
+    Ok(())
+}
+
+/// The block hash the subgraph's `_meta` at height `block` names, if that
+/// answer is of the pinned deployment, without indexing errors, at that
+/// height (at or below the pin), and a well-formed hash; otherwise why not.
+fn meta_hash(meta: &Value, block: i64, scan: &Scan) -> Result<String, String> {
+    if meta["deployment"].as_str() != Some(scan.deployment.as_str()) {
+        return Err(format!(
+            "deployment {}, not the pinned {}",
+            meta["deployment"], scan.deployment
+        ));
+    }
+    if meta["hasIndexingErrors"] != Value::Bool(false) {
+        return Err(format!("hasIndexingErrors {}", meta["hasIndexingErrors"]));
+    }
+    if block > scan.block_number || meta["block"]["number"].as_i64() != Some(block) {
+        return Err(format!(
+            "block {} for height {block} (pinned at {})",
+            meta["block"]["number"], scan.block_number
+        ));
+    }
+    meta["block"]["hash"]
+        .as_str()
+        .map(str::to_ascii_lowercase)
+        .filter(|h| is_tx_hash(h))
+        .ok_or_else(|| format!("block hash {}", meta["block"]["hash"]))
+}
+
+/// The subgraph within an attempt's budget: each call waits `cap` at most,
+/// and none starts past `deadline`.
+#[derive(Clone, Copy)]
+struct Budgeted<'a> {
+    graph: Graph<'a>,
+    deadline: Instant,
+    cap: Duration,
+}
+
+impl Budgeted<'_> {
+    /// One call. Cut short by the deadline it is [`OutOfBudget`]; past its
+    /// own `cap` the subgraph stalled, a failure the repair backs off for.
+    async fn call(&self, query: &str, variables: Value) -> anyhow::Result<Value> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(OutOfBudget.into());
+        }
+        let wait = left.min(self.cap);
+        match tokio::time::timeout(
+            wait,
+            crate::chain_index::graph::graph_query(
+                self.graph.index,
+                self.graph.url,
+                query,
+                variables,
+            ),
+        )
+        .await
+        {
+            Ok(answer) => answer.map_err(|e| anyhow::anyhow!("subgraph: {e}")),
+            Err(_) if wait < self.cap => Err(OutOfBudget.into()),
+            Err(_) => Err(anyhow::anyhow!(
+                "the subgraph did not answer within {:?}",
+                self.cap
+            )),
+        }
+    }
+}
+
+/// A subgraph curation, its id taken apart.
+#[derive(Clone, Debug)]
+struct Attestation {
+    id: String,
+    collection: String,
+    tx_hash: String,
+    log_index: i32,
+    timestamp: i64,
+    is_approved: bool,
+    curator: String,
+}
+
+/// The event a curation id (`collection-txHash-logIndex`) names: its
+/// collection and log index, read from the id alone.
+fn identity_of(id: &str) -> Option<(String, i32)> {
+    let id = id.to_ascii_lowercase();
+    let parts: Vec<&str> = id.split('-').collect();
+    let [collection, _, log_index] = parts.as_slice() else {
+        return None;
+    };
+    let address = collection.strip_prefix("0x")?;
+    if address.len() != 40
+        || !address.bytes().all(|b| b.is_ascii_hexdigit())
+        || log_index.is_empty()
+        || !log_index.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((collection.to_string(), log_index.parse().ok()?))
+}
+
+/// The curation `c`, if its id (`collection-txHash-logIndex`) agrees with its
+/// own collection and hash fields.
+fn attestation_of(c: &Value) -> Result<Attestation, &'static str> {
+    let id = c["id"].as_str().ok_or("no id")?.to_ascii_lowercase();
+    let parts: Vec<&str> = id.split('-').collect();
+    let [collection, tx_hash, log_index] = parts.as_slice() else {
+        return Err("an id not collection-hash-index");
+    };
+    let named = c["collection"]["id"]
+        .as_str()
+        .ok_or("no collection")?
+        .to_ascii_lowercase();
+    let hash = c["txHash"]
+        .as_str()
+        .ok_or("no txHash")?
+        .to_ascii_lowercase();
+    if *collection != named || *tx_hash != hash || !is_tx_hash(&hash) {
+        return Err("an id that disagrees with its fields");
+    }
+    if !log_index.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("a log index not decimal");
+    }
+    Ok(Attestation {
+        collection: named,
+        tx_hash: hash,
+        log_index: log_index.parse().map_err(|_| "a log index out of range")?,
+        timestamp: c["timestamp"]
+            .as_str()
+            .and_then(|t| t.parse().ok())
+            .ok_or("no timestamp")?,
+        is_approved: c["isApproved"].as_bool().ok_or("no isApproved")?,
+        curator: c["curator"]["id"]
+            .as_str()
+            .ok_or("no curator")?
+            .to_ascii_lowercase(),
+        id,
+    })
+}
+
+fn index_candidates(owed: &[Candidate]) -> HashMap<(String, i32, i64), Vec<&Candidate>> {
+    let mut by: HashMap<(String, i32, i64), Vec<&Candidate>> = HashMap::new();
+    for c in owed {
+        by.entry((c.collection.clone(), c.log_index, c.block_time))
+            .or_default()
+            .push(c);
+    }
+    by
+}
+
+/// A `SetApproved` attests its own value; a `RescueItem` curation is an
+/// approval.
+fn approval_agrees(c: &Candidate, is_approved: bool) -> bool {
+    match c.kind.as_str() {
+        "set_approved" => c.flag == Some(is_approved),
+        _ => is_approved,
+    }
+}
+
+/// The scan, first: the pages of the pinned view from the scan's position,
+/// each staged with the scan's progress ([`stage`]), with no RPC and no row
+/// written, so no attestation is visible before uniqueness across the whole
+/// view is known. A page is read whole or not at all: a list of curations
+/// in increasing id order past the position, each matched to the candidates
+/// or, unreadable, disputing the event its id names. `false` when the
+/// attempt ends before the view is read whole.
+async fn read_pages(
+    db: Db<'_>,
+    graph: Budgeted<'_>,
+    page: i64,
+    max_pages: usize,
+    owed: &[Candidate],
+    scan: &mut Scan,
+    done: &mut Attested,
+) -> anyhow::Result<bool> {
+    let by_key = index_candidates(owed);
+    while !scan.finished {
+        if Instant::now() >= db.deadline || done.pages >= max_pages {
+            return Ok(false);
+        }
+        let data = graph
+            .call(
+                PAGE_QUERY,
+                json!({ "h": scan.block_hash, "last": scan.last_id, "n": page }),
+            )
+            .await?;
+        check_meta(&data["_meta"], scan)?;
+        let rows = data["curations"].as_array().ok_or_else(|| {
+            anyhow::anyhow!(
+                "the subgraph's page has no curations list: {}",
+                data["curations"]
+            )
+        })?;
+        let mut last = scan.last_id.clone();
+        for c in rows {
+            let id = c["id"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("a curation without an id: {c}"))?;
+            anyhow::ensure!(
+                id > last.as_str(),
+                "the subgraph's page is out of id order: {id} after {last:?}"
+            );
+            last = id.to_string();
+        }
+        let mut staged: Vec<(&Candidate, Attestation)> = Vec::new();
+        let mut verdicts: Vec<(&Candidate, Verdict)> = Vec::new();
+        for c in rows {
+            match attestation_of(c) {
+                Ok(a) => match by_key
+                    .get(&(a.collection.clone(), a.log_index, a.timestamp))
+                    .map(Vec::as_slice)
+                {
+                    None | Some([]) => {}
+                    Some([candidate]) if approval_agrees(candidate, a.is_approved) => {
+                        staged.push((*candidate, a));
+                    }
+                    Some([candidate]) => verdicts.push((
+                        *candidate,
+                        Verdict::Disagreed(format!(
+                            "contradicts: the event is {} with flag {:?}; the subgraph's curation {} has isApproved {}",
+                            candidate.kind, candidate.flag, a.id, a.is_approved
+                        )),
+                    )),
+                    Some(many) => {
+                        let at = many
+                            .iter()
+                            .map(|m| format!("({}, {})", m.block_number, m.log_index))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        for candidate in many {
+                            verdicts.push((
+                                *candidate,
+                                Verdict::Disagreed(format!(
+                                    "ambiguous: the subgraph's curation {} matches {} events: {at}",
+                                    a.id,
+                                    many.len()
+                                )),
+                            ));
+                        }
+                    }
+                },
+                Err(why) => {
+                    let id = c["id"].as_str().unwrap_or_default();
+                    let (collection, log_index) = identity_of(id).ok_or_else(|| {
+                        anyhow::anyhow!("the subgraph's curation {id:?} names no event: {why}")
+                    })?;
+                    let time = c["timestamp"].as_str().and_then(|t| t.parse::<i64>().ok());
+                    for candidate in owed.iter().filter(|o| {
+                        o.collection == collection
+                            && o.log_index == log_index
+                            && time.is_none_or(|t| t == o.block_time)
+                    }) {
+                        verdicts.push((
+                            candidate,
+                            Verdict::Disagreed(format!(
+                                "malformed: the subgraph's curation {id} names this event but cannot be read ({why})"
+                            )),
+                        ));
+                    }
+                }
+            }
+        }
+        let progress = Scan {
+            last_id: last,
+            finished: i64::try_from(rows.len())? < page,
+            ..scan.clone()
+        };
+        let Some(disputed) = stage(db, &progress, &staged, &verdicts).await? else {
+            return Ok(false);
+        };
+        *scan = progress;
+        done.pages += 1;
+        done.disagreed += disputed;
+    }
+    Ok(true)
+}
+
+/// Then, once the whole view is staged, each event exactly one curation
+/// attests is confirmed through the RPC; one more attest is a disagreement.
+/// An attestation is used only for the event it matched: the same block
+/// time and approval. Events are taken the least tried first, `chunk` a
+/// round ([`next_chunk`]; `page` at most), each once an attempt, and each
+/// round is saved as it completes; one whose evidence is missing is
+/// deferred on its own backoff, so it holds back no other. `false` when the
+/// attempt ended first.
+async fn confirm_staged(
+    db: Db<'_>,
+    rpc: &Rpc<'_>,
+    page: i64,
+    owed: &[Candidate],
+    scan: &Scan,
+    chunk: &mut i64,
+    done: &mut Attested,
+) -> anyhow::Result<bool> {
+    let by_position: HashMap<(i64, i32), &Candidate> = owed
+        .iter()
+        .map(|c| ((c.block_number, c.log_index), c))
+        .collect();
+    let mut tried: Vec<(i64, i32)> = Vec::new();
+    loop {
+        if Instant::now() >= db.calls_end {
+            return Ok(false);
+        }
+        let pending = staged_due(db, scan, page.min(*chunk).max(1), &tried).await?;
+        if pending.is_empty() {
+            return Ok(true);
+        }
+        let mut unique: Vec<(&Candidate, Attestation)> = Vec::new();
+        let mut verdicts: Vec<(&Candidate, Verdict)> = Vec::new();
+        for (position, seen) in &pending {
+            tried.push(*position);
+            let Some(candidate) = by_position.get(position) else {
+                continue;
+            };
+            match seen.as_slice() {
+                [one]
+                    if one.timestamp != candidate.block_time
+                        || !approval_agrees(candidate, one.is_approved) =>
+                {
+                    tracing::warn!(
+                        block = candidate.block_number,
+                        log_index = candidate.log_index,
+                        curation = %one.id,
+                        "collections matic: a staged curation no longer matches its event; it stays unknown until a scan attests it"
+                    );
+                }
+                [one] => unique.push((
+                    *candidate,
+                    Attestation {
+                        id: one.id.clone(),
+                        collection: candidate.collection.clone(),
+                        tx_hash: one.tx_hash.clone(),
+                        log_index: candidate.log_index,
+                        timestamp: one.timestamp,
+                        is_approved: one.is_approved,
+                        curator: one.curator.clone(),
+                    },
+                )),
+                many => verdicts.push((
+                    *candidate,
+                    Verdict::Disagreed(format!(
+                        "ambiguous: {} curations of the subgraph attest this event: {}",
+                        many.len(),
+                        many.iter()
+                            .map(|a| format!(
+                                "{} (transaction {}, curator {})",
+                                a.id, a.tx_hash, a.curator
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )),
+                )),
+            }
+        }
+        verdicts.extend(confirm_attested(rpc, &unique, db.calls_end, db.call_cap).await);
+        let next = next_chunk(*chunk, pending.len(), &verdicts);
+        let Some(saved) = save(db, scan, &verdicts, next).await? else {
+            return Ok(false);
+        };
+        *chunk = next;
+        done.confirmed += saved.written;
+        done.disagreed += saved.disputed;
+    }
+}
+
+/// The round after one of `round` events read with `verdicts`: half of it
+/// when its network calls ran out of time with nothing in it settled
+/// (confirmed, disputed or deferred), twice `chunk` (to [`CONFIRM_CHUNK`])
+/// after a whole round read in time, else `chunk` again. A slow endpoint so
+/// shrinks the round until what it reads in an attempt is saved.
+fn next_chunk(chunk: i64, round: usize, verdicts: &[(&Candidate, Verdict)]) -> i64 {
+    let round = i64::try_from(round).unwrap_or(i64::MAX);
+    let cut = verdicts.iter().any(|(_, v)| matches!(v, Verdict::Untried));
+    let settled = verdicts.iter().any(|(_, v)| !matches!(v, Verdict::Untried));
+    if cut && !settled {
+        (round / 2).max(1)
+    } else if !cut && round >= chunk {
+        chunk.saturating_mul(2).min(CONFIRM_CHUNK)
+    } else {
+        chunk
+    }
+}
+
+/// Last, the candidates the scan found no curation for ([`negatives`]), but
+/// those staged, disputed by this scan, or deferred and not yet due. The
+/// scan's negatives are done once every one is settled.
+async fn settle_negatives(
+    db: Db<'_>,
+    rpc: &Rpc<'_>,
+    graph: Budgeted<'_>,
+    scan: &Scan,
+    chunk: &mut i64,
+    done: &mut Attested,
+) -> anyhow::Result<()> {
+    let net = ChainNet::Matic.db_name();
+    let mut tx = db.begin().await?;
+    // What the scan left: read again, since it may have written rows.
+    let still = curations::rowless_candidates(
+        &mut tx,
+        ChainNet::Matic.chain_id(),
+        scan.block_number,
+        i64::MAX,
+    )
+    .await?;
+    let set_aside: Vec<(i64, i32, bool)> = sqlx::query_as(
+        "SELECT block_number, log_index, false FROM shop.curation_attestation_staged WHERE network = $1 \
+         UNION SELECT block_number, log_index, false FROM shop.curation_disagreement \
+               WHERE network = $1 AND scan_id = $2 \
+         UNION SELECT block_number, log_index, true FROM shop.curation_attestation_retry \
+               WHERE network = $1 AND retry_after > timezone('UTC', now())",
+    )
+    .bind(net)
+    .bind(scan.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let proven: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
+        "SELECT block_number, block_hash FROM shop.curation_attestation_height WHERE network = $1",
+    )
+    .bind(net)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    tx.commit().await?;
+    let attested: BTreeSet<(i64, i32)> = set_aside
+        .iter()
+        .filter(|(.., deferred)| !deferred)
+        .map(|(b, l, _)| (*b, *l))
+        .collect();
+    let deferred: BTreeSet<(i64, i32)> = set_aside
+        .iter()
+        .filter(|(.., deferred)| *deferred)
+        .map(|(b, l, _)| (*b, *l))
+        .collect();
+    let mut waiting = false;
+    let left: Vec<&Candidate> = still
+        .iter()
+        .filter(|c| {
+            let at = (c.block_number, c.log_index);
+            if attested.contains(&at) {
+                return false;
+            }
+            waiting |= deferred.contains(&at);
+            !deferred.contains(&at)
+        })
+        .collect();
+    if negatives(db, rpc, graph, scan, &left, proven, chunk, done).await? && !waiting {
+        let Some(mut tx) = fenced(db, scan).await? else {
+            return Ok(());
+        };
+        sqlx::query(
+            "UPDATE shop.curation_attestation SET negatives_at = timezone('UTC', now()) \
+             WHERE network = $1 AND scan_id = $2",
+        )
+        .bind(net)
+        .bind(scan.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// The RPC's log at `c`'s position, if it is `c`'s event: its block, its log
+/// index, its collection and kind, and the stored event's decoded fields.
+/// With `block_hash`, the log's block must also be that one. Otherwise why
+/// not: the log missing, or what in it contradicts the event.
+fn log_of_candidate<'l>(
+    c: &Candidate,
+    logs: &'l [Value],
+    block_hash: Option<&str>,
+) -> Result<&'l Value, String> {
+    let at = format!("block {} log index {}", c.block_number, c.log_index);
+    let Some(log) = logs
+        .iter()
+        .find(|l| hex_field(l, "logIndex") == Some(i64::from(c.log_index)))
+    else {
+        return Err(format!(
+            "missing: the chain has no curation log of {} at {at}",
+            c.collection
+        ));
+    };
+    let mut differs: Vec<String> = Vec::new();
+    if hex_field(log, "blockNumber") != Some(c.block_number) {
+        differs.push(format!("block number {}", log["blockNumber"]));
+    }
+    if let Some(h) = block_hash {
+        let got = log.get("blockHash").and_then(Value::as_str);
+        if !got.is_some_and(|b| b.eq_ignore_ascii_case(h)) {
+            differs.push(format!(
+                "block hash {}, the subgraph's {h}",
+                got.unwrap_or("none")
+            ));
+        }
+    }
+    let topic = log
+        .get("topics")
+        .and_then(|t| t.get(0))
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    if topic != tx_kind_topic(&c.kind) {
+        differs.push(format!(
+            "topic {}, not {}'s",
+            topic.as_deref().unwrap_or("none"),
+            c.kind
+        ));
+    }
+    let decoded: Option<CollectionEvent> = serde_json::from_value::<RpcLog>(log.clone())
+        .ok()
+        .and_then(|l| decode_log(&l, c.block_time).ok().flatten());
+    match decoded {
+        None => differs.push("a payload that decodes to no collection event".into()),
+        Some(d) => {
+            if d.contract_address != c.collection {
+                differs.push(format!(
+                    "emitter {}, the event's {}",
+                    d.contract_address, c.collection
+                ));
+            }
+            if d.kind != c.kind {
+                differs.push(format!("kind {}, the event's {}", d.kind, c.kind));
+            }
+            if d.item_id != c.item_id
+                || d.flag != c.flag
+                || d.content_hash != c.content_hash
+                || d.metadata != c.metadata
+            {
+                differs.push(format!(
+                    "payload (item {:?}, flag {:?}, content hash {:?}), the event's (item {:?}, flag {:?}, content hash {:?})",
+                    d.item_id, d.flag, d.content_hash, c.item_id, c.flag, c.content_hash
+                ));
+            }
+        }
+    }
+    if differs.is_empty() {
+        Ok(log)
+    } else {
+        Err(format!(
+            "contradicts: the chain's log at {at} has {}",
+            differs.join("; ")
+        ))
+    }
+}
+
+/// The block logs and the transactions behind `wanted` (each candidate with
+/// the hash it must carry, if known, and the block hash its log must sit
+/// in, if known), read through the walk's RPC before `deadline`, each
+/// request waiting `cap` at most: per
+/// candidate, the transaction's hash, index and what it is to the
+/// committee ([`curations::committee_call`]), or why not.
+async fn confirm(
+    rpc: &Rpc<'_>,
+    wanted: &[(&Candidate, Option<&str>, Option<&str>)],
+    deadline: Instant,
+    cap: Duration,
+) -> Vec<Result<(String, i32, Committee), Verdict>> {
+    let topics: Vec<String> = curations::TX_KINDS
+        .iter()
+        .filter_map(|k| tx_kind_topic(k))
+        .collect();
+    let mut blocks: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for (c, ..) in wanted {
+        blocks
+            .entry(c.block_number)
+            .or_default()
+            .insert(c.collection.clone());
+    }
+    let requests: Vec<(&str, Value)> = blocks
+        .iter()
+        .map(|(block, addresses)| {
+            let at = format!("0x{block:x}");
+            ("eth_getLogs", json!([{ "fromBlock": at, "toBlock": at, "address": addresses, "topics": [topics] }]))
+        })
+        .collect();
+    let logs: HashMap<i64, Reply> = blocks
+        .keys()
+        .copied()
+        .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
+        .collect();
+    let mut placed: Vec<Result<(String, i32), Verdict>> = Vec::with_capacity(wanted.len());
+    for (c, hash, block_hash) in wanted {
+        placed.push(match logs.get(&c.block_number) {
+            Some(Reply::Answer(Value::Array(list))) => {
+                match log_of_candidate(c, list, *block_hash) {
+                    Ok(log) => {
+                        let found = log
+                            .get("transactionHash")
+                            .and_then(Value::as_str)
+                            .map(str::to_ascii_lowercase)
+                            .filter(|h| is_tx_hash(h));
+                        let index =
+                            hex_field(log, "transactionIndex").and_then(|i| i32::try_from(i).ok());
+                        match (found, index, *hash) {
+                            (Some(found), Some(index), None) => Ok((found, index)),
+                            (Some(found), Some(index), Some(h)) if h == found => Ok((found, index)),
+                            (Some(found), Some(_), Some(h)) => Err(Verdict::Disagreed(format!(
+                                "contradicts: the chain's log at block {} log index {} is in transaction {found}; the subgraph's curation names {h}",
+                                c.block_number, c.log_index
+                            ))),
+                            // A log given without its transaction is
+                            // evidence missing, not a contradiction.
+                            _ => Err(Verdict::Unsettled),
+                        }
+                    }
+                    Err(why) => Err(Verdict::Disagreed(why)),
+                }
+            }
+            Some(Reply::Untried) => Err(Verdict::Untried),
+            Some(Reply::Answer(_) | Reply::Failed) | None => Err(Verdict::Unsettled),
+        });
+    }
+    let positions: BTreeSet<(i64, i32)> = wanted
+        .iter()
+        .zip(&placed)
+        .filter_map(|((c, ..), p)| p.as_ref().ok().map(|(_, i)| (c.block_number, *i)))
+        .collect();
+    let requests: Vec<(&str, Value)> = positions
+        .iter()
+        .map(|(b, i)| {
+            (
+                "eth_getTransactionByBlockNumberAndIndex",
+                json!([format!("0x{b:x}"), format!("0x{i:x}")]),
+            )
+        })
+        .collect();
+    let answers: HashMap<(i64, i32), Reply> = positions
+        .iter()
+        .copied()
+        .zip(curation_envelopes(rpc, &requests, deadline, cap).await)
+        .collect();
+    wanted
+        .iter()
+        .zip(placed)
+        .map(|((c, ..), p)| {
+            let (hash, index) = p?;
+            match answers.get(&(c.block_number, index)) {
+                Some(Reply::Answer(tx)) => match (
+                    tx.get("hash").and_then(Value::as_str),
+                    tx.get("from").and_then(Value::as_str),
+                    tx.get("input").and_then(Value::as_str),
+                ) {
+                    (Some(h), Some(from), Some(input)) if h.eq_ignore_ascii_case(&hash) => {
+                        match curations::committee_call(from, input) {
+                            Some(call) => Ok((hash, index, call)),
+                            // A sender or an input not well-formed proves
+                            // nothing: evidence missing.
+                            None => Err(Verdict::Unsettled),
+                        }
+                    }
+                    (Some(h), ..) if !h.eq_ignore_ascii_case(&hash) => {
+                        Err(Verdict::Disagreed(format!(
+                            "contradicts: the chain's transaction at block {} index {index} is {h}; the log at log index {} names {hash}",
+                            c.block_number, c.log_index
+                        )))
+                    }
+                    _ => Err(Verdict::Unsettled),
+                },
+                Some(Reply::Untried) => Err(Verdict::Untried),
+                _ => Err(Verdict::Unsettled),
+            }
+        })
+        .collect()
+}
+
+/// Confirms each attested candidate: the transaction the subgraph names,
+/// and its curator.
+async fn confirm_attested<'c>(
+    rpc: &Rpc<'_>,
+    matched: &[(&'c Candidate, Attestation)],
+    deadline: Instant,
+    cap: Duration,
+) -> Vec<(&'c Candidate, Verdict)> {
+    let wanted: Vec<(&Candidate, Option<&str>, Option<&str>)> = matched
+        .iter()
+        .map(|(c, a)| (*c, Some(a.tx_hash.as_str()), None))
+        .collect();
+    let read = confirm(rpc, &wanted, deadline, cap).await;
+    matched
+        .iter()
+        .zip(read)
+        .map(|((c, a), r)| {
+            let verdict = match r {
+                Ok((tx_hash, tx_index, Committee::Curator(curator))) if curator == a.curator => {
+                    Verdict::Confirmed {
+                        tx_hash,
+                        tx_index,
+                        curator: Some(curator),
+                    }
+                }
+                Ok((tx_hash, _, Committee::Curator(curator))) => Verdict::Disagreed(format!(
+                    "contradicts: the chain's transaction {tx_hash} gives curator {curator}; the subgraph's curation {} names {}",
+                    a.id, a.curator
+                )),
+                Ok((tx_hash, _, Committee::NotCalled)) => Verdict::Disagreed(format!(
+                    "contradicts: the chain's transaction {tx_hash} calls no committee function; the subgraph's curation {} names {}",
+                    a.id, a.curator
+                )),
+                Ok((tx_hash, _, Committee::Undecodable)) => Verdict::Disagreed(format!(
+                    "malformed: the chain's transaction {tx_hash} calls the committee but names no curator the rule can read; the subgraph's curation {} names {}",
+                    a.id, a.curator
+                )),
+                Err(v) => v,
+            };
+            (*c, verdict)
+        })
+        .collect()
+}
+
+/// The candidates the subgraph has no curation for: confirmed against the
+/// subgraph's own block hash at each event's height, from the pinned
+/// deployment without indexing errors ([`meta_hash`]); an event whose height
+/// that does not prove stays unknown, deferred. Only a well-formed
+/// transaction calling no committee function proves a negative. `chunk`
+/// blocks a round ([`META_BATCH`] at most), each saved as it completes. A
+/// height the subgraph proved is kept for the scan
+/// (`shop.curation_attestation_height`, `proven` as read) as soon as it is
+/// read, so an attempt cut after it asks only the RPC again: every step a
+/// slow endpoint completes is kept. Whether every one was settled.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one attempt's inputs and its tally"
+)]
+async fn negatives(
+    db: Db<'_>,
+    rpc: &Rpc<'_>,
+    graph: Budgeted<'_>,
+    scan: &Scan,
+    left: &[&Candidate],
+    mut proven: HashMap<i64, String>,
+    chunk: &mut i64,
+    done: &mut Attested,
+) -> anyhow::Result<bool> {
+    let blocks: Vec<i64> = left
+        .iter()
+        .map(|c| c.block_number)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut settled = true;
+    let mut at = 0;
+    while at < blocks.len() {
+        if Instant::now() >= db.calls_end {
+            return Ok(false);
+        }
+        let size = usize::try_from(*chunk).unwrap_or(1).clamp(1, META_BATCH);
+        let batch = &blocks[at..(at + size).min(blocks.len())];
+        at += batch.len();
+        let asked: Vec<i64> = batch
+            .iter()
+            .copied()
+            .filter(|b| !proven.contains_key(b))
+            .collect();
+        let mut unproven: Vec<String> = Vec::new();
+        if !asked.is_empty() {
+            let fields: Vec<String> = asked
+                .iter()
+                .map(|b| {
+                    format!(
+                        "b{b}: _meta(block: {{ number: {b} }}) {{ deployment hasIndexingErrors block {{ number hash }} }}"
+                    )
+                })
+                .collect();
+            let data = graph
+                .call(&format!("{{ {} }}", fields.join(" ")), json!({}))
+                .await?;
+            let mut fresh: Vec<(i64, String)> = Vec::new();
+            for b in &asked {
+                match meta_hash(&data[format!("b{b}")], *b, scan) {
+                    Ok(hash) => fresh.push((*b, hash)),
+                    Err(why) => unproven.push(format!("{b}: {why}")),
+                }
+            }
+            if !keep_heights(db, scan, &fresh).await? {
+                return Ok(false);
+            }
+            proven.extend(fresh);
+        }
+        if let Some(first) = unproven.first() {
+            tracing::warn!(
+                blocks = unproven.len(),
+                first = %first,
+                "collections matic: the subgraph does not prove its block at a negative's height; its events stay unknown"
+            );
+        }
+        let hashes = &proven;
+        let in_batch: Vec<&Candidate> = left
+            .iter()
+            .filter(|c| batch.binary_search(&c.block_number).is_ok())
+            .copied()
+            .collect();
+        let wanted: Vec<(&Candidate, Option<&str>, Option<&str>)> = in_batch
+            .iter()
+            .filter_map(|c| Some((*c, None, Some(hashes.get(&c.block_number)?.as_str()))))
+            .collect();
+        let read = confirm(rpc, &wanted, db.calls_end, db.call_cap).await;
+        let mut verdicts: Vec<(&Candidate, Verdict)> = in_batch
+            .iter()
+            .filter(|c| !hashes.contains_key(&c.block_number))
+            .map(|c| (*c, Verdict::Unsettled))
+            .collect();
+        verdicts.extend(wanted.iter().zip(read).map(|((c, ..), r)| {
+            let verdict = match r {
+                Ok((tx_hash, tx_index, Committee::NotCalled)) => Verdict::Confirmed {
+                    tx_hash,
+                    tx_index,
+                    curator: None,
+                },
+                Ok((tx_hash, _, Committee::Curator(curator))) => Verdict::Disagreed(format!(
+                    "contradicts: the chain's transaction {tx_hash} gives curator {curator}; the subgraph at block {} has no curation of this event",
+                    scan.block_number
+                )),
+                Ok((tx_hash, _, Committee::Undecodable)) => Verdict::Disagreed(format!(
+                    "malformed: the chain's transaction {tx_hash} calls the committee but names no curator the rule can read; the subgraph at block {} has no curation of this event",
+                    scan.block_number
+                )),
+                Err(v) => v,
+            };
+            (*c, verdict)
+        }));
+        if verdicts
+            .iter()
+            .any(|(_, v)| matches!(v, Verdict::Unsettled | Verdict::Untried))
+        {
+            settled = false;
+        }
+        let next = next_chunk(*chunk, batch.len(), &verdicts);
+        let Some(saved) = save(db, scan, &verdicts, next).await? else {
+            return Ok(false);
+        };
+        *chunk = next;
+        done.negatives += saved.written;
+        done.disagreed += saved.disputed;
+    }
+    Ok(settled)
+}
+
+/// Keeps the heights the subgraph proved (height, block hash) for the scan,
+/// in one transaction fenced by the scan and the walk ([`fenced`]); a
+/// height kept already keeps its hash. `false`, with nothing written, when
+/// the scan or the walk moved.
+async fn keep_heights(db: Db<'_>, scan: &Scan, proven: &[(i64, String)]) -> anyhow::Result<bool> {
+    if proven.is_empty() {
+        return Ok(true);
+    }
+    let Some(mut tx) = fenced(db, scan).await? else {
+        return Ok(false);
+    };
+    sqlx::query(
+        "INSERT INTO shop.curation_attestation_height (network, block_number, block_hash) \
+         SELECT $1, u.b, u.h FROM UNNEST($2::bigint[], $3::text[]) AS u(b, h) \
+         ON CONFLICT (network, block_number) DO NOTHING",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(proven.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+    .bind(proven.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// One staged event as read: its position, then its curation ids, hashes,
+/// curators, block times and approvals, in id order.
+type StagedRow = (
+    i64,
+    i32,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<i64>,
+    Vec<bool>,
+);
+
+/// One attestation the scan staged for an event, with the event it matched
+/// (its block time and approval).
+struct StagedAttestation {
+    id: String,
+    tx_hash: String,
+    curator: String,
+    timestamp: i64,
+    is_approved: bool,
+}
+
+/// What the scan staged for one event.
+type Staged = Vec<StagedAttestation>;
+
+/// The staged events with no row, no disagreement of this scan, and no
+/// deferral still running, but those in `tried`: at most `limit`, the
+/// least tried first, each with every attestation the scan staged for it.
+async fn staged_due(
+    db: Db<'_>,
+    scan: &Scan,
+    limit: i64,
+    tried: &[(i64, i32)],
+) -> anyhow::Result<Vec<((i64, i32), Staged)>> {
+    let mut tx = db.begin().await?;
+    let rows: Vec<StagedRow> = sqlx::query_as(
+        "SELECT s.block_number, s.log_index, array_agg(s.curation_id ORDER BY s.curation_id), \
+                array_agg(s.tx_hash ORDER BY s.curation_id), array_agg(s.curator ORDER BY s.curation_id), \
+                array_agg(s.block_time ORDER BY s.curation_id), array_agg(s.is_approved ORDER BY s.curation_id) \
+         FROM shop.curation_attestation_staged s \
+         LEFT JOIN shop.curation_attestation_retry r ON r.network = s.network \
+              AND r.block_number = s.block_number AND r.log_index = s.log_index \
+         WHERE s.network = $1 \
+           AND NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x WHERE x.network = s.network \
+                           AND x.block_number = s.block_number AND x.log_index = s.log_index) \
+           AND NOT EXISTS (SELECT 1 FROM shop.curation_disagreement d WHERE d.network = s.network \
+                           AND d.block_number = s.block_number AND d.log_index = s.log_index \
+                           AND d.scan_id = $2) \
+           AND (r.retry_after IS NULL OR r.retry_after <= timezone('UTC', now())) \
+           AND NOT EXISTS (SELECT 1 FROM UNNEST($4::bigint[], $5::int[]) AS t(b, l) \
+                           WHERE t.b = s.block_number AND t.l = s.log_index) \
+         GROUP BY s.block_number, s.log_index, r.attempts \
+         ORDER BY coalesce(r.attempts, 0), s.block_number, s.log_index LIMIT $3",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(scan.id)
+    .bind(limit)
+    .bind(tried.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+    .bind(tried.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(b, l, ids, hashes, curators, times, approvals)| {
+            let seen = ids
+                .into_iter()
+                .zip(hashes)
+                .zip(curators)
+                .zip(times)
+                .zip(approvals)
+                .map(
+                    |((((id, tx_hash), curator), timestamp), is_approved)| StagedAttestation {
+                        id,
+                        tx_hash,
+                        curator,
+                        timestamp,
+                        is_approved,
+                    },
+                )
+                .collect();
+            ((b, l), seen)
+        })
+        .collect())
+}
+
+/// Stages a page's attestations, records the disagreements its matching
+/// found and saves the scan's progress (`progress`), in one transaction
+/// fenced by the scan and the walk ([`fenced`]). Staging writes nothing a
+/// reader sees. The disagreements recorded, or `None`, with nothing
+/// written, when the scan or the walk moved.
+async fn stage(
+    db: Db<'_>,
+    progress: &Scan,
+    staged: &[(&Candidate, Attestation)],
+    verdicts: &[(&Candidate, Verdict)],
+) -> anyhow::Result<Option<usize>> {
+    let net = ChainNet::Matic.db_name();
+    let Some(mut tx) = fenced(db, progress).await? else {
+        return Ok(None);
+    };
+    if !staged.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation_staged \
+                 (network, block_number, log_index, curation_id, tx_hash, curator, block_time, is_approved) \
+             SELECT $1, u.b, u.l, u.id, u.h, u.c, u.t, u.a \
+             FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::bool[]) \
+                  AS u(b, l, id, h, c, t, a) \
+             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             ON CONFLICT (network, block_number, log_index, curation_id) DO NOTHING",
+        )
+        .bind(net)
+        .bind(staged.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(_, a)| a.id.as_str()).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(_, a)| a.tx_hash.as_str()).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(_, a)| a.curator.as_str()).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(_, a)| a.timestamp).collect::<Vec<_>>())
+        .bind(staged.iter().map(|(_, a)| a.is_approved).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+    }
+    let disputed = record_disagreements(&mut tx, progress, verdicts).await?;
+    sqlx::query(
+        "UPDATE shop.curation_attestation SET last_id = $2, \
+                finished_at = CASE WHEN $3 THEN timezone('UTC', now()) END \
+         WHERE network = $1 AND scan_id = $4",
+    )
+    .bind(net)
+    .bind(&progress.last_id)
+    .bind(progress.finished)
+    .bind(progress.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    log_disagreements(&disputed);
+    Ok(Some(disputed.len()))
+}
+
+/// One disagreement per event: the reasons a batch gives it, joined.
+fn by_event<'c>(
+    verdicts: &[(&'c Candidate, Verdict)],
+) -> BTreeMap<(i64, i32), (&'c Candidate, String)> {
+    let mut out: BTreeMap<(i64, i32), (&Candidate, String)> = BTreeMap::new();
+    for (c, v) in verdicts {
+        if let Verdict::Disagreed(why) = v {
+            out.entry((c.block_number, c.log_index))
+                .and_modify(|(_, all)| {
+                    if !all.contains(why.as_str()) {
+                        all.push_str("; ");
+                        all.push_str(why);
+                    }
+                })
+                .or_insert((*c, why.clone()));
+        }
+    }
+    out
+}
+
+/// Records each disagreement of `verdicts` under `scan`, one row per event
+/// (an event seen again keeps one, with its latest reason and scan), and
+/// drops its deferral. The disagreements recorded.
+async fn record_disagreements<'c>(
+    tx: &mut PgConnection,
+    scan: &Scan,
+    verdicts: &[(&'c Candidate, Verdict)],
+) -> anyhow::Result<Vec<(&'c Candidate, String)>> {
+    let disagreed: Vec<(&Candidate, String)> = by_event(verdicts).into_values().collect();
+    if disagreed.is_empty() {
+        return Ok(disagreed);
+    }
+    sqlx::query(
+        "WITH recorded AS ( \
+             INSERT INTO shop.curation_disagreement (network, block_number, log_index, reason, scan_id) \
+             SELECT $1, u.b, u.l, u.r, $5 FROM UNNEST($2::bigint[], $3::int[], $4::text[]) AS u(b, l, r) \
+             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             ON CONFLICT (network, block_number, log_index) DO UPDATE SET reason = EXCLUDED.reason, \
+                 scan_id = EXCLUDED.scan_id, seen_at = timezone('UTC', now()) \
+             RETURNING block_number, log_index) \
+         DELETE FROM shop.curation_attestation_retry r USING recorded w \
+         WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index",
+    )
+    .bind(ChainNet::Matic.db_name())
+    .bind(disagreed.iter().map(|(c, _)| c.block_number).collect::<Vec<_>>())
+    .bind(disagreed.iter().map(|(c, _)| c.log_index).collect::<Vec<_>>())
+    .bind(disagreed.iter().map(|(_, r)| r.as_str()).collect::<Vec<_>>())
+    .bind(scan.id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(disagreed)
+}
+
+fn log_disagreements(disagreed: &[(&Candidate, String)]) {
+    for (c, why) in disagreed {
+        tracing::warn!(
+            block = c.block_number,
+            log_index = c.log_index,
+            collection = %c.collection,
+            why,
+            "collections matic: the subgraph and the chain disagree on a curation; no row is written"
+        );
+    }
+}
+
+/// What one save settled.
+struct Saved {
+    written: usize,
+    disputed: usize,
+}
+
+/// Settles `verdicts` in one transaction fenced by the scan and the walk
+/// ([`fenced`]): each confirmed row written, resolved, if its stored event
+/// is still the one confirmed (every field the confirmation compared, and
+/// its block time), with that event's disagreement and deferral cleared in
+/// the same statement; each disagreement recorded; each event whose
+/// evidence was missing deferred (30 seconds, doubling, at most an hour);
+/// and the next round's size, `chunk`. `None`, with nothing written, when
+/// the scan or the walk moved.
+async fn save(
+    db: Db<'_>,
+    scan: &Scan,
+    verdicts: &[(&Candidate, Verdict)],
+    chunk: i64,
+) -> anyhow::Result<Option<Saved>> {
+    let net = ChainNet::Matic.db_name();
+    let Some(mut tx) = fenced(db, scan).await? else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE shop.curation_attestation SET confirm_chunk = $2 \
+         WHERE network = $1 AND scan_id = $3 AND confirm_chunk <> $2",
+    )
+    .bind(net)
+    .bind(i32::try_from(chunk)?)
+    .bind(scan.id)
+    .execute(&mut *tx)
+    .await?;
+    let confirmed: Vec<(&Candidate, &str, i32, Option<&str>)> = verdicts
+        .iter()
+        .filter_map(|(c, v)| match v {
+            Verdict::Confirmed {
+                tx_hash,
+                tx_index,
+                curator,
+            } => Some((*c, tx_hash.as_str(), *tx_index, curator.as_deref())),
+            _ => None,
+        })
+        .collect();
+    let mut written = 0;
+    if !confirmed.is_empty() {
+        let count: i64 = sqlx::query_scalar(
+            "WITH written AS ( \
+                 INSERT INTO shop.collection_event_tx (network, block_number, log_index, tx_hash, tx_index, resolved, curator) \
+                 SELECT $1, u.b, u.l, u.h, u.t, true, u.cur \
+                 FROM UNNEST($2::bigint[], $3::int[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], \
+                             $9::text[], $10::bool[], $11::text[], $12::text[], $13::bigint[]) \
+                      AS u(b, l, h, t, cur, k, c, i, f, ch, m, bt) \
+                 WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                               WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l \
+                                 AND e.block_time = u.bt AND e.kind = u.k AND e.contract_address = u.c \
+                                 AND e.item_id IS NOT DISTINCT FROM u.i::numeric AND e.flag IS NOT DISTINCT FROM u.f \
+                                 AND e.content_hash IS NOT DISTINCT FROM u.ch AND e.metadata IS NOT DISTINCT FROM u.m) \
+                 ON CONFLICT (network, block_number, log_index) DO NOTHING \
+                 RETURNING block_number, log_index), \
+             cleared AS ( \
+                 DELETE FROM shop.curation_disagreement d USING written w \
+                 WHERE d.network = $1 AND d.block_number = w.block_number AND d.log_index = w.log_index), \
+             undeferred AS ( \
+                 DELETE FROM shop.curation_attestation_retry r USING written w \
+                 WHERE r.network = $1 AND r.block_number = w.block_number AND r.log_index = w.log_index) \
+             SELECT count(*) FROM written",
+        )
+        .bind(net)
+        .bind(confirmed.iter().map(|(c, ..)| c.block_number).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.log_index).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(_, h, ..)| *h).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(_, _, t, _)| *t).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(.., cur)| *cur).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.kind.as_str()).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.collection.as_str()).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.item_id.as_deref()).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.flag).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.content_hash.as_deref()).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.metadata.as_deref()).collect::<Vec<_>>())
+        .bind(confirmed.iter().map(|(c, ..)| c.block_time).collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
+        written = usize::try_from(count)?;
+    }
+    let disputed = record_disagreements(&mut tx, scan, verdicts).await?;
+    let deferred: BTreeSet<(i64, i32)> = verdicts
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Unsettled))
+        .map(|(c, _)| (c.block_number, c.log_index))
+        .collect();
+    if !deferred.is_empty() {
+        sqlx::query(
+            "INSERT INTO shop.curation_attestation_retry AS r (network, block_number, log_index, attempts, retry_after) \
+             SELECT $1, u.b, u.l, 1, timezone('UTC', now()) + interval '30 seconds' \
+             FROM UNNEST($2::bigint[], $3::int[]) AS u(b, l) \
+             WHERE EXISTS (SELECT 1 FROM shop.collection_event e \
+                           WHERE e.network = $1 AND e.block_number = u.b AND e.log_index = u.l) \
+             ON CONFLICT (network, block_number, log_index) DO UPDATE SET attempts = r.attempts + 1, \
+                 retry_after = timezone('UTC', now()) + least(interval '30 seconds' * power(2, least(r.attempts, 10)), interval '1 hour')",
+        )
+        .bind(net)
+        .bind(deferred.iter().map(|(b, _)| *b).collect::<Vec<_>>())
+        .bind(deferred.iter().map(|(_, l)| *l).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    log_disagreements(&disputed);
+    Ok(Some(Saved {
+        written,
+        disputed: disputed.len(),
+    }))
+}
+
+/// The repair's state for `/v1/indexes`, read in one snapshot: the counts at
+/// or below the collections walk's cursor, the disagreements, the deferred
+/// events, and the scan. A count it cannot read is unknown (null), never 0:
+/// so is every count while the walk has no cursor.
+pub async fn status(pool: &PgPool) -> Value {
+    match status_snapshot(pool).await {
+        Ok(status) => status,
+        Err(e) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "collections matic: the curation repair's status could not be read"
+            );
+            json!({
+                "through": null, "rowless": null, "unresolved": null, "unknownCollections": null,
+                "disagreed": null, "deferred": null, "scan": null,
+            })
+        }
+    }
+}
+
+async fn status_snapshot(pool: &PgPool) -> anyhow::Result<Value> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let through: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT last_block FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let counts = match through {
+        Some(through) => {
+            Some(curations::repair_counts(&mut tx, ChainNet::Matic.chain_id(), through).await?)
+        }
+        None => None,
+    };
+    let (disagreed, deferred): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.curation_disagreement WHERE network = 'matic'), \
+                (SELECT count(*) FROM shop.curation_attestation_retry WHERE network = 'matic')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let scan = load_scan(&mut tx).await?;
+    tx.commit().await?;
+    Ok(json!({
+        "through": through,
+        "rowless": counts.map(|c| c.rowless),
+        "unresolved": counts.map(|c| c.unresolved),
+        "unknownCollections": counts.map(|c| c.unknown_collections),
+        "disagreed": through.map(|_| disagreed),
+        "deferred": through.map(|_| deferred),
+        "scan": scan.map(|s| json!({
+            "id": s.id, "deployment": s.deployment, "block": s.block_number, "finished": s.finished,
+            "negativesChecked": s.negatives_done,
+        })),
+    }))
+}
+
+/// Whether a node must warn at startup that nothing repairs pre-upgrade
+/// curations: it owns the Polygon catalogue and has no collections subgraph.
+pub fn source_warning_due(owns_polygon: bool, subgraph_url: Option<&str>) -> bool {
+    owns_polygon && subgraph_url.is_none_or(str::is_empty)
+}
+
+/// At startup, on a node [`source_warning_due`] picks: an error-level line
+/// naming both debt counts while either is above 0, since nothing here can
+/// repair them (the posture change that drops the subgraph URLs must wait
+/// for both to reach 0). The counts it logged.
+pub async fn warn_without_source(pool: &PgPool) -> Option<curations::RepairCounts> {
+    let mut conn = pool.acquire().await.ok()?;
+    let counts = curations::repair_counts(&mut conn, ChainNet::Matic.chain_id(), i64::MAX)
+        .await
+        .ok()?;
+    (counts.rowless + counts.unresolved > 0).then(|| {
+        tracing::error!(
+            rowless = counts.rowless,
+            unresolved = counts.unresolved,
+            collections = counts.unknown_collections,
+            "collections matic: curations stay unknown and no collections subgraph is configured to repair them"
+        );
+        counts
+    })
+}
