@@ -18,10 +18,10 @@ tests build and that `common`'s tests read.
                         directory that holds the same input names; a changed or new file keeps
                         the checkout's time, so Cargo rebuilds what depends on it. A job that
                         builds several targets names them all in one restore. A file or directory
-                        then takes the newest time of the manifests that record it unchanged, only
-                        when that time is later than the record of every manifest that does not:
-                        a target built from other bytes sees it newer than its build, and one
-                        built from these bytes does not. Otherwise it keeps the checkout's time.
+                        then takes the oldest time of the manifests that record it unchanged that
+                        is later than the record of every manifest that does not: a target built
+                        from other bytes sees it newer than its build, and one built from these
+                        bytes as seldom as possible. Otherwise it keeps the checkout's time.
                         A restore per target would let an older manifest that matches the
                         checkout give a file a time older than the build of another target that
                         compiled different bytes, and that target would keep its stale output.
@@ -129,7 +129,7 @@ def restore(root, *targets):
             manifests.append(json.loads(found[0].read_text()))
 
     def agreed(group, path, name):
-        """The newest time of the manifests that record `path` as `name`, when it is later than the record of every
+        """The oldest time of the manifests that record `path` as `name` that is later than the record of every
         manifest that does not; otherwise None. A manifest from before records were timed never yields to one."""
         matching, other = [], []
         for manifest in manifests:
@@ -138,10 +138,8 @@ def restore(root, *targets):
                 matching.append(entry[1])
             else:
                 other.append(manifest.get('recorded', float('inf')))
-        if not matching:
-            return None
-        mtime = max(matching)
-        return mtime if all(mtime > recorded for recorded in other) else None
+        qualifying = [mtime for mtime in matching if all(mtime > recorded for recorded in other)]
+        return min(qualifying) if qualifying else None
 
     inputs = blobs(root)
     restored = left = 0
