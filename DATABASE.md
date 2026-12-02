@@ -2682,6 +2682,34 @@ the stamp index scans of `collection_events_collection_created_idx` (under
 0.03 ms); a validation's verdict an index scan of
 `collection_events_verdict_validation_idx` (0.01 ms).
 
+## Email outbox claims
+
+`social.notification_deliveries` (Social's email channel) and
+`shop.item_notify_outbox` (item availability alerts) are claimed in batches
+with a 300 s lease: the claim counts the attempt and moves `next_attempt_at`.
+The sends of a batch run outside any transaction and can outlast the lease, so
+a row can be claimed again while its first claim is still working.
+
+- A claim is named by what its statement wrote: `attempts` for the Shop outbox,
+  which never gives an attempt back, and (`attempts`, `next_attempt_at`) for
+  Social's, where a held row does.
+- The claim is read again by primary key just before each send; a row another
+  pass claimed, or that ended, is not sent. The read names the claim, not the
+  time left on it: a claim whose lease ran out and that nobody took yet still
+  sends, and a single send longer than the rest of its lease can go out twice.
+  The queues are at-least-once.
+- An outcome is written only on the claim that produced it (`state` or
+  `status` still `pending` and the claim's identity), as
+  `credits.purchase_receipts` does. A pass counts each claimed row once: by its
+  outcome, or as lost to another claim.
+
+The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
+recent `item_discounted` notices and inserts the new ones in one transaction
+that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
+so the daily cap and the item cooldown are read after any announcement it
+waited for. One lock for every announcement: the job runs one at a time, and
+the lock is held for one coupon's read and insert.
+
 ## Notification writer
 
 `shared::notifications` (`services/catalyst/shared/src/notifications.rs`) is the
@@ -3977,7 +4005,23 @@ transaction.
 
 A page can request up to 50 wallets across the configured networks. Each wallet qualifies through its published economic activity, through either side of a non-mint transfer, as the recipient of a mint transfer, or as the recipient of a v1 Issue or NAME registration. The event lookup uses the requested network and address and stops at the published block. The receipt index contains only the two receipt kinds. Transfers use the existing sender and recipient indexes.
 
-On 5,503,872 fixture events (10,000 receipts), building the 872 KiB receipt index took 6.79 s. PostgreSQL held a table `ShareLock`, and a concurrent request for the writer's `RowExclusiveLock` waited 6.62 s. The schema migration retains its locks until commit. Schedule a writer pause for the object pass, or prebuild the same named index concurrently outside the migration transaction and check its definition and validity before activation. See [the wallet read and write measurements](METRICS.md#marketplace-account-inventory-by-wallet).
+Building `nft_event_receipt_to_idx` on 5,503,872 rows of `shop.nft_event` (10,000 receipts) took 6.79 s on the fixture. The index occupied 872 KiB. PostgreSQL held a table `ShareLock`, and a concurrent request for the writer's `RowExclusiveLock` waited 6.62 s. The schema migration retains its locks until commit. See [the wallet read and write measurements](METRICS.md#marketplace-account-inventory-by-wallet).
+
+On a large or busy table, run this statement in autocommit before deploying.
+
+```sql
+CREATE INDEX CONCURRENTLY nft_event_receipt_to_idx
+    ON shop.nft_event (network, to_address, block_number)
+    WHERE kind IN ('issue_v1', 'name_registered');
+```
+
+Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass checks the schema-qualified index name, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name.
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid = to_regclass('shop.nft_event_receipt_to_idx');
+```
 
 ## Shop open-trades reads that name a contract
 
