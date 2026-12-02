@@ -151,6 +151,7 @@ with the SHA-256 of the bytes it receives before it processes the request.
 
 ## Reviewing the scene sandbox
 
+Apply the [security rules](#rules) before tracing the change.
 Review the changed path from scene code to its effect, including the production loader or launcher and
 the receiving side of each boundary. Start with the PR base and head. For stacked changes, identify
 which protections are inherited. Check the affected browser, native desktop and headless modes, and
@@ -177,10 +178,11 @@ from CI when making those claims.
   verify that scene assignment waits for readiness.
 - **Build and evidence.** Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
-  derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that `v8Hashes`
-  matches the Linux archive. For Catalyst, compare the [Nix archive default](../../../../infra/packages/librusty-v8.nix)
-  with the [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the archive hashes
-  for the selected platforms. Review Deno version and source changes in the consuming Cargo lockfile.
+  derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
+  `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
+  [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
+  [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the selected platform hashes.
+  Review Deno versions and sources in the consuming workspace's Cargo lockfile.
   Check the relevant web, native and Headless Smoke jobs for the reviewed revision. When a change
   claims restricted-image enforcement, look for a run that exercises the production launch with the
   required policy. Record the platform, host mode, covered limits and gaps.
