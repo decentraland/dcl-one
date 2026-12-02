@@ -57,7 +57,6 @@ impl Plugin for PhotoModeDiagnosticsPlugin {
                     ("Yaw (degrees)", "yaw"),
                     ("Pitch (degrees)", "pitch"),
                     ("Roll (degrees)", "roll"),
-                    ("Vertical FOV (degrees)", "fov"),
                     ("Cursor locked", "cursorLocked"),
                     ("Camera HUD hidden", "hudHidden"),
                     ("Opened by", "source"),
@@ -70,12 +69,36 @@ impl Plugin for PhotoModeDiagnosticsPlugin {
                     ("Last error", "lastError"),
                 ],
                 actions: &[("Take photo", "/take_photo")],
-                inputs: &[DebugInput {
-                    label: "Photo mode",
-                    field: "active",
-                    command: "/photo_mode {value}",
-                    kind: DebugInputKind::Toggle,
-                }],
+                inputs: &[
+                    DebugInput {
+                        label: "Photo mode",
+                        field: "active",
+                        command: "/photo_mode {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Place the camera at (X Y Z, world)",
+                        field: "",
+                        command: "/photo_mode --position {value}",
+                        kind: DebugInputKind::Text,
+                    },
+                    DebugInput {
+                        label: "Aim the camera at (X Y Z, world)",
+                        field: "",
+                        command: "/photo_mode --look-at {value}",
+                        kind: DebugInputKind::Text,
+                    },
+                    DebugInput {
+                        label: "Vertical FOV (degrees)",
+                        field: "fov",
+                        command: "/photo_mode --fov {value}",
+                        kind: DebugInputKind::Number {
+                            min: 10.0,
+                            max: 120.0,
+                            step: 1.0,
+                        },
+                    },
+                ],
             });
     }
 }

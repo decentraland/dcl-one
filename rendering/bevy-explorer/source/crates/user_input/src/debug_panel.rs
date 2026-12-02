@@ -34,7 +34,6 @@ impl Plugin for InputDebugPanelPlugin {
                 title: "Camera",
                 query: "/camera_state",
                 fields: &[
-                    ("Zoom level", "level"),
                     ("Level in effect", "levelInEffect"),
                     ("Shoulder", "shoulder"),
                     ("Shoulder offset right / up (m)", "shoulderOffset"),
@@ -49,6 +48,16 @@ impl Plugin for InputDebugPanelPlugin {
                 ],
                 actions: &[],
                 inputs: &[
+                    DebugInput {
+                        label: "Zoom level",
+                        field: "level",
+                        command: "/camera_mode {value}",
+                        kind: DebugInputKind::Select(&[
+                            ("First person", "first_person"),
+                            ("Third person", "third_person"),
+                            ("Drone", "drone"),
+                        ]),
+                    },
                     DebugInput {
                         label: "Look sensitivity",
                         field: "sensitivity",
