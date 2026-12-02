@@ -94,7 +94,7 @@ page as it looked, the HUD included (on the web the engine's frame has none), an
 the page's last 200 console lines; a failed restore adds the same as `restore-page.jpg` and
 `restore-console.txt`. What the report keeps of the page's console, here and for a
 boot, has its credentials replaced as the engine's own benchmark log does
-(`crates/perf_output/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
+(`crates/common/src/scrub.rs`: an `access_token`, a named key or signature, an identity),
 and a `Bearer` token. A failed visual scenario adds `frame.png`, `reference.png` and
 `diff.png`. A media retry scenario adds `realm-requests.jsonl`: each request its loopback realm
 received, with the entity file a content hash names, the status, the duration and whether the

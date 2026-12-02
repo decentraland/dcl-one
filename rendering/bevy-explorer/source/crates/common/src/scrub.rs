@@ -1,7 +1,5 @@
-//! Credentials never reach the benchmark log. The log is a run's artifact: the harness keeps it
-//! and the web page posts it to the serving origin, so whatever an event's text holds is read by
-//! whoever reads the artifact. [`credentials`] replaces the value of every credential the engine's
-//! strings are known to carry, in a message or a category, before the layer writes it:
+//! Credentials never reach a log or a scene. [`credentials`] replaces the value of every
+//! credential the engine's strings are known to carry, keeping the rest of the text:
 //!
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
@@ -11,6 +9,10 @@
 //!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
 //! - a base64 blob that decodes to text naming a private key, which is how an `AuthIdentity`
 //!   travels in the `/login_identity` command's arguments.
+//!
+//! Its callers: the benchmark log (`perf_output`'s layer), whose artifact the harness keeps and
+//! the web page posts to the serving origin; the room address a scene reads from its realm
+//! information; and the `Debug` text of voice and social messages logged at debug level.
 //!
 //! What stays is the shape of the text, so a line still says what happened. A value is replaced
 //! by [`REDACTED`]; an empty one has nothing to hide and stays.
@@ -301,6 +303,13 @@ mod tests {
             "access_token=REDACTED access_token=REDACTED"
         );
         assert_eq!(scrubbed("x?access_token=tail"), "x?access_token=REDACTED");
+        // a Debug-printed enum and option around two adapters
+        assert_eq!(
+            scrubbed(
+                r#"SpawnRoom("livekit:wss://x?access_token=a.b-c") and Some("y?access_token=d")"#
+            ),
+            r#"SpawnRoom("livekit:wss://x?access_token=REDACTED") and Some("y?access_token=REDACTED")"#
+        );
     }
 
     #[test]

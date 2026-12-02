@@ -19,6 +19,7 @@ pub mod perf;
 pub mod platform_ban;
 pub mod profile;
 pub mod rpc;
+pub mod scrub;
 pub mod sets;
 pub mod sky_preset;
 pub mod structs;
