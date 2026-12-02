@@ -32,6 +32,7 @@
     CROSS JOIN LATERAL shop.sale_seller(e.kind,a.kind,a.seller,a.network,a.block_number,a.log_index,a.currency) seller
 )
 SELECT (SELECT count(*) FROM capped),
+    (SELECT count(*) FROM page) <> (SELECT count(*) FROM page_keys) OR
     EXISTS(SELECT FROM page WHERE seller IS NULL) OR ($9::text IS NOT NULL AND EXISTS(
         SELECT FROM seller_evidence ev JOIN shop.sale_asset a USING(network,block_number,log_index,ordinal)
         WHERE ev.address=$9 AND (EXISTS(SELECT FROM saved k JOIN branches b USING(network,category)

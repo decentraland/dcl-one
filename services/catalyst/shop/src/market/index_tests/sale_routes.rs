@@ -1654,6 +1654,18 @@ async fn sales_category_pages_count_only_classified_rows() {
         first_price["data"][0]["id"].as_str().unwrap()
             < second_price["data"][0]["id"].as_str().unwrap()
     );
+    for (field, present, absent) in [("buyer", ALICE, CARL), ("contractAddress", DAVE, CARL)] {
+        let path = format!("{priced}&{field}={present}&skip=1");
+        assert_eq!(
+            get_json(&app, &path).await,
+            (StatusCode::OK, second_price.clone())
+        );
+        let path = format!("{priced}&{field}={absent}");
+        assert_eq!(
+            get_json(&app, &path).await,
+            (StatusCode::OK, json!({"data":[],"total":0}))
+        );
+    }
     let base = format!("/v1/sales?network=MATIC&contractAddress={DAVE}&first=1");
     for (filter, total, item) in [
         ("&category=wearable", 1, "1"),
@@ -1738,10 +1750,42 @@ async fn sales_category_pages_count_only_classified_rows() {
         get_json(&app, &format!("{base}&category=emote")).await.1,
         rewound
     );
-    sqlx::query("TRUNCATE shop.sale_asset")
-        .execute(&db.pool)
+    // Hold the reader after it takes its publication snapshot and before it
+    // touches the assets. PostgreSQL TRUNCATE can hide them from this snapshot.
+    let mut truncating = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.sale_category_scan IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *truncating)
         .await
         .unwrap();
+    let reader = app.clone();
+    let request = tokio::spawn(async move {
+        get_json(&reader, "/v1/sales?network=MATIC&category=emote&first=1").await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *truncating)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("category reader did not reach its publication fence");
+    sqlx::query("TRUNCATE shop.sale_asset")
+        .execute(&mut *truncating)
+        .await
+        .unwrap();
+    truncating.commit().await.unwrap();
+    let (status, error) = request.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["source"], "sales-index");
     assert_eq!(
         get_json(&app, &format!("{base}&category=emote")).await.0,
         StatusCode::SERVICE_UNAVAILABLE
@@ -1754,6 +1798,57 @@ async fn sales_category_pages_count_only_classified_rows() {
         json!({"data":[],"total":0})
     );
 
+    let eth = ChainNet::Ethereum;
+    publish(&db.pool, eth, 100).await;
+    insert(
+        &db.pool,
+        &Sale {
+            net: eth,
+            block: 100,
+            log: 1,
+            ordinal: 0,
+            time: 100,
+            execution: "order",
+            kind: "order",
+            contract: crate::land_authz::ESTATE_REGISTRY_MAINNET.into(),
+            item_id: None,
+            token_id: Some("1".into()),
+            price: "10".into(),
+            currency: None,
+            buyer: ALICE.into(),
+            seller: Some(BOB.into()),
+        },
+    )
+    .await;
+    crate::market::category_jobs::refresh(&db.pool, eth)
+        .await
+        .unwrap();
+    let path = "/v1/sales?network=ETHEREUM&category=estate";
+    let before = get_json(&app, path).await;
+    assert_eq!(before.0, StatusCode::OK, "{}", before.1);
+    assert_eq!(before.1["total"], 1);
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id)
+        SELECT 'ethereum',101,n,110,'issue_v1',$1,$1,n FROM generate_series(1,17) n")
+        .bind(DAVE).execute(&db.pool).await.unwrap();
+    assert_eq!(get_json(&app, path).await, before);
+    sqlx::query("UPDATE shop.nft_event SET block_number=99 WHERE kind='issue_v1'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (status, error) = get_json(&app, path).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error["source"], "sales-index");
+    crate::market::category_jobs::refresh(&db.pool, eth)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.nft_event WHERE kind='issue_v1'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, path).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     db.drop().await;
 }
 

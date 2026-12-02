@@ -677,6 +677,14 @@ async fn sale_page(
                 })?,
         )
     };
+    // Buyer, seller and asset identifiers have selective ledger indexes. Start
+    // both the page and its count there, even when category keys are standing.
+    let selective = f.buyer.is_some()
+        || f.seller.is_some()
+        || f.contract_address.is_some()
+        || f.token_id.is_some()
+        || f.item_id.is_some();
+    let pending = pending.filter(|_| !selective);
     let has_changes = pending.as_ref().is_some_and(|keys| !keys.is_empty());
     let query = if pending.is_some() && !has_changes {
         // Keep catalogue history and Issue evidence out of the standing page's
@@ -695,11 +703,16 @@ async fn sale_page(
                     public_id,sale_category AS category,block_time,price FROM classified_categories) k ",
                 include_str!("category_filters.sql"), include_str!("category_page.sql"), include_str!("sale_page_json.sql")))
     } else if f.seller.is_some() {
-        sales_query!(nets, wallet "$9"; "list.sql","sale_page_json.sql")
+        sales_query!(nets, wallet "$9"; "v1_resale_items.sql","list.sql","sale_page_json.sql")
     } else if recent_lane {
-        sales_query!(@query nets, include_str!("recent_assets.sql"); "list.sql","sale_page_json.sql")
+        sales_query!(@query nets, include_str!("recent_assets.sql"); "v1_resale_items.sql","list.sql","sale_page_json.sql")
     } else {
-        sales_query!(nets, "list.sql", "sale_page_json.sql")
+        sales_query!(
+            nets,
+            "v1_resale_items.sql",
+            "list.sql",
+            "sale_page_json.sql"
+        )
     };
     // A generic plan cannot distinguish a token lookup from a wide page
     // when the predicates are optional. Keep the index paths parameter-aware.
@@ -743,7 +756,7 @@ async fn sale_page(
     if incomplete {
         return Err(unavailable(
             Source::SalesIndex,
-            "the requested sales are missing seller evidence",
+            "the requested sales are missing ledger rows or seller evidence",
         ));
     }
     ensure_fresh(snap.expires_at)?;

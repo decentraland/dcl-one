@@ -18549,10 +18549,13 @@ CREATE TRIGGER sale_asset_category_change AFTER INSERT OR DELETE OR UPDATE OF
 CREATE TRIGGER sale_execution_category_change AFTER UPDATE OF
     network,block_number,log_index,kind,block_time ON shop.sale_execution FOR EACH ROW EXECUTE FUNCTION shop.dirty_sale_category();
 
-CREATE FUNCTION shop.rescan_sale_categories(p_network text,p_contract text,p_scope text,p_id numeric) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO shop.sale_category_scan AS s(network,contract_address,scope,asset_id) VALUES (p_network,p_contract,p_scope,p_id)
-    ON CONFLICT (network,contract_address,scope,asset_id) DO UPDATE SET after_block=-1,after_log=-1,complete=false
-    WHERE s.after_block<>-1 OR s.complete
+CREATE FUNCTION shop.rescan_sale_categories(p_network text,p_contract text,p_scope text,p_id numeric,
+    p_after_block bigint DEFAULT -1,p_after_log integer DEFAULT -1) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO shop.sale_category_scan AS s(network,contract_address,scope,asset_id,after_block,after_log)
+    VALUES (p_network,p_contract,p_scope,p_id,p_after_block,p_after_log)
+    ON CONFLICT (network,contract_address,scope,asset_id) DO UPDATE
+    SET after_block=excluded.after_block,after_log=excluded.after_log,complete=false
+    WHERE s.complete OR (s.after_block,s.after_log)>(excluded.after_block,excluded.after_log)
 $$;
 CREATE FUNCTION shop.sale_category_metadata_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -18563,7 +18566,7 @@ BEGIN
             END IF;
         ELSIF TG_TABLE_NAME='nft_event' THEN
             IF OLD.network='ethereum' AND OLD.kind='issue_v1' THEN
-                PERFORM shop.rescan_sale_categories('ethereum',OLD.contract_address,'token',OLD.token_id);
+                PERFORM shop.rescan_sale_categories('ethereum',OLD.contract_address,'token',OLD.token_id,OLD.block_number,OLD.log_index-1);
             END IF;
         ELSE
             PERFORM shop.rescan_sale_categories('ethereum',OLD.contract_address,'contract',-1);
@@ -18576,7 +18579,7 @@ BEGIN
             END IF;
         ELSIF TG_TABLE_NAME='nft_event' THEN
             IF NEW.network='ethereum' AND NEW.kind='issue_v1' THEN
-                PERFORM shop.rescan_sale_categories('ethereum',NEW.contract_address,'token',NEW.token_id);
+                PERFORM shop.rescan_sale_categories('ethereum',NEW.contract_address,'token',NEW.token_id,NEW.block_number,NEW.log_index-1);
             END IF;
         ELSE
             PERFORM shop.rescan_sale_categories('ethereum',NEW.contract_address,'contract',-1);
