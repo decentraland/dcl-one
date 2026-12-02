@@ -5092,8 +5092,8 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
     database.drop().await;
 }
 
-/// Independent serving pools serialize presenter facts, while a later full
-/// readback repairs a provider write that arrived after a successful edit.
+/// A concurrent edit invalidates an earlier provider observation; an explicit
+/// retry preserves both replicas' facts, and full readback repairs late writes.
 #[tokio::test]
 async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
     use crate::gatekeeper::room_metadata as metadata;
@@ -5111,16 +5111,34 @@ async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
         .unwrap();
     let mut b = comms_state(second.clone(), Settings::for_tests());
     b.livekit.api_url = h.state.livekit.api_url.clone();
-    // Adopt before the race, then race independent transactions and claims.
+    let b = Arc::new(b);
     metadata::observe(&h.state, &room, None, true)
         .await
         .unwrap();
-    let (a_result, b_result) = tokio::join!(
-        metadata::edit(&h.state, &room, "first", true),
-        metadata::edit(&b, &room, "second", true)
-    );
-    a_result.unwrap();
-    b_result.unwrap();
+    // B captures this revision before CreateRoom. A then commits an edit while
+    // B's same-SID response is held, so B must reject its stale observation.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.create_gate.lock() = Some(gate.clone());
+    let (state, target) = (b.clone(), room.clone());
+    let pending =
+        tokio::spawn(async move { metadata::edit(&state, &target, "second", true).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.livekit.create_started.notified(),
+    )
+    .await
+    .unwrap();
+    metadata::edit(&h.state, &room, "first", true)
+        .await
+        .unwrap();
+    gate.notify_one();
+    assert_eq!(pending.await.unwrap().unwrap_err().code, 503);
+    let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
+    facts.sort();
+    assert_eq!(facts, vec!["first", "seed"]);
+    // The caller explicitly retries after the conflict against the new
+    // revision. No stale observation may grant "second" on its own.
+    metadata::edit(&b, &room, "second", true).await.unwrap();
     let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
     facts.sort();
     assert_eq!(facts, vec!["first", "second", "seed"]);
