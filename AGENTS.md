@@ -160,6 +160,9 @@ State, data fetching and structure follow [`docs/web-app-standards.md`](docs/web
 
 ## Explorer automation
 
+For Explorer workflow or tooling changes that affect native Linux APT setup, follow
+[the native Linux CI instructions](apps/bevy-explorer/AGENTS.md#native-linux-ci-dependencies).
+
 The end-to-end suite in `apps/bevy-explorer/e2e` and the Explorer's console surface it drives
 (`rendering/bevy-explorer/source`: `src/automation.rs`, `src/world_state.rs`,
 `library/explorer-core/lib/hudAutomation.ts`, `local-harness/web-driver`, documented in the readme's
