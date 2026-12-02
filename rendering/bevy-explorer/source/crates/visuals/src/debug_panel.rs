@@ -109,6 +109,10 @@ impl Plugin for VisualsDebugPanelPlugin {
                 ("Directional light colour, sRGB (R / G / B)", "sunColor"),
                 ("Reflection floor scale", "reflectionFloor"),
                 ("Reflection compression", "reflectionCompression"),
+                (
+                    "Reflection filter interval (frames)",
+                    "reflectionFilterInterval",
+                ),
             ],
             actions: &[
                 ("Restore fog density", RESTORE_FOG_DENSITY),
@@ -150,6 +154,14 @@ impl Plugin for VisualsDebugPanelPlugin {
                     0.0,
                     4.0,
                     0.05,
+                ),
+                slider(
+                    "Reflection filter interval (frames)",
+                    "reflectionFilterInterval",
+                    "/envmap --interval {value}",
+                    1.0,
+                    16.0,
+                    1.0,
                 ),
             ],
         })
@@ -524,7 +536,8 @@ fn lighting_state(
             "groundScale": envmap.trilight.z,
             "sunLux": sun.map(|light| light.illuminance),
             "sunColor": sun.map(|light| srgb(light.color)),
-            "reflectionFloor": envmap.floor, "reflectionCompression": envmap.compression})
+            "reflectionFloor": envmap.floor, "reflectionCompression": envmap.compression,
+            "reflectionFilterInterval": envmap.filter_interval})
         .to_string(),
     );
 }
@@ -675,6 +688,34 @@ mod tests {
         assert_eq!(state["cover"], 0.25);
         assert_eq!(state["speed"], 2.0);
         assert_eq!(state.as_object().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn lighting_state_reports_the_reflection_filter_interval() {
+        use bevy_console::{ConsoleCommandEntered, PrintConsoleLine};
+        use std::sync::{mpsc, Arc};
+
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<AppConfig>()
+            .insert_resource(FogDensity(0.0))
+            .init_resource::<SkyAmbient>()
+            .insert_resource(SkyEnvmapSettings {
+                filter_interval: 3,
+                ..default()
+            })
+            .add_systems(Update, lighting_state);
+        let (tx, rx) = mpsc::channel();
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: "/lighting_state".into(),
+            args: vec![],
+            responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+        });
+        app.update();
+        let reply = rx.try_recv().unwrap().unwrap();
+        let state: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(state["reflectionFilterInterval"], 3);
     }
 
     #[test]

@@ -17,7 +17,8 @@ than once. Check here before correcting something surprising.
   (`FILTER_INTERVAL`), not on every redraw: its downsample chain and specular passes cost far
   more than the sky slice they would follow. The lag is deliberate; do not set the interval back
   to every frame without a measurement, and do not throttle the atmosphere pass by analogy, which
-  must still run every frame. `/envmap --interval <frames>` sets it live for comparisons.
+  must still run every frame. `/envmap --interval <frames>`, or the slider in the debug panel's
+  Lighting section, sets it live for comparisons.
 - **Our bevy is not stock bevy.** The fork page has the detail; the differences a reader will
   trip over are: the engine runs on web workers with a multi-threaded task pool on web; the
   transparent pass has a second attachment (the focus target) when depth of field is on, and

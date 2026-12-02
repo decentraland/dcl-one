@@ -617,13 +617,71 @@ struct SkyEnvmapResources {
     trilight: (BindGroup, u32),
     _intermediate: Texture,
     uniforms: DynamicUniformBuffer<Constants>,
-    /// frames since the node last filtered the map, which it does at the settings'
-    /// `filter_interval`; new constants or new textures make it due at once. Atomic because the
-    /// node, which resets it when it filters, only reads the world
+    schedule: FilterSchedule,
+}
+
+/// When the node filters the reflection map: on a frame the sky has been redrawn since the last
+/// filtering, the pipelines are ready, and, at the high setting, `filter_interval` frames have
+/// passed. New constants or new textures make it due at once. Atomic because the node, which
+/// records the redraws and resets it when it filters, only reads the world.
+struct FilterSchedule {
+    /// frames since the node last filtered the map
     frames_since_filter: AtomicU32,
     /// the sky was redrawn since the node last filtered the map, so a due filtering runs even on
     /// a frame without an atmosphere update
     redrawn_since_filter: AtomicBool,
+}
+
+impl FilterSchedule {
+    /// Due at once. `redrawn` carries a redraw the textures this replaces were not filtered for.
+    fn due(redrawn: bool) -> Self {
+        Self {
+            frames_since_filter: AtomicU32::new(u32::MAX),
+            redrawn_since_filter: AtomicBool::new(redrawn),
+        }
+    }
+
+    fn redrawn(&self) -> bool {
+        self.redrawn_since_filter.load(Ordering::Relaxed)
+    }
+
+    /// Once a frame, before the node: one more frame since the last filtering; changed settings
+    /// make the filtering due at once.
+    fn next_frame(&mut self, settings_changed: bool) {
+        let frames = self.frames_since_filter.get_mut();
+        *frames = if settings_changed {
+            u32::MAX
+        } else {
+            frames.saturating_add(1)
+        };
+    }
+
+    /// Once a frame, from the node: whether to filter now, given whether the atmosphere redrew
+    /// this frame and whether the filter pipelines are ready. A redraw is remembered until it is
+    /// filtered; filtering resets the count.
+    fn filter_now(
+        &self,
+        redrawn: bool,
+        pipelines_ready: bool,
+        quality: SkyReflectionSetting,
+        filter_interval: u32,
+    ) -> bool {
+        if redrawn {
+            self.redrawn_since_filter.store(true, Ordering::Relaxed);
+        }
+        if !self.redrawn() || !pipelines_ready {
+            return false;
+        }
+        // the low setting's map is one dispatch of one texel per face: it follows every redraw
+        if quality == SkyReflectionSetting::High
+            && self.frames_since_filter.load(Ordering::Relaxed) < filter_interval
+        {
+            return false;
+        }
+        self.frames_since_filter.store(0, Ordering::Relaxed);
+        self.redrawn_since_filter.store(false, Ordering::Relaxed);
+        true
+    }
 }
 
 /// Pushes the constants for every filter pass: one per specular mip, then the trilight pass. The
@@ -692,17 +750,18 @@ fn prepare_sky_envmap(
         return;
     };
     let textures = [source, specular, trilight_specular].map(|image| image.texture.id());
+    // a redraw the replaced textures were not filtered for is filtered into the new ones
+    let mut redrawn = false;
     if let Some(mut existing) = existing {
         if existing.textures == textures {
-            let frames = existing.frames_since_filter.get_mut();
-            *frames = frames.saturating_add(1);
+            existing.schedule.next_frame(settings.is_changed());
             if settings.is_changed() {
-                *frames = u32::MAX;
                 push_constants(&mut existing.uniforms, &settings);
                 existing.uniforms.write_buffer(&device, &queue);
             }
             return;
         }
+        redrawn = existing.schedule.redrawn();
     }
 
     let intermediate = device.create_texture(&TextureDescriptor {
@@ -791,8 +850,7 @@ fn prepare_sky_envmap(
         trilight,
         _intermediate: intermediate,
         uniforms,
-        frames_since_filter: AtomicU32::new(u32::MAX),
-        redrawn_since_filter: AtomicBool::new(false),
+        schedule: FilterSchedule::due(redrawn),
     });
 }
 
@@ -808,16 +866,6 @@ impl render_graph::Node for SkyEnvmapNode {
         let Some(resources) = world.get_resource::<SkyEnvmapResources>() else {
             return Ok(());
         };
-        // the sky only redraws when the atmosphere changes; follow it, filtering what was
-        // redrawn since the last filtering
-        if !world.resource::<Events<AtmosphereUpdateEvent>>().is_empty() {
-            resources
-                .redrawn_since_filter
-                .store(true, Ordering::Relaxed);
-        }
-        if !resources.redrawn_since_filter.load(Ordering::Relaxed) {
-            return Ok(());
-        }
         let pipelines = world.resource::<SkyEnvmapPipelines>();
         let pipeline_cache = world.resource::<PipelineCache>();
         let settings = world.resource::<SkyEnvmapSettings>();
@@ -827,24 +875,27 @@ impl render_graph::Node for SkyEnvmapNode {
         } else {
             GENERATED_FACES
         };
-        let (Some(downsample_sky), Some(downsample), Some(specular), Some(trilight)) = (
+        let ready = (
             pipeline_cache.get_compute_pipeline(pipelines.downsample_sky),
             pipeline_cache.get_compute_pipeline(pipelines.downsample),
             pipeline_cache.get_compute_pipeline(pipelines.specular),
             pipeline_cache.get_compute_pipeline(pipelines.trilight),
-        ) else {
-            return Ok(());
-        };
-        // the low setting's map is one dispatch of one texel per face: it follows every redraw
-        if quality == SkyReflectionSetting::High
-            && resources.frames_since_filter.load(Ordering::Relaxed) < settings.filter_interval
-        {
+        );
+        // the sky only redraws when the atmosphere changes; follow it, filtering what was
+        // redrawn since the last filtering
+        let redrawn = !world.resource::<Events<AtmosphereUpdateEvent>>().is_empty();
+        let pipelines_ready = matches!(ready, (Some(_), Some(_), Some(_), Some(_)));
+        if !resources.schedule.filter_now(
+            redrawn,
+            pipelines_ready,
+            quality,
+            settings.filter_interval,
+        ) {
             return Ok(());
         }
-        resources.frames_since_filter.store(0, Ordering::Relaxed);
-        resources
-            .redrawn_since_filter
-            .store(false, Ordering::Relaxed);
+        let (Some(downsample_sky), Some(downsample), Some(specular), Some(trilight)) = ready else {
+            return Ok(());
+        };
 
         let mut pass =
             render_context
@@ -993,6 +1044,164 @@ mod tests {
         let (top, bottom) = (texel(0, 4, 0), texel(0, 4, AMBIENT_SIZE - 1));
         assert!(top[2] > 0.5 && top[2] > 4.0 * top[0], "{top:?}");
         assert!(bottom[0] > 0.5 && bottom[0] > 4.0 * bottom[2], "{bottom:?}");
+    }
+
+    /// The filter schedule as prepare and the node drive it, one call per frame.
+    struct Frames {
+        schedule: FilterSchedule,
+        quality: SkyReflectionSetting,
+        interval: u32,
+        pipelines_ready: bool,
+    }
+
+    impl Frames {
+        /// textures just created, nothing redrawn yet
+        fn new() -> Self {
+            Self {
+                schedule: FilterSchedule::due(false),
+                quality: SkyReflectionSetting::High,
+                interval: FILTER_INTERVAL,
+                pipelines_ready: true,
+            }
+        }
+
+        /// one frame: whether the node filters the map
+        fn step(&mut self, redrawn: bool, settings_changed: bool) -> bool {
+            self.schedule.next_frame(settings_changed);
+            self.schedule
+                .filter_now(redrawn, self.pipelines_ready, self.quality, self.interval)
+        }
+
+        /// the frames, counted from 0, the node filters on over `frames` frames
+        fn filtered(&mut self, frames: usize, redrawn: impl Fn(usize) -> bool) -> Vec<usize> {
+            (0..frames)
+                .filter(|&frame| self.step(redrawn(frame), false))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn the_high_map_is_filtered_every_interval_while_the_sky_redraws() {
+        let mut frames = Frames::new();
+        assert_eq!(
+            frames.filtered(64, |_| true),
+            (0..64)
+                .step_by(FILTER_INTERVAL as usize)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn redraws_stopping_before_the_deadline_are_still_filtered() {
+        let mut frames = Frames::new();
+        // filtered at once, then the sky redraws three more frames and stops
+        assert_eq!(frames.filtered(40, |frame| frame < 4), [0, 8]);
+    }
+
+    #[test]
+    fn nothing_is_filtered_without_a_redraw_and_a_late_redraw_is_filtered_at_once() {
+        let mut frames = Frames::new();
+        assert!(frames.filtered(20, |_| false).is_empty());
+        assert!(frames.step(true, false));
+        assert!(!frames.step(true, false));
+    }
+
+    #[test]
+    fn an_interval_change_filters_at_once_then_keeps_the_new_cadence() {
+        let mut frames = Frames::new();
+        assert_eq!(frames.filtered(3, |_| true), [0]);
+        frames.interval = 2;
+        assert!(frames.step(true, true));
+        assert_eq!(frames.filtered(6, |_| true), [1, 3, 5]);
+        frames.interval = 1;
+        assert!(frames.step(true, true));
+        assert_eq!(frames.filtered(4, |_| true), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_low_map_follows_every_redraw() {
+        let mut frames = Frames::new();
+        frames.quality = SkyReflectionSetting::Low;
+        assert_eq!(frames.filtered(6, |frame| frame != 3), [0, 1, 2, 4, 5]);
+    }
+
+    #[test]
+    fn a_quality_switch_filters_the_new_map_at_the_next_redraw() {
+        let mut frames = Frames::new();
+        assert_eq!(frames.filtered(2, |_| true), [0]);
+        frames.quality = SkyReflectionSetting::Low;
+        assert!(frames.step(true, true));
+        assert!(frames.step(true, false));
+        frames.quality = SkyReflectionSetting::High;
+        assert!(frames.step(true, true));
+        assert!(!frames.step(true, false));
+    }
+
+    #[test]
+    fn redraws_while_the_pipelines_compile_are_filtered_once_they_are_ready() {
+        let mut frames = Frames::new();
+        frames.pipelines_ready = false;
+        assert!(frames.filtered(10, |frame| frame < 2).is_empty());
+        frames.pipelines_ready = true;
+        // no redraw this frame, but the earlier ones are still due
+        assert!(frames.step(false, false));
+        assert!(!frames.step(false, false));
+    }
+
+    #[test]
+    fn new_textures_are_filtered_for_a_redraw_the_old_ones_missed() {
+        let mut frames = Frames::new();
+        // filtered at frame 0, redrawn at frame 1, not yet due
+        assert_eq!(frames.filtered(2, |_| true), [0]);
+        assert!(frames.schedule.redrawn());
+        // the textures are replaced: prepare carries the pending redraw over
+        frames.schedule = FilterSchedule::due(frames.schedule.redrawn());
+        assert!(frames.step(false, false));
+        // replaced with nothing pending, they wait for the next redraw
+        frames.schedule = FilterSchedule::due(frames.schedule.redrawn());
+        assert!(!frames.step(false, false));
+        assert!(frames.step(true, false));
+    }
+
+    /// `/envmap` with its arguments, through the console handler; the settings it leaves
+    fn envmap(args: &[&str]) -> SkyEnvmapSettings {
+        use bevy_console::{ConsoleCommandEntered, PrintConsoleLine};
+        use std::sync::{mpsc, Arc};
+
+        let mut app = App::new();
+        app.add_event::<ConsoleCommandEntered>()
+            .add_event::<PrintConsoleLine>()
+            .init_resource::<SkyEnvmapSettings>()
+            .add_systems(Update, envmap_console_command);
+        let (tx, rx) = mpsc::channel();
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: "/envmap".into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+        });
+        app.update();
+        assert!(rx.try_recv().unwrap().is_ok());
+        *app.world().resource::<SkyEnvmapSettings>()
+    }
+
+    #[test]
+    fn the_interval_argument_sets_only_the_interval_and_never_zero() {
+        let default = SkyEnvmapSettings::default();
+        let set = envmap(&["--interval", "3"]);
+        assert_eq!(set.filter_interval, 3);
+        assert_eq!(
+            [set.specular, set.diffuse, set.floor, set.compression],
+            [
+                default.specular,
+                default.diffuse,
+                default.floor,
+                default.compression
+            ]
+        );
+        assert_eq!(envmap(&["--interval", "0"]).filter_interval, 1);
+        let positional = envmap(&["2", "0.5"]);
+        assert_eq!((positional.specular, positional.diffuse), (2.0, 0.5));
+        assert_eq!(positional.filter_interval, FILTER_INTERVAL);
     }
 
     #[test]
