@@ -324,8 +324,8 @@ export default defineConfig({
     ],
     // HMR protocol and port come from the page: direct loopback loads and the TLS
     // front (which routes vite-hmr upgrades on / here) both connect.
-    // PORT and HOST are the one listener contract (react-router-serve reads the
-    // same names); the default is loopback v4, what the proxies and tours dial.
+    // PORT and HOST are the one listener contract (the built server,
+    // scripts/serve/main.mts, reads the same names); the default is loopback v4, what the proxies and tours dial.
     host: process.env.HOST || "127.0.0.1",
     port: Number(process.env.PORT) || 5212,
     strictPort: true,
