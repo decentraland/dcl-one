@@ -197,20 +197,18 @@ mod tests {
         const { assert!(WRITER_GRACE.as_secs() < MAX_WRITER_LAG.as_secs()) };
     }
 
-    /// A transaction opened on `pool` (its `BEGIN` sent, so `xact_start` is set).
-    async fn open(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    /// A transaction opened on `pool` (its `BEGIN` sent, so `xact_start` is set),
+    /// and its start in epoch milliseconds: its own `now()`, the `xact_start`
+    /// the horizon reads. The horizon of a scope this transaction holds is
+    /// therefore exactly a millisecond before it, however long the pool took
+    /// to hand out a connection.
+    async fn open(pool: &PgPool) -> (sqlx::Transaction<'static, sqlx::Postgres>, i64) {
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
-        tx
-    }
-
-    async fn transaction_start_ms(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> i64 {
-        sqlx::query_scalar(
-            "SELECT floor(EXTRACT(EPOCH FROM transaction_timestamp()) * 1000)::bigint",
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .unwrap()
+        let start = sqlx::query_scalar("SELECT floor(EXTRACT(EPOCH FROM now()) * 1000)::bigint")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        (tx, start)
     }
 
     /// Needs Postgres (an isolated database, so no other test's transaction
@@ -229,11 +227,11 @@ mod tests {
             max_lag: Duration::from_secs(max_lag_secs),
         };
 
-        let mut unrelated = open(&pool).await;
-        let started = transaction_start_ms(&mut unrelated).await;
+        let (unrelated, before) = open(&pool).await;
         tokio::time::sleep(Duration::from_millis(800)).await;
         let any = read_horizon(&pool, Scope::AnyTransaction).await.unwrap();
-        assert_eq!(any.ms, started - 1, "the unrelated transaction holds it");
+        // any transaction counts, an autovacuum worker's too, so an older one may hold it further back
+        assert!(any.ms < before, "{any:?} from {before}");
         assert!(any.lag_ms >= 750, "{any:?}");
         assert!(!any.clamped);
         let writers = read_horizon(&pool, scope(60)).await.unwrap();
@@ -243,8 +241,7 @@ mod tests {
         );
         assert!(!writers.clamped);
 
-        let mut writer = open(&pool).await;
-        let started = transaction_start_ms(&mut writer).await;
+        let (mut writer, started) = open(&pool).await;
         crate::storage::gc::lock_store_shared(&mut writer)
             .await
             .unwrap();
@@ -273,7 +270,7 @@ mod tests {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;
         };
-        let mut writer = open(&pool).await;
+        let (mut writer, _) = open(&pool).await;
         sqlx::query(
             "INSERT INTO content.deployments
                 (deployer_address, version, entity_type, entity_id, entity_timestamp,
@@ -306,11 +303,10 @@ mod tests {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;
         };
-        let mut young = open(&pool).await;
-        let started = transaction_start_ms(&mut young).await;
+        let (young, before) = open(&pool).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         let held = read_horizon(&pool, WRITERS).await.unwrap();
-        assert_eq!(held.ms, started - 1, "the young transaction holds it");
+        assert_eq!(held.ms, before - 1, "the young transaction holds it");
         assert!(held.lag_ms >= 350, "{held:?}");
         assert!(!held.clamped);
         young.rollback().await.unwrap();
@@ -329,8 +325,7 @@ mod tests {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let mut writer = open(&pool).await;
-        let started = transaction_start_ms(&mut writer).await;
+        let (mut writer, started) = open(&pool).await;
         let waiting = tokio::spawn(async move {
             crate::storage::gc::lock_store_shared(&mut writer)
                 .await
