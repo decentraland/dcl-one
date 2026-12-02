@@ -4,12 +4,27 @@ import argparse
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
+from threading import Timer
 import time
 
 FALLBACK_MIRROR = 'https://mirrors.edge.kernel.org/ubuntu/'
+DOWNLOAD_TIMEOUT = 10 * 60
+UBUNTU_MIRROR = re.compile(
+    r'https?://(?:archive\.ubuntu\.com|security\.ubuntu\.com|'
+    r'[a-z0-9-]+\.ec2\.archive\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/')
+TRANSFER_ERROR = re.compile(
+    r'(?:Could not (?:connect|handshake|resolve|wait for server fd)\b'
+    r'|Connection (?:failed|timed out|reset)\b|Error reading from server\b'
+    r'|Temporary failure resolving\b|Network is unreachable\b'
+    r'|(?:Operation |Read )?timed out\b|Timeout\b|5[0-9]{2}(?:\s|$))', re.IGNORECASE)
+APT_FETCH_SUMMARIES = {
+    'E: Some index files failed to download. They have been ignored, or old ones used instead.',
+    'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?',
+}
 
 
 def resolves(host):
@@ -52,23 +67,65 @@ def configure(apt_root):
     mirrors = apt_root / 'apt-mirrors.txt'
     if mirrors.is_file() and not resolves('archive.ubuntu.com') and prefer_fallback(mirrors):
         print('archive.ubuntu.com does not resolve; trying mirrors.edge.kernel.org first', flush=True)
-    config = apt_root / 'apt.conf.d/80-bevy-ci-network'
-    config.write_text('Acquire::Retries "3";\n'
-                      'Acquire::http::Timeout "30";\n'
-                      'Acquire::https::Timeout "30";\n')
 
 
-def ubuntu_transfer_failed(detail, mirrors):
-    failures = [line.removeprefix('E: Failed to fetch ').split(maxsplit=1)
-                for line in detail.splitlines() if line.startswith('E: Failed to fetch ')]
-    network_errors = ('connect', 'timed out', 'timeout', 'resolving', 'resolve',
-                      'server fd', 'network is unreachable', 'tls handshake')
-    return bool(failures) and all(
-        len(parts) == 2
-        and (parts[0].startswith(f'mirror+file:{mirrors}/')
-             or re.match(r'https?://(?:archive|security)\.ubuntu\.com/ubuntu/', parts[0]))
-        and any(reason in parts[1].lower() for reason in network_errors)
-        for parts in failures)
+def ubuntu_transfer_failed(line, mirrors):
+    prefix = 'E: Failed to fetch '
+    if not line.startswith(prefix):
+        return False
+    parts = line.removeprefix(prefix).split(maxsplit=1)
+    if len(parts) != 2:
+        return False
+    url, reason = parts
+    return ((url.startswith(f'mirror+file:{mirrors}/') or UBUNTU_MIRROR.match(url) is not None)
+            and TRANSFER_ERROR.match(reason) is not None)
+
+
+class RetryableAptError(subprocess.CalledProcessError):
+    """The transfer can be attempted again with a fresh APT process."""
+
+
+def run_transfer(command, env, mirrors, timeout=None):
+    with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True,
+                          errors='replace', start_new_session=timeout is not None) as apt:
+        expired = False
+
+        def stop_download():
+            nonlocal expired
+            try:
+                os.killpg(apt.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            expired = True
+
+        timer = None
+        if timeout is not None:
+            timer = Timer(timeout, stop_download)
+            timer.start()
+
+        transfer_error = False
+        other_error = False
+        try:
+            for line in apt.stderr:
+                print(line, end='', file=sys.stderr, flush=True)
+                if line.startswith('E:'):
+                    if ubuntu_transfer_failed(line, mirrors):
+                        transfer_error = True
+                    elif line.rstrip() not in APT_FETCH_SUMMARIES:
+                        other_error = True
+            returncode = apt.wait()
+        finally:
+            if timer is not None:
+                timer.cancel()
+                timer.join()
+
+        if expired:
+            print(f'APT package download exceeded {timeout}s', file=sys.stderr, flush=True)
+            returncode = returncode or -signal.SIGKILL
+        if returncode:
+            if not other_error and (transfer_error or expired):
+                raise RetryableAptError(returncode, command)
+            raise subprocess.CalledProcessError(returncode, command)
 
 
 def install(packages, apt_root=Path('/etc/apt')):
@@ -76,23 +133,22 @@ def install(packages, apt_root=Path('/etc/apt')):
     # The runner is disposable: needrestart's scan and service restarts after the install only use time.
     env = {**os.environ, 'LC_ALL': 'C', 'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_SUSPEND': '1'}
     started = time.monotonic()
+    mirrors = apt_root / 'apt-mirrors.txt'
     update = ['apt-get', '-o', 'APT::Update::Error-Mode=any', 'update']
-    get_packages = ['apt-get', 'install', '--yes', '--no-install-recommends', *packages]
+    get_packages = ['apt-get', 'install', '--yes', '--no-install-recommends']
+    download = [*get_packages, '--download-only', *packages]
+
     try:
-        for command in (update, get_packages):
-            result = subprocess.run(command, env=env, check=True, stderr=subprocess.PIPE, text=True)
-            if result.stderr:
-                print(result.stderr, end='', file=sys.stderr)
-    except subprocess.CalledProcessError as error:
-        detail = error.stderr or ''
-        print(detail, end='', file=sys.stderr)
-        mirrors = apt_root / 'apt-mirrors.txt'
-        if not ubuntu_transfer_failed(detail, mirrors) or not prefer_fallback(mirrors):
-            raise
-        print('Ubuntu mirror transfer failed; retrying the signed index update via '
-              'mirrors.edge.kernel.org', flush=True)
-        subprocess.run(update, env=env, check=True)
-        subprocess.run(get_packages, env=env, check=True)
+        run_transfer(update, env, mirrors)
+        run_transfer(download, env, mirrors, timeout=DOWNLOAD_TIMEOUT)
+    except RetryableAptError:
+        if prefer_fallback(mirrors):
+            print(f'Preferring {FALLBACK_MIRROR} in {mirrors.name}', flush=True)
+        print('APT transfer failed; retrying the signed index update and package download', flush=True)
+        run_transfer(update, env, mirrors)
+        run_transfer(download, env, mirrors, timeout=DOWNLOAD_TIMEOUT)
+
+    subprocess.run([*get_packages, '--no-download', *packages], env=env, check=True)
     print(f'Linux dependency installation: {time.monotonic() - started:.1f}s', flush=True)
 
 
