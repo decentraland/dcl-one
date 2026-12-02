@@ -3717,7 +3717,7 @@ only after every refusal (the builder's publisher grant and fee, the issuance
 gate, the balance and the live bound) and before either signature. It settles
 when the CreditUsed index reads the credit's use, expires or is released by
 the sweep, and is listed in the wallet's purchases, as any authorization.
-Step `0096_credits_publication_fee_line` widens the two `CHECK`s of an applied
+Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
 
 ## Credits checkout and broker claim edges
