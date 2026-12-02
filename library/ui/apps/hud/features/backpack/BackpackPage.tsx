@@ -6,7 +6,7 @@
 
 import { Button, EmptyState, KeyCap, MaskIcon, Skeleton } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
+import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
 import emptySearchArt from '../../assets/backpack/empty-search.webp'
@@ -391,6 +391,11 @@ export function BackpackPage({
     return () => window.removeEventListener('keydown', onKey)
   }, [backpack.open, tab, hoveredEmote, equipEmote])
 
+  // The detail panel's art for every rarity, fetched ahead so a picked item's panel shows with its text.
+  useEffect(() => {
+    if (backpack.open) preloadRarityPanels()
+  }, [backpack.open])
+
   // Ignores force render so a slot shown anyway keeps its toggle.
   const hiders = useMemo(() => hiddenBy([...equippedByCat.values()], []), [equippedByCat])
 
@@ -488,6 +493,11 @@ export function BackpackPage({
   useEffect(() => {
     if (!showingOutfits) backpack.dismissOutfitError()
   }, [showingOutfits, backpack.dismissOutfitError])
+  useEffect(() => {
+    if (!showingOutfits) return
+    backpack.showOutfits(true)
+    return () => backpack.showOutfits(false)
+  }, [showingOutfits, backpack.showOutfits])
   // An outfit shown but not equipped leaves the avatar with the Saved Outfits.
   const outfitsWereShown = useRef(false)
   useEffect(() => {
