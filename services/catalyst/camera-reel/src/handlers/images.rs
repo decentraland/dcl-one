@@ -935,7 +935,7 @@ pub async fn get_metadata(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if !valid_image_name(&image_id) {
+    if Uuid::parse_str(&image_id).is_err() {
         return Err(ApiError::NotFound("image not found".into()));
     }
     if state

@@ -1215,6 +1215,7 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     let Some(s) = scratch(Settings::new(API_URL)).await else {
         return;
     };
+    s.state.denylist.bind_authority(s.db().pool().clone());
     let (status, _, body) = send(
         s.app(),
         "GET",
@@ -1225,6 +1226,8 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json_of(&body), json!({ "message": "image not found" }));
+    assert_eq!(s.state.denylist.authority_statement_count(), 1);
+    let before = s.state.denylist.authority_statement_count();
     let (status, _, _) = send(
         s.app(),
         "GET",
@@ -1234,6 +1237,11 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        s.state.denylist.authority_statement_count(),
+        before,
+        "malformed metadata ids must be rejected before authority SQL"
+    );
     s.done().await;
 }
 

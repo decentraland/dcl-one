@@ -747,3 +747,32 @@ async fn image_redirect_routes_preserve_names_and_encode_percent_as_literal() {
     }
     tokio::fs::remove_dir_all(dir).await.unwrap();
 }
+
+#[tokio::test]
+async fn metadata_rejects_malformed_uuids_before_sql_but_reports_authority_outages() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://unused:unused@127.0.0.1/unused")
+        .unwrap();
+    pool.close().await;
+    let (state, dir) = state(pool.clone()).await;
+    state.denylist.bind_authority(pool);
+    for id in [
+        "not-a-uuid",
+        "",
+        "12345678-1234-1234-1234-123456789abc-extra",
+    ] {
+        let response = get_metadata(State(state.clone()), Path(id.into()))
+            .await
+            .unwrap_err()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(state.denylist.authority_statement_count(), 0);
+    let response = get_metadata(State(state.clone()), Path(Uuid::new_v4().to_string()))
+        .await
+        .unwrap_err()
+        .into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
