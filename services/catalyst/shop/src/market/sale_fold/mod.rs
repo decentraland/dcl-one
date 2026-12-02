@@ -467,6 +467,17 @@ pub(super) async fn rollups(
     if days.is_empty() {
         return Ok(());
     }
+    // A refold can move an old relationship to another buyer or seller.
+    // Its earliest surviving purchase can be outside the days being rebuilt.
+    sqlx::query(concat!(
+        include_str!("first_purchase_candidates.sql"),
+        include_str!("allocated_money.sql"),
+        include_str!("repair_first_purchases.sql"),
+    ))
+    .bind(net.db_name())
+    .bind(days)
+    .execute(&mut *c)
+    .await?;
     const ACCOUNTS: &str =
         "SELECT DISTINCT address FROM shop.sale_account_day WHERE network=$1 AND day=ANY($2)";
     let mut touched: Vec<String> = sqlx::query_scalar(ACCOUNTS)
@@ -681,26 +692,6 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         SELECT EXISTS(SELECT FROM updated WHERE block_number<=$4)")
         .bind(net.db_name()).bind(&days).bind(&["0xed038688ecf1193f8d9717eb3930f0bf0d745cb4","0xea749fd6ba492dbc14c24fe8a3d08769229b896c"][..])
         .bind(from).fetch_one(&mut *tx).await?;
-    if !days.is_empty() {
-        // A later receipt can replace the checkout provider with the recipient.
-        // The old buyer may still have a later purchase of the same item.
-        sqlx::query("MERGE INTO shop.sale_first_purchase f USING (
-            SELECT k.ctid AS id, (
-                SELECT min(e.block_time)/86400*86400 FROM shop.sale_asset a
-                JOIN shop.sale_execution e USING(network,block_number,log_index)
-                CROSS JOIN LATERAL shop.sale_seller(e.kind,a.kind,a.seller,a.network,a.block_number,a.log_index,a.currency) seller
-                WHERE (a.network,a.buyer,seller.address,a.contract_address,a.currency)=
-                      (k.network,k.buyer,k.seller,k.contract_address,k.currency)
-                  AND a.item_id IS NOT DISTINCT FROM k.item_id AND a.price>0
-                  AND (e.kind<>'trade' OR NOT EXISTS (SELECT FROM shop.sale_asset other WHERE
-                    (other.network,other.block_number,other.log_index)=(a.network,a.block_number,a.log_index) AND other.ordinal<>a.ordinal))
-            ) AS first_day
-            FROM shop.sale_first_purchase k WHERE network=$1 AND first_day=ANY($2)
-        ) remaining ON f.ctid=remaining.id
-        WHEN MATCHED AND remaining.first_day IS NULL THEN DELETE
-        WHEN MATCHED AND remaining.first_day<>f.first_day THEN UPDATE SET first_day=remaining.first_day")
-            .bind(net.db_name()).bind(&days).execute(&mut *tx).await?;
-    }
     rollups(&mut tx, net, &days).await?;
     // After every write of the window, the token repairs included. A table
     // behind the ledger (an upgrade, a rebuild) catches up a window a pass.

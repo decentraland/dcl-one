@@ -3164,5 +3164,24 @@ async fn mediated_bids_share_the_seller_and_keep_proven_market_totals() {
     let (code, missing_split) = get_json(&app, &proceeds).await;
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{missing_split}");
     assert_eq!(missing_split["source"], "sales-index");
+    // Refold an obsolete first day with no sales. Only the payment beneficiary
+    // links this wallet to its surviving purchase on a different day.
+    sqlx::query(
+        "UPDATE shop.sale_first_purchase SET first_day=0 WHERE network='matic' AND seller=$1",
+    )
+    .bind(ALICE)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut conn = db.pool.acquire().await.unwrap();
+    sale_fold::rollups(&mut conn, net, &[0]).await.unwrap();
+    drop(conn);
+    let repaired: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT seller,first_day FROM shop.sale_first_purchase WHERE network='matic'",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(repaired, [(ALICE.to_owned(), 86400)]);
     db.drop().await;
 }
