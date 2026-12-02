@@ -936,7 +936,7 @@ fn parcel_aliases(rows: Vec<(String, String)>) -> HashMap<String, String> {
 }
 
 #[cfg(test)]
-mod parcel_alias_tests {
+mod place_id_tests {
     use super::*;
 
     /// The vectors `decentraland/places` asserts too: both services must
@@ -961,12 +961,22 @@ mod parcel_alias_tests {
             world_deployment_place_id("harbour.dcl.eth", V0).to_string(),
             "71ba31a9-b64f-5692-b85b-f3279f0f2db5"
         );
+        // A world name outside ASCII is lowercased by Unicode case mapping.
+        assert_eq!(
+            world_deployment_place_id("Ñandú.DCL.eth", V1).to_string(),
+            "fb9e3830-77d5-5ff8-bd74-c6588dded4a7"
+        );
         // A v0 entity id is case-sensitive and is never folded.
         assert_ne!(
             deployment_place_id(V0),
             deployment_place_id(&V0.to_lowercase())
         );
     }
+}
+
+#[cfg(test)]
+mod parcel_alias_tests {
+    use super::*;
 
     #[test]
     fn only_v5_ids_are_parcel_aliases() {
