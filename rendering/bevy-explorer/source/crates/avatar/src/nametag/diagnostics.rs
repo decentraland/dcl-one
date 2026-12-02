@@ -18,8 +18,8 @@ use super::{
     plate::NametagPlate,
     tag_opacity, tag_scale,
     text::TextShaper,
-    ChatBubble, Nametag, NametagContent, NametagVoice, OfficialWallets, PendingSystemNametags,
-    SceneAvatarNametag, SystemSceneNametag,
+    ChatBubble, Nametag, NametagContent, NametagVoice, OfficialWallets, SceneAvatarNametag,
+    SystemSceneNametag,
 };
 use crate::dynamic_nametag::{NametagHeadOffset, NametagsVisible};
 
@@ -33,7 +33,6 @@ pub const SECTION: DebugSection = DebugSection {
         ("Hidden", "hidden"),
         ("Glyph atlas (distance field / colour px)", "atlas"),
         ("Chat bubbles and reactions", "bubbles"),
-        ("System scene tags waiting", "systemWaiting"),
     ],
     actions: &[(
         "Show a test bubble",
@@ -52,9 +51,7 @@ pub const SECTION: DebugSection = DebugSection {
 /// scene's `AvatarNametag` plate) and `hidden` (the tags that don't show: out
 /// of range, blocked, or hidden by the scene or a setting), `atlas` (the glyph atlas'
 /// distance-field and colour page sizes in pixels, 0 for a page not made), `bubbles` (the chat
-/// bubble setting), `systemWaiting` (the system scene's tags still waiting for the engine to have
-/// their entity, one per entity: see [`PendingSystemNametags`]) and
-/// `tags`, one per shown tag: `player` (an address, or `local`, or null
+/// bubble setting) and `tags`, one per shown tag: `player` (an address, or `local`, or null
 /// for an avatar with no wallet), `sceneAvatar` (the tag is over an avatar a scene made),
 /// `nameShown` (false for a tag that is its plate alone: the avatar has no name, or a scene's
 /// area hides it), `plate` (null, or the plate's `label` and its `labelColor`, `backgroundColor`
@@ -89,7 +86,6 @@ pub fn nametag_state(
         Has<SystemSceneNametag>,
     )>,
     local: Res<common::structs::PrimaryPlayerRes>,
-    pending: Query<&PendingSystemNametags>,
 ) {
     let Some(Ok(_)) = cmd.take() else {
         return;
@@ -182,7 +178,6 @@ pub fn nametag_state(
             "hidden": hidden,
             "atlas": atlas,
             "bubbles": format!("{:?}", config.chat_bubble_visibility),
-            "systemWaiting": pending.iter().map(|words| words.0.len()).sum::<usize>(),
             "tags": shown,
         })
         .to_string(),
