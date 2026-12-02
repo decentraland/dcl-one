@@ -351,7 +351,6 @@ fn breadcrumb(line: &LoggedLine) -> Breadcrumb {
         level,
         message: Some(private(&line.message)),
         data,
-        ..Default::default()
     }
 }
 

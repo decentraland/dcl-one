@@ -62,7 +62,10 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SessionSnapshot {
     pub common: SegmentEventCommonExplorerFields,
+    /// what only Sentry's reports carry
+    #[cfg(feature = "crash-reports")]
     pub feature_flags: Option<(String, String)>,
+    #[cfg(feature = "crash-reports")]
     pub settings: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -79,7 +82,9 @@ pub(crate) fn snapshot_since(seen: u64) -> Option<(u64, SessionSnapshot)> {
         generation,
         SessionSnapshot {
             common: snapshot.common.clone(),
+            #[cfg(feature = "crash-reports")]
             feature_flags: snapshot.feature_flags.clone(),
+            #[cfg(feature = "crash-reports")]
             settings: snapshot.settings.clone(),
         },
     ))
