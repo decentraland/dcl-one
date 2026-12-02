@@ -3128,7 +3128,8 @@ type WebhookPost =
 
 /// A webhook on a world room with the access-log sink and a recording store;
 /// the returned poster signs and sends `(id, kind, sid, createdAt)`.
-async fn room_event_store_app() -> Option<(WebhookPost, Arc<AccessLogSink>, Arc<RecordingStore>)> {
+async fn room_event_store_app()
+-> Option<(WebhookPost, Arc<AccessLogSink>, Arc<RecordingStore>, PgPool)> {
     use super::webhook::test_support::webhook_jwt;
     use crate::world_identity::WorldName;
     let room = crate::rooms::worlds_service_world_room(&WorldName::parse("alice.dcl.eth").unwrap());
@@ -3141,7 +3142,7 @@ async fn room_event_store_app() -> Option<(WebhookPost, Arc<AccessLogSink>, Arc<
     let sink = Arc::new(AccessLogSink::default());
     let store = Arc::new(RecordingStore::default());
     let mut state = CommsState::new(
-        pool,
+        pool.clone(),
         Outbound::for_tests(),
         settings,
         None,
@@ -3168,7 +3169,7 @@ async fn room_event_store_app() -> Option<(WebhookPost, Arc<AccessLogSink>, Arc<
         let app = app.clone();
         Box::pin(async move { post_webhook(&app, Some(&jwt), &body).await })
     });
-    Some((post, sink, store))
+    Some((post, sink, store, pool))
 }
 
 /// A reconnect's old leave arrives after the new join: comms' own session
@@ -3176,7 +3177,7 @@ async fn room_event_store_app() -> Option<(WebhookPost, Arc<AccessLogSink>, Arc<
 /// 503 so LiveKit delivers the event again.
 #[tokio::test]
 async fn the_room_event_store_receives_superseded_session_events_and_fails_the_webhook() {
-    let Some((post, sink, store)) = room_event_store_app().await else {
+    let Some((post, sink, store, pool)) = room_event_store_app().await else {
         return;
     };
     for (id, kind, sid, at) in [
@@ -3205,6 +3206,8 @@ async fn the_room_event_store_receives_superseded_session_events_and_fails_the_w
     store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(leave().await, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(sink.0.lock().len(), 2, "nothing applied yet");
+    assert_eq!(leave().await, StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='new-leave'").execute(&pool).await.unwrap();
     assert_eq!(leave().await, StatusCode::OK);
     assert_eq!(sink.0.lock().len(), 3);
     assert_eq!(
@@ -3219,7 +3222,7 @@ async fn the_room_event_store_receives_superseded_session_events_and_fails_the_w
 /// stored again.
 #[tokio::test]
 async fn the_room_event_store_retries_failed_leaves_and_skips_duplicates() {
-    let Some((post, sink, store)) = room_event_store_app().await else {
+    let Some((post, sink, store, pool)) = room_event_store_app().await else {
         return;
     };
     let fail = || store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3250,6 +3253,7 @@ async fn the_room_event_store_retries_failed_leaves_and_skips_duplicates() {
         post("b-join", "participant_joined", "PA_b", 1718900002).await,
         StatusCode::OK
     );
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='a-leave'").execute(&pool).await.unwrap();
     assert_eq!(
         post("a-leave", "participant_left", "PA_a", 1718900001).await,
         StatusCode::OK
@@ -3280,6 +3284,7 @@ async fn the_room_event_store_retries_failed_leaves_and_skips_duplicates() {
         StatusCode::SERVICE_UNAVAILABLE,
         "a superseded leave's failed store is retried"
     );
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='b-leave'").execute(&pool).await.unwrap();
     assert_eq!(
         post("b-leave", "participant_left", "PA_b", 1718900005).await,
         StatusCode::OK
@@ -4697,6 +4702,12 @@ async fn webhook_community_notification_failure_keeps_rows_for_complete_retry() 
         1
     );
     assert!(directory.community_events.lock().is_empty());
+    assert_eq!(
+        post_webhook(&app, Some(&jwt), &body).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(directory.community_events.lock().is_empty());
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='community-end-retry'").execute(&pool).await.unwrap();
     assert_eq!(post_webhook(&app, Some(&jwt), &body).await, StatusCode::OK);
     assert!(
         state
@@ -4782,6 +4793,16 @@ async fn webhook_private_join_restart_reconstructs_old_room_after_delete_failure
     // A fresh coordinator has no in-memory checkpoint or deduplication entry.
     let restarted = state_with(pool.clone(), settings);
     let app = super::router(restarted.clone());
+    assert_eq!(
+        post_webhook(&app, Some(&jwt), &body).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        rooms.lock().len(),
+        1,
+        "restart does not bypass the saved retry deadline"
+    );
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='restart-private-join'").execute(&pool).await.unwrap();
     assert_eq!(post_webhook(&app, Some(&jwt), &body).await, StatusCode::OK);
     assert_eq!(
         restarted

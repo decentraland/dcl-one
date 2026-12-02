@@ -703,7 +703,7 @@ async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
         return;
     };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
-    state.pool = pool;
+    state.pool = pool.clone();
     state.livekit.configured = true;
     let catalogue = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
     state.scenes = catalogue.clone();
@@ -722,6 +722,12 @@ async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
     catalogue
         .0
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        post_webhook(&app, Some(&jwt), &raw).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(sink.0.lock().is_empty());
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(&pool).await.unwrap();
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     assert_eq!(sink.0.lock().len(), 1);
