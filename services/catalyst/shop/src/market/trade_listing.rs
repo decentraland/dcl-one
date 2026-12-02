@@ -317,14 +317,30 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
 pub(crate) mod test_support {
     use sqlx::PgPool;
 
+    /// `unified_trades`' rows from `cte` (CTE items defining it), each as
+    /// its row text, sorted: two reads are equal as multisets (`EXCEPT ALL`
+    /// both ways empty) when these vectors are equal.
+    async fn rows(pool: &PgPool, cte: &str, now: chrono::NaiveDateTime) -> Vec<String> {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "WITH {cte} SELECT u::text FROM unified_trades u ORDER BY 1"
+        )))
+        .bind(now)
+        .bind(None::<chrono::NaiveDateTime>)
+        .fetch_all(pool)
+        .await
+        .expect("unified_trades rows")
+    }
+
     /// The live `unified_trades` (the oracle) and what the reads serve, at
     /// `now`: equal before a drain (the journaled trades read live) and after
     /// it (the legs), and after it every network's legs serve with nothing
     /// owed.
     pub(crate) async fn assert_matches_live_at(pool: &PgPool, now: chrono::NaiveDateTime) {
-        super::verification::compare(pool, now).await;
+        let served = super::super::catalog::unified_trades_cte_for_listing("$1", "$2", None, None);
+        let expected = rows(pool, super::verification::ORACLE, now).await;
+        assert_eq!(rows(pool, &served, now).await, expected, "before the drain");
         super::drain_all(pool).await.expect("drain");
-        super::verification::compare(pool, now).await;
+        assert_eq!(rows(pool, &served, now).await, expected, "after the drain");
         let (built, owed): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM shop.trade_listing_state), \
                     (SELECT count(*) FROM shop.trade_listing_dirty)",

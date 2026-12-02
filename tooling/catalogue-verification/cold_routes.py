@@ -45,6 +45,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     oid = sql("SELECT oid FROM pg_database WHERE datname=current_database()")
     log = args.pgdata / sql("SELECT pg_current_logfile('jsonlog')")
+    failures = []
     for name in args.route or ROUTES:
         folder = args.out / name
         folder.mkdir(exist_ok=True)
@@ -68,7 +69,10 @@ def main():
                                   env=dict(env, CATALOGUE_FIXTURE_URL=db_url, CATALOGUE_ROUTE=ROUTES[name],
                                            CATALOGUE_PAGE_FILE=str(page)), capture_output=True, text=True)
             (folder / (mode + ".log")).write_text(proc.stdout + proc.stderr)
-            proc.check_returncode()
+            if proc.returncode:
+                failures.append(f"{name} {mode}: route failed; see {folder / (mode + '.log')}")
+                print(failures[-1], flush=True)
+                break
             with log.open("rb") as f:
                 f.seek(offset)
                 records = [json.loads(line) for line in f if line.strip()]
@@ -90,7 +94,10 @@ def main():
                 expected = json.loads(reference.read_bytes())
                 actual = json.loads(page.read_bytes())
                 if expected != actual:
-                    raise AssertionError(f"{name} {mode}: ordered page or total differs from {reference}")
+                    failures.append(f"{name} {mode}: ordered page or total differs from {reference}")
+                    print(failures[-1], flush=True)
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":

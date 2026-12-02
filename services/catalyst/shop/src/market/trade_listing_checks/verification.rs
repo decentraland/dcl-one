@@ -7,14 +7,18 @@ use std::time::Duration;
 // Complete expansion from catalog::unified_trades_cte_for_listing on main
 // 69b7036e4cdee04bf610cf64dbc718bc5b7f8dc7, mainnet, both listing types.
 // Keep the original predicate expansions independent of production helpers.
-const ORACLE: &str = include_str!("oracle.sql");
+pub(super) const ORACLE: &str = include_str!("oracle.sql");
 const CONTRACT: &str = "0x00000000000000000000000000000000000000c0";
 const OWNER: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BUYER: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// One statement, hence one snapshot for both sides. SELECT * and EXCEPT ALL
 /// check every projected column and preserve repeated, indistinguishable legs.
-pub(super) async fn compare(pool: &PgPool, now: NaiveDateTime) -> i64 {
+async fn compare(pool: &PgPool, now: NaiveDateTime) -> i64 {
+    compare_on(&mut pool.acquire().await.unwrap(), now).await
+}
+
+async fn compare_on(conn: &mut PgConnection, now: NaiveDateTime) -> i64 {
     let candidate = catalog::unified_trades_cte_for_listing("$1", "$2", None, None);
     let query = format!("WITH old_rows AS MATERIALIZED (WITH {ORACLE} SELECT * FROM unified_trades),
         new_rows AS MATERIALIZED (WITH {candidate} SELECT * FROM unified_trades),
@@ -31,7 +35,7 @@ pub(super) async fn compare(pool: &PgPool, now: NaiveDateTime) -> i64 {
     ) = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(now)
         .bind(None::<NaiveDateTime>)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await
         .unwrap();
     assert_eq!(
@@ -457,12 +461,14 @@ async fn randomized_commits_and_rollbacks_match_the_frozen_query() {
             visible |= n > 0;
             excluded |= n == 0;
             if (state >> 40) % 3 == 0 {
-                drain_all(&pool).await.unwrap();
-                assert_eq!(
-                    compare(&pool, now).await,
-                    n,
-                    "seed {seed_value} step {step}"
-                );
+                for net in ChainNet::ALL {
+                    drain(&pool, net).await.unwrap();
+                    assert_eq!(
+                        compare(&pool, now).await,
+                        n,
+                        "seed {seed_value} step {step} {net:?}"
+                    );
+                }
             }
         }
         assert!(
@@ -475,6 +481,7 @@ async fn randomized_commits_and_rollbacks_match_the_frozen_query() {
 #[tokio::test]
 #[ignore = "benchmark clone with the listing schema installed"]
 async fn build_and_compare_catalogue_fixture() {
+    assert!(super::reads_enabled());
     let url = std::env::var("CATALOGUE_FIXTURE_URL").unwrap();
     let pool = PgPool::connect(&url).await.unwrap();
     let db: String = sqlx::query_scalar("SELECT current_database()")
@@ -482,6 +489,10 @@ async fn build_and_compare_catalogue_fixture() {
         .await
         .unwrap();
     assert_eq!(db, std::env::var("CATALOGUE_SCRATCH_DATABASE").unwrap());
+    assert!(
+        db.starts_with("listing_verification"),
+        "expected a private verification clone"
+    );
     let clock = chrono::DateTime::from_timestamp_millis(1_795_795_200_000)
         .unwrap()
         .naive_utc();
@@ -495,6 +506,32 @@ async fn build_and_compare_catalogue_fixture() {
         .await
         .unwrap();
     assert!(legs > 0);
+    // Overlay one repeated payment and one different payment on an existing
+    // visible fixture trade. Roll back so the route benchmark uses the dump.
+    let mut tx = pool.begin().await.unwrap();
+    let choose_payment = format!(
+        "WITH {ORACLE} SELECT a.id FROM unified_trades u
+        JOIN shop.trade_assets a ON a.trade_id=u.id AND a.direction='received'
+        JOIN shop.trade_assets_erc20 e ON e.asset_id=a.id
+        WHERE u.type='public_nft_order' ORDER BY u.id,a.id LIMIT 1"
+    );
+    let payment: uuid::Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(choose_payment))
+        .bind(clock)
+        .bind(None::<NaiveDateTime>)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    for increment in [0_i32, 1] {
+        sqlx::query("WITH new_asset AS (
+            INSERT INTO shop.trade_assets(trade_id,direction,asset_type,contract_address,beneficiary,extra)
+            SELECT trade_id,direction,asset_type,contract_address,beneficiary,extra FROM shop.trade_assets WHERE id=$1
+            RETURNING id)
+            INSERT INTO shop.trade_assets_erc20(asset_id,amount)
+            SELECT n.id,e.amount+$2 FROM new_asset n, shop.trade_assets_erc20 e WHERE e.asset_id=$1")
+            .bind(payment).bind(increment).execute(&mut *tx).await.unwrap();
+    }
+    assert_eq!(compare_on(&mut tx, clock).await, prior + 2);
+    tx.rollback().await.unwrap();
     println!("reference_rows={prior} later_rows={stale} physical_legs={legs}");
 }
 
@@ -502,7 +539,10 @@ async fn build_and_compare_catalogue_fixture() {
 async fn expiry_activation_and_publication_age_follow_the_read_clock_without_a_write() {
     let Some(pool) = seed().await else { return };
     market_tests::backed_resale(&pool, "matic", 137, CONTRACT, "2").await;
-    let now = Utc::now().naive_utc();
+    // Source timestamps have millisecond precision. Use an exact second at the boundary.
+    let now = chrono::DateTime::from_timestamp(Utc::now().timestamp(), 0)
+        .unwrap()
+        .naive_utc();
     sqlx::query("UPDATE shop.trades t SET expires_at=$1::timestamp+interval '1 minute' FROM shop.trade_assets a JOIN shop.trade_assets_erc721 e ON e.asset_id=a.id WHERE a.trade_id=t.id AND e.token_id='1'")
         .bind(now).execute(&pool).await.unwrap();
     sqlx::query("UPDATE shop.trades t SET effective_since=$1::timestamp+interval '2 minutes' FROM shop.trade_assets a JOIN shop.trade_assets_erc721 e ON e.asset_id=a.id WHERE a.trade_id=t.id AND e.token_id='2'")
@@ -511,7 +551,61 @@ async fn expiry_activation_and_publication_age_follow_the_read_clock_without_a_w
     for (minutes, rows) in [(0, 1), (1, 0), (2, 1), (31, 0)] {
         assert_eq!(
             compare(&pool, now + chrono::Duration::minutes(minutes)).await,
-            rows
+            rows,
+            "minute {minutes}"
         );
     }
+}
+
+#[tokio::test]
+async fn failed_drain_preserves_the_previous_legs_and_the_pending_work() {
+    let Some(pool) = seed().await else { return };
+    drain_all(&pool).await.unwrap();
+    sqlx::query("UPDATE shop.trade_assets_erc20 SET amount=42")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pending = "SELECT count(*) FROM shop.trade_listing_dirty WHERE network='matic'";
+    let price =
+        "SELECT amount_received::text FROM shop.trade_listing_legs WHERE network_key='matic'";
+    let queued: i64 = sqlx::query_scalar(pending).fetch_one(&pool).await.unwrap();
+    let old: String = sqlx::query_scalar(price).fetch_one(&pool).await.unwrap();
+    assert!(queued > 0);
+    assert_ne!(old, "42");
+    sqlx::raw_sql("CREATE FUNCTION shop.fail_listing_test_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected listing write failure'; END $$;
+        CREATE TRIGGER fail_listing_test_insert BEFORE INSERT ON shop.trade_listing_legs FOR EACH ROW EXECUTE FUNCTION shop.fail_listing_test_insert()")
+        .execute(&pool).await.unwrap();
+    let error = drain(&pool, ChainNet::Matic).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("injected listing write failure"),
+        "{error:#}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(pending)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        queued
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(price)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        old
+    );
+    count(&pool, 1).await;
+    sqlx::query("DROP TRIGGER fail_listing_test_insert ON shop.trade_listing_legs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drain(&pool, ChainNet::Matic).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(price)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "42"
+    );
+    count(&pool, 1).await;
 }
