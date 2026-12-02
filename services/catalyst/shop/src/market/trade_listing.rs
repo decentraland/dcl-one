@@ -229,6 +229,32 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         tx.rollback().await?;
         return Ok(Drained::StoodDown);
     }
+    // Within the rebuild interval of this version's last rebuild, a rebuild
+    // already owed (a visible marker, or more than [`REBUILD_PAST`] entries,
+    // checked with bounded reads) is deferred before anything is deleted, so
+    // a deferral rewrites nothing. The consuming DELETE below stays the
+    // authority for a batch it takes: a marker committed after this check
+    // can still make it roll back once.
+    let recently_built = built.as_ref().is_some_and(|b| {
+        b.predicate_version == PREDICATE_VERSION
+            && b.served_chain_id == served_chain(net)
+            && b.built_ago < REBUILD_AT_MOST_EVERY.as_secs_f64()
+    });
+    if recently_built {
+        let owed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM shop.trade_listing_dirty WHERE network = $1 AND kind = 'rebuild') \
+                 OR EXISTS (SELECT 1 FROM shop.trade_listing_dirty WHERE network = $1 OFFSET {REBUILD_PAST})"
+        )))
+        .bind(network)
+        .fetch_one(&mut *tx)
+        .await?;
+        if owed {
+            tx.rollback().await?;
+            dcl_metrics::counter!("catalyst_trade_listing_rebuilds_deferred_total", "network" => network)
+                .increment(1);
+            return Ok(Drained::Deferred);
+        }
+    }
     let batch = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH gone AS (
              DELETE FROM shop.trade_listing_dirty WHERE network = $1
@@ -259,11 +285,8 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
             b.predicate_version == PREDICATE_VERSION && b.served_chain_id == served_chain(net)
         });
     let outcome = if rebuild {
-        if built.as_ref().is_some_and(|b| {
-            b.predicate_version == PREDICATE_VERSION
-                && b.served_chain_id == served_chain(net)
-                && b.built_ago < REBUILD_AT_MOST_EVERY.as_secs_f64()
-        }) {
+        if recently_built {
+            // A marker committed after the check above, consumed here.
             tx.rollback().await?;
             dcl_metrics::counter!("catalyst_trade_listing_rebuilds_deferred_total", "network" => network)
                 .increment(1);
@@ -691,37 +714,79 @@ mod tests {
         assert_eq!(version, PREDICATE_VERSION);
     }
 
-    /// A rebuild owed again within five minutes of the last one rolls back:
-    /// the marker stays (the network reads live), and the next rebuild waits
-    /// out the interval.
+    /// A rebuild owed again within five minutes of the last one is deferred
+    /// before anything is deleted: two deferred passes leave every journal
+    /// row untouched (no delete, not even one rolled back, which would leave
+    /// its `xmax`), the network reads live meanwhile, and once the interval
+    /// has passed the backlog drains. For a visible marker and for a backlog
+    /// past the bound alike.
     #[tokio::test]
-    async fn a_rebuild_owed_again_soon_is_deferred() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        drain_all(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            drain(&pool, ChainNet::Matic).await.unwrap(),
-            Drained::Deferred
-        );
-        assert_eq!(owed(&pool, "matic", "rebuild").await, 1);
-        sqlx::query(
-            "UPDATE shop.trade_listing_state SET built_at = built_at - interval '6 minutes' WHERE network = 'matic'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert!(matches!(
-            drain(&pool, ChainNet::Matic).await.unwrap(),
-            Drained::Rebuilt { .. }
-        ));
-        assert_eq!(owed(&pool, "matic", "rebuild").await, 0);
+    async fn a_rebuild_owed_again_soon_is_deferred_without_deleting() {
+        for case in ["marker", "backlog"] {
+            let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+                return;
+            };
+            drain_all(&pool).await.unwrap();
+            match case {
+                "marker" => {
+                    sqlx::query(
+                        "INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')",
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+                "backlog" => {
+                    sqlx::query(
+                        "INSERT INTO shop.trade_listing_dirty (network, kind, trade_id) \
+                         SELECT 'matic', 'trade', gen_random_uuid() FROM generate_series(1, $1::int)",
+                    )
+                    .bind(i32::try_from(REBUILD_PAST + 1).unwrap())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+                other => unreachable!("no case {other}"),
+            }
+            let untouched = || async {
+                sqlx::query_as::<_, (i64, bool)>(
+                    "SELECT count(*), COALESCE(bool_and(xmax::text = '0'), true) \
+                     FROM shop.trade_listing_dirty WHERE network = 'matic'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            let before = untouched().await;
+            assert!(before.0 > 0 && before.1, "{case}: {before:?}");
+            for pass in 1..=2 {
+                assert_eq!(
+                    drain(&pool, ChainNet::Matic).await.unwrap(),
+                    Drained::Deferred,
+                    "{case}: pass {pass}"
+                );
+                assert_eq!(
+                    untouched().await,
+                    before,
+                    "{case}: pass {pass} deleted nothing"
+                );
+            }
+            sqlx::query(
+                "UPDATE shop.trade_listing_state SET built_at = built_at - interval '6 minutes' \
+                 WHERE network = 'matic'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(
+                matches!(
+                    drain(&pool, ChainNet::Matic).await.unwrap(),
+                    Drained::Rebuilt { .. }
+                ),
+                "{case}: drains after the interval"
+            );
+            assert_eq!(untouched().await.0, 0, "{case}");
+        }
     }
 
     /// A statement past 10,000 rows journals one `rebuild` per network it

@@ -5682,10 +5682,19 @@ Upgrade and rollback:
   `shop.trades`, `shop.trade_assets*` and `shop.nft` briefly, so it belongs
   in a release window. The first drain rebuilds both networks.
 - A rollback to a binary without the drain leaves the triggers journaling
-  with no consumer: `catalyst_trade_listing_owed_entries` climbs to its cap.
-  Reads stay correct, since past 10,000 entries a network reads live.
-  Recover by deploying a binary with the drain, or by dropping the triggers
-  in a reviewed release.
+  with no consumer. That binary can't publish the drain's metrics, so check
+  the journal directly, bounded:
+  `SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = 'matic' LIMIT 10001) d`
+  (and `'ethereum'`). A count that keeps growing between checks means no
+  drain runs. Reads stay correct, since past 10,000 entries a network reads
+  live. Recover by deploying a binary with the drain, or by dropping the
+  triggers in a reviewed release.
+- The metrics come from the drain itself. An absent
+  `catalyst_trade_listing_owed_entries` means no process runs the drain
+  (no index role, or a binary without it); a value that stops changing
+  while the journal grows means the drain is failing or stuck (its errors
+  are logged, and the job backs off up to a minute). Either way the direct
+  check above is the authority.
 - A rollback past a predicate-version bump: the older drain stands down while
   the newer one passes, and takes the networks over ten minutes after its
   last pass.
