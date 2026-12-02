@@ -116,15 +116,15 @@ fn a_throwing_event_listener_is_logged_and_dispatch_goes_on() {
     assert_eq!(outcome.as_deref(), Ok("first,unloggable,second"));
     let state = runtime.op_state();
     let state = state.borrow();
+    // The logged Error carries its stack, so match each entry's prefix and message.
     let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
-    for name in ["first", "second"] {
+    let messages = logs.iter().map(|l| l.message.as_str()).collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (message, name) in messages.iter().zip(["first", "second"]) {
         assert!(
-            logs.iter().any(|log| log
-                .message
-                .starts_with(r#"ERROR "Uncaught error in event listener: ""#)
-                && log.message.contains(&format!("{name} listener failed"))),
-            "{name} not logged in {:?}",
-            logs.iter().map(|log| &log.message).collect::<Vec<_>>()
+            message.starts_with(r#"ERROR "Uncaught error in event listener: ""#)
+                && message.contains(&format!("{name} listener failed")),
+            "{messages:?}"
         );
     }
 }
