@@ -401,7 +401,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
     def test_nix_installs_go_through_the_retrying_action(self):
         github = WORKFLOW.parents[1]
         shared = github / 'actions/install-nix/action.yml'
-        self.assertIn('retry-all-errors', shared.read_text())
+        text = shared.read_text()
+        self.assertIn('retry-all-errors', text)
+        self.assertIn('> "$RUNNER_TEMP/install-nix-curl/.curlrc"\n', text)
+        self.assertIn('      env:\n        CURL_HOME: ${{ runner.temp }}/install-nix-curl\n', text)
+        self.assertRegex(text, r'uses: cachix/install-nix-action@[0-9a-f]{40} # v')
         allowed = {shared, github / 'actions/bevy-explorer-tools/action.yml'}
         for path in github.rglob('*.y*ml'):
             if path not in allowed:
