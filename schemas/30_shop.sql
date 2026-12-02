@@ -18545,61 +18545,38 @@ CREATE TABLE shop.trade_listing_dirty (
 CREATE INDEX trade_listing_dirty_network ON shop.trade_listing_dirty (network, kind);
 
 -- One row per network the listing legs were built for, by the drain's
--- rebuild: the predicate version and the served chain it built with. A
--- reader of another version or chain reads the network live.
+-- rebuild: the predicate version and the served chain it built with, when
+-- (`built_at`), and the last pass of that drain (`drained_at`). A reader of
+-- another version or chain reads the network live; an older drain stands
+-- down while a newer version's drain passes, and takes the network over
+-- once that drain has gone ten minutes without one (a rollback).
 CREATE TABLE shop.trade_listing_state (
     network text PRIMARY KEY,
     predicate_version integer NOT NULL,
     served_chain_id bigint NOT NULL,
-    built_at timestamp without time zone NOT NULL
+    built_at timestamp without time zone NOT NULL,
+    drained_at timestamp without time zone NOT NULL
 );
 
--- Journals trade ids (`networks` lower-case, aligned with `ids`); past 10,000
--- in one statement, one `rebuild` per network instead.
-CREATE FUNCTION shop.journal_trade_listing_trades(networks text[], ids uuid[]) RETURNS void
-LANGUAGE sql AS $$
-    INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
-    SELECT DISTINCT k.network, 'trade', k.id FROM unnest(networks, ids) AS k(network, id)
-    WHERE cardinality(ids) <= 10000
-    UNION ALL
-    SELECT DISTINCT k.network, 'rebuild', NULL::uuid FROM unnest(networks) AS k(network)
-    WHERE cardinality(ids) > 10000
-$$;
-
--- Journals leg ids (`networks` aligned with `ids`); past 10,000 in one
--- statement, one `rebuild` per network instead.
-CREATE FUNCTION shop.journal_trade_listing_assets(networks text[], ids uuid[]) RETURNS void
-LANGUAGE sql AS $$
-    INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
-    SELECT DISTINCT k.network, 'asset', k.id FROM unnest(networks, ids) AS k(network, id)
-    WHERE cardinality(ids) <= 10000
-    UNION ALL
-    SELECT DISTINCT k.network, 'rebuild', NULL::uuid FROM unnest(networks) AS k(network)
-    WHERE cardinality(ids) > 10000
-$$;
-
--- Journals token keys of `shop.nft`; past 10,000 in one statement, one
--- `rebuild` per network instead.
-CREATE FUNCTION shop.journal_trade_listing_tokens(networks text[], contracts text[], tokens numeric[]) RETURNS void
-LANGUAGE sql AS $$
-    INSERT INTO shop.trade_listing_dirty (network, kind, contract_address, token_id)
-    SELECT DISTINCT k.network, 'nft', k.contract_address, k.token_id
-    FROM unnest(networks, contracts, tokens) AS k(network, contract_address, token_id)
-    WHERE cardinality(tokens) <= 10000
-    UNION ALL
-    SELECT DISTINCT k.network, 'rebuild', NULL::text, NULL::numeric FROM unnest(networks) AS k(network)
-    WHERE cardinality(tokens) > 10000
-$$;
+-- Every trigger below counts its statement's rows first, up to 10,001: past
+-- 10,000 it journals one `rebuild` per network the statement touched and
+-- nothing else, so a bulk write (a backfill, a refold, an import) never
+-- builds its keys. Trade-derived entries name only the networks a drain
+-- consumes (`ethereum`, `matic`); each side of a move is kept on its own.
 
 -- `shop.trades` inserted or deleted (`written`).
 CREATE FUNCTION shop.note_trade_listing_trades() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(lower(w.network)), array_agg(w.id) INTO nets, ids FROM written w;
-    PERFORM shop.journal_trade_listing_trades(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind)
+        SELECT DISTINCT lower(w.network), 'rebuild' FROM written w
+        WHERE lower(w.network) IN ('ethereum', 'matic');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+        SELECT DISTINCT lower(w.network), 'trade', w.id FROM written w
+        WHERE lower(w.network) IN ('ethereum', 'matic');
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18608,15 +18585,19 @@ $$;
 -- is journaled where it was and where it is.
 CREATE FUNCTION shop.note_trade_listing_trades_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(k.network), array_agg(k.id) INTO nets, ids FROM (
-        SELECT lower(o.network) AS network, o.id FROM old_rows o
-        UNION SELECT lower(n.network), n.id FROM new_rows n
-    ) k;
-    PERFORM shop.journal_trade_listing_trades(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind)
+        SELECT DISTINCT k.network, 'rebuild' FROM (
+            SELECT lower(o.network) AS network FROM old_rows o UNION SELECT lower(n.network) FROM new_rows n
+        ) k WHERE k.network IN ('ethereum', 'matic');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+        SELECT DISTINCT k.network, 'trade', k.id FROM (
+            SELECT lower(o.network) AS network, o.id FROM old_rows o
+            UNION SELECT lower(n.network), n.id FROM new_rows n
+        ) k WHERE k.network IN ('ethereum', 'matic');
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18626,14 +18607,14 @@ $$;
 -- changing it), so each network's drain recomputes the trade.
 CREATE FUNCTION shop.note_trade_listing_assets() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(n.network), array_agg(w.trade_id) INTO nets, ids
-    FROM (SELECT DISTINCT w.trade_id FROM written w) w
-    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
-    PERFORM shop.journal_trade_listing_trades(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+        SELECT n.network, 'trade', w.trade_id FROM (SELECT DISTINCT w.trade_id FROM written w) w
+        CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18642,14 +18623,15 @@ $$;
 -- every network.
 CREATE FUNCTION shop.note_trade_listing_assets_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(n.network), array_agg(w.trade_id) INTO nets, ids
-    FROM (SELECT o.trade_id FROM old_rows o UNION SELECT n.trade_id FROM new_rows n) w
-    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
-    PERFORM shop.journal_trade_listing_trades(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+        SELECT n.network, 'trade', w.trade_id
+        FROM (SELECT o.trade_id FROM old_rows o UNION SELECT n.trade_id FROM new_rows n) w
+        CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18659,14 +18641,14 @@ $$;
 -- not the leg's trade or network; the drain and the readers resolve it.
 CREATE FUNCTION shop.note_trade_listing_asset_details() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(n.network), array_agg(w.asset_id) INTO nets, ids
-    FROM (SELECT DISTINCT w.asset_id FROM written w) w
-    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
-    PERFORM shop.journal_trade_listing_assets(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
+        SELECT n.network, 'asset', w.asset_id FROM (SELECT DISTINCT w.asset_id FROM written w) w
+        CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18674,14 +18656,15 @@ $$;
 -- An asset's detail row updated: its old and its new leg, on every network.
 CREATE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    ids uuid[];
 BEGIN
-    SELECT array_agg(n.network), array_agg(w.asset_id) INTO nets, ids
-    FROM (SELECT o.asset_id FROM old_rows o UNION SELECT n.asset_id FROM new_rows n) w
-    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
-    PERFORM shop.journal_trade_listing_assets(nets, ids);
+    IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
+        SELECT n.network, 'asset', w.asset_id
+        FROM (SELECT o.asset_id FROM old_rows o UNION SELECT n.asset_id FROM new_rows n) w
+        CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18689,14 +18672,14 @@ $$;
 -- `shop.nft` inserted or deleted: the token keys.
 CREATE FUNCTION shop.note_trade_listing_tokens() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    contracts text[];
-    tokens numeric[];
 BEGIN
-    SELECT array_agg(w.network), array_agg(w.contract_address), array_agg(w.token_id)
-    INTO nets, contracts, tokens FROM written w;
-    PERFORM shop.journal_trade_listing_tokens(nets, contracts, tokens);
+    IF (SELECT count(*) FROM (SELECT 1 FROM written LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind)
+        SELECT DISTINCT w.network, 'rebuild' FROM written w;
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, contract_address, token_id)
+        SELECT DISTINCT w.network, 'nft', w.contract_address, w.token_id FROM written w;
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -18706,20 +18689,21 @@ $$;
 -- or transferred block changed. Other columns journal nothing.
 CREATE FUNCTION shop.note_trade_listing_tokens_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE
-    nets text[];
-    contracts text[];
-    tokens numeric[];
 BEGIN
-    SELECT array_agg(COALESCE(n.network, o.network)),
-           array_agg(COALESCE(n.contract_address, o.contract_address)),
-           array_agg(COALESCE(n.token_id, o.token_id))
-    INTO nets, contracts, tokens
-    FROM new_rows n FULL JOIN old_rows o
-      ON o.network = n.network AND o.contract_address = n.contract_address AND o.token_id = n.token_id
-    WHERE n.network IS NULL OR o.network IS NULL
-       OR n.owner IS DISTINCT FROM o.owner OR n.transferred_block IS DISTINCT FROM o.transferred_block;
-    PERFORM shop.journal_trade_listing_tokens(nets, contracts, tokens);
+    IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.trade_listing_dirty (network, kind)
+        SELECT DISTINCT k.network, 'rebuild' FROM (
+            SELECT o.network FROM old_rows o UNION SELECT n.network FROM new_rows n
+        ) k;
+    ELSE
+        INSERT INTO shop.trade_listing_dirty (network, kind, contract_address, token_id)
+        SELECT DISTINCT COALESCE(n.network, o.network), 'nft',
+               COALESCE(n.contract_address, o.contract_address), COALESCE(n.token_id, o.token_id)
+        FROM new_rows n FULL JOIN old_rows o
+          ON o.network = n.network AND o.contract_address = n.contract_address AND o.token_id = n.token_id
+        WHERE n.network IS NULL OR o.network IS NULL
+           OR n.owner IS DISTINCT FROM o.owner OR n.transferred_block IS DISTINCT FROM o.transferred_block;
+    END IF;
     RETURN NULL;
 END;
 $$;

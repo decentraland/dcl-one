@@ -39,20 +39,38 @@ pub const REBUILD_PAST: i64 = 10_000;
 /// How often the drain runs.
 const DRAIN_EVERY: Duration = Duration::from_secs(1);
 
+/// The least time between two rebuilds of a network by the same predicate
+/// version: during a bulk write (an indexer catching up, a refold) every
+/// pass would otherwise find a rebuild owed and rebuild the whole network
+/// back to back. Meanwhile the entries stay, so the network reads live.
+const REBUILD_AT_MOST_EVERY: Duration = Duration::from_secs(300);
+
+/// How long a newer predicate version's drain may go without a pass before
+/// an older one takes the network over (a rollback past a version bump).
+const NEWER_STALE_AFTER: Duration = Duration::from_secs(600);
+
 /// The columns the drain writes, in [`super::catalog::listing_legs_select_sql`]'s order.
 const LEG_COLUMNS: &str = "trade_id, sent_asset_id, received_asset_id, network, network_key, chain_id, type, \
     signer, trade_contract, hashed_signature, created_at, expires_at, effective_since, mirrored_from, mirrored_at, \
     contract_address_sent, item_id, item_num, token_num, token_id, received_asset_type, received_contract, \
     amount_received, beneficiary, land_branch, nft_present, nft_owner, nft_transferred_block";
 
-/// Whether reads use the listing legs (`TRADE_LISTING_LEGS_READS`, on unless
-/// `false` or `0`). Off, every read is today's live `unified_trades`; the
-/// drain keeps the legs either way.
+/// Whether reads use the listing legs: `TRADE_LISTING_LEGS_READS` (`on`,
+/// `true`, `yes`, `1`; `off`, `false`, `no`, `0`; any case), read once at
+/// startup, so a change needs a restart. Off by default: the item-keyed
+/// feeds' plans over the legs are not yet within their bounds. Off, every
+/// read is today's live `unified_trades`; the drain keeps the legs either
+/// way. On in tests, which compare both paths.
 pub fn reads_enabled() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
-        std::env::var("TRADE_LISTING_LEGS_READS")
-            .map(|v| !matches!(v.trim(), "false" | "0"))
-            .unwrap_or(true)
+        match std::env::var("TRADE_LISTING_LEGS_READS")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Ok("on" | "true" | "yes" | "1") => true,
+            Ok("off" | "false" | "no" | "0") => false,
+            _ => cfg!(test),
+        }
     });
     *ON
 }
@@ -66,14 +84,47 @@ fn served_chain(net: ChainNet) -> i64 {
     }
 }
 
+/// The (network, trade) pairs the journal entries of `owed` name (a relation
+/// with `network`, `kind`, `trade_id`, `asset_id`, `contract_address`,
+/// `token_id`): its trade ids; the trades of its legs, by their current parent
+/// and by the legs projected earlier; and the trades whose sent ERC-721 is one
+/// of its `shop.nft` keys, now or in the legs projected earlier. The readers
+/// and the drain map entries to trades with this one statement, each on its
+/// own snapshot.
+fn owed_trades_sql(owed: &str) -> String {
+    format!(
+        "SELECT d.network, d.trade_id FROM {owed} d WHERE d.kind = 'trade'
+         UNION
+         SELECT d.network, a.trade_id FROM {owed} d
+         JOIN shop.trade_assets a ON a.id = d.asset_id WHERE d.kind = 'asset'
+         UNION
+         SELECT d.network, l.trade_id FROM {owed} d
+         JOIN shop.trade_listing_legs l ON l.network_key = d.network AND l.sent_asset_id = d.asset_id
+         WHERE d.kind = 'asset'
+         UNION
+         SELECT d.network, l.trade_id FROM {owed} d
+         JOIN shop.trade_listing_legs l ON l.network_key = d.network AND l.received_asset_id = d.asset_id
+         WHERE d.kind = 'asset'
+         UNION
+         SELECT d.network, a.trade_id FROM {owed} d
+         JOIN shop.trade_assets_erc721 e ON e.token_id = d.token_id::text
+         JOIN shop.trade_assets a ON a.id = e.asset_id AND a.direction = 'sent'
+              AND a.contract_address = d.contract_address
+         WHERE d.kind = 'nft'
+         UNION
+         SELECT d.network, l.trade_id FROM {owed} d
+         JOIN shop.trade_listing_legs l ON l.network_key = d.network
+              AND l.contract_address_sent = d.contract_address AND l.token_num = d.token_id
+         WHERE d.kind = 'nft'"
+    )
+}
+
 /// The read's gate, as CTE items: `trade_listing_gate` (per network, whether
 /// its legs serve: built by this version for the served chain, no rebuild
-/// owed, at most [`REBUILD_PAST`] entries owed) and `trade_listing_dirty_ids`
-/// (the (network, trade) pairs the journal names on the networks the legs
-/// serve: trade ids; the trades of journaled legs, by their current parent
-/// and by the legs projected earlier; and the trades whose sent ERC-721 is a
-/// journaled `shop.nft` key, now or in the legs projected earlier). Read on
-/// the statement's own snapshot.
+/// owed, at most [`REBUILD_PAST`] entries owed), `trade_listing_owed` (the
+/// entries of the networks whose legs serve) and `trade_listing_dirty_ids`
+/// (the (network, trade) pairs they name, [`owed_trades_sql`]). Read on the
+/// statement's own snapshot.
 pub fn gate_ctes_sql() -> String {
     let (ethereum, matic) = super::catalog::served_chains();
     format!(
@@ -91,31 +142,8 @@ pub fn gate_ctes_sql() -> String {
             SELECT d.* FROM shop.trade_listing_dirty d
             WHERE d.network IN (SELECT network FROM trade_listing_gate WHERE use_table)
         ),
-        trade_listing_dirty_ids AS MATERIALIZED (
-            SELECT d.network, d.trade_id FROM trade_listing_owed d WHERE d.kind = 'trade'
-            UNION
-            SELECT d.network, a.trade_id FROM trade_listing_owed d
-            JOIN shop.trade_assets a ON a.id = d.asset_id WHERE d.kind = 'asset'
-            UNION
-            SELECT d.network, l.trade_id FROM trade_listing_owed d
-            JOIN shop.trade_listing_legs l ON l.network_key = d.network AND l.sent_asset_id = d.asset_id
-            WHERE d.kind = 'asset'
-            UNION
-            SELECT d.network, l.trade_id FROM trade_listing_owed d
-            JOIN shop.trade_listing_legs l ON l.network_key = d.network AND l.received_asset_id = d.asset_id
-            WHERE d.kind = 'asset'
-            UNION
-            SELECT d.network, a.trade_id FROM trade_listing_owed d
-            JOIN shop.trade_assets_erc721 e ON e.token_id = d.token_id::text
-            JOIN shop.trade_assets a ON a.id = e.asset_id AND a.direction = 'sent'
-                 AND a.contract_address = d.contract_address
-            WHERE d.kind = 'nft'
-            UNION
-            SELECT d.network, l.trade_id FROM trade_listing_owed d
-            JOIN shop.trade_listing_legs l ON l.network_key = d.network
-                 AND l.contract_address_sent = d.contract_address AND l.token_num = d.token_id
-            WHERE d.kind = 'nft'
-        )"
+        trade_listing_dirty_ids AS MATERIALIZED ({})",
+        owed_trades_sql("trade_listing_owed")
     )
 }
 
@@ -124,27 +152,56 @@ pub fn gate_ctes_sql() -> String {
 pub enum Drained {
     /// Nothing was owed.
     Idle,
-    /// The legs were built by a newer predicate version: this drain consumed
-    /// nothing.
+    /// The legs were built by a newer predicate version whose drain is
+    /// running: this drain consumed nothing.
     StoodDown,
+    /// A rebuild was owed within [`REBUILD_AT_MOST_EVERY`] of the last one:
+    /// this drain consumed nothing, and the network reads live until the
+    /// next rebuild.
+    Deferred,
     /// The trades the batch named were recomputed.
-    Trades { entries: usize, trades: usize },
+    Trades { entries: i64, trades: usize },
     /// The network was rebuilt.
-    Rebuilt { entries: usize, legs: u64 },
+    Rebuilt { entries: i64, legs: u64 },
 }
 
-/// Drains the journal of `net`: under the network's lock, consumes every
-/// visible entry (`DELETE … RETURNING`), then, from that batch alone,
-/// rebuilds the network (a `rebuild` entry, more than [`REBUILD_PAST`]
-/// entries, or legs built by another version or chain) or recomputes the
-/// trades the batch names (its trade ids, and the trades whose sent ERC-721
-/// is one of its `shop.nft` keys), restricted to `net`. Each later statement
-/// sees a snapshot no older than the batch's, so whatever the batch accounted
-/// for is in the recompute; an entry committed after it stays for readers and
-/// the next drain. A failure rolls the whole drain back.
+/// What a network's legs were last built and drained with.
+#[derive(sqlx::FromRow)]
+struct Built {
+    predicate_version: i32,
+    served_chain_id: i64,
+    /// Seconds since the last rebuild.
+    built_ago: f64,
+    /// Seconds since the last pass of the drain that built them.
+    drained_ago: f64,
+}
+
+/// Drains the journal of `net`, in a READ COMMITTED transaction whatever the
+/// pool's default (set before any statement takes a snapshot):
+///
+/// - under the network's lock, reads the build state, and stands down while
+///   a newer predicate version's drain runs ([`NEWER_STALE_AFTER`]);
+/// - consumes every visible entry with one `DELETE … RETURNING`, from which
+///   PostgreSQL returns the count, whether a rebuild is owed, and the keys
+///   only of an incremental batch within [`REBUILD_PAST`];
+/// - from that batch alone, rebuilds the network (a `rebuild` entry, more
+///   than [`REBUILD_PAST`] entries, or legs built by another version or
+///   chain), or recomputes the trades the batch names
+///   ([`owed_trades_sql`]), restricted to `net`. A rebuild owed within
+///   [`REBUILD_AT_MOST_EVERY`] of the last one by this version rolls back
+///   instead: the entries stay, and the network reads live meanwhile.
+///
+/// Each later statement sees a snapshot no older than the batch's, so
+/// whatever the batch accounted for is in the recompute; an entry committed
+/// after it stays for readers and the next drain. A failure rolls the whole
+/// drain back.
 pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
     let network = net.db_name();
+    let started = std::time::Instant::now();
     let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '300s', true)",
     )
@@ -155,50 +212,63 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .execute(&mut *tx)
         .await?;
     // Under the lock, before consuming anything: a newer version's legs
-    // belong to its drain, which keeps every entry this one would remove.
-    let built: Option<(i32, i64)> = sqlx::query_as(
-        "SELECT predicate_version, served_chain_id FROM shop.trade_listing_state WHERE network = $1",
+    // belong to its drain, which keeps every entry this one would remove,
+    // while that drain runs.
+    let built: Option<Built> = sqlx::query_as(
+        "SELECT predicate_version, served_chain_id, \
+                extract(epoch FROM timezone('UTC', now()) - built_at)::float8 AS built_ago, \
+                extract(epoch FROM timezone('UTC', now()) - drained_at)::float8 AS drained_ago \
+         FROM shop.trade_listing_state WHERE network = $1",
     )
     .bind(network)
     .fetch_optional(&mut *tx)
     .await?;
-    if built.is_some_and(|(version, _)| version > PREDICATE_VERSION) {
+    if built.as_ref().is_some_and(|b| {
+        b.predicate_version > PREDICATE_VERSION && b.drained_ago < NEWER_STALE_AFTER.as_secs_f64()
+    }) {
         tx.rollback().await?;
         return Ok(Drained::StoodDown);
     }
-    let batch = sqlx::query(
-        "DELETE FROM shop.trade_listing_dirty WHERE network = $1 \
-         RETURNING kind, trade_id, asset_id, contract_address, token_id::text AS token_id",
-    )
+    let batch = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH gone AS (
+             DELETE FROM shop.trade_listing_dirty WHERE network = $1
+             RETURNING kind, trade_id, asset_id, contract_address, token_id
+         ), n AS (
+             SELECT count(*) AS entries, COALESCE(bool_or(kind = 'rebuild'), false) AS rebuild FROM gone
+         )
+         SELECT n.entries, n.rebuild,
+                CASE WHEN NOT n.rebuild AND n.entries <= {REBUILD_PAST}
+                     THEN (SELECT array_agg(g.kind) FROM gone g) END AS kinds,
+                CASE WHEN NOT n.rebuild AND n.entries <= {REBUILD_PAST}
+                     THEN (SELECT array_agg(g.trade_id) FROM gone g) END AS trade_ids,
+                CASE WHEN NOT n.rebuild AND n.entries <= {REBUILD_PAST}
+                     THEN (SELECT array_agg(g.asset_id) FROM gone g) END AS asset_ids,
+                CASE WHEN NOT n.rebuild AND n.entries <= {REBUILD_PAST}
+                     THEN (SELECT array_agg(g.contract_address::text) FROM gone g) END AS contracts,
+                CASE WHEN NOT n.rebuild AND n.entries <= {REBUILD_PAST}
+                     THEN (SELECT array_agg(g.token_id::text) FROM gone g) END AS tokens
+         FROM n"
+    )))
     .bind(network)
-    .fetch_all(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let mut trade_ids: Vec<Uuid> = Vec::new();
-    let mut asset_ids: Vec<Uuid> = Vec::new();
-    let mut contracts: Vec<String> = Vec::new();
-    let mut tokens: Vec<String> = Vec::new();
-    let mut rebuild_owed = false;
-    for row in &batch {
-        match row.try_get::<String, _>("kind")?.as_str() {
-            "trade" => trade_ids.extend(row.try_get::<Option<Uuid>, _>("trade_id")?),
-            "asset" => asset_ids.extend(row.try_get::<Option<Uuid>, _>("asset_id")?),
-            "nft" => {
-                if let (Some(c), Some(t)) = (
-                    row.try_get::<Option<String>, _>("contract_address")?,
-                    row.try_get::<Option<String>, _>("token_id")?,
-                ) {
-                    contracts.push(c);
-                    tokens.push(t);
-                }
-            }
-            _ => rebuild_owed = true,
-        }
-    }
-    let entries = batch.len();
-    let rebuild = rebuild_owed
-        || i64::try_from(entries).unwrap_or(i64::MAX) > REBUILD_PAST
-        || built != Some((PREDICATE_VERSION, served_chain(net)));
+    let entries: i64 = batch.try_get("entries")?;
+    let rebuild = batch.try_get::<bool, _>("rebuild")?
+        || entries > REBUILD_PAST
+        || !built.as_ref().is_some_and(|b| {
+            b.predicate_version == PREDICATE_VERSION && b.served_chain_id == served_chain(net)
+        });
     let outcome = if rebuild {
+        if built.as_ref().is_some_and(|b| {
+            b.predicate_version == PREDICATE_VERSION
+                && b.served_chain_id == served_chain(net)
+                && b.built_ago < REBUILD_AT_MOST_EVERY.as_secs_f64()
+        }) {
+            tx.rollback().await?;
+            dcl_metrics::counter!("catalyst_trade_listing_rebuilds_deferred_total", "network" => network)
+                .increment(1);
+            return Ok(Drained::Deferred);
+        }
         sqlx::query("DELETE FROM shop.trade_listing_legs WHERE network_key = $1")
             .bind(network)
             .execute(&mut *tx)
@@ -212,10 +282,11 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .await?
         .rows_affected();
         sqlx::query(
-            "INSERT INTO shop.trade_listing_state (network, predicate_version, served_chain_id, built_at) \
-             VALUES ($1, $2, $3, timezone('UTC', now())) \
+            "INSERT INTO shop.trade_listing_state (network, predicate_version, served_chain_id, built_at, drained_at) \
+             VALUES ($1, $2, $3, timezone('UTC', now()), timezone('UTC', now())) \
              ON CONFLICT (network) DO UPDATE SET predicate_version = EXCLUDED.predicate_version, \
-                 served_chain_id = EXCLUDED.served_chain_id, built_at = EXCLUDED.built_at",
+                 served_chain_id = EXCLUDED.served_chain_id, built_at = EXCLUDED.built_at, \
+                 drained_at = EXCLUDED.drained_at",
         )
         .bind(network)
         .bind(PREDICATE_VERSION)
@@ -223,60 +294,69 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .execute(&mut *tx)
         .await?;
         Drained::Rebuilt { entries, legs }
-    } else if entries == 0 {
-        Drained::Idle
     } else {
-        // The batch's trades: its trade ids; its legs' trades, by current
-        // parent and by the legs projected earlier; its tokens' trades, now
-        // and in the legs projected earlier. All on this statement's
-        // snapshot, no older than the batch's.
-        let affected: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT q.id FROM ( \
-                 SELECT unnest($1::uuid[]) AS id \
-                 UNION ALL \
-                 SELECT a.trade_id FROM shop.trade_assets a WHERE a.id = ANY($4::uuid[]) \
-                 UNION ALL \
-                 SELECT l.trade_id FROM shop.trade_listing_legs l \
-                 WHERE l.network_key = $5 AND l.sent_asset_id = ANY($4::uuid[]) \
-                 UNION ALL \
-                 SELECT l.trade_id FROM shop.trade_listing_legs l \
-                 WHERE l.network_key = $5 AND l.received_asset_id = ANY($4::uuid[]) \
-                 UNION ALL \
-                 SELECT a.trade_id FROM unnest($2::text[], $3::text[]) AS k(contract_address, token_id) \
-                 JOIN shop.trade_assets_erc721 e ON e.token_id = k.token_id \
-                 JOIN shop.trade_assets a ON a.id = e.asset_id AND a.direction = 'sent' \
-                      AND a.contract_address = k.contract_address \
-                 UNION ALL \
-                 SELECT l.trade_id FROM unnest($2::text[], $3::text[]) AS k(contract_address, token_id) \
-                 JOIN shop.trade_listing_legs l ON l.network_key = $5 \
-                      AND l.contract_address_sent = k.contract_address AND l.token_num = k.token_id::numeric \
-             ) q",
-        )
-        .bind(&trade_ids)
-        .bind(&contracts)
-        .bind(&tokens)
-        .bind(&asset_ids)
-        .bind(network)
-        .fetch_all(&mut *tx)
-        .await?;
+        let mut trades = 0;
+        if entries > 0 {
+            let kinds: Vec<String> = batch
+                .try_get::<Option<Vec<String>>, _>("kinds")?
+                .unwrap_or_default();
+            let trade_ids: Vec<Option<Uuid>> = batch
+                .try_get::<Option<Vec<Option<Uuid>>>, _>("trade_ids")?
+                .unwrap_or_default();
+            let asset_ids: Vec<Option<Uuid>> = batch
+                .try_get::<Option<Vec<Option<Uuid>>>, _>("asset_ids")?
+                .unwrap_or_default();
+            let contracts: Vec<Option<String>> = batch
+                .try_get::<Option<Vec<Option<String>>>, _>("contracts")?
+                .unwrap_or_default();
+            let tokens: Vec<Option<String>> = batch
+                .try_get::<Option<Vec<Option<String>>>, _>("tokens")?
+                .unwrap_or_default();
+            let affected: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "WITH owed AS (
+                     SELECT $1::text AS network, o.kind, o.trade_id, o.asset_id, o.contract_address,
+                            o.token_id::numeric AS token_id
+                     FROM unnest($2::text[], $3::uuid[], $4::uuid[], $5::text[], $6::text[])
+                         AS o(kind, trade_id, asset_id, contract_address, token_id)
+                 )
+                 SELECT DISTINCT m.trade_id FROM ({}) m",
+                owed_trades_sql("owed")
+            )))
+            .bind(network)
+            .bind(&kinds)
+            .bind(&trade_ids)
+            .bind(&asset_ids)
+            .bind(&contracts)
+            .bind(&tokens)
+            .fetch_all(&mut *tx)
+            .await?;
+            sqlx::query(
+                "DELETE FROM shop.trade_listing_legs WHERE network_key = $1 AND trade_id = ANY($2)",
+            )
+            .bind(network)
+            .bind(&affected)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO shop.trade_listing_legs ({LEG_COLUMNS}) {}",
+                super::catalog::listing_legs_select_sql("lower(t.network) = $1 AND t.id = ANY($2)")
+            )))
+            .bind(network)
+            .bind(&affected)
+            .execute(&mut *tx)
+            .await?;
+            trades = affected.len();
+        }
         sqlx::query(
-            "DELETE FROM shop.trade_listing_legs WHERE network_key = $1 AND trade_id = ANY($2)",
+            "UPDATE shop.trade_listing_state SET drained_at = timezone('UTC', now()) WHERE network = $1",
         )
         .bind(network)
-        .bind(&affected)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO shop.trade_listing_legs ({LEG_COLUMNS}) {}",
-            super::catalog::listing_legs_select_sql("lower(t.network) = $1 AND t.id = ANY($2)")
-        )))
-        .bind(network)
-        .bind(&affected)
-        .execute(&mut *tx)
-        .await?;
-        Drained::Trades {
-            entries,
-            trades: affected.len(),
+        if entries == 0 {
+            Drained::Idle
+        } else {
+            Drained::Trades { entries, trades }
         }
     };
     tx.commit().await?;
@@ -287,24 +367,64 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         sqlx::query("ANALYZE shop.trade_listing_legs")
             .execute(pool)
             .await?;
+        dcl_metrics::counter!("catalyst_trade_listing_rebuilds_total", "network" => network)
+            .increment(1);
     }
+    dcl_metrics::histogram!("catalyst_trade_listing_drain_seconds", "network" => network)
+        .record(started.elapsed().as_secs_f64());
     Ok(outcome)
 }
 
-/// [`drain`] of every network, in turn.
+/// The journal entries owed on each network, up to [`REBUILD_PAST`] + 1 (a
+/// network past it reads live and rebuilds): the depth the drain exports.
+async fn owed_depth(pool: &PgPool, net: ChainNet) -> anyhow::Result<i64> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = $1 LIMIT {}) d",
+        REBUILD_PAST + 1
+    )))
+    .bind(net.db_name())
+    .fetch_one(pool)
+    .await?)
+}
+
+/// [`drain`] of every network, each on its own: one network's failure is
+/// logged and the others drain. Then each network's journal depth is exported
+/// (`catalyst_trade_listing_owed_entries`), and an error returned if any
+/// failed.
 pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
+    let mut failed = Vec::new();
     for net in ChainNet::ALL {
-        let drained = drain(pool, net).await?;
-        if let Drained::Rebuilt { entries, legs } = drained {
-            tracing::info!(
+        match drain(pool, net).await {
+            Ok(Drained::Rebuilt { entries, legs }) => tracing::info!(
                 network = net.db_name(),
                 entries,
                 legs,
                 "trade listing legs rebuilt"
-            );
+            ),
+            Ok(Drained::Deferred) => tracing::info!(
+                network = net.db_name(),
+                "trade listing legs: a rebuild is owed again within the rebuild interval; reading live meanwhile"
+            ),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(network = net.db_name(), error = %format!("{e:#}"), "trade listing legs: the drain failed");
+                failed.push(net.db_name());
+            }
+        }
+        if let Ok(depth) = owed_depth(pool, net).await {
+            #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
+            dcl_metrics::gauge!("catalyst_trade_listing_owed_entries", "network" => net.db_name())
+                .set(depth as f64);
         }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "the trade listing legs drain failed on {}",
+            failed.join(", ")
+        ))
+    }
 }
 
 /// Spawns the drain as the fleet-wide job `trade-listing-legs`, every
@@ -313,7 +433,7 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
 pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
     jobs.spawn_periodic_leased(
         "trade-listing-legs",
-        crate::jobs::PeriodicCfg::every(DRAIN_EVERY),
+        crate::jobs::PeriodicCfg::every(DRAIN_EVERY).with_error_backoff(Duration::from_secs(60)),
         move |_| {
             let pool = pool.clone();
             async move { drain_all(&pool).await }
@@ -447,38 +567,251 @@ mod tests {
         }
     }
 
-    /// A drain that finds the legs built by a newer predicate version stands
-    /// down before consuming anything: every entry stays for that version's
-    /// drain.
+    async fn owed(pool: &PgPool, network: &str, kind: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM shop.trade_listing_dirty WHERE network = $1 AND kind = $2",
+        )
+        .bind(network)
+        .bind(kind)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A drain that finds the legs built by a newer predicate version, whose
+    /// drain is still passing, stands down before consuming anything, even
+    /// with REPEATABLE READ as the pool's default: the drain pins READ
+    /// COMMITTED before any statement, so the state it reads under the lock
+    /// is the newer drain's committed one, not a snapshot taken before it.
+    /// Here the newer drain holds the lock while it moves the state to its
+    /// version; the older one starts and waits on the lock; a trade commits
+    /// its entries meanwhile. The older drain stands down and every entry
+    /// stays. Once the newer drain has gone ten minutes without a pass, the
+    /// older one takes the network over and rebuilds it.
     #[tokio::test]
-    async fn an_older_drain_stands_down_and_consumes_nothing() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+    async fn an_older_drain_stands_down_while_a_newer_one_passes() {
+        use std::time::{Duration, Instant};
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
-        sqlx::query(
-            "INSERT INTO shop.trade_listing_state (network, predicate_version, served_chain_id, built_at) \
-             VALUES ('matic', $1, 137, timezone('UTC', now()))",
-        )
-        .bind(PREDICATE_VERSION + 1)
+        sqlx::query("SELECT set_config('default_transaction_isolation', 'repeatable read', false)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let database: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{database}\" SET default_transaction_isolation = 'repeatable read'"
+        )))
         .execute(&pool)
         .await
         .unwrap();
-        item_order(&pool, "matic", 137, "sig-c", 10).await;
-        let owed = || async {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM shop.trade_listing_dirty WHERE network = 'matic'",
+        // Fresh connections take the database's default.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let default: String = sqlx::query_scalar("SHOW default_transaction_isolation")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(default, "repeatable read");
+        drain_all(&pool).await.unwrap();
+        let mut newer = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))",
+        )
+        .execute(&mut *newer)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE shop.trade_listing_state SET predicate_version = $1, drained_at = timezone('UTC', now()) \
+             WHERE network = 'matic'",
+        )
+        .bind(PREDICATE_VERSION + 1)
+        .execute(&mut *newer)
+        .await
+        .unwrap();
+        let older = tokio::spawn({
+            let pool = pool.clone();
+            async move { drain(&pool, ChainNet::Matic).await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                                WHERE datname = current_database() AND wait_event_type = 'Lock')",
             )
             .fetch_one(&pool)
             .await
-            .unwrap()
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the older drain never waited on the lock"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        item_order(&pool, "matic", 137, "sig-c", 10).await;
+        let entries = owed(&pool, "matic", "trade").await;
+        assert!(entries > 0);
+        newer.commit().await.unwrap();
+        assert_eq!(older.await.unwrap().unwrap(), Drained::StoodDown);
+        assert_eq!(
+            owed(&pool, "matic", "trade").await,
+            entries,
+            "every entry stays"
+        );
+        sqlx::query(
+            "UPDATE shop.trade_listing_state SET drained_at = drained_at - interval '11 minutes' \
+             WHERE network = 'matic'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                drain(&pool, ChainNet::Matic).await.unwrap(),
+                Drained::Rebuilt { .. }
+            ),
+            "the newer drain went stale: the older takes the network over"
+        );
+        assert_eq!(owed(&pool, "matic", "trade").await, 0);
+        let version: i32 = sqlx::query_scalar(
+            "SELECT predicate_version FROM shop.trade_listing_state WHERE network = 'matic'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(version, PREDICATE_VERSION);
+    }
+
+    /// A rebuild owed again within five minutes of the last one rolls back:
+    /// the marker stays (the network reads live), and the next rebuild waits
+    /// out the interval.
+    #[tokio::test]
+    async fn a_rebuild_owed_again_soon_is_deferred() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
         };
-        let before = owed().await;
-        assert!(before > 0);
+        drain_all(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             drain(&pool, ChainNet::Matic).await.unwrap(),
-            Drained::StoodDown
+            Drained::Deferred
         );
-        assert_eq!(owed().await, before);
+        assert_eq!(owed(&pool, "matic", "rebuild").await, 1);
+        sqlx::query(
+            "UPDATE shop.trade_listing_state SET built_at = built_at - interval '6 minutes' WHERE network = 'matic'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            drain(&pool, ChainNet::Matic).await.unwrap(),
+            Drained::Rebuilt { .. }
+        ));
+        assert_eq!(owed(&pool, "matic", "rebuild").await, 0);
+    }
+
+    /// A statement past 10,000 rows journals one `rebuild` per network it
+    /// touched and no keys; one within the bound journals its keys.
+    #[tokio::test]
+    async fn a_bulk_statement_journals_a_rebuild_not_its_keys() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let insert = |from: i64, to: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, \
+                                           transferred_block, transferred_log, transferred_at) \
+                     SELECT 'matic', '0x00000000000000000000000000000000000000c1', g, \
+                            '0x00000000000000000000000000000000000000aa', 1, 1, 1, 0, 1 \
+                     FROM generate_series($1::bigint, $2::bigint) g",
+                )
+                .bind(from)
+                .bind(to)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        insert(1, 10_001).await;
+        assert_eq!(
+            (
+                owed(&pool, "matic", "rebuild").await,
+                owed(&pool, "matic", "nft").await
+            ),
+            (1, 0)
+        );
+        insert(20_000, 20_009).await;
+        assert_eq!(owed(&pool, "matic", "nft").await, 10);
+    }
+
+    /// Trade entries name only the networks a drain consumes: a trade on
+    /// another network journals nothing, a move out of a drained network
+    /// journals the side it left, and upper-case spellings are journaled
+    /// lower-case.
+    #[tokio::test]
+    async fn only_drained_networks_are_journaled() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let trades_owed = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT DISTINCT network FROM shop.trade_listing_dirty WHERE kind = 'trade' ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let elsewhere = item_order(&pool, "POLYGON", 137, "sig-p", 10).await;
+        sqlx::query("DELETE FROM shop.trade_listing_dirty")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.trades SET signer = signer WHERE id = $1")
+            .bind(elsewhere)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            trades_owed().await.is_empty(),
+            "no drain consumes 'polygon'"
+        );
+        let moved = item_order(&pool, "MATIC", 137, "sig-m", 10).await;
+        sqlx::query("DELETE FROM shop.trade_listing_dirty")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.trades SET network = 'POLYGON' WHERE id = $1")
+            .bind(moved)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(trades_owed().await, vec!["matic"], "the side it left");
+        sqlx::query("UPDATE shop.trades SET network = 'ETHEREUM', chain_id = 1 WHERE id = $1")
+            .bind(moved)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            trades_owed().await,
+            vec!["ethereum", "matic"],
+            "the side it entered"
+        );
     }
 
     /// A TRUNCATE of a materialized source is refused online: a read whose

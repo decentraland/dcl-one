@@ -1079,7 +1079,7 @@ fn unified_trades_legs_sql(
 /// block order on the event key (`trade_listing_nft_tail`, one extra row to
 /// tell a full tail), and the networks whose tail is over the limit
 /// (`trade_listing_nft_tail_full`): their tokens take the per-token proof.
-fn listing_nft_tail_ctes_sql() -> String {
+pub(super) fn listing_nft_tail_ctes_sql() -> String {
     format!(
         "trade_listing_nft_tail AS MATERIALIZED (
             SELECT c.network, e.contract_address, e.token_id, e.kind
@@ -3662,7 +3662,9 @@ mod tests {
             count.starts_with("WITH ")
                 && count.contains("unified_trades AS (")
                 && count.contains("SELECT COUNT(*)::int8 AS total")
-                && !count.contains("LIMIT $"),
+                && !count
+                    .replace(&listing_nft_tail_ctes_sql(), "")
+                    .contains("LIMIT"),
             "{count}"
         );
         let ids = CatalogFilters {

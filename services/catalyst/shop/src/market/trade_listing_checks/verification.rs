@@ -111,6 +111,14 @@ async fn a_marker_committed_on_either_side_of_consumption_is_never_lost() {
     for before_delete in [true, false] {
         let Some(pool) = seed().await else { return };
         drain_all(&pool).await.unwrap();
+        // The first build is older than the rebuild interval, so a marker
+        // owed now rebuilds rather than being deferred.
+        sqlx::query(
+            "UPDATE shop.trade_listing_state SET built_at = built_at - interval '10 minutes'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         // An ordinary entry starts an incremental pass even in the control.
         sqlx::query(
             "INSERT INTO shop.trade_listing_dirty(network,kind,trade_id)
@@ -127,7 +135,8 @@ async fn a_marker_committed_on_either_side_of_consumption_is_never_lost() {
         let (lock, query) = if before_delete {
             (
                 "LOCK shop.trade_listing_dirty IN SHARE MODE",
-                "DELETE FROM shop.trade_listing_dirty",
+                // The drain consumes in one statement led by its batch CTE.
+                "WITH gone AS",
             )
         } else {
             (

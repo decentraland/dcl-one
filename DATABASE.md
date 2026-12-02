@@ -5612,30 +5612,54 @@ else is read live on the read's snapshot:
 
 **`shop.trade_listing_dirty`** is the journal. Statement triggers on
 `shop.trades`, `shop.trade_assets` and its detail tables, and `shop.nft`
-write it in the writer's own transaction, whichever binary writes:
-- trade ids (an update journals both the old and the new trade);
-- raw `shop.nft` keys (an update compares OLD and NEW by key, so a moved row
+write it in the writer's own transaction, whichever binary writes, under
+identities the writer knows itself:
+- a trade's own write journals its id and network, both sides of a move,
+  only for `ethereum` and `matic` (the networks a drain consumes);
+- a leg's write journals its old and new trade, and a detail row's its old
+  and new leg, on both networks;
+- raw `shop.nft` keys: an update compares OLD and NEW by key, so a moved row
   journals both keys, and a change of owner or transferred block journals
-  its key; other columns journal nothing);
-- a `rebuild` of both networks on `TRUNCATE`, or of a statement's networks
-  past 10,000 keys.
+  its key; other columns journal nothing;
+- a `rebuild`: of both networks on an offline `TRUNCATE` (an online one is
+  refused), or of a statement's networks when it changes more than 10,000
+  rows. Each trigger counts its rows first, so a bulk write never builds its
+  keys.
 
 **`shop.trade_listing_state`** has one row per network: the predicate version
-and served chain its legs were built for.
+and served chain its legs were built for, when (`built_at`), and the last
+pass of the drain that built them (`drained_at`).
 
-The drain is the fleet-wide job `trade-listing-legs`, every second
-(`trade_listing::drain`). Per network:
-1. It takes the network's advisory lock, then consumes the journal with
-   `DELETE … RETURNING`.
-2. That batch alone decides the mode. A `rebuild` entry, more than 10,000
-   entries, or a state row of another version or chain rebuilds the
-   network, which is also the first build. Otherwise it recomputes the
-   trades the batch names (its trade ids, and the trades whose sent ERC-721
-   is one of its keys), restricted to the network: delete, then insert from
-   the source.
-3. Each later statement sees a snapshot no older than the batch's. An entry
+The drain is the fleet-wide leased job `trade-listing-legs`, every second,
+backing off up to a minute after failures (`trade_listing::drain_all`). It
+runs where the index jobs run (`spawn_index_jobs`); a deployment without
+that role has no consumer, which the journal-depth metric below shows.
+Per network, each on its own:
+1. In a READ COMMITTED transaction (set first, whatever the pool's
+   default), it takes the network's advisory lock and reads the state. While
+   a newer predicate version's drain has passed in the last ten minutes, it
+   stands down and consumes nothing; past that (a rollback), it takes the
+   network over.
+2. It consumes the journal with one `DELETE … RETURNING`, from which
+   PostgreSQL returns the count, whether a `rebuild` is owed, and the keys
+   only of an incremental batch within 10,000 entries.
+3. That batch alone decides the mode. A `rebuild` entry, more than 10,000
+   entries, or a state row of another version or chain rebuilds the network,
+   which is also the first build; a rebuild owed again within five minutes
+   of the last one by the same version rolls back instead (the entries stay
+   and the network reads live), so a bulk write never rebuilds it back to
+   back. Otherwise it recomputes the trades the batch names, restricted to
+   the network: delete, then insert from the source. The readers map
+   entries to trades with the same statement.
+4. Each later statement sees a snapshot no older than the batch's. An entry
    committed after it stays visible for readers and for the next drain.
-4. A failure rolls the drain back, the consumed entries included.
+5. A failure rolls the drain back, the consumed entries included. A rebuild
+   is followed by `ANALYZE shop.trade_listing_legs`.
+
+Metrics: `catalyst_trade_listing_owed_entries` (gauge, per network, up to
+10,001), `catalyst_trade_listing_drain_seconds` (histogram),
+`catalyst_trade_listing_rebuilds_total` and
+`catalyst_trade_listing_rebuilds_deferred_total` (counters).
 
 A read is one statement with three disjoint parts:
 - **(A)** the legs of each network whose legs serve: built by this version
@@ -5646,8 +5670,25 @@ A read is one statement with three disjoint parts:
 - **(C)** the networks whose legs don't serve, read live. A one-time filter
   skips it when every network serves.
 
-`TRADE_LISTING_LEGS_READS=false` makes every read take today's live path; the
-drain keeps the legs either way.
+Reads use the legs only with `TRADE_LISTING_LEGS_READS` on (`on`, `true`,
+`yes` or `1`, any case; read once at startup). It is off by default: the
+item-keyed feeds' plans over the three parts are not yet within their
+bounds. Off, every read takes today's live path; the drain keeps the legs
+either way.
+
+Upgrade and rollback:
+- The object pass creates the three tables, the functions and the triggers
+  on an existing database; no migration step. Creating the triggers locks
+  `shop.trades`, `shop.trade_assets*` and `shop.nft` briefly, so it belongs
+  in a release window. The first drain rebuilds both networks.
+- A rollback to a binary without the drain leaves the triggers journaling
+  with no consumer: `catalyst_trade_listing_owed_entries` climbs to its cap.
+  Reads stay correct, since past 10,000 entries a network reads live.
+  Recover by deploying a binary with the drain, or by dropping the triggers
+  in a reviewed release.
+- A rollback past a predicate-version bump: the older drain stands down while
+  the newer one passes, and takes the networks over ten minutes after its
+  last pass.
 
 Invariants:
 
@@ -7281,6 +7322,10 @@ behind the explorer map routes (`/api/v{1,2}/tiles`, `/api/v2/tiles/info`,
 `map.png`, the minimaps and the parcel and estate metadata). The node
 builds it from its own indexes.
 
+- **Open trades:** the build reads them through `unified_trades`, which,
+  with the listing legs on, also reads `shop.trade_listing_legs`,
+  `shop.trade_listing_dirty` and `shop.trade_listing_state` ("Shop open-trade
+  listing legs").
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
   whatever `EXPLORER_MIRRORS_ENABLED` says. It builds when its inputs
