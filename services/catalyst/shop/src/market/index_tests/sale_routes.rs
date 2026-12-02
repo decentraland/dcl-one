@@ -1043,6 +1043,19 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .bind(v1_block).bind(ALICE).bind(DAVE).execute(&db.pool).await.unwrap();
     sqlx::query("UPDATE shop.mirror_state SET last_complete_pass_at=NULL WHERE network='ethereum' AND mirror='collections'")
         .execute(&db.pool).await.unwrap();
+    for network in ["", "&network=ETHEREUM"] {
+        let path = format!("/v1/sales?category=wearable&first=0{network}");
+        let (code, page) = get_json(&app, &path).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{page}");
+        assert_eq!(page["source"], "collections-mirror");
+    }
+    for path in [
+        "/v1/sales?category=emote&network=ETHEREUM&first=0",
+        "/v1/sales?category=wearable&network=MATIC&first=0",
+    ] {
+        let (code, page) = get_json(&app, path).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+    }
     let (code, incomplete) = get_json(&app, &format!("/v1/sales/summary?seller={CARL}")).await;
     assert_eq!(code, StatusCode::OK, "{incomplete}");
     assert_eq!(incomplete["data"]["royalties"]["royaltiesWei"], Value::Null);

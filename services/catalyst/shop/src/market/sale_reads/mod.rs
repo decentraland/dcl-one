@@ -528,6 +528,15 @@ pub(super) async fn list(
         .any(|c| matches!(c.as_str(), "wearable" | "emote"))
     {
         require_metadata(&mut snap, nets, "items", Source::ItemsMirror).await?;
+        if nets.contains(&ChainNet::Ethereum) && f.categories.iter().any(|c| c == "wearable") {
+            require_metadata(
+                &mut snap,
+                &[ChainNet::Ethereum],
+                "collections",
+                Source::CollectionsMirror,
+            )
+            .await?;
+        }
     }
     sale_page(&mut snap, nets, f, first, skip, false).await
 }
