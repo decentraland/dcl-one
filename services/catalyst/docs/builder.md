@@ -73,6 +73,9 @@ Every chain source the builder reads must serve that chain:
   subgraphs index.
 - The curation committee is the node's own committee index, read at the
   published block of the cursor bound to the builder's chain.
+- The curation queue is the node's own Polygon catalogue and the curations
+  of its collections index, read at that index's published fold on the
+  builder's chain.
 - On Polygon the third-party registry is the node's own registry index,
   which is bound to chain 137.
 
@@ -99,8 +102,9 @@ and published items keep their URNs.
 ## Chain state and the committee
 
 The builder derives a collection's published and approved state and its
-roles from the shop's Polygon collections copy on the same node, and reads
-the curation committee from the shop's committee index on that node.
+roles from the shop's Polygon collections copy on the same node, reads the
+curation committee from the shop's committee index on that node, and lists
+the curation queue from that copy and the collections index's curations.
 
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
@@ -117,6 +121,16 @@ the curation committee from the shop's committee index on that node.
   diverged, walking another chain, its publication older than 30 minutes, or
   it holds more than 1,000 members, every decision that needs the committee
   answers 503, never an empty committee.
+- The shop's collections index serving the Polygon catalogue
+  (`MARKETPLACE_COLLECTIONS_INDEX_OWNS` names `matic`, caught up and
+  publishing), read for `GET /v1/collections/curation`'s queue: the
+  catalogue's completed, unapproved Polygon collections, newest first and
+  at most 1,000 of them, each with the newest curation the index settled at
+  its published fold. While the collections mirror serves that catalogue
+  instead, the index has no current publication for the builder's chain, or
+  the read fails, the route answers its committee with `collections: null`,
+  never an empty queue. A collection whose curations the index has not
+  settled yet is listed without one.
 - `BUILDER_POLYGON_RPC_URL`: an `https` JSON-RPC of the builder's Polygon
   chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
   rarities' prices and checks a collection's contract before a save that
