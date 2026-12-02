@@ -1367,9 +1367,9 @@ jobs:
           DEBUG: pw:browser  # Chrome's own output, timestamped
         run: cd react-web && CHROME_BIN="$(command -v google-chrome)" dbus-run-session -- pnpm run test:scene-fetch
       - name: Export the compiled bridge scene for the CDN
-        # The web job linted and tested the scene; its compiled bin/ is not part of the artifact.
+        # The web job linted and tested the scene; its compiled bin/ is not part of the artifact, so
+        # the export (scripts/scene-export.mjs) builds it again.
         run: |
-          corepack pnpm@12.21.0 exec sdk-commands build --production
           SCENE_BASE_URL="$(node -p "require('../../deploy/web/package.json').homepage || ''")/bridge-scene/static/"
           export SCENE_BASE_URL
           echo "SCENE_BASE_URL=$SCENE_BASE_URL"

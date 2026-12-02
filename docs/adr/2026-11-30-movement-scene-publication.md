@@ -23,11 +23,12 @@ same relation to the engine and already ships inside the web and desktop builds:
 ## Decision
 
 **The scene ships in the web and desktop builds, as the bridge scene does.** The build exports it
-with `rendering/bevy-explorer/source/scripts/movement-scene-export.mjs` (the scene's `export-web`
-and `export-native` scripts): a production build, then a static realm `MovementScene` whose scene
+with `rendering/bevy-explorer/source/scripts/scene-export.mjs` (the scene's `export-web` and
+`export-native` scripts), the script that exports the bridge scene for the web, so the two exports
+are made the same way: a production build, then a static realm `MovementScene` whose scene
 content url is relative (`../`), so it resolves beside the realm wherever the realm is served or
 read from. The export refuses a Git LFS pointer anywhere in the scene outside `node_modules` and
-`bin`, and a refused export removes the previous one.
+`bin`, and a refused or failed export removes the previous one.
 
 - **Web.** `apps/bevy-explorer/build-web.py` exports it into the web app's
   `movement-scene/static/`. The tested web app carries it to Sites (`tooling/play-artifact.py`

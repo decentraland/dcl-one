@@ -638,7 +638,7 @@ class PlayImportTests(unittest.TestCase):
         spec.loader.exec_module(smoke)
         entity = 'baf' + 'a' * 56
         self.write(f'build/bridge-scene/static/{entity}', '{"content": []}')
-        # The movement scene as scripts/movement-scene-export.mjs exports it: content beside the realm.
+        # The movement scene as scripts/scene-export.mjs exports it: content beside the realm.
         movement = 'baf' + 'b' * 56
         self.write(f'build/movement-scene/static/{movement}', '{"content": []}')
         self.write('build/movement-scene/static/MovementScene/about', json.dumps({'configurations': {
@@ -763,9 +763,9 @@ class PlayImportTests(unittest.TestCase):
         self.assertIn('Image smoke passed:', output.getvalue())
 
     def test_movement_scene_edits_rebuild_the_artifact_but_not_the_engine(self):
-        # The engine loads the scene's export (scripts/movement-scene-export.mjs); it compiles none of it.
+        # The engine loads the scene's export (scripts/scene-export.mjs); it compiles none of it.
         engine = contract.engine_inputs(self.root)
-        for name in ('movement-scene/src/index.ts', 'scripts/movement-scene-export.mjs'):
+        for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs'):
             with self.subTest(name=name):
                 self.write(contract.SOURCE + name, 'export const step = 2;\n')
                 with self.assertRaisesRegex(ValueError, 'inputs differ'):

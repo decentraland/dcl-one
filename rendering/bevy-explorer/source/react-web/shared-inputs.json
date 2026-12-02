@@ -10282,7 +10282,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "82e486933057ff16606cdc07695d41d793d31f40d6d2530d7b32625d9820bd55"
+      "sha256": "2811ec586b01da33c9b7b0939ea9637adb19377e1ff43285cd6c7a39f06df0cc"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",

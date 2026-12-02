@@ -82,9 +82,10 @@ builds run the scene of their own commit.
   the engine reads beside the executable, as it reads the bridge scene, when `--portables` is
   absent.
 
-Both scripts (`../scripts/movement-scene-export.mjs`) build the scene with `--production`, export
-it with its content url relative to the realm, and stop (status 3) if a file of the scene is still
-a Git LFS pointer; `just native-*` then runs on without the export:
+Both scripts run `../scripts/scene-export.mjs`, which exports the bridge scene too: they build the
+scene with `--production`, export it with its content url relative to the realm, and stop (status
+3) if a file of the scene is still a Git LFS pointer; `just native-*` then runs on without the
+export:
 
 ```sh
 git lfs pull --include "rendering/bevy-explorer/source/movement-scene/**"

@@ -70,7 +70,7 @@ _bundle-native-if-stale:
        && { [ -f assets/movement-scene/MovementScene/about ] \
             || find movement-scene \( -name node_modules -o -name bin \) -prune -o -type f -exec sh -c 'for f; do [ "$(head -c 42 "$f")" = "version https://git-lfs.github.com/spec/v1" ] && echo "$f"; done' sh {} + 2>/dev/null | grep -q .; } \
        && [ -z "$(find react-web crates/system_api_types -name node_modules -prune -o -type f -newer "$stamp" -print | head -n 1)" ] \
-       && [ -z "$(find movement-scene scripts/movement-scene-export.mjs \( -name node_modules -o -name bin -o -name main.crdt \) -prune -o -newer "$stamp" -print | head -n 1)" ]; then
+       && [ -z "$(find movement-scene scripts/scene-export.mjs \( -name node_modules -o -name bin -o -name main.crdt \) -prune -o -newer "$stamp" -print | head -n 1)" ]; then
         echo "HUD sources unchanged; skipping bundle (just bundle-native to force)"
     else
         just bundle-native
