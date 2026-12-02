@@ -229,6 +229,14 @@ let zoomShift = 0
 // follows in height and centre alike, and whether the wheel or a drag has moved the view off the category's framing.
 let scrollTarget: { range: number; centerY: number; carry: number } | null = null
 let userView = false
+
+function resetView(to: { range: number; centerY: number }): void {
+  framing = framingFrom = framingTo = to
+  framingT = 1
+  scrollTarget = null
+  userView = false
+}
+
 // Non-persisting preview override (selecting an item in the Backpack): when set, the preview
 // avatar wears these urns instead of the player's actual equipped set. null = no override.
 let previewUrns: string[] | null = null
@@ -563,8 +571,6 @@ function clearPreview(): void {
   shownLoaded = false
   zoom = 1
   zoomShift = 0
-  scrollTarget = null
-  userView = false
   previewClip = null
 }
 
@@ -775,10 +781,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       if (nextStage === 'backpack' && stage === 'lobby' && avatarEntity != null) parkLobby()
       else disposePreview()
       stage = nextStage
-      framing = framingFrom = framingTo = FRAMING.body
-      framingT = 1
-      scrollTarget = null
-      userView = false
+      resetView(FRAMING.body)
     }
     const opened = msg.rect != null && (msg.region !== region || rect == null)
     if (msg.region !== region && stage === 'backpack' && avatarEntity != null) {
@@ -786,10 +789,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       disposePreview()
     }
     if (msg.region !== region && stage === 'backpack') {
-      framing = framingFrom = framingTo = msg.region === 'signin' ? SIGNIN_FRAMING : FRAMING.body
-      framingT = 1
-      scrollTarget = null
-      userView = false
+      resetView(msg.region === 'signin' ? SIGNIN_FRAMING : FRAMING.body)
     }
     region = msg.region
     if (msg.rect == null) {
@@ -856,6 +856,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.push(() => {
     if (disposeIn > 0 && --disposeIn === 0) {
       disposePreview()
+      // the next open is the same stage and page, which resets nothing
+      resetView(framingTo)
       disposeParkedLobby()
       rect = null
     }
@@ -928,10 +930,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     // The stage coming up or going: the page's framing at once.
     shopStage = msg.rect
     showPodium(shopStage == null)
-    framing = framingFrom = framingTo = shopStage != null ? page : FRAMING.body
-    framingT = 1
-    scrollTarget = null
-    userView = false
+    resetView(shopStage != null ? page : FRAMING.body)
     applyFraming(framing)
   })
 
