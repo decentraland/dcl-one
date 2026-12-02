@@ -1076,7 +1076,8 @@ pub(super) async fn superseded_ctx(
 }
 
 /// A pass still running after another process took its lease commits no
-/// window, and a window read on top of a block the cursor left is refused.
+/// window, settles no usage and publishes no fold, and a window read on top
+/// of a block the cursor left is refused.
 #[tokio::test]
 async fn a_stale_usage_pass_commits_no_window() {
     let Some(db) = OwnDatabase::create("usage_stale").await else {
@@ -1118,9 +1119,44 @@ async fn a_stale_usage_pass_commits_no_window() {
     drop(conn);
     assert_eq!(cursor().await, Some((contract, standing)));
 
+    // The log is indexed but not settled (the operator plane's writes held):
+    // the cursor stands at the target with an unsettled usage behind it.
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(!out.published && out.consumed == 0, "{out:?}");
+    let (_, caught_up) = cursor().await.unwrap();
+    assert!(
+        caught_up >= 1_500,
+        "the log's block is indexed: {caught_up}"
+    );
+
+    // A stale pass with nothing to index goes straight to the fold: it
+    // settles nothing and publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
+    assert!(balance_is(&pool, &wallet.address, "100").await);
+    let folded: Option<i64> = sqlx::query_scalar(
+        "SELECT folded_block FROM credits.usage_index_cursor WHERE chain_id = 137",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(folded, None, "nothing was published");
+
     let out = index.run_pass(None, true).await.unwrap();
     assert!(out.published && out.consumed == 1, "{out:?}");
     assert_eq!(auth_status(&pool, &pledge).await, "consumed");
+
+    // With every log settled, the stale pass still publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
     jobs.shutdown(std::time::Duration::from_secs(5)).await;
     db.drop().await;
 }

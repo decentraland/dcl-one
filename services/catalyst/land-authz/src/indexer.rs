@@ -1109,8 +1109,8 @@ pub(crate) fn shared_database(network: &str, other: &str) -> anyhow::Error {
 /// `last_block` is the block the fold covered and whose history was
 /// replayed in full. A failed or interrupted fold leaves the previous marker
 /// (or none) behind.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     settings: &Settings,
     head: u64,
 ) -> Result<bool, sqlx::Error> {
@@ -1989,9 +1989,17 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         ));
         return Ok(outcome);
     }
-    outcome.published = mark_folded(pool, settings, target)
-        .await
-        .context("publishing the fold")?;
+    // The publication commits under the fence too: a pass that lost its
+    // lease does not publish LAND rights on its own reading.
+    outcome.published = async {
+        let mut tx = pool.begin().await?;
+        let published = mark_folded(&mut *tx, settings, target).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(published)
+    }
+    .await
+    .context("publishing the fold")?;
     if !outcome.published {
         tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or no full replay recorded)");
     }

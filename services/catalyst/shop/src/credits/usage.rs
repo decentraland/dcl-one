@@ -458,8 +458,8 @@ pub async fn begin_replay(
 
 /// Publishes a completed fold on the row whose `last_block` is the block
 /// the fold covered and whose history was replayed in full.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
     contract: &str,
     through: BlockRef,
@@ -543,6 +543,18 @@ pub async fn fold(
     through: i64,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
     super::settlement::settle(credits, chain_id, contract, since, through).await
+}
+
+/// [`fold`] under the index job's lease (`settlement::settle_fenced`).
+async fn fold_fenced(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    since: i64,
+    through: i64,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    super::settlement::settle_fenced(credits, chain_id, contract, since, through, fence).await
 }
 
 /// What one pass did; the job trace and the tests read it.
@@ -863,12 +875,13 @@ impl UsageIndex {
         }
         let target_col = block_column(target)?;
         let since = row.folded_block.unwrap_or(-1).min(target_col);
-        let diffs = fold(
+        let diffs = fold_fenced(
             &self.credits,
             settings.chain_id,
             contract,
             since,
             target_col,
+            ctx.and_then(JobContext::fence),
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
@@ -906,10 +919,20 @@ impl UsageIndex {
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };
-        outcome.published =
-            mark_folded(&self.pool, settings.chain_id, contract, through, Utc::now())
-                .await
-                .context("publishing the fold")?;
+        // The publication commits under the fence too: a pass that lost its
+        // lease does not open the authorize lane on its own reading.
+        outcome.published = async {
+            let mut tx = self.pool.begin().await?;
+            let published =
+                mark_folded(&mut *tx, settings.chain_id, contract, through, Utc::now()).await?;
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, IndexError>(published)
+        }
+        .await
+        .context("publishing the fold")?;
         if !outcome.published {
             tracing::warn!(
                 chain_id = settings.chain_id,
