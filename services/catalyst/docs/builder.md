@@ -67,33 +67,32 @@ Every chain source the builder reads must serve that chain:
 - `BUILDER_POLYGON_RPC_URL`: the receipt check, the deployment check and the
   rarities read ask its `eth_chainId` and answer 503 when it names another
   chain.
-- The Polygon collections subgraph and, on Amoy, the third-party registry
-  subgraph: the node can't check which chain a subgraph indexes, so the
-  rarities and Amoy's third-party registry follow whatever chain those
-  subgraphs index.
+- The Polygon collections subgraph: the node can't check which chain a
+  subgraph indexes, so the rarities follow whatever chain it indexes.
 - The curation committee is the node's own committee index, read at the
   published block of the cursor bound to the builder's chain.
 - The curation queue is the node's own Polygon catalogue and the curations
   of its collections index, read at that index's published fold on the
   builder's chain.
-- On Polygon the third-party registry is the node's own registry index,
-  which is bound to chain 137.
+- The third-party registry is the node's own registry index, read at the
+  published block of the cursor bound to the builder's chain.
 
-The builder reads those two subgraphs from Decentraland's subgraph worker
-for its chain unless a setting names another. On Polygon it reads the
-collections subgraph only:
+The builder reads that subgraph from Decentraland's subgraph worker for its
+chain unless a setting names another:
 
 | Subgraph | Setting that overrides it | Mainnet (Polygon) | Sepolia (Amoy) |
 | --- | --- | --- | --- |
 | Collections (rarities) | `MATIC_COLLECTIONS_SUBGRAPH_URL` | `https://subgraph.decentraland.org/collections-matic-mainnet` | `https://subgraph.decentraland.org/collections-matic-amoy` |
-| Third-party registry (providers, slot cheque receipts) | `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` | not read: the registry index answers | `https://subgraph.decentraland.org/tpr-matic-amoy` |
+
+`THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` is the shop's, not the builder's: no
+builder read uses it.
 
 A setting set to a URL wins; a setting set empty reads no subgraph, which
 is how the `island` and `journey` postures keep the builder off
-Decentraland's hosts. `NODE_POSTURE=mirror` sets both settings to the
-mainnet subgraphs, so a mirror on `sepolia` must set them to Amoy's. The
-shop's collections mirror reads `MATIC_COLLECTIONS_SUBGRAPH_URL` only and
-gets no default.
+Decentraland's hosts. `NODE_POSTURE=mirror` sets it to the mainnet
+subgraph, so a mirror on `sepolia` must set it to Amoy's. The shop's
+collections mirror reads `MATIC_COLLECTIONS_SUBGRAPH_URL` only and gets no
+default.
 
 Never change `ETH_NETWORK` on a database that holds builder rows. Saved
 collections keep the contract address computed for the old chain's factory,
@@ -145,12 +144,11 @@ the curation queue from that copy and the collections index's curations.
   changes its address, a delete and a publish. Unset, the publication and
   rarities routes answer 503, and so does every route whose contract check
   can no longer tell.
-- The third-party registry. On Polygon it's the shop's registry index:
+- The third-party registry: the shop's registry index on every chain,
   `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on, with a Polygon
   JSON-RPC for its walk, caught up and publishing. While the index is off,
-  catching up, quarantined, diverged, or its publication is older than 30
-  minutes, every request about a third party answers 503. On Amoy it's the
-  registry subgraph (see "Network"): set empty or unreadable, every request
+  catching up, quarantined, diverged, bound to another chain than the
+  builder's, or its publication is older than 30 minutes, every request
   about a third party answers 503.
 
 ## Ingress

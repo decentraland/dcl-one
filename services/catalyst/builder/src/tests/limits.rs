@@ -469,7 +469,7 @@ async fn a_listing_charges_its_rows(
                 fake.publish(&pool).await;
                 super::support::rarities_index(&fake).await
             }
-            false => super::support::registry_only_index().await,
+            false => super::support::index_without_subgraphs().await,
         };
         let (app, state) = node_over(pool, |state| {
             state.market = Some(registry);
@@ -821,7 +821,7 @@ async fn a_wallets_drafts_answer_at_most_their_cap_and_cost_it_by_the_row() {
     .await
     .unwrap();
     let reads = crate::limits::WALLET_READS;
-    let registry = super::support::registry_only_index().await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();

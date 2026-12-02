@@ -174,10 +174,6 @@ pub struct RawSettings {
     /// `MATIC_COLLECTIONS_SUBGRAPH_URL` as set, empty included; unset reads
     /// the network's collections subgraph.
     pub matic_collections_subgraph_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` as set, empty included; unset
-    /// reads the network's registry subgraph. Read on Amoy only
-    /// ([`State::registry_indexed`]).
-    pub third_party_registry_subgraph_url: Option<String>,
     /// `CREATE_WRITES_ENABLED` (false).
     pub writes_enabled: bool,
     /// `BUILDER_POLYGON_RPC_URL`: the Polygon JSON-RPC that verifies
@@ -244,9 +240,6 @@ pub struct Settings {
     /// The network's collections subgraph, read while
     /// `MATIC_COLLECTIONS_SUBGRAPH_URL` is unset ([`State::collections_subgraph`]).
     pub default_collections_subgraph: Option<String>,
-    /// The network's registry subgraph, read while
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` is unset ([`State::registry_subgraph`]).
-    pub default_registry_subgraph: Option<String>,
     pub writes_enabled: bool,
     pub polygon_rpc_url: Option<String>,
     pub admin_addresses: Vec<String>,
@@ -280,7 +273,6 @@ impl std::fmt::Debug for Settings {
                 "default_collections_subgraph",
                 &self.default_collections_subgraph,
             )
-            .field("default_registry_subgraph", &self.default_registry_subgraph)
             .field("writes_enabled", &self.writes_enabled)
             .field("polygon_rpc_url", &self.polygon_rpc_url.is_some())
             .field("admin_addresses", &self.admin_addresses)
@@ -489,10 +481,6 @@ impl Settings {
                 &raw.matic_collections_subgraph_url,
                 network.collections_subgraph,
             ),
-            default_registry_subgraph: default_of(
-                &raw.third_party_registry_subgraph_url,
-                network.registry_subgraph,
-            ),
             cors,
             unpublished_max_bytes: raw.unpublished_max_bytes,
             unpublished_max_files: raw.unpublished_max_files,
@@ -686,38 +674,12 @@ impl State {
             .or_else(|| self.settings.default_collections_subgraph.clone())
     }
 
-    /// The third-party registry subgraph the builder reads on Amoy:
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` when set, else its network's.
-    pub fn registry_subgraph(&self) -> Option<String> {
-        self.market
-            .as_ref()
-            .and_then(|m| m.settings.third_party_registry_subgraph_url.clone())
-            .or_else(|| self.settings.default_registry_subgraph.clone())
-    }
-
-    /// Whether the node reads the third-party registry from the shop's
-    /// published index: on Polygon mainnet. On Amoy the builder reads the
-    /// registry subgraph ([`State::registry_subgraph`]), while the shop's own
-    /// routes read the index there too. The index is
-    /// the shop's `third_party_registry` cursor on `matic`, which runs only
-    /// where `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` is on, as the
-    /// shop's own provider routes need it; until it has published, every
-    /// third-party decision answers 503.
-    pub fn registry_indexed(&self) -> bool {
-        self.settings.network == network::POLYGON
-    }
-
     /// What `serve` logs at startup.
     pub fn sources_label(&self) -> String {
         format!(
-            "polygon_chain={} polygon_rpc={} registry_reader={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
+            "polygon_chain={} polygon_rpc={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
             self.settings.network.chain_id,
             self.settings.polygon_rpc_url.is_some(),
-            if self.registry_indexed() {
-                "index"
-            } else {
-                "subgraph"
-            },
             self.settings.admin_addresses.len(),
             self.settings.newsletter.is_some(),
             self.settings.warehouse.is_some(),

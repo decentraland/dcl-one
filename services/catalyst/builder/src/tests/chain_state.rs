@@ -509,7 +509,7 @@ async fn no_route_reads_or_writes_derived_state_while_the_copy_cannot_tell() {
     let state = std::sync::Arc::new(
         super::support::state(
             pool.clone(),
-            Some(super::support::registry_only_index().await),
+            Some(super::support::index_without_subgraphs().await),
             crate::Settings {
                 writes_enabled: true,
                 ..crate::Settings::default()

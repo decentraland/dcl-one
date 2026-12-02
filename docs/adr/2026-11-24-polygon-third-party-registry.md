@@ -34,6 +34,7 @@ An API replica needs access to the shared registry cursor and versions in
 PostgreSQL. Initial catch-up, an invalidated publication or a publication
 older than 30 minutes makes indexed reads unavailable. When a subgraph is
 configured, the existing Lambda provider routes use it while the native
-publication is unavailable or the index is disabled. Testnet mirrors
-default to the Polygon registry subgraph. Manager and slot details require
-a native publication.
+publication is unavailable or the index is disabled; the Builder never
+uses it. Testnet mirrors default to the registry subgraph of their own
+Polygon chain, Amoy's. Manager and slot details require a native
+publication.

@@ -25,8 +25,6 @@ pub struct Network {
     pub base_uri: &'static str,
     /// Its collections subgraph on Decentraland's subgraph worker.
     pub collections_subgraph: &'static str,
-    /// Its third-party registry subgraph on Decentraland's subgraph worker.
-    pub registry_subgraph: &'static str,
 }
 
 /// Polygon mainnet.
@@ -41,7 +39,6 @@ pub const POLYGON: Network = Network {
     third_party_registry: "0x1c436c1efb4608dffdc8bace99d2b03c314f3348",
     base_uri: "https://peer.decentraland.org/lambdas/collections/standard/erc721/",
     collections_subgraph: "https://subgraph.decentraland.org/collections-matic-mainnet",
-    registry_subgraph: "https://subgraph.decentraland.org/tpr-matic-mainnet",
 };
 
 /// Amoy, Polygon's test network.
@@ -56,7 +53,6 @@ pub const AMOY: Network = Network {
     third_party_registry: "0x7d7c0b9d97385bada5fec6861e97d0df414af3c3",
     base_uri: "https://peer.decentraland.zone/lambdas/collections/standard/erc721/",
     collections_subgraph: "https://subgraph.decentraland.org/collections-matic-amoy",
-    registry_subgraph: "https://subgraph.decentraland.org/tpr-matic-amoy",
 };
 
 impl Default for Network {

@@ -279,8 +279,11 @@ fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
     (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/marketplace".into())
 }
 
+/// Decentraland's registry subgraph for the node's own Polygon chain, on a
+/// Sepolia/Amoy node: a mainnet node reads its own registry index, and no
+/// node ever reads another chain's registry.
 fn third_party_registry_subgraph(lookup: &Lookup) -> Option<String> {
-    (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/tpr-matic-mainnet".into())
+    sepolia(lookup).then(|| "https://subgraph.decentraland.org/tpr-matic-amoy".into())
 }
 
 fn credits_manager(lookup: &Lookup) -> Option<String> {
@@ -519,7 +522,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
         From(
-            "Polygon registry subgraph when ETH_NETWORK is a testnet",
+            "Amoy registry subgraph when ETH_NETWORK selects Sepolia",
             third_party_registry_subgraph,
         ),
         Is(""),
