@@ -4241,17 +4241,24 @@ correctly indexed view of the same Polygon deployment.
   - `deferred`;
   - the scan.
 
-  The gate counts them, after its curation stage and at most every thirty
-  seconds, into one row (`shop.curation_status`), counted and written on one
-  snapshot with the walk it counted (owner generation, epoch) and when. The
-  walk waits for that refresh, so all of it, from the wait for a connection
-  to the commit, runs within ten seconds of one deadline. The public route
-  never reads the history: `/v1/indexes` reads that row and adds
-  `computedAt`, `ageSeconds` and `stale`. A summary older than five minutes
-  (compared on the timestamps; only `ageSeconds` is whole seconds), or
-  counted on another walk, is served with every count unknown and `stale`
-  set; the gate's next pass rewrites one counted on another walk, without
-  waiting out the thirty seconds. Every answer carries `stale`,
+  A job of its own, `curation-status-summary` (fleet-wide, on a node that
+  runs the Polygon mainnet collections index), counts them every thirty
+  seconds into one row (`shop.curation_status`), counted and written on one
+  snapshot with the walk it counted (owner generation, epoch) and when. All
+  of a refresh, from the wait for a connection to the commit, runs within
+  ten seconds of one deadline. The collections walk never waits for it, and
+  an RPC outage that stops the walk's gate doesn't stop it: the counts are
+  the database's alone. A pass that fails or panics is logged and the next
+  one runs on time. The public route never reads the history:
+  `/v1/indexes` reads that row and adds `computedAt`, `ageSeconds` and
+  `stale`. A summary older than five minutes (compared on the timestamps;
+  only `ageSeconds` is whole seconds), or counted on another walk, is
+  served with every count unknown and `stale` set; the next refresh
+  rewrites one counted on another walk, without waiting out the thirty
+  seconds. There is no fallback to counting the history once a summary
+  exists: a summary goes stale only when its refresh keeps failing, which
+  means the database is failing, and a read of the history would fail the
+  same way. Every answer carries `stale`,
   `computedAt` and `ageSeconds`, whichever way it was read: `stale` is true
   whenever the counts are unknown, and the time and age are null when the
   counts were read live or could not be read. The summary is for display:
@@ -4272,7 +4279,10 @@ correctly indexed view of the same Polygon deployment.
   timeouts to the time left before every statement, since a timeout restarts
   with each statement. A statement still running at the deadline is
   cancelled by the server, so a call that gave up leaves no connection
-  waiting on a lock behind it.
+  waiting on a lock behind it. The refresh commits with
+  `synchronous_commit = local`: no timeout ends a wait for a synchronous
+  standby, and the summary is for display and counted again by the next
+  refresh, so its commit waits for none.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:
@@ -4281,8 +4291,8 @@ correctly indexed view of the same Polygon deployment.
   window over every `add_item` and `rescue_item` event, by item.
   - **Where they run.** `rowless_candidates` runs once per gate attempt that
     has work; the negatives check reuses its rows. `repair_counts` runs in
-    the gate's status summary, at most every thirty seconds (cut at ten), and
-    once at startup on an owner without a subgraph. It runs on a
+    the status summary's job, every thirty seconds (cut at ten), and once at
+    startup on an owner without a subgraph. It runs on a
     `/v1/indexes` read only on a node with no summary yet (shared for thirty
     seconds, cut at two).
   - **The idle check.** Every gate attempt first reads the repair's row

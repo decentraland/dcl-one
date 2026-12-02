@@ -3044,9 +3044,9 @@ async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Count
 }
 
 impl Counted {
-    /// The status `/v1/indexes` serves from a read of the history: every
-    /// count unknown (null) while the walk has no cursor; current (`stale`
-    /// false), with no summary's time or age.
+    /// The status `/v1/indexes` serves from a read of the history, with no
+    /// summary's time or age: every count unknown (null), and so `stale`,
+    /// while the walk has no cursor.
     fn json(&self) -> Value {
         let (through, counts) = (self.through, self.counts);
         json!({
@@ -3062,7 +3062,7 @@ impl Counted {
             "scan": self.scan,
             "computedAt": null,
             "ageSeconds": null,
-            "stale": false,
+            "stale": counts.is_none(),
         })
     }
 }
@@ -3075,10 +3075,35 @@ const SUMMARY_EVERY: Duration = Duration::from_secs(30);
 /// the microsecond; only the age served (`ageSeconds`) is whole seconds.
 const SUMMARY_STALE: Duration = Duration::from_secs(5 * 60);
 
-/// How long the gate's refresh of the summary may take, all of it on one
-/// deadline: from waiting for a connection to its commit, every statement
-/// bounded server side by the time left ([`bound`]). The walk waits for it.
+/// How long one refresh of the summary may take, all of it on one deadline:
+/// from waiting for a connection to its commit, every statement bounded
+/// server side by the time left ([`bound`]).
 const SUMMARY_WITHIN: Duration = Duration::from_secs(10);
+
+/// Spawns the status summary's own job, `curation-status-summary`: a
+/// fleet-wide periodic [`refresh_status`] every [`SUMMARY_EVERY`], apart from
+/// the walk. The walk never waits for it, and an RPC outage that stops the
+/// collections gate does not stop it, since the counts are the database's
+/// alone. The job runner logs a pass that fails or panics, and the next one
+/// runs on time: nothing but shutdown ends the job.
+pub fn spawn_summary(jobs: &crate::jobs::Jobs, pool: PgPool) {
+    spawn_summary_every(jobs, pool, SUMMARY_EVERY);
+}
+
+pub(super) fn spawn_summary_every(
+    jobs: &crate::jobs::Jobs,
+    pool: PgPool,
+    every: Duration,
+) -> tokio_util::sync::CancellationToken {
+    jobs.spawn_periodic_leased(
+        "curation-status-summary",
+        crate::jobs::PeriodicCfg::every(every),
+        move |_| {
+            let pool = pool.clone();
+            async move { refresh_status(&pool).await.map(|_| ()) }
+        },
+    )
+}
 
 /// The status summary of the walk as it stands, served as the status with
 /// when it was counted (`computedAt`) and its age (`ageSeconds`), and every
@@ -3139,15 +3164,14 @@ async fn summary(pool: &PgPool, deadline: Instant) -> anyhow::Result<Option<Valu
 }
 
 /// Rewrites the status summary (`shop.curation_status`), at most every
-/// [`SUMMARY_EVERY`]: the gate calls it after its curation stage, on the node
-/// that walks the Polygon collections. Everything is counted ([`count`]) and
-/// written in one transaction on one snapshot, with the walk it was counted
-/// on; one counting the whole history may take its time here, off the public
-/// route, but all of it within [`SUMMARY_WITHIN`], since the walk waits for
-/// it. Whether it wrote: not when the summary is recent, when the walk has no
-/// cursor row, or when another worker rewrote it meanwhile (that refresh
-/// stands).
-pub async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
+/// [`SUMMARY_EVERY`] on the same walk: its own job calls it
+/// ([`spawn_summary`]). Everything is counted ([`count`]) and written in one
+/// transaction on one snapshot, with the walk it was counted on; counting
+/// the whole history may take its time here, off the public route, but all
+/// of it within [`SUMMARY_WITHIN`]. Whether it wrote: not when the summary
+/// is recent, when the walk has no cursor row, or when another worker
+/// rewrote it meanwhile (that refresh stands).
+pub(super) async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
     let deadline = Instant::now() + SUMMARY_WITHIN;
     tokio::time::timeout_at(deadline.into(), refresh_status_by(pool, deadline))
         .await
@@ -3162,6 +3186,12 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
     let net = ChainNet::Matic.db_name();
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    // The summary is for display, and the next refresh counts it again, so
+    // its commit waits for no synchronous standby: no timeout cuts that wait
+    // short, and one cancelled there leaves the row committed locally anyway.
+    sqlx::query("SET LOCAL synchronous_commit = local")
         .execute(&mut *tx)
         .await?;
     bound(&mut tx, deadline).await?;
