@@ -110,19 +110,20 @@ WebSocket handshakes use the browser's WebSocket transport.
 
 ## Network capabilities
 
-Use engine-assigned scene identity for permission grants. Apply the Rust address policy wherever a
-Rust transport dials for a scene. This applies to native Fetch and WebSocket as well as the node
-forwarder for routed web Fetch. Verify that dialled addresses are checked, including addresses
-selected after a redirect where the transport follows redirects. Keep link-local and metadata
-addresses blocked.
-State the scope for each transport and platform in the [running guide](running.md).
+Use engine-assigned scene identity for permission grants. Native Fetch and WebSocket use the
+[Explorer address checks](../../source/crates/common/src/util.rs). The Catalyst forwarder for
+routed web Fetch uses the [guarded `dcl-http` client](../../../../library/dcl-http/src/lib.rs).
+Check the addresses each Rust transport actually dials, including addresses selected after a
+redirect where supported. Keep link-local and metadata addresses blocked. State the scope of each
+transport and platform in the [running guide](running.md).
 
 On the web, the service worker adds a `Content-Security-Policy` to the
 sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
-font loads. Before taking a scene, the sandbox checks that a `data:` module import fails
-(`deploy/web/engine/sandbox_policy.js`). If the check fails, the host waits briefly for the
-service worker to take control and retries once. A sandbox that still lacks policy after the
-retry drops the scene without running it. The HUD shows a notice without blocking the session.
+font loads. The [sandbox policy check](../../source/deploy/web/engine/sandbox_policy.js) verifies
+that a `data:` module import fails before the worker takes a scene. If the check fails, the host
+waits briefly for the service worker to take control and retries once. A sandbox that still lacks
+policy after the retry drops the scene without running it. The HUD shows a notice without blocking
+the session.
 New sandboxes can start as soon as the current service worker controls the page.
 
 For signed service routing, verify the path the destination actually checks against the real
@@ -205,16 +206,17 @@ which checks apply, which evidence is missing, and why any check is out of scope
   allocations, host memory, IPC and pending work. Trace receiver ownership, capacity release and
   failure containment for the applicable host placement and process boundaries.
 - **Native storage.** Review the sidecar's
-  [SQLite store](../../source/crates/dcl_deno/src/js/local_storage.rs). Verify the database directory
+  [SQLite store](../../source/crates/dcl_deno/src/js/local_storage.rs). Verify its directory
   comes from the engine's scene storage identity and each operation scopes keys by player address,
   including listing and clearing. Check the directory and database access under the native host
   policy when host placement or OS confinement changes.
 - **Native transports by mode.** Review Fetch and WebSocket policy for the dialled destinations,
-  following applicable DNS, redirects and proxy paths. Check the parsed destination shown by any
-  desktop permission prompt. Review authoritative headless policy without a player prompt, including
-  its disabled automatic Fetch redirects and the exclusion of desktop-only capabilities. Verify
-  preview and desktop system-scene private-network exceptions separately from ordinary desktop
-  and authoritative production policy.
+  following applicable DNS, redirects and proxy paths. For desktop prompts, compare what is shown
+  with the transport's destination. WebSocket shows its parsed origin. Fetch shows the supplied
+  request URL. Record the missing parsed origin in Fetch's prompt as a presentation gap. Review
+  authoritative headless policy without a player prompt, including disabled automatic Fetch
+  redirects and excluded desktop-only capabilities. Verify preview and desktop system-scene
+  private-network exceptions separately from ordinary desktop and authoritative production policy.
 - **Native host startup and isolation.** For host changes, check the production child environment,
   IPC admission and cancellation before privileged side effects. The [shared sidecar](#the-model)
   relies on V8 isolation and starts without an in-host OS policy or readiness handshake. The
@@ -229,7 +231,7 @@ which checks apply, which evidence is missing, and why any check is out of scope
   derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
   `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
   [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
-  [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the selected platform hashes.
+  [Catalyst lockfile](../../../../services/catalyst/Cargo.lock). Check the selected platform hashes.
   For an archive change, use build evidence that consumes the revised archive on the affected
   target. Examples are `nix build .#bevy-explorer` on x86_64-linux, `nix build .#catalyst`, and the
   [Catalyst Rust tests](../../../../.github/workflows/development.yml) when they use the scoped
@@ -239,11 +241,13 @@ which checks apply, which evidence is missing, and why any check is out of scope
 
 ### Review evidence
 
-Record the PR base and head, any protections inherited from stacked changes, the affected
-platform and host mode, and the limits the reviewed production path exercises. Report missing
-or skipped evidence as coverage gaps. Apply the review bar's severity to observed defects.
-Recheck the revisions before the verdict and cite separate evidence for CI, review, merge, or
-rollout status when making those claims.
+Follow the [review bar](review.md#what-a-review-covers) for what was built, run or read. Record
+the PR base and head SHAs, affected platform and host mode, and the limits the reviewed production
+path exercises. Distinguish controls on `main` from controls inherited from stacked changes.
+Verify inherited controls at the recorded base. Report skipped or missing evidence as coverage
+gaps. Apply the review bar's severity to observed defects. Confirm the live PR base and head
+SHAs still match those recorded before issuing the verdict. For approval, merge or rollout claims,
+cite evidence separately from CI.
 
 ## Reporting
 

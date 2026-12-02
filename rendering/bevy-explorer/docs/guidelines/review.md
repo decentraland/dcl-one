@@ -78,9 +78,9 @@ merge or sort over entities composes with the system that already does it
 **R4. The security model · P0.** Apply every rule in [security](security.md#rules). Run the
 [scene sandbox checks](security.md#reviewing-the-scene-sandbox) when a change affects scene
 execution or how its protections are built, launched or verified. Report
-[review evidence](security.md#review-evidence) separately from findings. Anything a scene must not be
-able to do by default goes over `SystemApi`, never `RpcCalls`. A JS allowlist or op filter cannot
-stand in for a Rust check. Ask what stops the op in Rust if the scene reaches it directly.
+[review evidence](security.md#review-evidence) separately from findings. Anything a scene must
+not be able to do by default goes over `SystemApi`, never `RpcCalls`. A JS allowlist or op filter
+cannot stand in for a Rust check. Ask what stops the op in Rust if the scene reaches it directly.
 Scenes reach the engine only through `SystemApi` and `RpcCalls`; a new route between them is a
 finding. No path hands a scene, the sidecar or the app page anything derived from the signing key.
 External components are joined with `join_relative`, never `Path::join`. A capability the scene
