@@ -143,7 +143,7 @@ def main():
             assert delivered['etag'] == f'W/"{play["files"][path][:32]}"', f"Sites must validate {path} by its bytes: {delivered['etag']}"
         print(f"Sites serves verified Bevy producer {play['build_revision']}")
         # The avatar preview from the same build: its page revalidates, the files it loads are
-        # content-hashed and immutable (react-router-serve's /assets/).
+        # content-hashed and immutable (the Sites server's /assets/).
         page = get(sites_url + '/avatar-preview/', body='text')
         assert page and page['sha256'] == play['files']['avatar-preview/index.html'], 'Sites serves a different avatar preview page'
         assert 'max-age=0' in (page['cacheControl'] or ''), f"The avatar preview page must revalidate: {page['cacheControl']}"

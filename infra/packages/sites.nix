@@ -37,7 +37,7 @@ let
     pnpmInstallFlags = [ "--prod" ];
     dontBuild = true;
     installPhase = ''
-      test -e node_modules/.bin/react-router-serve
+      test -e node_modules/@react-router/serve/package.json
       mkdir -p "$out"
       cp -a node_modules "$out/node_modules"
     '';
@@ -168,7 +168,7 @@ in runCommand "foundation-sites${settlementSuffix}-${version}" {
     ln -s "$entry" "$out/build/client/assets/"
   done
   # The avatar preview from the same Explorer build: its page at /avatar-preview/, revalidated,
-  # and its content-hashed files among the client's immutable /assets/ (react-router-serve).
+  # and its content-hashed files among the client's immutable /assets/ (scripts/serve/main.mts).
   for path in avatar-preview assets/avatar-preview; do
     if [ -e "$out/build/client/$path" ]; then
       echo "/$path exists in both the Sites client and the Explorer build" >&2

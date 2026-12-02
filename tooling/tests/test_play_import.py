@@ -683,7 +683,8 @@ class PlayImportTests(unittest.TestCase):
                 data = responses[url]
                 if data is None:
                     return subprocess.CompletedProcess(args, 1, '', '')
-                stdout = json.dumps({'bytes': len(data), 'sha256': contract.digest(data), 'cacheControl': headers.get(
+                stdout = json.dumps({'bytes': len(data), 'sha256': contract.digest(data),
+                                     'etag': f'W/"{contract.digest(data)[:32]}"', 'cacheControl': headers.get(
                                          url, 'public, max-age=31536000, immutable' if '/assets/' in url else 'public, max-age=0'),
                                      'body': json.loads(data) if mode == 'json'
                                      else data.decode() if mode == 'text' else None})

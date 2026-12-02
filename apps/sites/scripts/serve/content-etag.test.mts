@@ -55,6 +55,36 @@ describe("contentEtag", () => {
     expect(await etag(handler, "/a.js")).not.toBe(first);
   });
 
+  it("reads a file once while its size and time stay the same", async () => {
+    put("a.js", "one");
+    const handler = contentEtag(root);
+    const first = await etag(handler, "/a.js");
+    put("a.js", "two");
+    expect(await etag(handler, "/a.js")).toBe(first);
+    expect(await etag(contentEtag(root), "/a.js")).not.toBe(first);
+  });
+
+  it("warms every file but the skipped directories", async () => {
+    put("play/engine/a.wasm", "one");
+    put("assets/b.js", "one");
+    const handler = contentEtag(root);
+    const original = await etag(contentEtag(root), "/play/engine/a.wasm");
+    await handler.warm([join(root, "assets")]);
+    put("play/engine/a.wasm", "two");
+    put("assets/b.js", "two");
+    expect(await etag(handler, "/play/engine/a.wasm")).toBe(original);
+    expect(await etag(handler, "/assets/b.js")).not.toBe(original);
+  });
+
+  it("reads the path as the static handler does, not as a URL", async () => {
+    put("a/b.js", "nested");
+    put("b.js", "top");
+    const handler = contentEtag(root);
+    expect(await etag(handler, "//a/b.js")).toBe(await etag(handler, "/a/b.js"));
+    expect(await etag(handler, "//a/b.js")).not.toBe(await etag(handler, "/b.js"));
+    expect(await etag(handler, "//[")).toBeUndefined();
+  });
+
   it("answers a directory with its index page", async () => {
     put("ui-gallery/index.html", "<!doctype html>");
     const handler = contentEtag(root);

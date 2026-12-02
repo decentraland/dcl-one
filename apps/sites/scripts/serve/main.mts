@@ -1,7 +1,8 @@
 // The built Sites server: `node scripts/serve/main.mts <server-build-path>`. It serves what
 // @react-router/serve's own CLI serves, the same way (/assets immutable, every other client file
 // revalidated, then the routes; PORT and HOST name the listener), with one difference: the
-// revalidated files answer with a validator of their bytes (content-etag.mts).
+// revalidated files answer with a validator of their bytes (content-etag.mts). It follows that
+// CLI as of the version upstream.test.mts names; compare the two again when the version changes.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -48,7 +49,8 @@ const app = express();
 app.disable("x-powered-by");
 app.use(compression());
 app.use(path.posix.join(mount, "assets"), express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
-app.use(mount, contentEtag(client), express.static(client), dropEtag);
+const validators = contentEtag(client);
+app.use(mount, validators, express.static(client), dropEtag);
 app.use(express.static("public", { maxAge: "1h" }));
 app.use("/.well-known", express.static(path.join(client, ".well-known")));
 app.use(morgan("tiny"));
@@ -59,6 +61,8 @@ const host = process.env.HOST;
 const onListen = (error?: Error) => {
   if (error) throw error;
   console.log(`[sites] http://${host || "localhost"}:${port}`);
+  // Ahead of the first visitor: the Explorer's WASM is the long read. /assets needs no validator.
+  void validators.warm([path.join(client, "assets")]);
 };
 const server = host ? app.listen(port, host, onListen) : app.listen(port, onListen);
 for (const signal of ["SIGTERM", "SIGINT"] as const) {

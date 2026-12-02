@@ -4,7 +4,7 @@
 // The Explorer's JS glue is such a file: only an eight-character export name changes between builds.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -12,7 +12,11 @@ import { pipeline } from "node:stream/promises";
 type Known = { size: number; mtimeMs: number; etag: Promise<string> };
 type Next = (error?: unknown) => void;
 
-/** The file under `base` that the static handler answers `pathname` with, if it may be one. */
+/**
+ * The file under `base` that the static handler answers `pathname` with, if it may be one.
+ * `pathname` is the request's path as sent: the static handler reads it without resolving it as
+ * a URL, so `//a/b.js` is `a/b.js` here too. Paths it would resolve further get no validator.
+ */
 export function staticFile(base: string, pathname: string): string | undefined {
   let decoded: string;
   try {
@@ -22,7 +26,7 @@ export function staticFile(base: string, pathname: string): string | undefined {
   }
   if (decoded.includes("\0") || decoded.includes("\\")) return undefined;
   const segments = decoded.split("/").filter(Boolean);
-  // The static handler refuses parent segments and skips dotfiles.
+  // Dot segments and dotfiles: left to the static handler and its own validator.
   if (segments.some((segment) => segment.startsWith("."))) return undefined;
   if (decoded.endsWith("/")) segments.push("index.html");
   return segments.length ? join(base, ...segments) : undefined;
@@ -38,7 +42,8 @@ async function digest(file: string): Promise<string> {
 /**
  * Sets `ETag` from the bytes of the file the static handler mounted on `root` is about to send.
  * Mount it before that handler, which keeps a validator already set and answers conditional
- * requests against it. Each file is read once for as long as its size and time stay the same.
+ * requests against it. Each file is read once for as long as its size and time stay the same;
+ * `warm` reads every file ahead of its first request.
  */
 export function contentEtag(root: string) {
   const base = resolve(root);
@@ -54,10 +59,24 @@ export function contentEtag(root: string) {
     }
     return entry.etag;
   };
-  return async (req: IncomingMessage, res: ServerResponse, next: Next) => {
-    if (req.method === "GET" || req.method === "HEAD") {
-      const file = staticFile(base, new URL(req.url ?? "/", "http://localhost").pathname);
+  const walk = async (dir: string, skip: string[]): Promise<void> => {
+    for (const name of (await readdir(dir)).sort()) {
+      const file = join(dir, name);
+      if (name.startsWith(".") || skip.includes(file)) continue;
       try {
+        if ((await stat(file)).isDirectory()) await walk(file, skip);
+        else await etagOf(file);
+      } catch {
+        // Unreadable: a request for it finds out.
+      }
+    }
+  };
+  /** Reads every file under the root, one at a time, but for the `skip` directories. */
+  const warm = (skip: string[] = []) => walk(base, skip.map((dir) => resolve(dir))).catch(() => undefined);
+  const handler = async (req: IncomingMessage, res: ServerResponse, next: Next) => {
+    if (req.method === "GET" || req.method === "HEAD") {
+      try {
+        const file = staticFile(base, (req.url ?? "/").split("?")[0]);
         const etag = file && (await etagOf(file));
         if (etag) res.setHeader("ETag", etag);
       } catch {
@@ -66,6 +85,7 @@ export function contentEtag(root: string) {
     }
     next();
   };
+  return Object.assign(handler, { warm });
 }
 
 /** After the static handler: a request it left to the routes must not carry a file's validator. */
