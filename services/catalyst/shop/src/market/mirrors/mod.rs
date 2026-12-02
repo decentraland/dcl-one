@@ -239,7 +239,7 @@ fn catalogue_proof_rpc(
         if net == super::chain_walk::ChainNet::Matic
             && state.settings.market.indexes.serves_mainnet(net)
         {
-            state.polygon_mainnet_rpc_url()
+            state.polygon_index_rpc_url()
         } else {
             None
         }

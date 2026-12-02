@@ -2335,8 +2335,10 @@ registry"), read and never written through
 shop's Lambda provider routes use. One statement returns the latest
 version of every provider at the `third_party_registry` cursor's published
 block; another returns a provider's receipts with a given cheque digest at
-that block. Both answer no publication, and the builder 503, unless the
-cursor row on `matic` is bound to chain 137, has `full_history`, is outside
+that block. Both take the Polygon chain they are asked for — the builder
+asks for `builder::network`'s — and both answer no publication, and the
+builder 503, unless the
+cursor row on `matic` is bound to that chain, has `full_history`, is outside
 quarantine and divergence, and published (`folded_block`, `folded_at`) within
 the last 30 minutes. The builder reads `shop.chain_cursor` (`indexer`,
 `network`, `chain_id`, `full_history`, `quarantined_at`, `diverged_at`,
@@ -5217,8 +5219,11 @@ accepts a completed legacy copy with neither a chain binding nor a pending
 testnet pin. The testnet walk selects addresses from rows the verified pass
 actually fetched. Rows retained from a graph-only source carry no proof.
 An empty verified pass covers the chain's
-fixed contracts. The Sepolia/Amoy pair omits the mainnet-only committee, collections, third-party registry and MANA transfer walks, even
-when the mirror posture enables them and mainnet RPCs are available. The
+fixed contracts. The Sepolia/Amoy pair omits the mainnet-only collections and MANA transfer walks, even
+when the mirror posture enables them and mainnet RPCs are available; the
+committee and third-party registry walks follow the pair's Polygon chain,
+each over its own contracts and start block, and their cursors carry that
+chain id. The
 separately keyed Ethereum Rentals histories keep their own endpoints.
 
 A Sepolia catalogue whose mirrors are bound to the mainnet default URLs
@@ -5765,21 +5770,38 @@ committee admitted must still be a member (403 otherwise), and so must the
 assignee it names, which is the body being refused rather than the signer
 (400).
 
-Shop's mainnet `committee` index (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`) walks
-the two Committee contracts' `MemberSet` logs from the first one's deployment
-into `shop.committee_event` over the `TRADE_RPC_URLS` 137 entry, else on
-mainnet `RPC_ENDPOINT_POLYGON`, once the endpoint answers chain id 137 (tens of
+Shop's `committee` index (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`) walks its
+chain's Committee contracts' `MemberSet` logs from the first one's deployment
+into `shop.committee_event`: on mainnet the two `matic` contracts from block
+15,202,000, on Amoy the single `amoy` one from block 5,706,678. It reads the
+`TRADE_RPC_URLS` entry of the chain the catalogue indexes
+(`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), else `RPC_ENDPOINT_POLYGON` where that
+is the chain `ETH_NETWORK` pairs, once the endpoint answers that chain id
+(tens of
 rows, appended with the cursor advance in `shop.chain_cursor`, deleted past a
-reorg rewind). The testnet pair schedules no committee walk. When Polygon is in
-scope, including the default two-network request, `GET /v1/accounts` returns
-HTTP 503 `committee-index` if its committee gate is disabled or lacks a fresh
-fold covering the published sales block. The page includes every indexed
-member through that block, including former members. The builder reads neither table for the committee.
+reorg rewind). The rows stay on `matic`; the cursor's `chain_id` tells the
+chains apart. When Polygon is in scope, including the default two-network
+request, `GET /v1/accounts` returns HTTP 503 `committee-index` if its
+committee gate is disabled or lacks a fresh fold covering the published sales
+block. The page includes every indexed member through that block, including
+former members. That rule reads the mainnet cursor, as the published sales do.
+
+`services/catalyst/chain-index/src/committee_index.rs` reads, and never
+writes, the fold of that walk: the wallets whose newest `MemberSet` at or
+before the cursor's published block set them, for the Polygon chain the
+caller asks for. It answers no publication under the same rule the registry
+index uses (`shop.chain_cursor`: `indexer`, `network`, `chain_id`,
+`full_history`, `quarantined_at`, `diverged_at`, `folded_block`,
+`folded_at`), over `shop.committee_event` (`network`, `block_number`,
+`log_index`, `member`, `is_member`). The builder reads neither table for the
+committee; it reads the collections subgraph, as above.
 
 ## Third-party registry
 
-The Polygon registry walk uses the `third_party_registry` cursor on `matic`
-and appends one version to
+The Polygon registry walk uses the `third_party_registry` cursor on `matic`,
+reads the registry contract of the chain the catalogue indexes (mainnet's
+`TPRProxy` from block 26,860,700, Amoy's `TPRV3` from block 12,126,197) over
+the endpoint the committee walk uses, and appends one version to
 `shop.third_party_registry_event` per registry event that changes a known
 provider. The state holds the event's provider metadata, linked contracts,
 approval, root, resolver, managers and slot counts. A consumption event also
