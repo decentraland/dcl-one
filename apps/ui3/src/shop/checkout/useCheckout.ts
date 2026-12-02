@@ -17,7 +17,7 @@ import { presentPayment, presentUnpriced, type PaymentPresentation } from "@shop
 import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { useShopWallet, type ShopWalletState } from "../wallet/context";
-import { subscribeWallet } from "@web-core/auth/wallet-events";
+import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
@@ -500,8 +500,9 @@ export function useCheckout(
           const reviewed = reviewedCart.current;
           if (reviewed?.wallet && next !== reviewed.wallet) endReview();
         },
-        onDisconnect: () => {
-          if (reviewedCart.current?.wallet) endReview();
+        // Older MetaMask's reconnect (1013) keeps the account: a real account change still ends the review.
+        onDisconnect: (code) => {
+          if (code !== TRANSIENT_DISCONNECT_CODE && reviewedCart.current?.wallet) endReview();
         },
       }),
     [provider, endReview],

@@ -38,6 +38,7 @@ import {
 } from "./names";
 import { stashNameResume, clearNameResume } from "./resume";
 import { shopClient } from "../api/host";
+import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
@@ -242,7 +243,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   );
 
   return (
-    <Modal title={title} dismissible={!busy} closeButton={!busy} onClose={onClose}>
+    <Modal className={styles.card} title={title} dismissible={!busy} closeButton={!busy} onClose={onClose}>
       <div className="shop-namebuy">
         {wallet.account && phase !== "success" && phase !== "pending" ? (
           <p className="shop-namebuy__balance">
@@ -256,7 +257,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             <fieldset className="shop-namebuy__options">
               <legend>Pay with</legend>
               {creditsOpt ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "credits"} onChange={() => setRail("credits")} />
                   <span>Credits</span>
                   <span>{priceCredits !== null ? `${priceCredits.toLocaleString("en-US")} Credits` : "—"}</span>
@@ -266,7 +267,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 </label>
               ) : null}
               {manaOpt ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "mana"} onChange={() => setRail("mana")} />
                   <span>MANA on {chainLabel(ethChain)}</span>
                   <span>{manaQuote !== null ? `${formatMana(manaQuote, { group: true })} MANA` : "—"}</span>
@@ -275,7 +276,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 </label>
               ) : null}
               {manaOpt && mixed ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "mixed"} onChange={() => setRail("mixed")} />
                   <span>Credits and MANA</span>
                   <span>
@@ -526,13 +527,13 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
     }
   };
   return (
-    <div className="shop-land-note shop-land-note--warn" role="status">
+    <div className={styles.topUp} role="status">
       <p>
-        <b>Insufficient Credits.</b> You need <b>{shortBy.toLocaleString("en-US")} more Credits</b> to purchase this NAME.
+        <b className={styles.shortfall}>Insufficient Credits.</b> You need <b>{shortBy.toLocaleString("en-US")} more Credits</b> to purchase this NAME.
       </p>
       {iapMode ? null : packs.status === "ready" && packs.data.length ? (
         <>
-          <fieldset className="shop-namebuy__packs">
+          <fieldset className={styles.packs}>
             <legend>Buy Credits</legend>
             {packs.data.map((p) => (
               <label key={p.id}>
