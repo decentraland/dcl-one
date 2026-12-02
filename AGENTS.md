@@ -42,7 +42,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 
 1. landing page;
 2. What's On and discovery (places, events, map);
-3. `/play`: Explorer (`rendering/bevy-explorer`), HUD (`apps/ui3/src/play`), desktop packaging (`apps/bevy-explorer`);
+3. `/play`: Explorer (`rendering/bevy-explorer`), HUD (`library/ui/apps/hud`, `library/explorer-core`), its Sites web host (`apps/bevy-explorer/src/play`), desktop packaging (`apps/bevy-explorer`);
 4. `/shop`: Marketplace and Store merged;
 5. `/create`: creators landing, collections and curation; the Creator Hub desktop app `apps/creator-hub` (Electron app, `@dcl/inspector`, `@dcl/asset-packs`), with no web Creator Hub ([ADR](docs/adr/2026-11-19-creator-hub-desktop-only.md));
 6. `apps/dcl-scene-cli`: the `@dcl/sdk-commands` rewrite;
@@ -78,11 +78,11 @@ Code that serves none of these deliverables is removed, not kept for reference:
 ## Ownership
 
 - `explore`: discovery and explorer-facing APIs (places, events, map, realms, flags, client config), including durable world-scene place identities maintained inside deployment transactions; its identity trigger retains displaced exact (`world_name`, `entity_id`, `identity`) facts in `explore.world_scene_binding`, which Comms reads for unresolved legacy streaming notices without writing Explore; its schema trigger captures catalogue removals in `explore.place_removal_pending`, which comms reads and settles for moderation and ingress cleanup (below).
-  - Explore's map grid (`api::map::build`) reads LAND and estates from the land-authz index on its published snapshot, and takes Shop's LAND and Estate legacy orders, open trades, LAND data names and rental listings through `src/serve_adapters.rs` (`ShopLandMarket`, over `shop::market::land_map`, with Shop's readiness and open-trade rules, run on the build's snapshot connection and bound to its chain). Its build job also reads the marks of those inputs every 5 s through the same adapter (`ShopLandMarket::marks`, over `land_map::land_market_marks`, each time in one REPEATABLE READ, READ ONLY transaction with the land-authz readiness and the clock, and once more in each build's snapshot at its clock): `shop.chain_cursor` (the nft and trade-events readiness, the nft cursor's `reorg_rewinds` and `rebuilds`), `shop.trades_mirror` (the trades readiness, through `trades::readiness_on`), the two registries' `shop.nft_order` and `shop.land_data` counts and newest positions, and digests of the open trades and rental listings the build reads. The trade digest checks the signer's published LAND/Estate ownership and same-token transfers past that publication. Explore reads no `shop.*` or `signatures.*` table itself. Changing what `land_map` returns or reads for the marks updates this line and `DATABASE.md` "Map grid build workload" in the same change.
+  - Explore's map grid (`api::map::build`) reads LAND and estates from the land-authz index on its published snapshot, and takes Shop's LAND and Estate legacy orders, open trades, LAND data names and rental listings through `src/serve_adapters.rs` (`ShopLandMarket`, over `shop::market::land_map`, with Shop's readiness and open-trade rules, run on the build's snapshot connection and bound to its chain). Its build job also reads the marks of those inputs every 5 s through the same adapter (`ShopLandMarket::marks`, over `land_map::land_market_marks`, each time in one REPEATABLE READ, READ ONLY transaction with the land-authz readiness and the clock, and once more in each build's snapshot at its clock): `shop.chain_cursor` (the nft and trade-events readiness, the nft cursor's `reorg_rewinds` and `rebuilds`), `shop.trades_mirror` (the trades readiness, through `trades::readiness_on`), the two registries' `shop.nft_order` and `shop.land_data` counts and newest positions, and digests of the open trades and rental listings the build reads. The trade digest checks the signer's published LAND/Estate ownership and same-token transfers past that publication. Its parcel metadata documents (`/v2/parcels/{x}/{y}`, the LAND registry's `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg) read a LAND's own data name and description per request through the same adapter (`ShopLandMarket::parcel_data`, over `land_map::parcel_data`: the nft index's Ethereum readiness and the token's `shop.land_data` row in one statement). Explore reads no `shop.*` or `signatures.*` table itself. Changing what `land_map` returns or reads for the marks or the parcel documents updates this line and `DATABASE.md` "Map grid build workload" in the same change.
   - Explore reaches social by shared SQL on exactly three edges, the current contract: it reads `social.communities` and `social.community_members` (one `EXISTS` per community-event write: the community active and not suspended, the signer its owner or an owner/moderator member; explore never writes those rows), and it inserts `social.event_notification_intents` rows (one per event notice, in the event's own transaction, carrying the event snapshot; social owns the table, processes the rows and deletes processed ones after its retention window; explore never updates or deletes them). Its removal capture trigger also reads `social.scene_admins` (`place_id`, `admin_address`, `added_by`, `active`) at removal creation: for a Genesis place it freezes the normalized valid active admin wallets of the base parcel into `explore.place_removal_pending.recipients`; for a World it freezes the exact scene place keys into `admin_keys` and each active admin there with its granter into `admin_grants`, and comms checks those granters' world-wide authority before telling them; this is a plain MVCC read with no Social row locks or writes. Changing a column any edge reads or writes updates this paragraph in the same change.
 - `social` owns badges; its badge processor reads, never writes, other areas' tables by shared SQL: `content.deployments` and `content.active_pointers` (deployments by `id`, scene titles, wearable rarity), and on Polygon `shop.items`, `shop.collections`, `shop.sale_event`, `shop.trade_event`, `shop.nft_event`, `shop.chain_cursor` (an index's published block, its `chain_id` binding and `quarantined_at`), and the catalogue's state through `catalyst_chain_index::catalogue` (`STATE_COLUMNS`: `shop.collection_projection`, the `collections` cursor of `shop.chain_cursor`, `shop.collection_event` past the publication, and `shop.mirror_state`, a mirror's complete pass). Changing a column it reads updates this paragraph and `DATABASE.md` "Badge processor" in the same change.
 - `builder` admits its committee routes from the Polygon committee index by shared SQL: it reads, never writes, `shop.committee_event` (`network`, `block_number`, `log_index`, `member`, `is_member`) and `shop.chain_cursor` (`indexer`, `network`, `full_history`, `chain_id`, `quarantined_at`, `folded_block`, `folded_at`: the `committee` index's published block, its binding to Polygon and its age). Changing a column it reads updates this paragraph and `DATABASE.md` "Curation committee" in the same change.
-- `shared::notifications` is the one write path into `social.notifications` and its email delivery rows for every producer, Social and Shop alike; Social owns those tables, reads them, delivers the email and keeps the templates, and `with_emailable_kinds!` is the one list of templated types both use. Shop depends on neither Social, Comms nor Explore: it reads flag documents through `shared::feature_flags` and serves the Registry's CORS from `shared::cors`; `serve` hands it Social's mailer and profile-image renderer, hands Comms its name owners, hands Explore's map grid its LAND listings and hands Social's first-wear producer its catalogue (`ShopBuyableItems`, over `shop::market::catalog::on_sale_item`) (`src/serve_adapters.rs`).
+- `shared::notifications` is the one write path into `social.notifications` and its email delivery rows for every producer, Social and Shop alike; Social owns those tables, reads them, delivers the email and keeps the templates, and `with_emailable_kinds!` is the one list of templated types both use. Shop depends on neither Social, Comms nor Explore: it reads flag documents through `shared::feature_flags` and serves the Registry's CORS from `shared::cors`; `serve` hands it Social's mailer and profile-image renderer, hands Comms its name owners, hands Explore's map grid its LAND listings and parcel data documents and hands Social's first-wear producer its catalogue (`ShopBuyableItems`, over `shop::market::catalog::on_sale_item`) (`src/serve_adapters.rs`).
 - `worlds`: world catalogues, deployments, permissions, world/player storage, encrypted env values, SDK7 scene hosting with per-scene isolation, limits and cancellation.
 - Guest code reaches storage through a scoped host API, never the shared pool.
 - Service crates declare their own metrics and record through `library/dcl-metrics`. Each Catalyst process composes its declarations and exposes one canonical Prometheus scrape. See the [shared metrics ADR](docs/adr/2026-11-24-shared-service-metrics.md).
@@ -126,7 +126,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 ## Self-contained, public tree
 
 - Never add a dependency on a sibling checkout.
-- `rendering/bevy-explorer/source` is its own workspace; integration lives in `apps/bevy-explorer`.
+- `rendering/bevy-explorer/source` is its own workspace; integration lives in `apps/bevy-explorer`, including the Sites `/play` web host (`src/play`), which Sites compiles.
 - `rendering/avatar-preview` is its own workspace that links named Explorer crates by path and repeats the Explorer's patch table; it builds single-threaded wasm and never copies Explorer code ([ADR](docs/adr/2026-11-05-avatar-preview-renderer.md)).
 - Keep component licenses and pins (`upstream.lock.json`, `abgen-release.lock`, `livekit-release.lock`, `tooling/uuav/ffmpeg-windows.json`).
 - Regenerate `.github/CODEOWNERS` from `ownership.json` with `tooling/owners.py`.
@@ -137,7 +137,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 ## UI standards
 
 Before changing web UI in `apps/` (including the Play HUD in
-`apps/ui3/src/play/`), `library/ui/` (including the Explorer HUD UI in
+`apps/bevy-explorer/src/play/`), `library/ui/` (including the Explorer HUD UI in
 `library/ui/apps/hud/`, shared by both HUD hosts) or
 `rendering/bevy-explorer/source/react-web/`, read and follow
 [`docs/ui-standards.md`](docs/ui-standards.md). It defines component styling,
@@ -158,6 +158,11 @@ Shared UI is imported only from `@dcl/one-ui`, never from a subpath (stylesheets
 
 State, data fetching and structure follow [`docs/web-app-standards.md`](docs/web-app-standards.md), and tests follow [`docs/frontend-testing.md`](docs/frontend-testing.md).
 
+## Explorer native CI
+
+For Explorer workflow or tooling changes that affect native Linux APT setup, follow
+[the native Linux CI instructions](apps/bevy-explorer/AGENTS.md#native-linux-ci-dependencies).
+
 ## Explorer automation
 
 The end-to-end suite in `apps/bevy-explorer/e2e` and the Explorer's console surface it drives
@@ -167,7 +172,8 @@ The end-to-end suite in `apps/bevy-explorer/e2e` and the Explorer's console surf
 change. That is any of: a HUD control's role, accessible name, placeholder, `aria-*` state or
 visibility; a page's heading or tablist; a key binding; a console command's name, arguments or
 reply; a launch option or the trusted-input contract; a visual scene, its parcels or the capture
-window; a move of a path under `apps/bevy-explorer`, `tooling/bevy-e2e-*.py` or the workflow
+window; a move of a path under `apps/bevy-explorer` (except under `apps/bevy-explorer/src/play`, which the
+suite does not read), `tooling/bevy-e2e-*.py` or the workflow
 `bevy-explorer-e2e.yml`; a rename of the CI workflow, its jobs or the web artifact.
 `apps/bevy-explorer/e2e/README.md`, "Keeping the suite true", maps each change to what it touches
 and the checks to run.

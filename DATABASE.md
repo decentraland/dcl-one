@@ -121,6 +121,85 @@ node that accepted it. A new deployment or a replay of that manifest fails
 validation. The `content_sync_manifest_rejections_total` counter reports peer
 rejections with the reason `declaration_limit` or `invalid_cid`.
 
+## Fleet operator controls and job observations
+
+Workload: low-rate operator edits; one keyed sync-control read before a new peer
+fetch or snapshot pass and while waiting (one-second poll); one keyed cache-epoch
+read per process on a non-leased one-second tick, including API-only replicas; the existing 15-second snapshot tick reads its
+pending generation. Production rates and latency are unmeasured. Content owns
+`content.sync_control`, `content.snapshot_control` and
+`content.deployment_cache_control`, each a typed singleton with a primary key.
+The operator console updates them through passed transactions, committing the
+`ops.admin_audit` record atomically. Bootstrap seeds only newly created tables;
+neither restart nor repeated migration resets intent. Missing authority fails
+closed for controlled work; cache refresh errors preserve the last observation.
+Authority reads and operator edits use local two-second statement, one-second lock
+and three-second idle-transaction timeouts under a three-second client deadline.
+A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
+The TS importer does not read or write these control tables.
+
+Sync revision changes serialize on the singleton; force increments its generation
+and resumes. Fresh reads admit new work; already-admitted external work may
+finish, including the remaining queued downloads of an admitted snapshot pass.
+A snapshot pass acknowledges only its captured generation after success,
+using the active lease session when leased. Failed/cancelled work does not consume
+requests. Pending requests, including later requests, respect a failed pass or acknowledgment's
+15-minute cooldown (or its shorter configured interval); that local cooldown
+resets on generator restart. A pause stops a sync stream cleanly and retains an
+incomplete bootstrap phase without failure reporting or retry-delay growth.
+Cache keys carry the monotonically observed process epoch, so a late fill under
+an old epoch cannot populate a new epoch. A local flush observes its commit at
+once; remote observation has a healthy target of at most five seconds. Cache
+hits require no SQL. Data caches keep their existing five-second TTL and bounds.
+Authenticated sync and snapshot controls remain emergency exceptions to
+OPS_WRITES_ENABLED, including durable fleet edits from a writes-off API replica;
+cache flush and operator data edits remain gated.
+
+The root operator plane owns `ops.process_jobs`: one UUID incarnation key, process
+label, database sample time, truncation marker and one JSONB job snapshot replaced
+as a unit. This document contains diagnostics only, never independently mutable
+control authority. Each serve publishes every five seconds even with fleet jobs
+disabled. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
+the sample-time index supports deletion of at most 128 rows older than 24 hours
+per publication. Reads consider at most 128 recent processes and return at most
+4,096 jobs, reporting truncation. Freshness expires after 30 seconds. Cost is
+O(processes × jobs) retained data and one small transaction per process per tick.
+
+Lease acquisition captures the PostgreSQL backend PID/start timestamp and exact
+two-integer advisory key hashes under the existing bounded lease operation.
+Admin reads compare these identities to `pg_locks` and `pg_stat_activity` in the
+current database. A missing/hidden identity is unknown, not permission; a stale
+job snapshot never becomes authoritative because its reported state says running.
+Both HTML and API use this reader and include durable sync intent, requested and
+completed snapshot generations, cache epoch and the Worlds cleanup singleton's
+attempt, start/finish, interval, outcome and last success. A pending generation
+requires an enabled, ready worker; accepting it does not prove one exists.
+The jobs API's rows are per process and job; database failure returns 503 and
+HTML reports unavailable, never zero or an empty fleet. No new
+connection pool or scheduler is introduced.
+
+Worlds owns `worlds.partial_upload_cleanup`, a typed singleton recording attempt
+generation, start/finish, runner interval, outcome and independent last success.
+There are O(1) writes per cleanup attempt, and a keyed read only on throttled
+upload paths through the transaction's existing connection. Database time drives
+the retry estimate; a finished attempt plus its interval informs the next retry
+even after failure, while success advances only on actual success. An older
+completion cannot overwrite a newer attempt's status. Missing/running observation
+uses a conservative full interval. A failed diagnostic SQL read preserves the
+429 with a conservative full configured expiry plus cleanup interval, without
+borrowing another connection. The optional read uses local SQL statement, lock
+and idle-transaction bounds so queued rollback and entity-session unlock can
+finish while a diagnostic table remains locked. The attempt generation is the stale-completion
+guard; the other timestamps and outcome are also shown by operator diagnostics.
+The estimate is not a guarantee of reclaim
+or an exact scheduler wake after manual runs/failover. Existing staging error and
+429 response contracts remain in place. The importer does not target this table.
+
+All new tables use the additive object pass; no reset or data rewrite is needed.
+Drain older serving binaries before relying on durable fleet controls. The
+[fleet operator decision](docs/adr/2026-12-01-fleet-operator-controls.md) states the
+authorization/completion boundary and rollout constraints.
+
 ## Worlds, persistent storage and scene hosting
 
 One worlds subsystem owns deployment/permission lookup, world/player storage
@@ -2300,6 +2379,12 @@ resale count and volume describe sales attributed to the creator, including
 their own. The sales publication and all these inputs are read in the same
 transaction.
 
+## Marketplace accounts selected by wallet
+
+A page can request up to 50 wallets across the configured networks. Each wallet qualifies through its published economic activity, through either side of a non-mint transfer, as the recipient of a mint transfer, or as the recipient of a v1 Issue or NAME registration. The event lookup uses the requested network and address and stops at the published block. The receipt index contains only the two receipt kinds. Transfers use the existing sender and recipient indexes.
+
+On 5,503,872 fixture events (10,000 receipts), building the 872 KiB receipt index took 6.79 s. PostgreSQL held a table `ShareLock`, and a concurrent request for the writer's `RowExclusiveLock` waited 6.62 s. The schema migration retains its locks until commit. Schedule a writer pause for the object pass, or prebuild the same named index concurrently outside the migration transaction and check its definition and validity before activation. See [the wallet read and write measurements](METRICS.md#marketplace-account-inventory-by-wallet).
+
 ## Shop open-trades reads that name a contract
 
 Workload: the item page's listing read and the checkout's store-mint and
@@ -2895,6 +2980,8 @@ Sales publication version 4 sums gross volume from positively priced NFT assets.
 
 The fold upgrades prior publications in the same fenced transaction as the new marker. It clears unsupported or unproved trade prices, replaces the affected UTC-day aggregates, recomputes wallet totals and first purchases, and refreshes the latest-sale rows for tokens whose MANA price was withdrawn. It preserves valid prices, execution and receipt evidence, and sale IDs from versions that already use stable IDs. Versions 1 and 2 also require their allocation rollup repairs.
 
+A wearable or emote filter on `/v1/sales` requires a published items source. The page and its total include sales whose item proves a requested category. A sale without category evidence remains in unfiltered history. In mirror mode, a newly created item can appear after a later items pass. Wearable requests that include Ethereum also require its collections source. Ethereum v1 resales use the token's latest Issue at or before execution and the published v1 collection and wearable item to classify the sale.
+
 A wallet-filtered sale with an unresolved seller withholds a response only when indexed evidence ties that wallet to the sale. Candidates come from the asset, the consideration beneficiary for its line, the item or collection creator, collection seeds and published creatorship transfers. An unresolved sale without a candidate stays out of address lookups. An unfiltered sales page that contains it returns HTTP 503. The fold logs a warning with the count of sales without a candidate on the days it recomputed.
 
 `/v1/sales/royalties` reads a creator's published, priced resales and settled royalty legs in one snapshot. The route sums the proven payouts in wei and returns a collector address when one address received a positive royalty. Zero-royalty sales and payments split across several recipients carry a null collector. The sales ledger excludes bundles without an attributable per-asset price from the public sale set. An unresolved settlement in the requested window makes the whole read unavailable. The total sale count and royalty sum cover the window regardless of pagination.
@@ -2926,7 +3013,9 @@ Period creator rankings attribute mint counts and net mint amounts to the collec
 
 Lifetime primary sorts include a collection founder with delegated mints even when their seller sales are zero. They sort on attributed mint count or net mint amount and display the account's own lifetime seller sales, collections and earnings on networks where it founded a collection. The default lifetime earnings ranking requires seller sales. Founder attribution can use a Polygon catalogue row whose update time is covered by the published collection fold. While the walk is ahead of the fold, the latest event in the fold supplies that time bound.
 
-Accounts read `shop.sale_account_total` for monetary totals. The sale fold credits net proceeds to the public seller, including the first consideration beneficiary of a mediated bid. Payout recipients retain their separate fee and royalty amounts. The publication upgrade repairs the UTC days containing affected bids from stored evidence before readers use those totals.
+Collector rankings count a priced purchase and its spend when the seller is unknown. Only identified sellers contribute to the distinct supported count. Market volume counts published priced assets and sums the recorded, allocated creator and protocol payouts. Missing payment splits leave those earnings amounts partial until the fold repairs them. Wallet proceeds retain their seller and payment proof requirements. Seller-filtered sales and wallet proceeds (page and summary) require published items and collections on every requested network. Either catalogue can link a wallet to a sale with an unresolved seller.
+
+Accounts read `shop.sale_account_total` for monetary totals. The sale fold credits net proceeds to the public seller, including the first same-currency consideration beneficiary of a mediated bid. Sale pages, seller evidence, account rollups and first purchases use `shop.sale_seller` for that identity. Payout recipients retain their separate fee and royalty amounts. The publication upgrade repairs the UTC days containing affected bids from stored evidence before readers use those totals.
 
 The special-execution index supports scans of store, trade and NAME-fee executions by network, kind and published block. The unresolved-asset index bounds the seller-evidence scans to priced bids and assets whose seller is missing. Token history uses the priced token lookup, with contract as a further constraint, and sale-type pages use the priced kind and block lookup. The creator ranking uses `collection_event_creatorship_position_idx` to find the transfer before or after a mint. The index adds one entry per creatorship transfer.
 
@@ -3561,18 +3650,43 @@ cursor, one archive window of the two topics per published pass with spare
 log budget, from deployment block 7,270,906 (marketplace-squid-core
 85c6832e96e5459b37f0f315b8e384693684e12d, `start-blocks.ts`) up to the first
 window the upgraded walk read. The forward walk and its folds go on
-meanwhile; sales accounting never reads the repair. A repaired creation sits
-below every forward fold's `since`, so the window that reaches the ceiling
-refolds every Ethereum bid from its whole history in its own transaction.
-Until then the Ethereum bid book is incomplete, and a reader takes it only
-while the marker reads complete and explains the cursor (block, hash and
-rewind count; `ethereum_bid_history::complete_on`). A marker that does not
-explain the cursor (an earlier binary advanced it) reopens the whole range.
-A rewind keeps a prefix the marker explains and clears the fold marker, so
-the next fold rebuilds every bid. The range is about 15 million blocks in
-windows of at most 10,000. Completion:
-SELECT position, ceiling FROM shop.worker_progress
-WHERE worker = 'ethereum_bid_history' AND scope = 1;
+meanwhile. Sales accounting reads independently of the repair. A repaired
+creation sits below every forward fold's `since`.
+The last archive window therefore commits its events and a private
+`shop.ethereum_bid_refold` checkpoint together. It leaves the public
+`ethereum_bid_history` position below its ceiling. An empty non-mint
+history can complete immediately.
+
+After publication, the worker spends up to a 2 s budget on key pages. Each
+transaction locks the Ethereum sales cursor, checks the published height,
+owner, repair marker and rewind count, and reads current history for up to
+256 (NFT contract, numeric token ID, bidder) keys. The bidder index orders
+the pages through an upper key frozen when the last window arrived. The
+upsert uses the forward fold's bid status, fingerprint and seller rules.
+Committing releases the cursor and saves the last examined key, including
+an acceptance-only key with no creation to project. On a full-page timeout
+the worker halves the durable page size and retries from the same key.
+If one key still times out, the worker increments
+`catalyst_index_sales_repair_failures_total` for Ethereum sales and logs
+the failure. Inspect the active checkpoint and the next key's query plan
+for lock or index pressure. The next pass retries that key after recovery.
+Normal forward folds continue to handle new events and competing bidders.
+
+The last page raises the archive position to its ceiling and deletes the
+private checkpoint in the same commit as its book writes. Readers require
+that marker to explain the sales cursor and require publication of the
+bid rows. An intervening same-height publication acknowledges rows but
+cannot complete a partial history. A new owner resumes the saved page on
+the canonical history. A sales rewind invalidates the page checkpoint
+and the ordinary rewind fold restores the surviving bids before publication.
+
+Operators can read `pages`, `page_size` and the last key from
+`shop.ethereum_bid_refold` while completion is pending. The archive marker
+is in `shop.worker_progress` under worker `ethereum_bid_history`, scope 1.
+The supervisor serializes each projection's tasks. A batch adds time to
+that pass's close. A lease-generation claim needs the same cursor lock
+and a writer queued there can acquire it between pages. See the
+[bid history completion measurement](METRICS.md#ethereum-bid-history-completion).
 
 With `INDEX_METRICS_BIND` set, each index process reads these bounded cursor
 tables once per minute. It samples the height, stored history mode, fold
@@ -4393,8 +4507,10 @@ correctly indexed view of the same Polygon deployment.
   (#2806 step B, with the Builder queue's move to the native curation read)
   must refuse while `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
-  below all 0).
-- **Counts.** `/v1/indexes` reports `curations`, read in one snapshot:
+  below all 0). That refusal counts live (`repair_counts`), or reads the
+  status summary below only while it is fresh and counted on the current
+  walk: a stale, foreign or absent summary never satisfies it.
+- **Counts.** `/v1/indexes` reports `curations`, counted in one snapshot:
   - `rowless`: candidates with no row;
   - `unresolved`: candidates with a row not resolved;
   - `unchecked`: candidates resolved with a NULL curator before the strict
@@ -4408,13 +4524,48 @@ correctly indexed view of the same Polygon deployment.
   - `deferred`;
   - the scan.
 
+  A job of its own, `curation-status-summary` (fleet-wide, on a node that
+  runs the Polygon mainnet collections index), counts them every thirty
+  seconds into one row (`shop.curation_status`), counted and written on one
+  snapshot with the walk it counted (owner generation, epoch) and when. All
+  of a refresh, from the wait for a connection to the commit, runs within
+  ten seconds of one deadline. The collections walk never waits for it, and
+  an RPC outage that stops the walk's gate doesn't stop it: the counts are
+  the database's alone. A pass that fails or panics is logged and the next
+  one runs on time. The public route never reads the history:
+  `/v1/indexes` reads that row and adds `computedAt`, `ageSeconds` and
+  `stale`. A summary older than five minutes (compared on the timestamps;
+  only `ageSeconds` is whole seconds), or counted on another walk, is
+  served with every count unknown and `stale` set; the next refresh
+  rewrites one counted on another walk, without waiting out the thirty
+  seconds. There is no fallback to counting the history once a summary
+  exists: a summary goes stale only when its refresh keeps failing, which
+  means the database is failing, and a read of the history would fail the
+  same way. Every answer carries `stale`,
+  `computedAt` and `ageSeconds`, whichever way it was read: `stale` is true
+  whenever the counts are unknown, and the time and age are null when the
+  counts were read live or could not be read. The summary is for display:
+  no decision reads it.
+
   A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor. One read serves the `/v1/indexes` calls of
-  thirty seconds for its database (host, port, socket and name, which is
-  the user's own when the connection names none); a call
-  waits only on the read in flight for its own database. A read that takes
-  more than two seconds, the wait for a connection included, answers null
-  counts, and serves only five seconds.
+  collections walk has no cursor. A `/v1/indexes` call has two seconds in
+  all, on one deadline: the summary's read, then, on a node with no summary
+  yet, the wait on a read of the history in flight and that read itself. A
+  summary that can't be read in time, or at all, answers null counts; the
+  history is read only when there is no summary. That read serves the calls
+  of thirty seconds for its database (host, port, socket and name, which is
+  the user's own when the connection names none), and a call waits only on
+  the read in flight for its own database. One that runs out of time
+  answers null counts and serves only five seconds.
+
+  Both the refresh and the status reads set PostgreSQL's statement and lock
+  timeouts to the time left before every statement, since a timeout restarts
+  with each statement. A statement still running at the deadline is
+  cancelled by the server, so a call that gave up leaves no connection
+  waiting on a lock behind it. The refresh commits with
+  `synchronous_commit = local`: no timeout ends a wait for a synchronous
+  standby, and the summary is for display and counted again by the next
+  refresh, so its commit waits for none.
 
   The Builder's queue reads per-collection readiness, not these counts.
 - **Workload.** Two statements read the candidates' whole history:
@@ -4422,9 +4573,11 @@ correctly indexed view of the same Polygon deployment.
   run the shared candidates rule: every pre-start `set_approved` event, and a
   window over every `add_item` and `rescue_item` event, by item.
   - **Where they run.** `rowless_candidates` runs once per gate attempt that
-    has work; the negatives check reuses its rows. `repair_counts` runs once
-    per `/v1/indexes` read (shared for thirty seconds, cut at two) and once at
-    startup on an owner without a subgraph.
+    has work; the negatives check reuses its rows. `repair_counts` runs in
+    the status summary's job, every thirty seconds (cut at ten), and once at
+    startup on an owner without a subgraph. It runs on a
+    `/v1/indexes` read only on a node with no summary yet (shared for thirty
+    seconds, cut at two).
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
     (`debt_checked_at`), this one reads nothing else. Otherwise it checks
@@ -4449,7 +4602,11 @@ correctly indexed view of the same Polygon deployment.
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
     160 ms. They read about 66,000 rows through
     `collection_event_replay_idx` (`kind <> 'issue'`) and sort them for the
-    window.
+    window. Re-measured with the strict rule's counts, `repair_counts` takes
+    90 to 101 ms. Carrying only each candidate's position and collection
+    through the rule measured the same: the planner already drops the
+    columns the counts don't read. So the rule keeps one shape for every
+    reader.
   - **No new index.** A partial index on `(network, contract_address,
     item_id, block_number, log_index) WHERE kind IN ('add_item',
     'rescue_item')` measured no gain: 100 to 110 ms with it, because the
@@ -5614,6 +5771,25 @@ builds it from its own indexes.
   validators, even to a conditional request), naming the source the build
   recorded, or the grid itself (`map-grid`, no `configure`) before any
   build has.
+- **Parcel metadata reads** (`land_map::parcel_data`, through
+  `ShopLandMarket::parcel_data`): each parcel document request
+  (`/v2/parcels/{x}/{y}`, the LAND registry's
+  `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg)
+  that the HTTP caches do not answer needs the LAND's data document. It is
+  read on one pooled connection and in one statement: the nft index's
+  publication on Ethereum and the LAND's `shop.land_data` row by primary
+  key. The trades sources do not gate it. Each process reuses an answer for
+  60 s (8,192 tokens at most), runs at most 4 reads at once (a request waits
+  2 s for a slot), and after a refused or failed read makes none for 5 s,
+  so a burst of uncached requests, or one during an outage, costs the
+  shared pool little. The parcel takes that row's name (`Parcel x,y` when
+  empty or absent) and description (`""`). The document is read apart from
+  the grid, so the grid stamp never validates it: a parcel document carries
+  its cache policy without `Last-Modified` and is never 304. Without an
+  answer (no reader, the index not published, a database error, no slot)
+  it takes the tile's name and an empty description with `no-store`. The
+  OpenSea resolver serves that answer without storing it, and prefers a
+  stored answer, even a stale one.
 - **Write:** the stored row is the grid's revision. `etag` holds the hex
   SHA-256 of the body a build stored (the canonical JSON, tiles in key
   order), and `last_updated_at` its stamp, which only grows. A pass reads
