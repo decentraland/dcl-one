@@ -194,17 +194,26 @@ pub(super) async fn run_with_budget(
             break;
         };
         if size == 1 {
-            return Err(error);
+            super::sale_history::REPAIR_FAILURES
+                .handle([owner.indexer, owner.net.db_name()])
+                .increment(1);
+            return Err(error.context("single-key Ethereum bid refold timed out"));
         }
         // A timeout may race COMMIT or a successor worker. Change only the
         // checkpoint that timed out and never move the resume key here.
-        let remaining = until.saturating_duration_since(Instant::now());
+        // An abandoned SQL statement can still own the cursor for the rest
+        // of its server timeout. Queue behind it. If this pass ends first,
+        // the next pass starts with a full recovery window at the same key.
+        let recovery = until
+            .saturating_duration_since(Instant::now())
+            .min(page_budget + Duration::from_millis(100));
         let resize = async {
             let mut tx = pool.begin().await?;
             sqlx::query(
-                "SELECT set_config('statement_timeout','80ms',true),
-                                set_config('lock_timeout','15ms',true)",
+                "SELECT set_config('statement_timeout',$1,true),
+                                set_config('lock_timeout',$1,true)",
             )
+            .bind(format!("{}ms", recovery.as_millis().max(1)))
             .execute(&mut *tx)
             .await?;
             owner.check(&mut tx).await?;
@@ -221,7 +230,18 @@ pub(super) async fn run_with_budget(
             tx.commit().await?;
             anyhow::Ok(())
         };
-        tokio::time::timeout(remaining.min(Duration::from_millis(100)), resize).await??;
+        match tokio::time::timeout(recovery, resize).await {
+            Err(_) => break,
+            Ok(Err(e))
+                if e.downcast_ref::<sqlx::Error>()
+                    .and_then(sqlx::Error::as_database_error)
+                    .and_then(|db| db.code())
+                    .is_some_and(|code| matches!(code.as_ref(), "55P03" | "57014")) =>
+            {
+                break;
+            }
+            Ok(result) => result?,
+        }
     }
     Ok(())
 }

@@ -3563,7 +3563,8 @@ cursor, one archive window of the two topics per published pass with spare
 log budget, from deployment block 7,270,906 (marketplace-squid-core
 85c6832e96e5459b37f0f315b8e384693684e12d, `start-blocks.ts`) up to the first
 window the upgraded walk read. The forward walk and its folds go on
-meanwhile; sales accounting never reads the repair. A repaired creation sits below every forward fold's `since`.
+meanwhile. Sales accounting reads independently of the repair. A repaired
+creation sits below every forward fold's `since`.
 The last archive window therefore commits its events and a private
 `shop.ethereum_bid_refold` checkpoint together. It leaves the public
 `ethereum_bid_history` position below its ceiling. An empty non-mint
@@ -3578,6 +3579,10 @@ upsert uses the forward fold's bid status, fingerprint and seller rules.
 Committing releases the cursor and saves the last examined key, including
 an acceptance-only key with no creation to project. On a full-page timeout
 the worker halves the durable page size and retries from the same key.
+If one key still times out, the worker increments
+`catalyst_index_sales_repair_failures_total` for Ethereum sales and logs
+the failure. Inspect the active checkpoint and the next key's query plan
+for lock or index pressure. The next pass retries that key after recovery.
 Normal forward folds continue to handle new events and competing bidders.
 
 The last page raises the archive position to its ceiling and deletes the

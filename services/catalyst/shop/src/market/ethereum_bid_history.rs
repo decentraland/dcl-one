@@ -388,8 +388,11 @@ pub(super) async fn step(
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
-    if staged {
-        super::ethereum_bid_refold::run(pool, owner).await?;
+    if staged && let Err(error) = super::ethereum_bid_refold::run(pool, owner).await {
+        if error.is::<super::chain_walk::Fenced>() {
+            return Err(error);
+        }
+        tracing::warn!(%error, "committed bid archive window, key refold will retry");
     }
     Ok(requests)
 }

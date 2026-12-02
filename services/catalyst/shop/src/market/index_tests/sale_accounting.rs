@@ -2523,10 +2523,15 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     sqlx::raw_sql("UPDATE shop.ethereum_bid_refold SET page_size=4;
         CREATE TABLE hold_smaller_page ();
         INSERT INTO hold_smaller_page DEFAULT VALUES;
+        CREATE SEQUENCE timed_out_bid_statement;
         CREATE FUNCTION hold_bid_page() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
           IF NEW.pages=1 AND NEW.pages<>OLD.pages THEN
-            IF NEW.page_size>2 THEN RAISE EXCEPTION 'injected page timeout' USING ERRCODE='57014'; END IF;
+            IF NEW.page_size>2 THEN
+              PERFORM pg_sleep(1.3);
+              PERFORM nextval('timed_out_bid_statement');
+              RETURN NEW;
+            END IF;
             IF EXISTS (SELECT FROM hold_smaller_page) THEN
                 RAISE EXCEPTION 'yield before the resized page' USING ERRCODE='55P03';
             END IF;
@@ -2537,19 +2542,41 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
         END $$;
         CREATE TRIGGER hold_page BEFORE UPDATE ON shop.ethereum_bid_refold FOR EACH ROW EXECUTE FUNCTION hold_bid_page()")
         .execute(pool).await.unwrap();
-    // Finish the rollback/resize before introducing a competing writer.
-    // Retry an interrupted recovery just as another supervisor pass would.
+    // Pool contention consumes the first 1.2 s of each 2 s client deadline.
+    // The oversized checkpoint statement can finish its 1.3 s sleep inside
+    // PostgreSQL's later 1.8 s deadline. Its sequence survives rollback.
+    let repair_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    async fn delayed_pass(pool: &sqlx::PgPool, owner: &chain_walk::Owner) {
+        let held = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+        let release = async move {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            drop(held);
+        };
+        let run = ethereum_bid_refold::run_with_budget(
+            pool,
+            owner,
+            Duration::from_secs(8),
+            Duration::from_secs(2),
+        );
+        let ((), result) = tokio::join!(release, run);
+        result.unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let result=ethereum_bid_refold::run_with_budget(pool,&owner,Duration::from_secs(90),Duration::from_secs(30)).await;
-            if let Err(e)=result {
-                let code=e.downcast_ref::<sqlx::Error>().and_then(sqlx::Error::as_database_error).and_then(|e|e.code());
-                assert!(e.is::<tokio::time::error::Elapsed>() || matches!(code.as_deref(),Some("55P03"|"57014")), "{e:#}");
+            delayed_pass(&repair_pool, &owner).await;
+            let state: (i64, i32, i64, bool) = sqlx::query_as(
+                "SELECT pages,page_size,(SELECT count(*) FROM shop.nft_bid),
+                        (SELECT is_called FROM timed_out_bid_statement) FROM shop.ethereum_bid_refold"
+            ).fetch_one(pool).await.unwrap();
+            assert_eq!((state.0, state.2), (0, 0));
+            if state.1 == 2 {
+                assert!(state.3, "the timed-out PostgreSQL statement finished before resize");
+                break;
             }
-            let state:(i64,i32,i64)=sqlx::query_as("SELECT pages,page_size,(SELECT count(*) FROM shop.nft_bid) FROM shop.ethereum_bid_refold")
-                .fetch_one(pool).await.unwrap();
-            assert_eq!((state.0,state.2),(0,0));
-            if state.1==2 {break;}
         }
     }).await.expect("the aborted page retained the smaller size");
     sqlx::query("DELETE FROM hold_smaller_page")
@@ -2669,15 +2696,9 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     );
     let mut conn = pool.acquire().await.unwrap();
     assert!(!ethereum_bid_history::complete_on(&mut conn).await.unwrap());
-    // Several two-key pages complete in this one invocation with the new owner.
-    ethereum_bid_refold::run_with_budget(
-        pool,
-        &successor,
-        Duration::from_secs(90),
-        Duration::from_secs(30),
-    )
-    .await
-    .unwrap();
+    // Keep the pool delay on the successor's completing pass as well.
+    delayed_pass(&repair_pool, &successor).await;
+    repair_pool.close().await;
     assert!(ethereum_bid_history::complete_on(&mut conn).await.unwrap());
     let book = sqlx::query_as::<_, (String, String, String)>(
         "SELECT token_id::text,bidder,status FROM shop.nft_bid ORDER BY token_id,bidder",
