@@ -15639,11 +15639,11 @@
     },
     {
       "path": "library/ui/apps/shop/ChristmasBanner.module.css",
-      "sha256": "5e5962a128fc39400ef65cb6761582e81d4b7a0364414c40012d8473a8affebd"
+      "sha256": "6061d38d8187a32d9814b4dfcd5d29ae832a2600e059d0394cb069fbe882eff1"
     },
     {
       "path": "library/ui/apps/shop/ChristmasBanner.tsx",
-      "sha256": "10b0d5d74c30f3f1a94d0fd4cd0be0e1640cce1b73e92002093b55af035d0771"
+      "sha256": "3b4c8e7fb26329aad3a0eab23726d1faa53a0e56faa632ec8bef3099417a08d0"
     },
     {
       "path": "library/ui/apps/shop/ShopCartDrawer.module.css",

@@ -16,7 +16,7 @@ describe('Christmas banner', () => {
     render(<ChristmasBanner />)
     expect(screen.getByRole('heading', { name: 'Christmas is coming!' })).toBeVisible()
     expect(screen.getByRole('img', { name: 'Decorated Christmas tree' })).toBeVisible()
-    expect(screen.getByRole('link', { name: 'See more' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Jump in' })).toHaveAttribute(
       'href',
       '/play/?position=0,0'
     )

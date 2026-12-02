@@ -62,6 +62,23 @@
   stroke-width: 4;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .tree {
+    transform-origin: 50% 90%;
+    animation: treeSway 4s ease-in-out infinite;
+  }
+
+  @keyframes treeSway {
+    0%,
+    100% {
+      transform: rotate(-2deg);
+    }
+    50% {
+      transform: rotate(2deg);
+    }
+  }
+}
+
 @media (max-width: 768px) {
   .banner {
     display: grid;

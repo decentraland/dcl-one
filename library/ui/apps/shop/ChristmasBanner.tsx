@@ -69,7 +69,7 @@ export function ChristmasBanner() {
         tone="danger"
         size="md"
       >
-        See more
+        Jump in
       </Button>
       <CloseButton
         className={styles.close}
