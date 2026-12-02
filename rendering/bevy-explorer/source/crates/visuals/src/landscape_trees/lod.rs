@@ -165,9 +165,7 @@ pub(crate) struct ImpostorsEnabled(pub bool);
 
 impl Default for ImpostorsEnabled {
     fn default() -> Self {
-        // DIAGNOSTIC (temporary): off on the web build, to tell whether the impostors are what
-        // lengthens the stall on entering a realm in the e2e run
-        Self(!cfg!(target_arch = "wasm32"))
+        Self(true)
     }
 }
 

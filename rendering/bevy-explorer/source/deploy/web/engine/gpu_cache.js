@@ -23,7 +23,7 @@ let diagLastBeat = performance.now();
 setInterval(() => {
   const now = performance.now();
   if (now - diagLastBeat > 1000) {
-    console.log(`[Diag] gpu thread (${diagThread}) blocked ${Math.round(now - diagLastBeat)} ms`);
+    console.log(`[Diag] thread ${diagThread} "${self.name ?? ""}" blocked ${Math.round(now - diagLastBeat)} ms (gpu device here: ${gpuSessionState.device !== undefined})`);
   }
   diagLastBeat = now;
 }, 250);

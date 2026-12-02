@@ -51,7 +51,7 @@ export interface ScenarioOptions {
 export const DEFAULT_SCENARIO_TIMEOUT_MS = 180_000
 
 /** How many of the page's last console lines a failed scenario keeps. */
-export const CONSOLE_TAIL_LINES = 200
+export const CONSOLE_TAIL_LINES = 4000 // DIAGNOSTIC (temporary): 200
 /** How long the page's screenshot may take: a page that stopped answering must not hold the run. */
 export const EVIDENCE_TIMEOUT_MS = 30_000
 
