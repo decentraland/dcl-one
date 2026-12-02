@@ -1099,7 +1099,7 @@ pub async fn fetch_all_third_party_wearables(
     let mut providers = match third_party_registry::read_with_fallback(
         state,
         native_registry,
-        third_party_registry::approved_providers(&state.pool),
+        third_party_registry::approved_providers(state),
         async |url| subgraph_providers(state, url).await,
     )
     .await
@@ -1491,7 +1491,7 @@ fn integration_of(p: &ThirdPartyProvider) -> Value {
 pub async fn third_party_integrations(State(state): State<SharedState>) -> Response {
     let providers = match third_party_registry::read_api(
         &state,
-        third_party_registry::approved_providers(&state.pool),
+        third_party_registry::approved_providers(&state),
         async |url| subgraph_providers(&state, url).await,
     )
     .await

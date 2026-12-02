@@ -5167,7 +5167,7 @@ async fn account_inventory_pages_indexed_participants_and_excludes_sender_only_w
     sqlx::query(
         "INSERT INTO shop.committee_event(network,block_number,log_index,block_time,contract_address,member,is_member)
          VALUES('matic',$1-1,2,99,$2,$3,true),('matic',$1,2,100,$2,$3,false)",
-    ).bind(height).bind(super::committee_index::CONTRACTS[0]).bind(FORMER_MEMBER).execute(pool).await.unwrap();
+    ).bind(height).bind(super::committee_index::POLYGON.contracts[0]).bind(FORMER_MEMBER).execute(pool).await.unwrap();
     // A trade with an unsupported token proves both parties. The payer
     // has no other evidence and paid for a different NFT recipient.
     let assets = json!({
