@@ -530,12 +530,13 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
       const { url, orderId } = order;
       const open = url ? () => window.location.assign(url) : orderId ? () => navigate(`/shop/credits?order=${encodeURIComponent(orderId)}`) : null;
       if (!open) throw new Error("The checkout returned neither a redirect nor an order.");
-      stashNameResume(name);
+      const saved = stashNameResume(name);
       try {
         open();
       } catch (e) {
         // A navigation that throws opens no checkout: the NAME this attempt just saved would reopen on a later visit.
-        clearNameResume();
+        // A write that failed saved nothing, and the NAME still there is another checkout's.
+        if (saved) clearNameResume();
         throw e;
       }
     } catch (e) {

@@ -242,6 +242,28 @@ describe("the NAME buy dialog", () => {
     vi.unstubAllGlobals();
   });
 
+  it("a top-up whose NAME could not be saved and whose redirect throws leaves another checkout's NAME alone", async () => {
+    const assign = vi.fn(() => {
+      throw new TypeError("Invalid URL");
+    });
+    vi.stubGlobal("location", { ...window.location, assign });
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { body: { orderId: "o1", url: "https://[" } } } });
+    const dialog = await open();
+    const button = await within(dialog).findByRole("button", { name: "Buy Credits" });
+    // Another checkout saved its NAME, and the storage is now full: this attempt's write fails.
+    sessionStorage.setItem(RESUME_NAME_KEY, "Mira");
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === RESUME_NAME_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    fireEvent.click(button);
+    expect(await within(dialog).findByText(/We couldn't start the Credits checkout/)).toBeInTheDocument();
+    expect(assign).toHaveBeenCalledWith("https://[");
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBe("Mira");
+    vi.unstubAllGlobals();
+  });
+
   it("a top-up whose dialog goes while its order is signed sends no order and opens no checkout", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
