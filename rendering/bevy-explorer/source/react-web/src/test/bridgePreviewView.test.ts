@@ -72,10 +72,13 @@ describe("the Backpack's camera", () => {
     for (const fov of [8, 10, 18, 26.5, 27]) expect(fovForRange(rangeForFov(fov, BODY), BODY)).toBeCloseTo(fov, 9)
   })
 
-  it('zooms about 3.5 degrees a notch, less for each unit of a larger turn, and in the direction of the wheel', () => {
+  it('zooms about 3.5 degrees a notch, the same for a turn in one amount or in many, and in the direction of the wheel', () => {
     expect(scrolledFov(26.5, 6)).toBeCloseTo(26.5 - Math.pow(6, 0.7), 9)
     expect(scrolledFov(20, -6)).toBeCloseTo(20 + Math.pow(6, 0.7), 9)
-    expect(26.5 - scrolledFov(26.5, 12)).toBeLessThan(2 * (26.5 - scrolledFov(26.5, 6)))
+    expect(scrolledFov(26.5, 12)).toBeCloseTo(scrolledFov(scrolledFov(26.5, 6), 6), 9)
+    let fine = 26.5
+    for (let i = 0; i < 25; i++) fine = scrolledFov(fine, 0.24)
+    expect(fine).toBeCloseTo(scrolledFov(26.5, 6), 9)
     expect(scrolledFov(20, 0)).toBe(20)
     expect(scrolledFov(20, Number.NaN)).toBe(20)
   })

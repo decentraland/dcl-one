@@ -28,8 +28,8 @@ export function shiftWithin(f: { range: number }, z: number, shift: number): num
  *  steps in degrees. The whole body, the widest and the tightest view the wheel reaches, below which a drag moves
  *  the view up and down, and above which zooming out brings it back to the whole body's height. */
 export const BACKPACK_FOV = { body: 26.5, widest: 27, tightest: 8, pan: 20, recentre: 10 }
-/** A wheel's amount counts for less the larger it is: degrees = amount ^ this. */
-const SCROLL_DAMPENING = 0.7
+/** Degrees per unit of the wheel's amount: about 3.5 a notch. */
+const SCROLL_DEGREES = Math.pow(6, 0.7) / 6
 /** How fast the view follows the wheel: the share of the way left that it covers is 1 − e^(−this × seconds). */
 export const SCROLL_FOLLOW = 3.5
 /** Metres the view's centre moves per pixel dragged (on the 1080-high canvas, the avatar at twice its size). */
@@ -55,7 +55,7 @@ export function fovForRange(range: number, bodyRange: number): number {
  *  and the widest. */
 export function scrolledFov(fov: number, delta: number): number {
   if (!Number.isFinite(delta) || delta === 0) return fov
-  const next = fov - Math.sign(delta) * Math.pow(Math.abs(delta), SCROLL_DAMPENING)
+  const next = fov - delta * SCROLL_DEGREES
   return Math.min(BACKPACK_FOV.widest, Math.max(BACKPACK_FOV.tightest, next))
 }
 

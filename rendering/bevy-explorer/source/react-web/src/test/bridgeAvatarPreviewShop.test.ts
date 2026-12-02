@@ -201,6 +201,19 @@ describe("the Backpack's camera", () => {
     settle(apart)
     expect(apart.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - 5 * STEP, BODY), 6)
 
+    const batched = await openShop(null)
+    batched.emit({ kind: 'previewScroll', delta: 30 } as PageToScene)
+    settle(batched)
+    expect(batched.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - 5 * STEP, BODY), 6)
+
+    const fine = await openShop(null)
+    for (let i = 0; i < 25; i++) {
+      fine.emit({ kind: 'previewScroll', delta: 0.24 } as PageToScene)
+      fine.frame(1 / 60)
+    }
+    settle(fine)
+    expect(fine.camera()).toBeCloseTo(rangeForFov(BACKPACK_FOV.body - STEP, BODY), 6)
+
     const past = await openShop(null)
     for (let i = 0; i < 12; i++) past.emit({ kind: 'previewScroll', delta: 6 } as PageToScene)
     settle(past)
