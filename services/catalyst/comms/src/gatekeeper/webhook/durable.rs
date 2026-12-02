@@ -2901,6 +2901,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stored_leave_cannot_authorize_an_unobserved_rejoin() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let s = state(pool.clone());
+        let room = community(&pool).await;
+        let at = chrono::Utc::now().timestamp_millis();
+        let deadline = crate::casts::unix_secs() + 300;
+        admit(&s, &event("joined", &room, "PA_old", true, at, 0), deadline)
+            .await
+            .unwrap();
+        admit(
+            &s,
+            &event("left", &room, "PA_old", false, at + 1, 0),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let before: (String, bool, i64) = sqlx::query_as(
+            "SELECT participant_sid,left_room,observation_revision FROM social.livekit_webhook_sessions"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!((&before.0, before.1), (&"PA_old".to_owned(), true));
+        // The same authenticated room SID and a prior leave do not prove this
+        // different physical participant SID, including a delayed old join.
+        assert_eq!(
+            admit(
+                &s,
+                &event("returning", &room, "PA_new", true, at + 2, 0),
+                deadline
+            )
+            .await
+            .unwrap_err()
+            .code,
+            503
+        );
+        let after: (String, bool, i64) = sqlx::query_as(
+            "SELECT participant_sid,left_room,observation_revision FROM social.livekit_webhook_sessions"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, before);
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_events WHERE event_id='returning')"
+        ).fetch_one(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn unknown_or_changed_endpoint_cannot_authorize_session_replacement() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;

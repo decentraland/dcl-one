@@ -23,7 +23,10 @@ SID requires positive live participant evidence and an unchanged SQL observation
 guard after the read. Store-backed participant inventories cannot supply that
 evidence. The operator declares the exact API endpoint in
 `LIVEKIT_LIVE_PARTICIPANTS_API_URL` after establishing its live-read capability;
-URL matching does not verify the remote configuration. Unknown or ambiguous
+Every serve that accepts authenticated LiveKit webhooks requires this declaration
+to match its RoomService API URL at startup. Operators verify the effective
+LiveKit configuration before supplying the declaration. LiveKit does not advertise
+the active participant-reader mode through RoomService. Unknown or ambiguous
 evidence keeps the replacement retryable. A modern signed
 room SID and an explicitly ACTIVE participant bind the fact to its incarnation.
 A legacy event may reuse its established exact participant/incarnation binding;
@@ -126,7 +129,8 @@ The supported participant observation path is self-hosted LiveKit with
 and development package 1.13.11 route to the live room reader in that mode.
 The development launcher sets the server flag and matching application
 declaration. External deployments must establish that capability themselves.
-The default stored reader and unverified managed endpoints remain unknown and
-return retryable unavailability for dependent replacements. `ListRooms` is not
+Operators must verify equivalent live reads before enabling webhooks on managed
+endpoints. At runtime an unavailable live reader keeps dependent replacements
+retryable. `ListRooms` is not
 an incarnation authority. This source contract does not establish deployment
 readiness or a running-stack result.

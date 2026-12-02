@@ -2996,7 +2996,8 @@ followed by an unchanged identity observation revision and room incarnation
 revision in the admission transaction. The live-read capability must be
 established for the configured endpoint and declared through
 `LIVEKIT_LIVE_PARTICIPANTS_API_URL`; matching that declaration does not verify
-the remote server mode. The supported self-hosted reader uses
+the remote server mode. A serve that accepts authenticated webhooks checks this
+prerequisite at startup. The supported self-hosted reader uses
 `api.enable_psrpc_for_get_list_participants: true` and requires an explicitly
 ACTIVE exact participant. A store-backed inventory is insufficient.
 Its authenticated room SID supplies the incarnation binding; `ListRooms` does
