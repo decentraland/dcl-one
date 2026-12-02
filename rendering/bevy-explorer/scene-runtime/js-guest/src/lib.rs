@@ -607,6 +607,7 @@ pub extern "C" fn dcl_on_start() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn dcl_on_update(dt: f64) -> i32 {
+    jit::on_tick();
     enter(|guest| &guest.update, (dt,))
 }
 
@@ -642,4 +643,18 @@ pub extern "C" fn dcl_profile_stop() {
             }
         }
     })
+}
+
+/// Optional host hook to adjust the unified host-stack byte budget (defaults to 768 KiB for web;
+/// native hosts with a 4 MiB Wasm stack may raise this before running scripts).
+#[no_mangle]
+pub extern "C" fn dcl_set_stack_budget(bytes: u32) {
+    unsafe { jit::qjs_jit_set_stack_limit(bytes) };
+}
+
+/// Optional host hook to adjust the JIT hotness threshold (calls + 8 * loop back-edges;
+/// 0 disables JIT compilation).
+#[no_mangle]
+pub extern "C" fn dcl_set_jit_threshold(threshold: u32) {
+    unsafe { jit::qjs_jit_set_compile_threshold(threshold) };
 }

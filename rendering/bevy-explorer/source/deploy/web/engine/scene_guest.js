@@ -374,5 +374,8 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
           return noted;
         },
       }),
+    ...(guest.dcl_set_jit_threshold && {
+      setJitThreshold: (threshold) => enter(() => guest.dcl_set_jit_threshold(threshold)),
+    }),
   };
 }

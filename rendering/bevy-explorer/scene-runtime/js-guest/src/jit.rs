@@ -8,6 +8,7 @@
 
 #![allow(dead_code, non_upper_case_globals)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::jit_ops::*;
@@ -62,6 +63,8 @@ struct JitLayout {
     fast_frames_addr: u32,
     fast_top_addr: u32,
     fast_frame_size: u32,
+    fast_frame_cap: u32,
+    stack_rem_addr: u32,
     off_fast_scratch: u32,
     fast_calls_addr: u32,
     off_js_sf: u32,
@@ -78,6 +81,15 @@ struct JitLayout {
     off_js_func_obj: u32,
     off_js_argv: u32,
     off_js_argc: u32,
+    off_vr_pvalue: u32,
+    cproto_f_f: u32,
+    cproto_f_f_f: u32,
+    fn_math_sqrt: u32,
+    fn_math_fabs: u32,
+    fn_math_floor: u32,
+    fn_math_ceil: u32,
+    fn_math_trunc: u32,
+    fn_math_min_max: u32,
 }
 
 #[repr(C)]
@@ -93,6 +105,7 @@ struct JitFnInfo {
     var_ref_count: u32,
     func_kind: u32,
     is_strict_mode: u32,
+    from_jit: u32,
 }
 
 extern "C" {
@@ -104,6 +117,10 @@ extern "C" {
         count: u32,
     ) -> *mut u8;
     fn qjs_jit_set_fast_fn(b: *mut std::ffi::c_void, idx: i32);
+    fn qjs_jit_set_frame_bytes(b: *mut std::ffi::c_void, bytes: u32);
+    pub(crate) fn qjs_jit_set_stack_limit(bytes: u32);
+    pub(crate) fn qjs_jit_set_compile_threshold(threshold: u32);
+    pub(crate) fn qjs_jit_on_tick();
     fn qjs_jit_throw_stack_overflow(ctx: u32);
     fn qjs_jit_build_backtrace(ctx: u32, sf: u32);
     fn qjs_jit_free_zero(ctx: u32, v: u64);
@@ -196,6 +213,7 @@ extern "C" {
         count: u32,
     ) -> u32;
     fn qjs_jit_new_object_shape(ctx: u32, sh: u32) -> u64;
+    fn qjs_jit_math_hint(ctx: *mut std::ffi::c_void, atom: u32) -> i32;
 }
 
 // Exported thin wrappers from `js_guest.wasm` so the host passes them to JIT chunks under `"e"`.
@@ -273,6 +291,15 @@ pub extern "C" fn jit_typeof_is(ctx: u32, val: u64, want_func: i32) -> i32 {
 }
 #[no_mangle]
 pub extern "C" fn jit_stat(which: u32) -> u32 {
+    if which == 6 {
+        return COMBINED.with(|c| c.borrow().entries.len() as u32);
+    }
+    if which == 7 {
+        return COMBINED.with(|c| c.borrow().last_wasm_bytes as u32);
+    }
+    if which == 8 {
+        return COMBINED.with(|c| c.borrow().total_specialized_sites as u32);
+    }
     let mut s = [0u32; 6];
     unsafe { qjs_jit_stats(s.as_mut_ptr()) };
     s.get(which as usize).copied().unwrap_or(0)
@@ -575,6 +602,8 @@ const FN_NEW_OBJECT_SHAPE: u32 = 50;
 const NUM_IMPORTS: u32 = 51;
 
 const SIG_FAST_BASE: u32 = 27; // 27..=31 for fast_0..=fast_4
+const SIG_F64_F64: u32 = 37;
+const SIG_F64_F64_F64: u32 = 38;
 
 // Signature table
 const SIGS: &[(&[u8], &[u8])] = &[
@@ -615,6 +644,8 @@ const SIGS: &[(&[u8], &[u8])] = &[
     (&[I32, I64, I32, I32], &[I32]), // 34: [post_inc_dec]
     (&[I32, I64, I64, I64, I64, I64, I64, I64, I64], &[I64]), // 35: fast_6
     (&[I32, I32, I32, I64, I64], &[]), // 36: [exc_close_iter]
+    (&[F64], &[F64]),      // 37: [f64 -> f64 (Math.*)]
+    (&[F64, F64], &[F64]), // 38: [f64, f64 -> f64 (Math.atan2/pow)]
 ];
 
 const IMPORTS: &[(&str, u32)] = &[
@@ -671,12 +702,63 @@ const IMPORTS: &[(&str, u32)] = &[
     ("jit_new_object_shape", 18),
 ];
 
+// Fixed index of the shared cold refcount-decrement helper inside every compiled module
+// (always defined first, right after imports, so all compiled function bodies are position-independent).
+const FN_FREE_RC: u32 = NUM_IMPORTS;
+
+fn emit_free_rc_body() -> Vec<u8> {
+    // params: 0=ctx(i32), 1=v(i64) [caller already checked v >= REFCOUNT_MIN]
+    // locals: 2=p(i32), 3=rc(i32)
+    let mut c = Vec::with_capacity(48);
+    push_u32(&mut c, 1);
+    push_u32(&mut c, 2);
+    c.push(I32);
+    c.push(0x20);
+    push_u32(&mut c, 1);
+    c.push(0xa7);
+    c.push(0x41);
+    push_i32(&mut c, -4);
+    c.push(0x6a);
+    c.push(0x22);
+    push_u32(&mut c, 2);
+    c.push(0x20);
+    push_u32(&mut c, 2);
+    c.push(0x28);
+    c.push(2);
+    push_u32(&mut c, 0);
+    c.push(0x41);
+    push_i32(&mut c, 1);
+    c.push(0x6b);
+    c.push(0x22);
+    push_u32(&mut c, 3);
+    c.push(0x36);
+    c.push(2);
+    push_u32(&mut c, 0);
+    c.push(0x20);
+    push_u32(&mut c, 3);
+    c.push(0x41);
+    push_i32(&mut c, 0);
+    c.push(0x4c); // i32.le_s
+    c.push(0x04);
+    c.push(VOID);
+    c.push(0x20);
+    push_u32(&mut c, 0);
+    c.push(0x20);
+    push_u32(&mut c, 1);
+    c.push(0x10);
+    push_u32(&mut c, FN_FREE_ZERO);
+    c.push(0x0b); // end if rc<=0
+    c.push(0x0b); // end fn
+    c
+}
+
 struct WasmBuf {
     code: Vec<u8>,
     layout: JitLayout,
     info: JitFnInfo,
     is_fast: bool,
     for_of_depths: Vec<usize>,
+    max_exc_depth: usize,
     block_depth: u32,
     // Local indices (computed from shift = 0 for `f`, 1 + fast_arity for `g`)
     l_ctx: u32,
@@ -700,6 +782,7 @@ struct WasmBuf {
     var_base: u32,
     f0: u32,
     f1: u32,
+    frame_bytes: u32,
 }
 
 impl WasmBuf {
@@ -712,12 +795,15 @@ impl WasmBuf {
         } else {
             var_base
         };
+        let f1 = f0 + 1;
+        let frame_bytes = 176 + 9 * (f1 + 1);
         Self {
-            code: Vec::with_capacity(info.bc_len as usize * 12 + 256),
+            code: Vec::with_capacity(info.bc_len as usize * 6 + 256),
             layout,
             info,
             is_fast,
             for_of_depths,
+            max_exc_depth: 0,
             block_depth: 0,
             l_ctx: 0,
             l_js: 1,
@@ -739,7 +825,8 @@ impl WasmBuf {
             stack_base,
             var_base,
             f0,
-            f1: f0 + 1,
+            f1,
+            frame_bytes,
         }
     }
 
@@ -940,31 +1027,15 @@ impl WasmBuf {
         self.end();
     }
 
-    // Inline `JS_FreeValue(ctx, val)` where val is in `val_local` (uses l_t0, l_t1).
+    // Inline refcount guard + cold module-local dec-and-free helper (zero calls for ints/floats/bools!).
     fn emit_free(&mut self, val_local: u32) {
         self.local_get(val_local);
         self.i64_const(REFCOUNT_MIN);
         self.op(0x5a); // i64.ge_u
         self.if_(VOID);
-        self.local_get(val_local);
-        self.op(0xa7);
-        self.i32_const(-4);
-        self.op(0x6a);
-        self.local_tee(self.l_t0);
-        self.local_get(self.l_t0);
-        self.i32_load(0);
-        self.i32_const(1);
-        self.op(0x6b);
-        self.local_tee(self.l_t1);
-        self.i32_store(0);
-        self.local_get(self.l_t1);
-        self.i32_const(0);
-        self.op(0x4c); // i32.le_s
-        self.if_(VOID);
         self.local_get(self.l_ctx);
         self.local_get(val_local);
-        self.call(FN_FREE_ZERO);
-        self.end();
+        self.call(FN_FREE_RC);
         self.end();
     }
 
@@ -995,6 +1066,13 @@ impl WasmBuf {
         self.i32_load(0);
         self.i32_const(1);
         self.op(0x6b);
+        self.i32_store(0);
+        // jit_stack_rem += frame_bytes
+        self.u32_const(self.layout.stack_rem_addr);
+        self.u32_const(self.layout.stack_rem_addr);
+        self.i32_load(0);
+        self.u32_const(self.frame_bytes);
+        self.op(0x6a);
         self.i32_store(0);
     }
 
@@ -1034,86 +1112,14 @@ impl WasmBuf {
 
     fn emit_exception(&mut self, pc_after: usize, depth: usize) {
         let pc_ptr = self.info.bc_buf as u32 + pc_after as u32;
-        if self.is_fast {
-            let for_of_depths: Vec<usize> = self
-                .for_of_depths
-                .iter()
-                .copied()
-                .filter(|&b| b + 2 < depth)
-                .collect();
-            for k in (0..depth).rev() {
-                let sk = self.slot(k);
-                if k >= 2 && for_of_depths.contains(&(k - 2)) {
-                    let s_iter = self.slot(k - 2);
-                    let s_next = self.slot(k - 1);
-                    self.local_get(sk);
-                    self.i64_const(JS_CATCH_OFFSET_0);
-                    self.op(0x51); // i64.eq
-                    self.if_(VOID);
-                    {
-                        self.local_get(self.l_ctx);
-                        self.local_get(self.l_sf);
-                        self.u32_const(pc_ptr);
-                        self.local_get(s_iter);
-                        self.local_get(s_next);
-                        self.call(FN_EXC_CLOSE_ITER);
-                        self.i64_const(JS_UNDEFINED);
-                        self.local_set(s_iter);
-                        self.i64_const(JS_UNDEFINED);
-                        self.local_set(s_next);
-                        self.i64_const(JS_UNDEFINED);
-                        self.local_set(sk);
-                    }
-                    self.else_();
-                    {
-                        self.emit_free_cold(sk);
-                    }
-                    self.end();
-                } else {
-                    self.emit_free_cold(sk);
-                }
-            }
-            self.u32_const(pc_ptr);
-            self.local_set(self.l_t3);
-            self.br(self.block_depth - 2); // -> $exc
-        } else {
-            self.spill_stack(depth);
-            let for_of_depths: Vec<usize> = self
-                .for_of_depths
-                .iter()
-                .copied()
-                .filter(|&b| b + 2 < depth)
-                .collect();
-            for b in for_of_depths.into_iter().rev() {
-                // Materialize any active fast-array sentinel so JS_CallInternal's unwinder
-                // sees a real ArrayIterator (never the bare Array!).
-                self.local_get(self.slot(b + 2));
-                self.i64_const(JS_CATCH_OFFSET_0);
-                self.op(0x51);
-                self.local_get(self.slot(b + 1));
-                self.i64_const(32);
-                self.op(0x88);
-                self.op(0xa7);
-                self.u32_const(TAG_CATCH_OFFSET);
-                self.op(0x46);
-                self.op(0x71); // i32.and
-                self.if_(VOID);
-                self.local_get(self.l_ctx);
-                self.local_get(self.l_stack_buf);
-                if b > 0 {
-                    self.u32_const((b * 8) as u32);
-                    self.op(0x6a);
-                }
-                self.call(FN_MATERIALIZE_ARRAY_ITER);
-                self.op(0x1a); // drop
-                self.end();
-            }
-            self.u32_const(pc_ptr);
-            self.local_set(self.l_t3);
-            self.u32_const(depth as u32);
-            self.local_set(self.l_t2);
-            self.br(self.block_depth - 2); // -> $exc
+        if depth > self.max_exc_depth {
+            self.max_exc_depth = depth;
         }
+        self.u32_const(pc_ptr);
+        self.local_set(self.l_t3);
+        self.u32_const(depth as u32);
+        self.local_set(self.l_t2);
+        self.br(self.block_depth - 2); // -> shared $exc
     }
 
     fn emit_deopt(&mut self, pc_at: usize, depth: usize) {
@@ -1308,126 +1314,118 @@ impl WasmBuf {
         pc_after: usize,
         exc_depth: usize,
     ) {
-        self.local_get(obj_local);
-        self.i64_const(32);
-        self.op(0x88);
-        self.op(0xa7);
-        self.local_tee(self.l_t0);
-        self.u32_const(TAG_OBJECT);
-        self.op(0x46);
-        self.if_(VOID);
+        // Deduplicated inline IC: fast hits branch to $done; single unified miss path!
+        self.block(VOID); // $done (l_v1 = owned result)
         {
-            self.local_get(obj_local);
-            self.op(0xa7);
-            self.local_tee(self.l_t1);
-            self.i32_load(self.layout.off_obj_shape);
-            self.i64_load(self.layout.off_shape_jit_id);
-            self.u32_const(ic_addr);
-            self.i64_load(0);
-            self.op(0x51);
-            self.if_(VOID);
+            self.block(VOID); // $miss
             {
-                self.u32_const(ic_addr);
-                self.i32_load(16);
-                self.local_tee(self.l_t2);
-                self.i32_const(1);
-                self.op(0x46);
-                self.if_(VOID);
+                self.block(I64); // $hit (unowned value -> dup + br $done)
                 {
-                    self.local_get(self.l_t1);
-                    self.i32_load(self.layout.off_obj_prop);
-                    self.u32_const(ic_addr);
-                    self.i32_load(8);
-                    self.i32_const(3);
-                    self.op(0x74);
-                    self.op(0x6a);
-                    self.i64_load(0);
-                    self.local_set(self.l_v1);
-                    self.emit_dup(self.l_v1);
-                }
-                self.else_();
-                {
-                    self.local_get(self.l_t2);
-                    self.i32_const(2);
+                    self.local_get(obj_local);
+                    self.i64_const(32);
+                    self.op(0x88);
+                    self.op(0xa7);
+                    self.local_tee(self.l_t0);
+                    self.u32_const(TAG_OBJECT);
                     self.op(0x46);
-                    self.u32_const(ic_addr);
-                    self.i32_load(12);
-                    self.u32_const(self.layout.proto_epoch_addr);
-                    self.i32_load(0);
-                    self.op(0x46);
-                    self.op(0x71);
                     self.if_(VOID);
                     {
+                        self.local_get(obj_local);
+                        self.op(0xa7);
+                        self.local_tee(self.l_t1);
+                        self.i32_load(self.layout.off_obj_shape);
+                        self.i64_load(self.layout.off_shape_jit_id);
                         self.u32_const(ic_addr);
-                        self.i64_load(24);
-                        self.local_set(self.l_v1);
-                        self.emit_dup(self.l_v1);
+                        self.i64_load(0);
+                        self.op(0x51);
+                        self.if_(VOID);
+                        {
+                            self.u32_const(ic_addr);
+                            self.i32_load(16);
+                            self.local_tee(self.l_t2);
+                            self.i32_const(1);
+                            self.op(0x46);
+                            self.if_(VOID);
+                            {
+                                self.local_get(self.l_t1);
+                                self.i32_load(self.layout.off_obj_prop);
+                                self.u32_const(ic_addr);
+                                self.i32_load(8);
+                                self.i32_const(3);
+                                self.op(0x74);
+                                self.op(0x6a);
+                                self.i64_load(0);
+                                self.br(3); // -> $hit
+                            }
+                            self.end();
+                            self.local_get(self.l_t2);
+                            self.i32_const(2);
+                            self.op(0x46);
+                            self.u32_const(ic_addr);
+                            self.i32_load(12);
+                            self.u32_const(self.layout.proto_epoch_addr);
+                            self.i32_load(0);
+                            self.op(0x46);
+                            self.op(0x71);
+                            self.if_(VOID);
+                            {
+                                self.u32_const(ic_addr);
+                                self.i64_load(24);
+                                self.br(3); // -> $hit
+                            }
+                            self.end();
+                        }
+                        self.end();
                     }
                     self.else_();
                     {
-                        self.local_get(self.l_ctx);
+                        self.local_get(self.l_t0);
+                        self.u32_const(TAG_STRING);
+                        self.op(0x46);
                         self.u32_const(ic_addr);
-                        self.local_get(obj_local);
-                        self.u32_const(atom);
-                        self.call(FN_GET_FIELD_MISS);
-                        self.local_set(self.l_v1);
-                        self.emit_check_exc(self.l_v1, pc_after, exc_depth);
+                        self.i32_load(16);
+                        self.i32_const(3);
+                        self.op(0x46);
+                        self.op(0x71);
+                        self.u32_const(ic_addr);
+                        self.i32_load(12);
+                        self.u32_const(self.layout.proto_epoch_addr);
+                        self.i32_load(0);
+                        self.op(0x46);
+                        self.op(0x71);
+                        self.if_(VOID);
+                        {
+                            self.u32_const(ic_addr);
+                            self.i64_load(24);
+                            self.br(2); // -> $hit
+                        }
+                        self.end();
                     }
                     self.end();
+                    self.br(1); // -> $miss
                 }
-                self.end();
-            }
-            self.else_();
-            {
-                self.local_get(self.l_ctx);
-                self.u32_const(ic_addr);
-                self.local_get(obj_local);
-                self.u32_const(atom);
-                self.call(FN_GET_FIELD_MISS);
-                self.local_set(self.l_v1);
-                self.emit_check_exc(self.l_v1, pc_after, exc_depth);
-            }
-            self.end();
-        }
-        self.else_();
-        {
-            self.local_get(self.l_t0);
-            self.u32_const(TAG_STRING);
-            self.op(0x46);
-            self.u32_const(ic_addr);
-            self.i32_load(16);
-            self.i32_const(3);
-            self.op(0x46);
-            self.op(0x71);
-            self.u32_const(ic_addr);
-            self.i32_load(12);
-            self.u32_const(self.layout.proto_epoch_addr);
-            self.i32_load(0);
-            self.op(0x46);
-            self.op(0x71);
-            self.if_(VOID);
-            {
-                self.u32_const(ic_addr);
-                self.i64_load(24);
+                self.end(); // end $hit (top = i64 unowned)
                 self.local_set(self.l_v1);
                 self.emit_dup(self.l_v1);
+                self.br(1); // -> $done
             }
-            self.else_();
-            {
-                self.local_get(self.l_ctx);
-                self.u32_const(ic_addr);
-                self.local_get(obj_local);
-                self.u32_const(atom);
-                self.call(FN_GET_FIELD_MISS);
-                self.local_set(self.l_v1);
-                self.emit_check_exc(self.l_v1, pc_after, exc_depth);
-            }
-            self.end();
+            self.end(); // end $miss
+            self.local_get(self.l_ctx);
+            self.u32_const(ic_addr);
+            self.local_get(obj_local);
+            self.u32_const(atom);
+            self.call(FN_GET_FIELD_MISS);
+            self.local_set(self.l_v1);
+            self.emit_check_exc(self.l_v1, pc_after, exc_depth);
         }
-        self.end();
+        self.end(); // end $done
     }
 
-    // Emit OP_call* / OP_call_method* with direct JIT-to-JIT `call_indirect` fast path for argc <= 4!
+    // Emit OP_call* / OP_call_method* with direct JIT-to-JIT fast path for argc <= 4!
+    // When `direct_target = Some((expected_g_slot, expected_g_idx))`, emits a guarded direct Wasm
+    // `call` inside the combined module so V8 TurboFan can inline the callee; otherwise records
+    // the first observed `g_slot` into `call_ic_addr` (if non-zero) and falls back to `call_indirect`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_call_op(
         &mut self,
         is_method: bool,
@@ -1435,6 +1433,9 @@ impl WasmBuf {
         argc: usize,
         pc_after: usize,
         depth: usize,
+        math_hint: u8,
+        call_ic_addr: u32,
+        direct_target: Option<(u32, u32)>,
     ) -> usize {
         let base = depth - argc - if is_method { 2 } else { 1 };
         let s_fn = self.slot(if is_method { base + 1 } else { base });
@@ -1489,20 +1490,67 @@ impl WasmBuf {
                 self.local_get(self.l_sf);
                 self.u32_const(self.info.bc_buf as u32 + pc_after as u32);
                 self.i32_store(self.layout.off_sf_cur_pc);
-                // Direct `call_indirect` into e.table (exact arity fast_0..4)!
-                self.local_get(self.l_ctx);
-                self.local_get(s_fn);
-                if is_method {
-                    self.local_get(self.slot(base));
+                if let Some((expected_g_slot, expected_g_idx)) = direct_target {
+                    self.local_get(self.l_t2);
+                    self.u32_const(expected_g_slot);
+                    self.op(0x46); // i32.eq
+                    self.if_(I64);
+                    {
+                        self.local_get(self.l_ctx);
+                        self.local_get(s_fn);
+                        if is_method {
+                            self.local_get(self.slot(base));
+                        } else {
+                            self.i64_const(JS_UNDEFINED);
+                        }
+                        for k in 0..argc {
+                            self.local_get(self.slot(args_start + k));
+                        }
+                        self.call(expected_g_idx);
+                    }
+                    self.else_();
+                    {
+                        self.local_get(self.l_ctx);
+                        self.local_get(s_fn);
+                        if is_method {
+                            self.local_get(self.slot(base));
+                        } else {
+                            self.i64_const(JS_UNDEFINED);
+                        }
+                        for k in 0..argc {
+                            self.local_get(self.slot(args_start + k));
+                        }
+                        self.local_get(self.l_t2);
+                        self.call_indirect(SIG_FAST_BASE + argc as u32);
+                    }
+                    self.end();
+                    self.local_set(self.l_v0);
                 } else {
-                    self.i64_const(JS_UNDEFINED);
+                    if call_ic_addr != 0 {
+                        self.u32_const(call_ic_addr);
+                        self.i32_load(0);
+                        self.op(0x45); // i32.eqz
+                        self.if_(VOID);
+                        self.u32_const(call_ic_addr);
+                        self.local_get(self.l_t2);
+                        self.i32_store(0);
+                        self.end();
+                    }
+                    // Direct `call_indirect` into e.table (exact arity fast_0..4)!
+                    self.local_get(self.l_ctx);
+                    self.local_get(s_fn);
+                    if is_method {
+                        self.local_get(self.slot(base));
+                    } else {
+                        self.i64_const(JS_UNDEFINED);
+                    }
+                    for k in 0..argc {
+                        self.local_get(self.slot(args_start + k));
+                    }
+                    self.local_get(self.l_t2);
+                    self.call_indirect(SIG_FAST_BASE + argc as u32);
+                    self.local_set(self.l_v0);
                 }
-                for k in 0..argc {
-                    self.local_get(self.slot(args_start + k));
-                }
-                self.local_get(self.l_t2);
-                self.call_indirect(SIG_FAST_BASE + argc as u32);
-                self.local_set(self.l_v0);
                 // Callee consumed args[0..argc]; caller frees s_fn (and s_this if method)
                 self.emit_free(s_fn);
                 if is_method {
@@ -1513,39 +1561,227 @@ impl WasmBuf {
             }
             self.else_();
             {
-                // Generic slow call via qjs_jit_call
-                for k in 0..argc {
+                // Targeted inline Math.* fast path ONLY when OP_get_field2 named a Math.* method
+                // (zero code bloat at non-Math call sites!). l_t2 is 0 here; set l_t2 = 1 if handled.
+                let emit_math1 = argc == 1 && matches!(math_hint, 1..=5 | 8);
+                let emit_math2 = argc == 2 && matches!(math_hint, 6 | 7 | 9);
+                if emit_math1 || emit_math2 {
+                    self.i32_const(0);
+                    self.local_set(self.l_t2);
+                    self.local_get(s_fn);
+                    self.i64_const(32);
+                    self.op(0x88);
+                    self.op(0xa7);
+                    self.u32_const(TAG_OBJECT);
+                    self.op(0x46);
+                    self.if_(VOID);
+                    {
+                        self.local_get(s_fn);
+                        self.op(0xa7);
+                        self.local_tee(self.l_t0);
+                        self.i32_load16_u(self.layout.off_obj_class_id);
+                        self.u32_const(self.layout.class_id_c_function);
+                        self.op(0x46);
+                        self.if_(VOID);
+                        {
+                            if emit_math1 {
+                                self.local_get(self.l_t0);
+                                self.i32_load8_u(self.layout.off_obj_cfunc_cproto);
+                                self.u32_const(self.layout.cproto_f_f);
+                                self.op(0x46);
+                                self.if_(VOID);
+                                {
+                                    self.local_get(self.l_t0);
+                                    self.i32_load(self.layout.off_obj_cfunc_fn);
+                                    self.local_set(self.l_t1);
+                                    let expected_fn = match math_hint {
+                                        1 => Some((self.layout.fn_math_sqrt, 0x9fu8)),
+                                        2 => Some((self.layout.fn_math_fabs, 0x99u8)),
+                                        3 => Some((self.layout.fn_math_floor, 0x9cu8)),
+                                        4 => Some((self.layout.fn_math_ceil, 0x9bu8)),
+                                        5 => Some((self.layout.fn_math_trunc, 0x9du8)),
+                                        _ => None,
+                                    };
+                                    let s_a0 = self.slot(args_start);
+                                    if let Some((fn_ptr, wasm_op)) = expected_fn {
+                                        self.local_get(self.l_t1);
+                                        self.u32_const(fn_ptr);
+                                        self.op(0x46);
+                                        self.if_(VOID);
+                                        {
+                                            self.emit_try_unbox_f64(s_a0, self.f0);
+                                            self.if_(VOID);
+                                            {
+                                                self.local_get(self.f0);
+                                                self.op(wasm_op);
+                                                self.local_set(self.f0);
+                                                self.emit_box_f64(self.f0);
+                                                self.local_set(self.l_v0);
+                                                self.emit_free(s_fn);
+                                                if is_method {
+                                                    let s_this = self.slot(base);
+                                                    self.emit_free(s_this);
+                                                }
+                                                self.i32_const(1);
+                                                self.local_set(self.l_t2);
+                                            }
+                                            self.end();
+                                        }
+                                        self.end();
+                                    } else {
+                                        self.emit_try_unbox_f64(s_a0, self.f0);
+                                        self.if_(VOID);
+                                        {
+                                            self.local_get(self.f0);
+                                            self.local_get(self.l_t1);
+                                            self.call_indirect(SIG_F64_F64);
+                                            self.local_set(self.f0);
+                                            self.emit_box_f64(self.f0);
+                                            self.local_set(self.l_v0);
+                                            self.emit_free(s_fn);
+                                            if is_method {
+                                                let s_this = self.slot(base);
+                                                self.emit_free(s_this);
+                                            }
+                                            self.i32_const(1);
+                                            self.local_set(self.l_t2);
+                                        }
+                                        self.end();
+                                    }
+                                }
+                                self.end();
+                            } else {
+                                let s_a0 = self.slot(args_start);
+                                let s_a1 = self.slot(args_start + 1);
+                                if math_hint == 6 || math_hint == 7 {
+                                    self.local_get(self.l_t0);
+                                    self.i32_load8_u(self.layout.off_obj_cfunc_cproto);
+                                    self.u32_const(self.layout.cproto_generic_magic);
+                                    self.op(0x46);
+                                    self.local_get(self.l_t0);
+                                    self.i32_load(self.layout.off_obj_cfunc_fn);
+                                    self.u32_const(self.layout.fn_math_min_max);
+                                    self.op(0x46);
+                                    self.op(0x71);
+                                    self.local_get(self.l_t0);
+                                    self.i32_load16_u(self.layout.off_obj_cfunc_magic);
+                                    self.i32_const(if math_hint == 7 { 1 } else { 0 });
+                                    self.op(0x46);
+                                    self.op(0x71);
+                                    self.if_(VOID);
+                                    {
+                                        self.emit_try_unbox_f64(s_a0, self.f0);
+                                        self.if_(VOID);
+                                        {
+                                            self.emit_try_unbox_f64(s_a1, self.f1);
+                                            self.if_(VOID);
+                                            {
+                                                self.local_get(self.f0);
+                                                self.local_get(self.f1);
+                                                self.op(if math_hint == 7 { 0xa5 } else { 0xa4 });
+                                                self.local_set(self.f0);
+                                                self.emit_box_f64(self.f0);
+                                                self.local_set(self.l_v0);
+                                                self.emit_free(s_fn);
+                                                if is_method {
+                                                    let s_this = self.slot(base);
+                                                    self.emit_free(s_this);
+                                                }
+                                                self.i32_const(1);
+                                                self.local_set(self.l_t2);
+                                            }
+                                            self.end();
+                                        }
+                                        self.end();
+                                    }
+                                    self.end();
+                                } else {
+                                    self.local_get(self.l_t0);
+                                    self.i32_load8_u(self.layout.off_obj_cfunc_cproto);
+                                    self.u32_const(self.layout.cproto_f_f_f);
+                                    self.op(0x46);
+                                    self.if_(VOID);
+                                    {
+                                        self.local_get(self.l_t0);
+                                        self.i32_load(self.layout.off_obj_cfunc_fn);
+                                        self.local_set(self.l_t1);
+                                        self.emit_try_unbox_f64(s_a0, self.f0);
+                                        self.if_(VOID);
+                                        {
+                                            self.emit_try_unbox_f64(s_a1, self.f1);
+                                            self.if_(VOID);
+                                            {
+                                                self.local_get(self.f0);
+                                                self.local_get(self.f1);
+                                                self.local_get(self.l_t1);
+                                                self.call_indirect(SIG_F64_F64_F64);
+                                                self.local_set(self.f0);
+                                                self.emit_box_f64(self.f0);
+                                                self.local_set(self.l_v0);
+                                                self.emit_free(s_fn);
+                                                if is_method {
+                                                    let s_this = self.slot(base);
+                                                    self.emit_free(s_this);
+                                                }
+                                                self.i32_const(1);
+                                                self.local_set(self.l_t2);
+                                            }
+                                            self.end();
+                                        }
+                                        self.end();
+                                    }
+                                    self.end();
+                                }
+                            }
+                        }
+                        self.end();
+                    }
+                    self.end();
+                }
+
+                if emit_math1 || emit_math2 {
+                    self.local_get(self.l_t2);
+                    self.op(0x45); // i32.eqz -> not handled inline
+                    self.if_(VOID);
+                }
+                {
+                    // Generic slow call via qjs_jit_call
+                    for k in 0..argc {
+                        self.local_get(self.l_stack_buf);
+                        self.local_get(self.slot(args_start + k));
+                        self.i64_store((k * 8) as u32);
+                    }
+                    self.local_get(self.l_ctx);
+                    self.local_get(self.l_sf);
+                    self.u32_const(self.info.bc_buf as u32 + pc_after as u32);
+                    self.local_get(s_fn);
+                    if is_method {
+                        self.local_get(self.slot(base));
+                    } else {
+                        self.i64_const(JS_UNDEFINED);
+                    }
+                    self.i32_const(argc as i32);
                     self.local_get(self.l_stack_buf);
-                    self.local_get(self.slot(args_start + k));
-                    self.i64_store((k * 8) as u32);
+                    self.call(FN_CALL);
+                    self.local_set(self.l_v0);
+                    for k in 0..argc {
+                        self.local_get(self.l_stack_buf);
+                        self.i64_load((k * 8) as u32);
+                        self.local_set(self.slot(args_start + k));
+                    }
+                    self.emit_check_exc(self.l_v0, pc_after, depth);
+                    if is_method {
+                        let s_this = self.slot(base);
+                        self.emit_free(s_this);
+                    }
+                    self.emit_free(s_fn);
+                    for k in 0..argc {
+                        let sa = self.slot(args_start + k);
+                        self.emit_free(sa);
+                    }
                 }
-                self.local_get(self.l_ctx);
-                self.local_get(self.l_sf);
-                self.u32_const(self.info.bc_buf as u32 + pc_after as u32);
-                self.local_get(s_fn);
-                if is_method {
-                    self.local_get(self.slot(base));
-                } else {
-                    self.i64_const(JS_UNDEFINED);
-                }
-                self.i32_const(argc as i32);
-                self.local_get(self.l_stack_buf);
-                self.call(FN_CALL);
-                self.local_set(self.l_v0);
-                for k in 0..argc {
-                    self.local_get(self.l_stack_buf);
-                    self.i64_load((k * 8) as u32);
-                    self.local_set(self.slot(args_start + k));
-                }
-                self.emit_check_exc(self.l_v0, pc_after, depth);
-                if is_method {
-                    let s_this = self.slot(base);
-                    self.emit_free(s_this);
-                }
-                self.emit_free(s_fn);
-                for k in 0..argc {
-                    let sa = self.slot(args_start + k);
-                    self.emit_free(sa);
+                if emit_math1 || emit_math2 {
+                    self.end();
                 }
             }
             self.end();
@@ -2172,6 +2408,12 @@ fn plan_object_templates(
     }
 }
 
+struct CallSiteSpec {
+    pc: usize,
+    ic_addr: u32,
+    direct: Option<(u32, u32)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_fn_body(
     ctx: *mut std::ffi::c_void,
@@ -2187,6 +2429,7 @@ fn emit_fn_body(
     ic_base: u32,
     for_of_depths: &[usize],
     obj_templates: &ObjTemplates,
+    call_sites: &[CallSiteSpec],
     is_fast: bool,
 ) -> Vec<u8> {
     let len = bc.len();
@@ -2199,12 +2442,20 @@ fn emit_fn_body(
 
     // Function prologue
     if is_fast {
-        // 1. Check recursion depth: jit_fast_top >= 512 -> free args, throw stack overflow, return JS_EXCEPTION
+        // 1. Check unified stack byte budget and JitFastFrame cap:
+        //    if jit_fast_top >= fast_frame_cap || jit_stack_rem < frame_bytes
+        //    -> free args, throw stack overflow, return JS_EXCEPTION
         w.u32_const(layout.fast_top_addr);
         w.i32_load(0);
         w.local_tee(w.l_t0);
-        w.i32_const(512);
+        w.u32_const(layout.fast_frame_cap);
         w.op(0x4f); // i32.ge_u
+        w.u32_const(layout.stack_rem_addr);
+        w.i32_load(0);
+        w.local_tee(w.l_t2);
+        w.u32_const(w.frame_bytes);
+        w.op(0x49); // i32.lt_u
+        w.op(0x72); // i32.or
         w.if_(VOID);
         for i in 0..info.arg_count {
             let a = w.arg_local(i);
@@ -2238,13 +2489,22 @@ fn emit_fn_body(
         w.i64_const(JS_EXCEPTION);
         w.ret();
         w.end();
+        w.u32_const(layout.stack_rem_addr);
+        w.i32_load(0);
+        w.local_set(w.l_t2);
         w.end();
 
-        // 3. Push JitFastFrame at jit_fast_frames[l_t0], increment jit_fast_top
+        // 3. Push JitFastFrame at jit_fast_frames[l_t0], charge stack budget
         w.u32_const(layout.fast_top_addr);
         w.local_get(w.l_t0);
         w.i32_const(1);
         w.op(0x6a);
+        w.i32_store(0);
+
+        w.u32_const(layout.stack_rem_addr);
+        w.local_get(w.l_t2);
+        w.u32_const(w.frame_bytes);
+        w.op(0x6b); // i32.sub
         w.i32_store(0);
 
         // l_sf = fast_frames_addr + l_t0 * fast_frame_size
@@ -2386,11 +2646,13 @@ fn emit_fn_body(
         };
         let mut depth = depth_at[pc] as usize;
         let mut terminated = false;
+        let mut math_hints = vec![0u8; info.stack_size as usize + 1];
 
         while pc < bb_end && depth_at[pc] >= 0 {
             let op = bc[pc];
             let sz = OP_INFO[op as usize].size as usize;
             let pc_after = pc + sz;
+            let clear_from = op_lowest_touched(bc, pc, op, depth);
 
             // Peephole: `OP_add` immediately followed by `OP_call_method 1` (fused `startsWith(a + b)`)
             if op == OP_add
@@ -2623,6 +2885,9 @@ fn emit_fn_body(
                 w.end();
                 w.local_get(w.l_v0);
                 w.local_set(w.slot(depth - 4));
+                for h in &mut math_hints[(depth - 4)..] {
+                    *h = 0;
+                }
                 depth -= 3;
                 pc = next_after;
                 continue;
@@ -3061,19 +3326,34 @@ fn emit_fn_body(
                     w.emit_free(w.l_v0);
                 }
 
-                // Closure var_refs
+                // Closure var_refs (inlined directly via var_refs[idx]->pvalue)
                 OP_get_var_ref0..=OP_get_var_ref3 | OP_get_var_ref | OP_get_var_ref_check => {
                     let idx = match op {
                         OP_get_var_ref0..=OP_get_var_ref3 => (op - OP_get_var_ref0) as u32,
                         _ => read_u16(bc, pc + 1) as u32,
                     };
-                    w.local_get(w.l_ctx);
                     w.emit_load_var_refs();
-                    w.u32_const(idx);
-                    w.i32_const(if op == OP_get_var_ref_check { 1 } else { 0 });
-                    w.call(FN_GET_VAR_REF);
+                    w.i32_load(idx * 4);
+                    w.i32_load(layout.off_vr_pvalue);
+                    w.i64_load(0);
                     w.local_set(w.l_v0);
-                    w.emit_check_exc(w.l_v0, pc_after, depth);
+                    if op == OP_get_var_ref_check {
+                        w.local_get(w.l_v0);
+                        w.i64_const(JS_UNINITIALIZED);
+                        w.op(0x51);
+                        w.if_(VOID);
+                        {
+                            w.local_get(w.l_ctx);
+                            w.emit_load_var_refs();
+                            w.u32_const(idx);
+                            w.i32_const(1);
+                            w.call(FN_GET_VAR_REF);
+                            w.op(0x1a); // drop (always JS_EXCEPTION)
+                            w.emit_exception(pc_after, depth);
+                        }
+                        w.end();
+                    }
+                    w.emit_dup(w.l_v0);
                     w.local_get(w.l_v0);
                     w.local_set(w.slot(depth));
                     depth += 1;
@@ -3085,15 +3365,33 @@ fn emit_fn_body(
                     };
                     depth -= 1;
                     let val_s = w.slot(depth);
-                    w.local_get(w.l_ctx);
                     w.emit_load_var_refs();
-                    w.u32_const(idx);
+                    w.i32_load(idx * 4);
+                    w.i32_load(layout.off_vr_pvalue);
+                    w.local_tee(w.l_t1);
+                    w.i64_load(0);
+                    w.local_set(w.l_v0);
+                    if op == OP_put_var_ref_check {
+                        w.local_get(w.l_v0);
+                        w.i64_const(JS_UNINITIALIZED);
+                        w.op(0x51);
+                        w.if_(VOID);
+                        {
+                            w.local_get(w.l_ctx);
+                            w.emit_load_var_refs();
+                            w.u32_const(idx);
+                            w.local_get(val_s);
+                            w.i32_const(1);
+                            w.call(FN_PUT_VAR_REF);
+                            w.op(0x1a); // drop (-1)
+                            w.emit_exception(pc_after, depth);
+                        }
+                        w.end();
+                    }
+                    w.local_get(w.l_t1);
                     w.local_get(val_s);
-                    w.i32_const(if op == OP_put_var_ref_check { 1 } else { 0 });
-                    w.call(FN_PUT_VAR_REF);
-                    w.if_(VOID);
-                    w.emit_exception(pc_after, depth);
-                    w.end();
+                    w.i64_store(0);
+                    w.emit_free(w.l_v0);
                 }
                 OP_set_var_ref0..=OP_set_var_ref3 | OP_set_var_ref => {
                     let idx = match op {
@@ -3102,15 +3400,16 @@ fn emit_fn_body(
                     };
                     let val_s = w.slot(depth - 1);
                     w.emit_dup(val_s);
-                    w.local_get(w.l_ctx);
                     w.emit_load_var_refs();
-                    w.u32_const(idx);
+                    w.i32_load(idx * 4);
+                    w.i32_load(layout.off_vr_pvalue);
+                    w.local_tee(w.l_t1);
+                    w.i64_load(0);
+                    w.local_set(w.l_v0);
+                    w.local_get(w.l_t1);
                     w.local_get(val_s);
-                    w.i32_const(0);
-                    w.call(FN_PUT_VAR_REF);
-                    w.if_(VOID);
-                    w.emit_exception(pc_after, depth);
-                    w.end();
+                    w.i64_store(0);
+                    w.emit_free(w.l_v0);
                 }
 
                 // Global vars
@@ -3159,6 +3458,7 @@ fn emit_fn_body(
                     w.emit_get_field_ic(s_obj, ic_addr, atom, pc_after, depth);
                     w.local_get(w.l_v1);
                     w.local_set(w.slot(depth));
+                    math_hints[depth] = unsafe { qjs_jit_math_hint(ctx, atom) as u8 };
                     depth += 1;
                 }
                 OP_put_field => {
@@ -3171,67 +3471,58 @@ fn emit_fn_body(
                     w.local_set(w.l_v0);
                     w.local_get(s_val);
                     w.local_set(w.l_v1);
-                    w.local_get(w.l_v0);
-                    w.i64_const(32);
-                    w.op(0x88);
-                    w.op(0xa7);
-                    w.u32_const(TAG_OBJECT);
-                    w.op(0x46);
-                    w.if_(VOID);
+                    w.block(VOID); // $done
                     {
                         w.local_get(w.l_v0);
+                        w.i64_const(32);
+                        w.op(0x88);
                         w.op(0xa7);
-                        w.local_tee(w.l_t1);
-                        w.i32_load(layout.off_obj_shape);
-                        w.i64_load(layout.off_shape_jit_id);
-                        w.u32_const(ic_addr);
-                        w.i64_load(0);
-                        w.op(0x51);
-                        w.u32_const(ic_addr);
-                        w.i32_load(16);
-                        w.i32_const(1);
+                        w.u32_const(TAG_OBJECT);
                         w.op(0x46);
-                        w.op(0x71);
-                        w.local_get(w.l_t1);
-                        w.i32_load8_u(layout.off_obj_marked_byte);
-                        w.u32_const(layout.jit_marked_mask);
-                        w.op(0x71);
-                        w.op(0x45);
-                        w.op(0x71);
                         w.if_(VOID);
                         {
-                            w.local_get(w.l_t1);
-                            w.i32_load(layout.off_obj_prop);
-                            w.u32_const(ic_addr);
-                            w.i32_load(8);
-                            w.i32_const(3);
-                            w.op(0x74);
-                            w.op(0x6a);
-                            w.local_tee(w.l_t2);
-                            w.i64_load(0);
-                            w.local_set(w.l_v2);
-                            w.local_get(w.l_t2);
-                            w.local_get(w.l_v1);
-                            w.i64_store(0);
-                            w.emit_free(w.l_v2);
-                            w.emit_free(w.l_v0);
-                        }
-                        w.else_();
-                        {
-                            w.local_get(w.l_ctx);
-                            w.u32_const(ic_addr);
                             w.local_get(w.l_v0);
-                            w.local_get(w.l_v1);
-                            w.u32_const(atom);
-                            w.call(FN_PUT_FIELD_MISS);
+                            w.op(0xa7);
+                            w.local_tee(w.l_t1);
+                            w.i32_load(layout.off_obj_shape);
+                            w.i64_load(layout.off_shape_jit_id);
+                            w.u32_const(ic_addr);
+                            w.i64_load(0);
+                            w.op(0x51);
+                            w.u32_const(ic_addr);
+                            w.i32_load(16);
+                            w.i32_const(1);
+                            w.op(0x46);
+                            w.op(0x71);
+                            w.local_get(w.l_t1);
+                            w.i32_load8_u(layout.off_obj_marked_byte);
+                            w.u32_const(layout.jit_marked_mask);
+                            w.op(0x71);
+                            w.op(0x45);
+                            w.op(0x71);
                             w.if_(VOID);
-                            w.emit_exception(pc_after, depth);
+                            {
+                                w.local_get(w.l_t1);
+                                w.i32_load(layout.off_obj_prop);
+                                w.u32_const(ic_addr);
+                                w.i32_load(8);
+                                w.i32_const(3);
+                                w.op(0x74);
+                                w.op(0x6a);
+                                w.local_tee(w.l_t2);
+                                w.i64_load(0);
+                                w.local_set(w.l_v2);
+                                w.local_get(w.l_t2);
+                                w.local_get(w.l_v1);
+                                w.i64_store(0);
+                                w.emit_free(w.l_v2);
+                                w.emit_free(w.l_v0);
+                                w.br(2); // -> $done
+                            }
                             w.end();
                         }
                         w.end();
-                    }
-                    w.else_();
-                    {
+                        // Single unified miss fallback
                         w.local_get(w.l_ctx);
                         w.u32_const(ic_addr);
                         w.local_get(w.l_v0);
@@ -3526,7 +3817,7 @@ fn emit_fn_body(
                     w.end();
                 }
 
-                // Arithmetic
+                // Arithmetic (deduplicated single slow path)
                 OP_add | OP_sub | OP_mul | OP_div => {
                     let s_a = w.slot(depth - 2);
                     let s_b = w.slot(depth - 1);
@@ -3535,86 +3826,73 @@ fn emit_fn_body(
                     w.local_set(w.l_v0);
                     w.local_get(s_b);
                     w.local_set(w.l_v1);
-                    w.emit_try_unbox_f64(w.l_v0, w.f0);
-                    w.if_(VOID);
+                    w.block(VOID); // $done
                     {
-                        w.emit_try_unbox_f64(w.l_v1, w.f1);
+                        w.emit_try_unbox_f64(w.l_v0, w.f0);
                         w.if_(VOID);
                         {
-                            if op == OP_add || op == OP_sub {
-                                w.local_get(w.l_v0);
-                                w.local_get(w.l_v1);
-                                w.op(0x84);
-                                w.i64_const(32);
-                                w.op(0x88);
-                                w.op(0x50);
-                                w.if_(I64);
-                                {
+                            w.emit_try_unbox_f64(w.l_v1, w.f1);
+                            w.if_(VOID);
+                            {
+                                if op == OP_add || op == OP_sub {
                                     w.local_get(w.l_v0);
-                                    w.op(0xa7);
-                                    w.op(0xac);
                                     w.local_get(w.l_v1);
-                                    w.op(0xa7);
-                                    w.op(0xac);
-                                    w.op(if op == OP_add { 0x7c } else { 0x7d });
-                                    w.local_tee(w.l_v2);
-                                    w.op(0xa7);
-                                    w.op(0xac);
-                                    w.local_get(w.l_v2);
-                                    w.op(0x51);
+                                    w.op(0x84);
+                                    w.i64_const(32);
+                                    w.op(0x88);
+                                    w.op(0x50);
                                     w.if_(I64);
                                     {
+                                        w.local_get(w.l_v0);
+                                        w.op(0xa7);
+                                        w.op(0xac);
+                                        w.local_get(w.l_v1);
+                                        w.op(0xa7);
+                                        w.op(0xac);
+                                        w.op(if op == OP_add { 0x7c } else { 0x7d });
+                                        w.local_tee(w.l_v2);
+                                        w.op(0xa7);
+                                        w.op(0xac);
                                         w.local_get(w.l_v2);
-                                        w.i64_const(0xffff_ffff);
-                                        w.op(0x83);
+                                        w.op(0x51);
+                                        w.if_(I64);
+                                        {
+                                            w.local_get(w.l_v2);
+                                            w.i64_const(0xffff_ffff);
+                                            w.op(0x83);
+                                        }
+                                        w.else_();
+                                        {
+                                            w.local_get(w.l_v2);
+                                            w.op(0xb9);
+                                            w.local_set(w.f0);
+                                            w.emit_box_f64(w.f0);
+                                        }
+                                        w.end();
                                     }
                                     w.else_();
                                     {
-                                        w.local_get(w.l_v2);
-                                        w.op(0xb9);
+                                        w.local_get(w.f0);
+                                        w.local_get(w.f1);
+                                        w.op(if op == OP_add { 0xa0 } else { 0xa1 });
                                         w.local_set(w.f0);
                                         w.emit_box_f64(w.f0);
                                     }
                                     w.end();
-                                }
-                                w.else_();
-                                {
+                                } else {
                                     w.local_get(w.f0);
                                     w.local_get(w.f1);
-                                    w.op(if op == OP_add { 0xa0 } else { 0xa1 });
+                                    w.op(if op == OP_mul { 0xa2 } else { 0xa3 });
                                     w.local_set(w.f0);
                                     w.emit_box_f64(w.f0);
                                 }
-                                w.end();
-                            } else {
-                                w.local_get(w.f0);
-                                w.local_get(w.f1);
-                                w.op(if op == OP_mul { 0xa2 } else { 0xa3 });
-                                w.local_set(w.f0);
-                                w.emit_box_f64(w.f0);
+                                w.local_set(s_a);
+                                w.br(2); // -> $done
                             }
-                            w.local_set(s_a);
-                        }
-                        w.else_();
-                        {
-                            w.local_get(w.l_ctx);
-                            w.local_get(w.l_v0);
-                            w.local_get(w.l_v1);
-                            if op == OP_add {
-                                w.call(FN_ADD_SLOW);
-                            } else {
-                                w.i32_const(op as i32);
-                                w.call(FN_ARITH_SLOW);
-                            }
-                            w.local_set(w.l_v2);
-                            w.emit_check_exc(w.l_v2, pc_after, depth - 1);
-                            w.local_get(w.l_v2);
-                            w.local_set(s_a);
+                            w.end();
                         }
                         w.end();
-                    }
-                    w.else_();
-                    {
+                        // Single unified slow fallback
                         w.local_get(w.l_ctx);
                         w.local_get(w.l_v0);
                         w.local_get(w.l_v1);
@@ -3897,50 +4175,40 @@ fn emit_fn_body(
                     w.local_set(w.l_v0);
                     w.local_get(s_rhs);
                     w.local_set(w.l_v1);
-                    w.emit_try_unbox_f64(w.l_v0, w.f0);
-                    w.if_(VOID);
-                    w.emit_try_unbox_f64(w.l_v1, w.f1);
-                    w.if_(VOID);
-                    w.local_get(w.f0);
-                    w.local_get(w.f1);
-                    w.op(0xa0);
-                    w.local_set(w.f0);
-                    w.emit_box_f64(w.f0);
-                    w.local_set(w.l_v2);
-                    w.emit_store_var(idx, w.l_v2);
-                    w.else_();
-                    w.local_get(w.l_ctx);
-                    w.local_get(w.l_v0);
-                    w.local_get(w.l_v1);
-                    w.call(FN_ADD_SLOW);
-                    w.local_set(w.l_v2);
-                    w.local_get(w.l_v2);
-                    w.i64_const(JS_EXCEPTION);
-                    w.op(0x51);
-                    w.if_(VOID);
-                    w.emit_store_var_const(idx, JS_UNDEFINED);
-                    w.emit_exception(pc_after, depth);
-                    w.end();
-                    w.emit_store_var(idx, w.l_v2);
-                    w.end();
-                    w.else_();
-                    w.local_get(w.l_ctx);
-                    w.local_get(w.l_v0);
-                    w.local_get(w.l_v1);
-                    w.call(FN_ADD_SLOW);
-                    w.local_set(w.l_v2);
-                    w.local_get(w.l_v2);
-                    w.i64_const(JS_EXCEPTION);
-                    w.op(0x51);
-                    w.if_(VOID);
-                    w.emit_store_var_const(idx, JS_UNDEFINED);
-                    w.emit_exception(pc_after, depth);
-                    w.end();
-                    w.emit_store_var(idx, w.l_v2);
+                    w.block(VOID); // $done
+                    {
+                        w.emit_try_unbox_f64(w.l_v0, w.f0);
+                        w.if_(VOID);
+                        w.emit_try_unbox_f64(w.l_v1, w.f1);
+                        w.if_(VOID);
+                        w.local_get(w.f0);
+                        w.local_get(w.f1);
+                        w.op(0xa0);
+                        w.local_set(w.f0);
+                        w.emit_box_f64(w.f0);
+                        w.local_set(w.l_v2);
+                        w.emit_store_var(idx, w.l_v2);
+                        w.br(2); // -> $done
+                        w.end();
+                        w.end();
+                        w.local_get(w.l_ctx);
+                        w.local_get(w.l_v0);
+                        w.local_get(w.l_v1);
+                        w.call(FN_ADD_SLOW);
+                        w.local_set(w.l_v2);
+                        w.local_get(w.l_v2);
+                        w.i64_const(JS_EXCEPTION);
+                        w.op(0x51);
+                        w.if_(VOID);
+                        w.emit_store_var_const(idx, JS_UNDEFINED);
+                        w.emit_exception(pc_after, depth);
+                        w.end();
+                        w.emit_store_var(idx, w.l_v2);
+                    }
                     w.end();
                 }
 
-                // Comparisons
+                // Comparisons (deduplicated single slow path)
                 OP_lt | OP_lte | OP_gt | OP_gte | OP_eq | OP_neq | OP_strict_eq | OP_strict_neq => {
                     let s_a = w.slot(depth - 2);
                     let s_b = w.slot(depth - 1);
@@ -3949,42 +4217,32 @@ fn emit_fn_body(
                     w.local_set(w.l_v0);
                     w.local_get(s_b);
                     w.local_set(w.l_v1);
-                    w.emit_try_unbox_f64(w.l_v0, w.f0);
-                    w.if_(VOID);
+                    w.block(VOID); // $done
                     {
-                        w.emit_try_unbox_f64(w.l_v1, w.f1);
+                        w.emit_try_unbox_f64(w.l_v0, w.f0);
                         w.if_(VOID);
                         {
-                            w.local_get(w.f0);
-                            w.local_get(w.f1);
-                            match op {
-                                OP_lt => w.op(0x63),
-                                OP_lte => w.op(0x65),
-                                OP_gt => w.op(0x64),
-                                OP_gte => w.op(0x66),
-                                OP_eq | OP_strict_eq => w.op(0x61),
-                                OP_neq | OP_strict_neq => w.op(0x62),
-                                _ => unreachable!(),
+                            w.emit_try_unbox_f64(w.l_v1, w.f1);
+                            w.if_(VOID);
+                            {
+                                w.local_get(w.f0);
+                                w.local_get(w.f1);
+                                match op {
+                                    OP_lt => w.op(0x63),
+                                    OP_lte => w.op(0x65),
+                                    OP_gt => w.op(0x64),
+                                    OP_gte => w.op(0x66),
+                                    OP_eq | OP_strict_eq => w.op(0x61),
+                                    OP_neq | OP_strict_neq => w.op(0x62),
+                                    _ => unreachable!(),
+                                }
+                                w.emit_box_bool_from_top();
+                                w.local_set(s_a);
+                                w.br(2); // -> $done
                             }
-                            w.emit_box_bool_from_top();
-                            w.local_set(s_a);
-                        }
-                        w.else_();
-                        {
-                            w.local_get(w.l_ctx);
-                            w.local_get(w.l_v0);
-                            w.local_get(w.l_v1);
-                            w.i32_const(op as i32);
-                            w.call(FN_REL_SLOW);
-                            w.local_set(w.l_v2);
-                            w.emit_check_exc(w.l_v2, pc_after, depth - 1);
-                            w.local_get(w.l_v2);
-                            w.local_set(s_a);
+                            w.end();
                         }
                         w.end();
-                    }
-                    w.else_();
-                    {
                         w.local_get(w.l_ctx);
                         w.local_get(w.l_v0);
                         w.local_get(w.l_v1);
@@ -4075,14 +4333,31 @@ fn emit_fn_body(
                     w.local_set(s);
                 }
 
-                // Calls (with direct JIT-to-JIT `call_indirect` fast path!)
+                // Calls (with direct JIT-to-JIT fast path!)
                 OP_call0..=OP_call3 | OP_call | OP_tail_call => {
                     let argc = match op {
                         OP_call0..=OP_call3 => (op - OP_call0) as usize,
                         _ => read_u16(bc, pc + 1) as usize,
                     };
                     let is_tail = op == OP_tail_call;
-                    depth = w.emit_call_op(false, is_tail, argc, pc_after, depth);
+                    let site = if argc <= 4 && !is_tail {
+                        call_sites
+                            .binary_search_by_key(&pc, |s| s.pc)
+                            .ok()
+                            .map(|i| &call_sites[i])
+                    } else {
+                        None
+                    };
+                    depth = w.emit_call_op(
+                        false,
+                        is_tail,
+                        argc,
+                        pc_after,
+                        depth,
+                        0,
+                        site.map_or(0, |s| s.ic_addr),
+                        site.and_then(|s| s.direct),
+                    );
                     if is_tail {
                         terminated = true;
                         break;
@@ -4091,7 +4366,29 @@ fn emit_fn_body(
                 OP_call_method | OP_tail_call_method => {
                     let argc = read_u16(bc, pc + 1) as usize;
                     let is_tail = op == OP_tail_call_method;
-                    depth = w.emit_call_op(true, is_tail, argc, pc_after, depth);
+                    let hint = if depth >= argc + 2 {
+                        math_hints[depth - argc - 1]
+                    } else {
+                        0
+                    };
+                    let site = if argc <= 4 && !is_tail {
+                        call_sites
+                            .binary_search_by_key(&pc, |s| s.pc)
+                            .ok()
+                            .map(|i| &call_sites[i])
+                    } else {
+                        None
+                    };
+                    depth = w.emit_call_op(
+                        true,
+                        is_tail,
+                        argc,
+                        pc_after,
+                        depth,
+                        hint,
+                        site.map_or(0, |s| s.ic_addr),
+                        site.and_then(|s| s.direct),
+                    );
                     if is_tail {
                         terminated = true;
                         break;
@@ -4675,6 +4972,11 @@ fn emit_fn_body(
                     break;
                 }
             }
+            if op != OP_get_field2 {
+                for h in &mut math_hints[clear_from..] {
+                    *h = 0;
+                }
+            }
             pc = pc_after;
         }
 
@@ -4704,8 +5006,45 @@ fn emit_fn_body(
     w.local_set(w.l_v3);
     w.br(1); // -> $epilogue
 
-    w.end(); // end $exc (block_depth = 1): l_t3 = pc_after_ptr
+    w.end(); // end $exc (block_depth = 1): l_t3 = pc_after_ptr, l_t2 = live stack depth
     if is_fast {
+        for k in (0..w.max_exc_depth).rev() {
+            let sk = w.slot(k);
+            w.local_get(w.l_t2);
+            w.u32_const(k as u32);
+            w.op(0x4b); // i32.gt_u (depth > k)
+            w.if_(VOID);
+            if k >= 2 && for_of_depths.contains(&(k - 2)) {
+                let s_iter = w.slot(k - 2);
+                let s_next = w.slot(k - 1);
+                w.local_get(sk);
+                w.i64_const(JS_CATCH_OFFSET_0);
+                w.op(0x51); // i64.eq
+                w.if_(VOID);
+                {
+                    w.local_get(w.l_ctx);
+                    w.local_get(w.l_sf);
+                    w.local_get(w.l_t3);
+                    w.local_get(s_iter);
+                    w.local_get(s_next);
+                    w.call(FN_EXC_CLOSE_ITER);
+                    w.i64_const(JS_UNDEFINED);
+                    w.local_set(s_iter);
+                    w.i64_const(JS_UNDEFINED);
+                    w.local_set(s_next);
+                    w.i64_const(JS_UNDEFINED);
+                    w.local_set(sk);
+                }
+                w.else_();
+                {
+                    w.emit_free_cold(sk);
+                }
+                w.end();
+            } else {
+                w.emit_free_cold(sk);
+            }
+            w.end();
+        }
         w.local_get(w.l_sf);
         w.local_get(w.l_t3);
         w.i32_store(layout.off_sf_cur_pc);
@@ -4716,6 +5055,45 @@ fn emit_fn_body(
         w.local_set(w.l_v3);
         // fall through into $epilogue to free args, vars & pop sf!
     } else {
+        for k in 0..w.max_exc_depth {
+            w.local_get(w.l_t2);
+            w.u32_const(k as u32);
+            w.op(0x4b);
+            w.if_(VOID);
+            w.local_get(w.l_stack_buf);
+            w.local_get(w.slot(k));
+            w.i64_store((k * 8) as u32);
+            w.end();
+        }
+        for &b in for_of_depths.iter().rev() {
+            if b + 2 < w.max_exc_depth {
+                w.local_get(w.l_t2);
+                w.u32_const((b + 2) as u32);
+                w.op(0x4b);
+                w.if_(VOID);
+                w.local_get(w.slot(b + 2));
+                w.i64_const(JS_CATCH_OFFSET_0);
+                w.op(0x51);
+                w.local_get(w.slot(b + 1));
+                w.i64_const(32);
+                w.op(0x88);
+                w.op(0xa7);
+                w.u32_const(TAG_CATCH_OFFSET);
+                w.op(0x46);
+                w.op(0x71);
+                w.if_(VOID);
+                w.local_get(w.l_ctx);
+                w.local_get(w.l_stack_buf);
+                if b > 0 {
+                    w.u32_const((b * 8) as u32);
+                    w.op(0x6a);
+                }
+                w.call(FN_MATERIALIZE_ARRAY_ITER);
+                w.op(0x1a);
+                w.end();
+                w.end();
+            }
+        }
         w.local_get(w.l_js);
         w.local_get(w.l_t3);
         w.i32_store(layout.off_js_out_pc);
@@ -4761,7 +5139,7 @@ fn emit_fn_body(
 
 /// Tiny `f(ctx, js) -> i32` trampoline emitted when `g` exists: unlinks `js->sf` temporarily,
 /// moves `arg_buf[0..arg_count]` into `g`, calls `g` directly, restores `sf`, and returns 0/1.
-fn emit_f_trampoline(layout: JitLayout, info: JitFnInfo) -> Vec<u8> {
+fn emit_f_trampoline(layout: JitLayout, info: JitFnInfo, g_fn_idx: u32) -> Vec<u8> {
     let mut c: Vec<u8> = Vec::with_capacity(128);
     // Params: 0 = ctx, 1 = js. Locals: 2 = sf (i32), 3 = rt (i32), 4 = arg_buf (i32), 5 = res (i64)
     push_u32(&mut c, 2);
@@ -4836,7 +5214,7 @@ fn emit_f_trampoline(layout: JitLayout, info: JitFnInfo) -> Vec<u8> {
         push_u32(&mut c, k * 8);
     }
     c.push(0x10);
-    push_u32(&mut c, NUM_IMPORTS + 1); // call g
+    push_u32(&mut c, g_fn_idx); // call g
     c.push(0x21);
     push_u32(&mut c, 5); // local.set res
                          // Restore rt->current_stack_frame = sf
@@ -4873,12 +5251,390 @@ fn emit_f_trampoline(layout: JitLayout, info: JitFnInfo) -> Vec<u8> {
     c
 }
 
+const MAX_COMBINED_FNS: usize = 128;
+const MAX_COMBINED_BYTES: usize = 512 * 1024;
+
+struct CompiledMeta {
+    ctx: *mut std::ffi::c_void,
+    b: *mut std::ffi::c_void,
+    layout: JitLayout,
+    info: JitFnInfo,
+    depth_at: Vec<i32>,
+    is_target: Vec<bool>,
+    bb_starts: Vec<usize>,
+    pc_to_bb: Vec<i32>,
+    ic_pcs: Vec<usize>,
+    ic_base: u32,
+    for_of_depths: Vec<usize>,
+    obj_templates: ObjTemplates,
+    call_pcs: Vec<(usize, u32)>, // sorted (pc, argc) for eligible argc <= 4 non-tail calls
+    call_ics: Box<[u32]>,        // stable guest memory: 0=unseen, >0=observed callee g_slot
+    specialized_slots: Vec<u32>, // 0=unspecialized, >0=specialized callee g_slot
+}
+
+struct CompiledEntry {
+    f_slot: u32,
+    f_idx: u32,
+    f_body: Vec<u8>,
+    g_sig: Option<u32>,
+    g_body: Option<Vec<u8>>,
+    meta: CompiledMeta,
+}
+
+struct CombinedState {
+    entries: Vec<CompiledEntry>,
+    next_fn_idx: u32,
+    body_bytes: usize,
+    last_wasm_bytes: usize,
+    cur_tick: u32,
+    last_compile_tick: u32,
+    needs_respecialize: bool,
+    total_specialized_sites: usize,
+}
+
+impl CombinedState {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            next_fn_idx: NUM_IMPORTS + 1, // right after FN_FREE_RC
+            body_bytes: 0,
+            last_wasm_bytes: 0,
+            cur_tick: 0,
+            last_compile_tick: 0,
+            needs_respecialize: false,
+            total_specialized_sites: 0,
+        }
+    }
+}
+
+thread_local! {
+    static COMBINED: RefCell<CombinedState> = const { RefCell::new(CombinedState::new()) };
+}
+
+struct PendingEntry {
+    f_idx: u32,
+    f_body: Vec<u8>,
+    g_sig: Option<u32>,
+    g_body: Option<Vec<u8>>,
+    meta: CompiledMeta,
+}
+
+struct CompiledModule {
+    wasm: Vec<u8>,
+    has_fast: bool,
+    f_frame_bytes: u32,
+    pending: Option<PendingEntry>,
+}
+
+struct ExtraFn<'a> {
+    f_body: &'a [u8],
+    g: Option<(u32, &'a [u8])>,
+    f_idx: u32,
+}
+
+/// Assemble a Wasm 1.0 module containing `[FN_FREE_RC, prev_entries..., extra?]`.
+/// Active Element Section (9) segments overwrite every `prev_entry`'s table slot(s) in place.
+/// When `extra` is `Some(...)`, exports `"f"` (and optional `"g"`) for the new entry;
+/// when `None` (in-place re-specialization), exports `"f"` for `prev_entries[0]`.
+fn assemble_combined_wasm(prev_entries: &[CompiledEntry], extra: Option<ExtraFn<'_>>) -> Vec<u8> {
+    let free_rc_body = emit_free_rc_body();
+    let prev_fn_count: u32 = prev_entries
+        .iter()
+        .map(|e| if e.g_body.is_some() { 2 } else { 1 })
+        .sum();
+    let extra_fn_count: u32 = match &extra {
+        Some(ex) if ex.g.is_some() => 2,
+        Some(_) => 1,
+        None => 0,
+    };
+    let total_defined_fns: u32 = 1 + prev_fn_count + extra_fn_count;
+    let prev_bytes: usize = prev_entries
+        .iter()
+        .map(|e| e.f_body.len() + e.g_body.as_ref().map_or(0, Vec::len))
+        .sum();
+    let extra_bytes: usize = match &extra {
+        Some(ex) => ex.f_body.len() + ex.g.map_or(0, |(_, b)| b.len()),
+        None => 0,
+    };
+
+    let mut wasm = Vec::with_capacity(
+        prev_bytes + extra_bytes + free_rc_body.len() + prev_entries.len() * 24 + 1024,
+    );
+    wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+
+    // Type section (1)
+    let mut sec = Vec::new();
+    push_u32(&mut sec, SIGS.len() as u32);
+    for (params, results) in SIGS {
+        sec.push(0x60);
+        push_u32(&mut sec, params.len() as u32);
+        sec.extend_from_slice(params);
+        push_u32(&mut sec, results.len() as u32);
+        sec.extend_from_slice(results);
+    }
+    push_section(&mut wasm, 1, &sec);
+
+    // Import section (2): memory + table + NUM_IMPORTS helper functions
+    sec.clear();
+    push_u32(&mut sec, 2 + NUM_IMPORTS);
+    push_str(&mut sec, "e");
+    push_str(&mut sec, "memory");
+    sec.push(0x02);
+    sec.push(0x00);
+    push_u32(&mut sec, 1);
+    push_str(&mut sec, "e");
+    push_str(&mut sec, "table");
+    sec.push(0x01); // table
+    sec.push(0x70); // funcref
+    sec.push(0x00); // min only (growable)
+    push_u32(&mut sec, 1);
+    for &(name, sig_idx) in IMPORTS {
+        push_str(&mut sec, "e");
+        push_str(&mut sec, name);
+        sec.push(0x00);
+        push_u32(&mut sec, sig_idx);
+    }
+    push_section(&mut wasm, 2, &sec);
+
+    // Function section (3)
+    sec.clear();
+    push_u32(&mut sec, total_defined_fns);
+    push_u32(&mut sec, 1); // FN_FREE_RC: (i32, i64) -> ()
+    for e in prev_entries {
+        push_u32(&mut sec, 0);
+        if let Some(gs) = e.g_sig {
+            push_u32(&mut sec, gs);
+        }
+    }
+    if let Some(ex) = &extra {
+        push_u32(&mut sec, 0);
+        if let Some((gs, _)) = ex.g {
+            push_u32(&mut sec, gs);
+        }
+    }
+    push_section(&mut wasm, 3, &sec);
+
+    // Export section (7)
+    sec.clear();
+    match &extra {
+        Some(ex) if ex.g.is_some() => {
+            push_u32(&mut sec, 2);
+            push_str(&mut sec, "f");
+            sec.push(0x00);
+            push_u32(&mut sec, ex.f_idx);
+            push_str(&mut sec, "g");
+            sec.push(0x00);
+            push_u32(&mut sec, ex.f_idx + 1);
+        }
+        Some(ex) => {
+            push_u32(&mut sec, 1);
+            push_str(&mut sec, "f");
+            sec.push(0x00);
+            push_u32(&mut sec, ex.f_idx);
+        }
+        None => {
+            // Re-specialization rebuild: export entry 0's `f` so host `jit_compile` succeeds
+            // while Element Section (9) updates all existing table slots in place.
+            push_u32(&mut sec, 1);
+            push_str(&mut sec, "f");
+            sec.push(0x00);
+            push_u32(&mut sec, prev_entries[0].f_idx);
+        }
+    }
+    push_section(&mut wasm, 7, &sec);
+
+    // Element section (9): re-bind all previous combined table slots into this instance
+    if !prev_entries.is_empty() {
+        sec.clear();
+        push_u32(&mut sec, prev_entries.len() as u32);
+        for e in prev_entries {
+            sec.push(0x00); // active segment for table 0
+            sec.push(0x41); // i32.const
+            push_i32(&mut sec, e.f_slot as i32);
+            sec.push(0x0b); // end offset expr
+            if e.g_body.is_some() {
+                push_u32(&mut sec, 2);
+                push_u32(&mut sec, e.f_idx);
+                push_u32(&mut sec, e.f_idx + 1);
+            } else {
+                push_u32(&mut sec, 1);
+                push_u32(&mut sec, e.f_idx);
+            }
+        }
+        push_section(&mut wasm, 9, &sec);
+    }
+
+    // Code section (10)
+    sec.clear();
+    push_u32(&mut sec, total_defined_fns);
+    push_u32(&mut sec, free_rc_body.len() as u32);
+    sec.extend_from_slice(&free_rc_body);
+    for e in prev_entries {
+        push_u32(&mut sec, e.f_body.len() as u32);
+        sec.extend_from_slice(&e.f_body);
+        if let Some(ref gb) = e.g_body {
+            push_u32(&mut sec, gb.len() as u32);
+            sec.extend_from_slice(gb);
+        }
+    }
+    if let Some(ex) = &extra {
+        push_u32(&mut sec, ex.f_body.len() as u32);
+        sec.extend_from_slice(ex.f_body);
+        if let Some((_, gb_bytes)) = ex.g {
+            push_u32(&mut sec, gb_bytes.len() as u32);
+            sec.extend_from_slice(gb_bytes);
+        }
+    }
+    push_section(&mut wasm, 10, &sec);
+    wasm
+}
+
+/// Re-emit any live combined entries whose call-site ICs observed new compiled callees in
+/// `state.entries`, upgrading those sites from `call_indirect` to guarded direct Wasm `call`
+/// (enabling V8 TurboFan inlining across the combined module). Returns `true` if any entry changed.
+fn try_specialize_entries(state: &mut CombinedState) -> bool {
+    if state.entries.is_empty() {
+        return false;
+    }
+    // Map callee fast table slot (`f_slot + 1`) -> `(internal g_idx, g_sig)`
+    let mut g_slot_map: HashMap<u32, (u32, u32)> = HashMap::with_capacity(state.entries.len());
+    for e in &state.entries {
+        if let Some(gs) = e.g_sig {
+            g_slot_map.insert(e.f_slot + 1, (e.f_idx + 1, gs));
+        }
+    }
+    if g_slot_map.is_empty() {
+        return false;
+    }
+
+    let mut any_changed = false;
+    for e in &mut state.entries {
+        if e.meta.b.is_null() || e.meta.call_pcs.is_empty() {
+            continue;
+        }
+        let mut entry_changed = false;
+        let mut new_spec_count = 0usize;
+        for (k, &(_, argc)) in e.meta.call_pcs.iter().enumerate() {
+            let obs = e.meta.call_ics[k];
+            if obs > 0 && obs != e.meta.specialized_slots[k] {
+                if let Some(&(_, gs)) = g_slot_map.get(&obs) {
+                    if gs == SIG_FAST_BASE + argc {
+                        if e.meta.specialized_slots[k] == 0 {
+                            new_spec_count += 1;
+                        }
+                        e.meta.specialized_slots[k] = obs;
+                        entry_changed = true;
+                    }
+                }
+            }
+        }
+        if !entry_changed {
+            continue;
+        }
+
+        let ic_base_addr = e.meta.call_ics.as_ptr() as u32;
+        let call_sites: Vec<CallSiteSpec> = e
+            .meta
+            .call_pcs
+            .iter()
+            .enumerate()
+            .map(|(k, &(pc, _))| {
+                let slot = e.meta.specialized_slots[k];
+                if slot > 0 {
+                    let &(g_idx, _) = &g_slot_map[&slot];
+                    CallSiteSpec {
+                        pc,
+                        ic_addr: 0,
+                        direct: Some((slot, g_idx)),
+                    }
+                } else {
+                    CallSiteSpec {
+                        pc,
+                        ic_addr: ic_base_addr + (k as u32) * 4,
+                        direct: None,
+                    }
+                }
+            })
+            .collect();
+
+        let bc =
+            unsafe { std::slice::from_raw_parts(e.meta.info.bc_buf, e.meta.info.bc_len as usize) };
+        let is_fast = e.g_body.is_some();
+        let new_body = emit_fn_body(
+            e.meta.ctx,
+            e.meta.b,
+            e.meta.layout,
+            e.meta.info,
+            bc,
+            &e.meta.depth_at,
+            &e.meta.is_target,
+            &e.meta.bb_starts,
+            &e.meta.pc_to_bb,
+            &e.meta.ic_pcs,
+            e.meta.ic_base,
+            &e.meta.for_of_depths,
+            &e.meta.obj_templates,
+            &call_sites,
+            is_fast,
+        );
+        if is_fast {
+            let old_len = e.g_body.as_ref().map_or(0, Vec::len);
+            state.body_bytes = state.body_bytes - old_len + new_body.len();
+            e.g_body = Some(new_body);
+        } else {
+            let old_len = e.f_body.len();
+            state.body_bytes = state.body_bytes - old_len + new_body.len();
+            e.f_body = new_body;
+        }
+        state.total_specialized_sites += new_spec_count;
+        any_changed = true;
+    }
+    any_changed
+}
+
+pub(crate) fn on_tick() {
+    unsafe { qjs_jit_on_tick() };
+    let rebuild_wasm = COMBINED.with(|c| {
+        let mut c = c.borrow_mut();
+        c.cur_tick = c.cur_tick.wrapping_add(1);
+        if c.needs_respecialize && c.cur_tick.wrapping_sub(c.last_compile_tick) >= 2 {
+            c.needs_respecialize = false;
+            if try_specialize_entries(&mut c) && !c.entries.is_empty() {
+                return Some(assemble_combined_wasm(&c.entries, None));
+            }
+        }
+        None
+    });
+    if let Some(wasm) = rebuild_wasm {
+        let wasm_len = wasm.len();
+        let idx = unsafe { jit_compile(wasm.as_ptr(), wasm_len) };
+        if idx > 0 {
+            COMBINED.with(|c| {
+                c.borrow_mut().last_wasm_bytes = wasm_len;
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn dcl_jit_on_free_bytecode(b: *mut std::ffi::c_void) {
+    COMBINED.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            for e in &mut c.entries {
+                if e.meta.b == b {
+                    e.meta.b = std::ptr::null_mut();
+                }
+            }
+        }
+    });
+}
+
 fn compile_bytecode(
     ctx: *mut std::ffi::c_void,
     b: *mut std::ffi::c_void,
     layout: JitLayout,
     info: JitFnInfo,
-) -> Option<(Vec<u8>, bool)> {
+) -> Option<CompiledModule> {
     if info.func_kind != 0 || info.bc_len == 0 || info.bc_len > 65536 || info.stack_size > 256 {
         return None;
     }
@@ -4891,12 +5647,16 @@ fn compile_bytecode(
     is_target[0] = true;
 
     let mut ic_pcs: Vec<usize> = Vec::new();
+    let mut call_pcs: Vec<(usize, u32)> = Vec::new();
     let mut for_of_depth_set: BTreeSet<usize> = BTreeSet::new();
     let mut visited = vec![false; len];
+    let mut has_loop = false;
+    let mut total_ops: u32 = 0;
+    let mut slow_ops: u32 = 0;
     let mut can_fast = info.var_ref_count == 0
         && info.arg_count <= 4
-        && info.var_count <= 24
-        && info.stack_size <= 48;
+        && info.var_count <= 48
+        && info.stack_size <= 64;
 
     while let Some((mut pc, mut depth)) = worklist.pop() {
         while pc < len {
@@ -4917,14 +5677,50 @@ fn compile_bytecode(
             }
             if !visited[pc] {
                 visited[pc] = true;
+                total_ops += 1;
                 if matches!(op, OP_get_field | OP_get_field2 | OP_put_field) {
                     ic_pcs.push(pc);
+                }
+                match op {
+                    OP_call0..=OP_call3 => {
+                        call_pcs.push((pc, (op - OP_call0) as u32));
+                    }
+                    OP_call | OP_call_method => {
+                        let argc = read_u16(bc, pc + 1) as u32;
+                        if argc <= 4 {
+                            call_pcs.push((pc, argc));
+                        }
+                    }
+                    _ => {}
                 }
                 if op == OP_for_of_start && depth >= 1 {
                     for_of_depth_set.insert(depth - 1);
                 }
-                if can_fast && !op_allowed_in_fast(bc, pc, op) {
+                let fast_ok = op_allowed_in_fast(bc, pc, op);
+                if can_fast && !fast_ok {
                     can_fast = false;
+                }
+                if !fast_ok
+                    || matches!(
+                        op,
+                        OP_fclosure
+                            | OP_fclosure8
+                            | OP_get_var
+                            | OP_get_var_undef
+                            | OP_put_var
+                            | OP_put_var_init
+                            | OP_array_from
+                            | OP_call_constructor
+                            | OP_for_in_start
+                            | OP_for_in_next
+                            | OP_delete
+                            | OP_in
+                            | OP_instanceof
+                            | OP_typeof
+                            | OP_to_object
+                    )
+                {
+                    slow_ops += 1;
                 }
             }
 
@@ -4942,6 +5738,9 @@ fn compile_bytecode(
                 if tgt >= len {
                     return None;
                 }
+                if tgt <= pc {
+                    has_loop = true;
+                }
                 is_target[tgt] = true;
                 worklist.push((tgt, next_depth));
                 break;
@@ -4949,6 +5748,9 @@ fn compile_bytecode(
                 let tgt = branch_target(bc, pc, op)?;
                 if tgt >= len {
                     return None;
+                }
+                if tgt <= pc {
+                    has_loop = true;
                 }
                 is_target[tgt] = true;
                 worklist.push((tgt, next_depth));
@@ -4961,6 +5763,15 @@ fn compile_bytecode(
                 depth = next_depth;
             }
         }
+    }
+
+    // Selectivity gate: skip functions unlikely to pay back their Wasm footprint & tiering cost.
+    // - Non-fast functions run through JS_CallInternal + JitState; only worth compiling with a loop.
+    // - Loopless fast functions called from compiled code (`from_jit != 0`) are allowed down to 2
+    //   ops so hot helpers (e.g. vector math / getters) can be inlined into their callers.
+    let min_ops = if info.from_jit != 0 { 2 } else { 5 };
+    if !has_loop && (!can_fast || total_ops < min_ops || slow_ops * 3 > total_ops) {
+        return None;
     }
 
     let mut bb_set = BTreeSet::new();
@@ -4990,6 +5801,7 @@ fn compile_bytecode(
     }
 
     ic_pcs.sort_unstable();
+    call_pcs.sort_unstable_by_key(|&(pc, _)| pc);
     let ic_base = if !ic_pcs.is_empty() {
         let ptr = unsafe { qjs_jit_alloc_ics(ctx, b, ic_pcs.len() as u32) };
         if ptr.is_null() {
@@ -5002,6 +5814,35 @@ fn compile_bytecode(
 
     let obj_templates = plan_object_templates(ctx, b, bc, &depth_at);
     let for_of_depths: Vec<usize> = for_of_depth_set.into_iter().collect();
+    let new_g_sig = can_fast.then_some(SIG_FAST_BASE + info.arg_count);
+
+    let (use_combined, new_f_idx) = COMBINED.with(|c| {
+        let c = c.borrow();
+        let ok = c.entries.len() < MAX_COMBINED_FNS && c.body_bytes < MAX_COMBINED_BYTES;
+        (ok, if ok { c.next_fn_idx } else { NUM_IMPORTS + 1 })
+    });
+
+    let call_ics: Box<[u32]> = if use_combined {
+        vec![0u32; call_pcs.len()].into_boxed_slice()
+    } else {
+        Box::new([])
+    };
+    let specialized_slots = vec![0u32; call_pcs.len()];
+    let call_ic_base = call_ics.as_ptr() as u32;
+    let call_sites: Vec<CallSiteSpec> = if use_combined {
+        call_pcs
+            .iter()
+            .enumerate()
+            .map(|(k, &(pc, _))| CallSiteSpec {
+                pc,
+                ic_addr: call_ic_base + (k as u32) * 4,
+                direct: None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let (f_body, g_body) = if can_fast {
         let gb = emit_fn_body(
             ctx,
@@ -5017,9 +5858,11 @@ fn compile_bytecode(
             ic_base,
             &for_of_depths,
             &obj_templates,
+            &call_sites,
             true,
         );
-        (emit_f_trampoline(layout, info), Some(gb))
+        let fb = emit_f_trampoline(layout, info, new_f_idx + 1);
+        (fb, Some(gb))
     } else {
         let fb = emit_fn_body(
             ctx,
@@ -5035,97 +5878,61 @@ fn compile_bytecode(
             ic_base,
             &for_of_depths,
             &obj_templates,
+            &call_sites,
             false,
         );
         (fb, None)
     };
 
-    // Assemble Wasm 1.0 binary
-    let mut wasm = Vec::with_capacity(f_body.len() + g_body.as_ref().map_or(0, Vec::len) + 1024);
-    wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    // Assemble Wasm 1.0 binary, upgrading any existing callers with newly observed direct calls
+    let wasm = COMBINED.with(|c| {
+        let mut c = c.borrow_mut();
+        let ex = ExtraFn {
+            f_body: &f_body,
+            g: g_body.as_deref().map(|gb| (new_g_sig.unwrap(), gb)),
+            f_idx: new_f_idx,
+        };
+        if use_combined {
+            try_specialize_entries(&mut c);
+            assemble_combined_wasm(&c.entries, Some(ex))
+        } else {
+            assemble_combined_wasm(&[], Some(ex))
+        }
+    });
 
-    // Type section (1)
-    let mut sec = Vec::new();
-    push_u32(&mut sec, SIGS.len() as u32);
-    for (params, results) in SIGS {
-        sec.push(0x60);
-        push_u32(&mut sec, params.len() as u32);
-        sec.extend_from_slice(params);
-        push_u32(&mut sec, results.len() as u32);
-        sec.extend_from_slice(results);
-    }
-    push_section(&mut wasm, 1, &sec);
-
-    // Import section (2): memory + table + NUM_IMPORTS helper functions
-    sec.clear();
-    push_u32(&mut sec, 2 + NUM_IMPORTS);
-    // Memory import ("e", "memory")
-    push_str(&mut sec, "e");
-    push_str(&mut sec, "memory");
-    sec.push(0x02);
-    sec.push(0x00);
-    push_u32(&mut sec, 1);
-    // Table import ("e", "table")
-    push_str(&mut sec, "e");
-    push_str(&mut sec, "table");
-    sec.push(0x01); // table
-    sec.push(0x70); // funcref
-    sec.push(0x00); // min only (growable)
-    push_u32(&mut sec, 1);
-    for &(name, sig_idx) in IMPORTS {
-        push_str(&mut sec, "e");
-        push_str(&mut sec, name);
-        sec.push(0x00);
-        push_u32(&mut sec, sig_idx);
-    }
-    push_section(&mut wasm, 2, &sec);
-
-    // Function section (3)
-    sec.clear();
-    if g_body.is_some() {
-        push_u32(&mut sec, 2);
-        push_u32(&mut sec, 0);
-        push_u32(&mut sec, SIG_FAST_BASE + info.arg_count);
+    let f_frame_bytes = if can_fast {
+        176 + 9 * 6
     } else {
-        push_u32(&mut sec, 1);
-        push_u32(&mut sec, 0);
-    }
-    push_section(&mut wasm, 3, &sec);
-
-    // Export section (7)
-    sec.clear();
-    if g_body.is_some() {
-        push_u32(&mut sec, 2);
-        push_str(&mut sec, "f");
-        sec.push(0x00);
-        push_u32(&mut sec, NUM_IMPORTS);
-        push_str(&mut sec, "g");
-        sec.push(0x00);
-        push_u32(&mut sec, NUM_IMPORTS + 1);
-    } else {
-        push_u32(&mut sec, 1);
-        push_str(&mut sec, "f");
-        sec.push(0x00);
-        push_u32(&mut sec, NUM_IMPORTS);
-    }
-    push_section(&mut wasm, 7, &sec);
-
-    // Code section (10)
-    sec.clear();
-    if let Some(gb) = g_body {
-        push_u32(&mut sec, 2);
-        push_u32(&mut sec, f_body.len() as u32);
-        sec.extend_from_slice(&f_body);
-        push_u32(&mut sec, gb.len() as u32);
-        sec.extend_from_slice(&gb);
-    } else {
-        push_u32(&mut sec, 1);
-        push_u32(&mut sec, f_body.len() as u32);
-        sec.extend_from_slice(&f_body);
-    }
-    push_section(&mut wasm, 10, &sec);
-
-    Some((wasm, can_fast))
+        176 + 9 * (17 + info.stack_size)
+    };
+    Some(CompiledModule {
+        wasm,
+        has_fast: can_fast,
+        f_frame_bytes,
+        pending: use_combined.then_some(PendingEntry {
+            f_idx: new_f_idx,
+            f_body,
+            g_sig: new_g_sig,
+            g_body,
+            meta: CompiledMeta {
+                ctx,
+                b,
+                layout,
+                info,
+                depth_at,
+                is_target,
+                bb_starts,
+                pc_to_bb,
+                ic_pcs,
+                ic_base,
+                for_of_depths,
+                obj_templates,
+                call_pcs,
+                call_ics,
+                specialized_slots,
+            },
+        }),
+    })
 }
 
 #[no_mangle]
@@ -5136,12 +5943,36 @@ pub extern "C" fn dcl_jit_compile_fn(ctx: *mut std::ffi::c_void, b: *mut std::ff
         qjs_jit_layout(&mut layout);
         qjs_jit_fn_info(b, &mut info);
     }
-    let Some((wasm, has_fast)) = compile_bytecode(ctx, b, layout, info) else {
+    let Some(compiled) = compile_bytecode(ctx, b, layout, info) else {
         return -1;
     };
-    let idx = unsafe { jit_compile(wasm.as_ptr(), wasm.len()) };
-    if idx > 0 && has_fast {
-        unsafe { qjs_jit_set_fast_fn(b, idx + 1) };
+    let wasm_len = compiled.wasm.len();
+    let idx = unsafe { jit_compile(compiled.wasm.as_ptr(), wasm_len) };
+    if idx > 0 {
+        unsafe { qjs_jit_set_frame_bytes(b, compiled.f_frame_bytes) };
+        if compiled.has_fast {
+            unsafe { qjs_jit_set_fast_fn(b, idx + 1) };
+        }
+        if let Some(p) = compiled.pending {
+            COMBINED.with(|c| {
+                let mut c = c.borrow_mut();
+                let added_bytes = p.f_body.len() + p.g_body.as_ref().map_or(0, Vec::len);
+                let added_fns = if p.g_body.is_some() { 2 } else { 1 };
+                c.entries.push(CompiledEntry {
+                    f_slot: idx as u32,
+                    f_idx: p.f_idx,
+                    f_body: p.f_body,
+                    g_sig: p.g_sig,
+                    g_body: p.g_body,
+                    meta: p.meta,
+                });
+                c.next_fn_idx += added_fns;
+                c.body_bytes += added_bytes;
+                c.last_wasm_bytes = wasm_len;
+                c.last_compile_tick = c.cur_tick;
+                c.needs_respecialize = true;
+            });
+        }
     }
     idx
 }
