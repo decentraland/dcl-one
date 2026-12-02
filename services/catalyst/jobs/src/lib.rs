@@ -798,17 +798,17 @@ impl LeaseSettings {
         Ok(settings)
     }
 
-    /// Refuses timings a fleet cannot run on: a keepalive under one second
-    /// loses every lease on an ordinary database stall, and a poll shorter
-    /// than the keepalive asks for a lease more often than its holder can
-    /// notice losing it.
+    /// Refuses timings a fleet cannot run on: a keepalive under
+    /// [`MIN_LEASE_KEEPALIVE_MS`], and a poll shorter than the keepalive,
+    /// which asks for a lease more often than its holder can notice losing
+    /// it.
     pub fn check(&self) -> Result<(), String> {
         if self.namespace.is_empty() {
             return Err("the job lease namespace is empty".into());
         }
-        if self.keepalive < Duration::from_secs(1) {
+        if self.keepalive < Duration::from_millis(MIN_LEASE_KEEPALIVE_MS) {
             return Err(format!(
-                "the job lease keepalive is {} ms; it must be at least 1000 ms",
+                "the job lease keepalive is {} ms; it must be at least {MIN_LEASE_KEEPALIVE_MS} ms",
                 millis(self.keepalive)
             ));
         }
@@ -826,8 +826,20 @@ impl LeaseSettings {
     /// session: four fifths of the keepalive. The server ends a slow statement
     /// with an error, which keeps the session and its leases, before the
     /// client's own bound ([`LeaseSettings::keepalive`]) gives the session up.
+    /// A control operation that sets its own bound (`SET LOCAL`) replaces
+    /// this one inside its transaction.
     fn statement_timeout(&self) -> Duration {
         (self.keepalive * 4 / 5).max(Duration::from_millis(1))
+    }
+
+    /// How long the server lets the session sit in an open transaction: three
+    /// keepalives. A control operation that failed leaves its transaction
+    /// aborted until the rollback sent after it; the keeper runs once per
+    /// keepalive plus the length of its pass, so the bound has to clear two of
+    /// them. Past it the server ends the backend and its locks with it, which
+    /// frees the leases of a process that stalled inside a transaction.
+    fn idle_in_transaction_timeout(&self) -> Duration {
+        self.keepalive * 3
     }
 
     /// The session's TCP keepalives (idle, interval, count), from the
@@ -846,12 +858,23 @@ impl LeaseSettings {
     }
 }
 
+/// `JOB_LEASE_KEEPALIVE_MS` when unset.
+pub const DEFAULT_LEASE_KEEPALIVE_MS: u64 = 5000;
+/// `JOB_LEASE_POLL_MS` when unset.
+pub const DEFAULT_LEASE_POLL_MS: u64 = 15000;
+/// The shortest keepalive a process may configure. Control operations bound
+/// their own transactions at 2 s (`SET LOCAL statement_timeout`), which
+/// replaces the session's bound inside them: the client's bound, the
+/// keepalive, must stay above that, or it would fire first and lose every
+/// lease.
+pub const MIN_LEASE_KEEPALIVE_MS: u64 = 3000;
+
 impl Default for LeaseSettings {
     fn default() -> Self {
         Self {
             namespace: "catalyst".to_string(),
-            poll: Duration::from_secs(15),
-            keepalive: Duration::from_secs(5),
+            poll: Duration::from_millis(DEFAULT_LEASE_POLL_MS),
+            keepalive: Duration::from_millis(DEFAULT_LEASE_KEEPALIVE_MS),
         }
     }
 }
@@ -1088,9 +1111,26 @@ impl Leases {
         // Bounded like every statement on the session, so a partitioned
         // socket never holds the session mutex past the keepalive.
         let result = self.bounded(operation(connection)).await;
-        if result.as_ref().is_err_and(session_ended) {
-            *slot = None;
-            self.lose_all("a lease-held control operation failed");
+        match &result {
+            Err(err) if session_ended(err) => {
+                *slot = None;
+                self.lose_all("a lease-held control operation failed");
+            }
+            // A failed statement inside the operation's transaction leaves it
+            // aborted, and dropping the transaction only queues its rollback
+            // for the next statement. Sent now, the session does not sit in a
+            // transaction until the server's idle-in-transaction bound ends
+            // it, and the locks with it. Outside a transaction it is a no-op.
+            Err(_) => {
+                let rolled_back = self
+                    .bounded(sqlx::query("ROLLBACK").execute(&mut *connection))
+                    .await;
+                if rolled_back.is_err() {
+                    *slot = None;
+                    self.lose_all("the lease connection failed after a control operation");
+                }
+            }
+            Ok(_) => {}
         }
         result
     }
@@ -1180,9 +1220,6 @@ impl Leases {
         let mut conn = self.bounded(self.pool.acquire()).await?.detach();
         let (idle, interval, count) = self.settings.tcp_keepalives();
         let statement = millis(self.settings.statement_timeout());
-        // The idle-in-transaction bound ends the backend, and its locks with
-        // it: a transaction left open on the session past the keepalive
-        // belongs to leases the keeper already gave up.
         for setting in [
             format!("SET tcp_keepalives_idle = {idle}"),
             format!("SET tcp_keepalives_interval = {interval}"),
@@ -1191,7 +1228,7 @@ impl Leases {
             format!("SET lock_timeout = {statement}"),
             format!(
                 "SET idle_in_transaction_session_timeout = {}",
-                millis(self.settings.keepalive)
+                millis(self.settings.idle_in_transaction_timeout())
             ),
         ] {
             self.bounded(sqlx::query(sqlx::AssertSqlSafe(setting)).execute(&mut conn))
@@ -1440,24 +1477,21 @@ impl Leases {
             }
         }
         // Read under the session mutex, as every change of the locks is made.
-        let (names, keys, pids): (Vec<String>, Vec<i32>, Vec<i32>) = {
+        let (names, pids): (Vec<String>, Vec<i32>) = {
             let held = self.held.lock();
             (
                 held.keys().cloned().collect(),
-                held.values().map(|h| h.name_hash).collect(),
                 held.values().map(|h| h.backend_pid).collect(),
             )
         };
-        let distinct = keys.iter().collect::<std::collections::HashSet<_>>().len();
         let alive: Result<sqlx::Result<(i32, i64)>, _> = tokio::time::timeout(
             self.settings.keepalive,
-            sqlx::query_as(
-                "SELECT pg_backend_pid(), (SELECT count(*) FROM pg_locks l \
-                 WHERE l.pid = pg_backend_pid() AND l.locktype = 'advisory' AND l.granted AND l.objsubid = 2 \
-                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                 AND l.classid = hashtext($1)::oid \
-                 AND l.objid IN (SELECT hashtext(n)::oid FROM unnest($2::text[]) AS n))",
-            )
+            sqlx::query_as(concat!(
+                "SELECT pg_backend_pid(), (SELECT count(*) FROM unnest($2::text[]) AS n \
+                 WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = pg_backend_pid() AND ",
+                lease_lock_held!("$1", "n"),
+                "))"
+            ))
             .bind(&self.settings.namespace)
             .bind(&names)
             .fetch_one(&mut *conn),
@@ -1470,9 +1504,9 @@ impl Leases {
                 *slot = None;
                 self.lose_all(SESSION_MOVED);
             }
-            Ok(Ok((_, locks))) if usize::try_from(locks).ok() != Some(distinct) => {
+            Ok(Ok((_, locks))) if usize::try_from(locks).ok() != Some(names.len()) => {
                 tracing::error!(
-                    held = distinct,
+                    held = names.len(),
                     granted = locks,
                     "the lease session no longer holds every lock it took"
                 );
@@ -2846,16 +2880,20 @@ mod lease_tests {
         assert_eq!(settings.poll, Duration::from_secs(15));
         assert_eq!(settings.statement_timeout(), Duration::from_secs(4));
         assert_eq!(settings.tcp_keepalives(), (5, 2, 3));
+        assert_eq!(
+            settings.idle_in_transaction_timeout(),
+            Duration::from_secs(15)
+        );
         assert!(LeaseSettings::default().check().is_ok());
         assert_eq!(
-            LeaseSettings::from_millis("fleet", 1000, 1000)
+            LeaseSettings::from_millis("fleet", 3000, 3000)
                 .unwrap()
                 .tcp_keepalives(),
-            (1, 1, 3)
+            (3, 1, 3)
         );
         for (namespace, keepalive, poll, want) in [
-            ("fleet", 999, 15000, "at least 1000 ms"),
-            ("fleet", 0, 15000, "at least 1000 ms"),
+            ("fleet", 2999, 15000, "at least 3000 ms"),
+            ("fleet", 0, 15000, "at least 3000 ms"),
             ("fleet", 5000, 4999, "shorter than its keepalive"),
             ("", 5000, 15000, "namespace is empty"),
         ] {
@@ -2930,15 +2968,17 @@ mod lease_tests {
         assert!(SESSION_MOVED.contains("session mode"));
     }
 
-    /// Two names of the scratch database with one `hashtext` key.
+    /// Two names with one `hashtext` key, checked against the database.
     async fn colliding_names(pool: &PgPool) -> (String, String) {
-        sqlx::query_as(
-            "SELECT min(n), max(n) FROM (SELECT 'job-' || g AS n FROM generate_series(1, 2000000) g) names \
-             GROUP BY hashtext(n) HAVING count(*) > 1 LIMIT 1",
-        )
-        .fetch_one(pool)
-        .await
-        .expect("two names with one key among two million")
+        let (first, second) = ("job-1000586", "job-1343171");
+        let same: bool = sqlx::query_scalar("SELECT hashtext($1) = hashtext($2)")
+            .bind(first)
+            .bind(second)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(same, "{first} and {second} no longer share a key");
+        (first.to_string(), second.to_string())
     }
 
     #[tokio::test]
@@ -3049,7 +3089,6 @@ mod lease_tests {
         let guard = leases.try_acquire("name").await.unwrap().expect("free");
         let other = leases.try_acquire("other").await.unwrap().expect("free");
         let pid = leases.backend_pid().await;
-        let started = Instant::now();
         let slow = guard
             .with_connection(|conn| {
                 Box::pin(async move {
@@ -3063,12 +3102,56 @@ mod lease_tests {
         let Err(sqlx::Error::Database(refused)) = &slow else {
             panic!("{slow:?}");
         };
+        // The server's cancellation, not the client's bound (an I/O error).
         assert_eq!(refused.code().as_deref(), Some("57014"), "{refused:?}");
-        assert!(started.elapsed() < Duration::from_secs(2));
         assert!(!guard.lost().is_cancelled() && !other.lost().is_cancelled());
         leases.keepalive_once().await;
         assert_eq!(leases.held(), vec!["name".to_string(), "other".to_string()]);
         assert_eq!(leases.backend_pid().await, pid, "the same session");
+        guard.release().await;
+        other.release().await;
+    }
+
+    /// A statement that fails inside a control operation's transaction leaves
+    /// it aborted. The rollback is sent with the failure, so the session is
+    /// not idle in a transaction when the server's bound on that passes.
+    #[tokio::test]
+    async fn a_failed_transaction_in_a_control_operation_does_not_cost_the_session() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = settings("aborted");
+        let idle = settings.idle_in_transaction_timeout();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let guard = leases.try_acquire("name").await.unwrap().expect("free");
+        let other = leases.try_acquire("other").await.unwrap().expect("free");
+        let pid = leases.backend_pid().await.expect("connected");
+        let failed = guard
+            .with_connection(|conn| {
+                Box::pin(async move {
+                    use sqlx::Connection;
+                    let mut tx = conn.begin().await?;
+                    sqlx::query("SELECT 1/0").execute(&mut *tx).await?;
+                    tx.commit().await
+                })
+            })
+            .await;
+        assert!(
+            matches!(failed, Err(sqlx::Error::Database(_))),
+            "{failed:?}"
+        );
+        let state: String = sqlx::query_scalar("SELECT state FROM pg_stat_activity WHERE pid = $1")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "idle", "no transaction is left open");
+
+        tokio::time::sleep(idle + Duration::from_millis(300)).await;
+        leases.keepalive_once().await;
+        assert_eq!(leases.held(), vec!["name".to_string(), "other".to_string()]);
+        assert_eq!(leases.backend_pid().await, Some(pid), "the same session");
+        assert!(!guard.lost().is_cancelled() && !other.lost().is_cancelled());
         guard.release().await;
         other.release().await;
     }
