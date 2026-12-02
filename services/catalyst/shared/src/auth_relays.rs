@@ -138,11 +138,12 @@ pub struct RelayedCall<'a> {
 }
 
 /// Whether a request (its `method` and `params`, as stored) reviewed `call`, by the rules the
-/// page that answers it reads the request with (`apps/sites`, `auth-request-params.ts` and
-/// `auth-request-route.ts`): an `eth_sendTransaction` of exactly one transaction object, with no
-/// `input` or `extraCallData`, to `call.contract` (an address, in any case), with `call.inner` as
-/// its `data` (whole hex bytes, at most 96 KiB, byte for byte), carrying no value (absent, or a zero quantity
-/// string) and naming no chain but `call.chain_id`.
+/// page that answers it reads the request with
+/// (`apps/sites/src/routes/lib/auth-request-params.ts` and
+/// `apps/sites/src/routes/lib/auth-request-route.ts`): an `eth_sendTransaction` of exactly one
+/// transaction object, with no `input` or `extraCallData`, to `call.contract` (an address, in any
+/// case), with `call.inner` as its `data` (whole hex bytes, at most 96 KiB, byte for byte),
+/// carrying no value (absent, or a zero quantity string) and naming no chain but `call.chain_id`.
 pub fn reviews(method: &str, params: &Value, call: &RelayedCall<'_>) -> bool {
     if method != "eth_sendTransaction" {
         return false;
@@ -305,8 +306,9 @@ pub enum Claim {
 }
 
 /// The text of the outcome the node stores for a relayed call whose fate is unknown: the
-/// approval page's own (`apps/sites`, `use-relayed-submission.ts`, `SUBMISSION_UNCONFIRMED`),
-/// with its code for an error that carries none (999).
+/// approval page's own (`SUBMISSION_UNCONFIRMED` in
+/// `apps/sites/src/routes/lib/use-relayed-submission.ts`), with its code for an error that
+/// carries none (999).
 pub const UNCONFIRMED_MESSAGE: &str = "The transaction was signed and handed to Decentraland's relayer, but no answer says it wasn't sent, so it may still go through. Check the account's activity before trying again.";
 const UNCONFIRMED_CODE: i64 = 999;
 
