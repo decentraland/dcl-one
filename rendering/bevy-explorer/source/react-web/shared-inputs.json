@@ -5955,6 +5955,18 @@
       "path": "library/ui/apps/shop",
       "entries": [
         {
+          "name": "ChristmasBanner.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ChristmasBanner.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ChristmasBanner.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "InWorldShop.module.css",
           "kind": "regular"
         },
@@ -15621,6 +15633,14 @@
       "sha256": "db01b590c166c08b4010b068b024b5e3501d02abf60d71efb27bf64f65410557"
     },
     {
+      "path": "library/ui/apps/shop/ChristmasBanner.module.css",
+      "sha256": "5e5962a128fc39400ef65cb6761582e81d4b7a0364414c40012d8473a8affebd"
+    },
+    {
+      "path": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "sha256": "2fea4d95d42fc5d8ef9b96a7717f3cdf17586f99b66ea7cf02d22cffe2b595f5"
+    },
+    {
       "path": "library/ui/apps/shop/ShopCartDrawer.module.css",
       "sha256": "9910c38851d75c8a3c1d821b66f3e872880ec3f5e9ee1abf3309ae10e9e35780"
     },
@@ -15630,7 +15650,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopChrome.tsx",
-      "sha256": "833527b3eeb72e4d8224019fe7e3facc3af478e4e0887b5fa202a7d19997ec85"
+      "sha256": "9f1db8e055177eb1375c1fdab4a35a6f4bfea16ff0971c5d6f87191c0caff394"
     },
     {
       "path": "library/ui/apps/shop/ShopFooter.module.css",
@@ -55176,6 +55196,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopCartDrawer.tsx",
       "to": "library/shop/discovery/lib/rarity.ts",
       "kind": "native:runtime"
@@ -55203,6 +55268,21 @@
     {
       "from": "library/ui/apps/shop/ShopCartDrawer.tsx",
       "to": "library/ui/apps/shop/ShopCartDrawer.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopChrome.tsx",
+      "to": "library/ui/apps/shop/ChristmasBanner.tsx",
       "kind": "test:runtime"
     },
     {
@@ -73573,6 +73653,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/wearableCard.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ChristmasBanner.tsx",
       "kind": "type"
     },
     {

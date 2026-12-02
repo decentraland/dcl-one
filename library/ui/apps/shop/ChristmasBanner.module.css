@@ -64,7 +64,8 @@
 
 @media (max-width: 768px) {
   .banner {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
     gap: 16px;
     padding: 48px 20px 24px;
   }
@@ -77,5 +78,10 @@
 
   .message h2 {
     font-size: 24px;
+  }
+
+  .action {
+    grid-column: 2;
+    justify-self: start;
   }
 }
