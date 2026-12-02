@@ -224,19 +224,25 @@ fn stamp_owner_check(mut response: Response) -> Response {
     response
 }
 
-/// `$1` is now, `$2` the trades floor; `extra` binds from `$3`.
-fn trades_leg_sql(extra: &str) -> String {
+/// `$1` is now, `$2` the trades floor; `extra` binds from `$3`. A read whose
+/// only filter is its network (`network`, the parameter naming it) is read
+/// as an unfiltered one, from that network's candidates.
+fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
     let trades = unified_trades_cte("$1", "$2");
     let columns = TRADE_ORDER_COLUMNS.replace("SHIFT", ITEM_ID_SHIFT);
-    if extra.is_empty() {
+    let network_only = network.map(|p| format!(" AND lower(u.network) = {p}"));
+    if extra.is_empty() || network_only.as_deref() == Some(extra) {
         // Process candidates in creation order and verify each before
         // the limit so a newer unbacked trade cannot displace an older
-        // eligible one.
+        // eligible one, and the read stops once the cap is full.
+        let on = network
+            .map(|p| format!(" AND lower(network) = {p}"))
+            .unwrap_or_default();
         format!(
             "WITH {trades}
              SELECT verified.* FROM (
                  SELECT id, created_at FROM shop.trades
-                 WHERE type = 'public_nft_order' AND expires_at > $1 AND effective_since <= $1
+                 WHERE type = 'public_nft_order' AND expires_at > $1 AND effective_since <= $1{on}
                  ORDER BY created_at DESC, id::text ASC OFFSET 0
              ) candidate
              CROSS JOIN LATERAL (
@@ -700,7 +706,9 @@ fn reads_trades(f: &OrderFilters) -> bool {
 
 /// The v3 leg's predicates for `f` and their binds (from `$3`); `None` when
 /// the leg reads nothing (a status other than open, or a buyer).
-fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>)> {
+/// The trade leg's filters on `u`, their binds from `$3`, and the parameter
+/// naming the read's network when it filters one.
+fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>, Option<String>)> {
     if !reads_trades(f) {
         return None;
     }
@@ -734,11 +742,13 @@ fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>)> {
         let p = next(&mut binds, bare);
         extra.push_str(&format!(" AND u.item_id::text = {p}"));
     }
+    let mut network = None;
     if let Some(n) = f.network {
         let p = next(&mut binds, n.db_name().to_string());
         extra.push_str(&format!(" AND lower(u.network) = {p}"));
+        network = Some(p);
     }
-    Some((extra, binds))
+    Some((extra, binds, network))
 }
 
 /// The backed open v3 listings matching `f` on the caller's snapshot.
@@ -748,11 +758,11 @@ pub(super) async fn read_trades(
     f: &OrderFilters,
     now: DateTime<Utc>,
 ) -> Result<Vec<Keyed>, sqlx::Error> {
-    let Some((extra, binds)) = trades_filters(f) else {
+    let Some((extra, binds, network)) = trades_filters(f) else {
         return Ok(Vec::new());
     };
     let now = now.naive_utc();
-    let sql = trades_leg_sql(&extra);
+    let sql = trades_leg_sql(&extra, network.as_deref());
     let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(now)
         .bind(super::trades::mirrored_since(&state.settings, now));
@@ -1590,6 +1600,104 @@ mod tests {
             .collect()
     }
 
+    /// A read filtered only by its network verifies its candidates newest first
+    /// and stops at the cap: its rows are those the read over every verified
+    /// listing keeps, on each network, with unbacked resales and primaries left
+    /// out of both.
+    #[tokio::test]
+    async fn a_network_page_reads_the_verified_listings_newest_first() {
+        use crate::market::chain_walk::ChainNet;
+        let Some(own) = crate::market::tests::support::OwnDb::create("orders_net").await else {
+            return;
+        };
+        let pool = own.pool.clone();
+        crate::market::trade_events::tests::publish_cursors(&pool).await;
+        crate::market::owned_items::test_support::publish(
+            &pool,
+            &[ChainNet::Matic, ChainNet::Ethereum],
+            false,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let c = "0x00000000000000000000000000000000000000c1";
+        let a = "0x00000000000000000000000000000000000000aa";
+        let b = "0x00000000000000000000000000000000000000bb";
+        // (n, network, chain, type, signer, token, owner of the token): a resale
+        // whose signer no longer holds its token is unbacked.
+        let seeds = [
+            (1, "MATIC", 137, "public_nft_order", a, 1, a),
+            (2, "MATIC", 137, "public_nft_order", a, 2, b),
+            (3, "MATIC", 137, "public_nft_order", b, 3, b),
+            (4, "MATIC", 137, "public_item_order", a, 4, a),
+            (5, "ETHEREUM", 1, "public_nft_order", a, 5, a),
+            (6, "ETHEREUM", 1, "public_nft_order", b, 6, a),
+            (7, "MATIC", 137, "public_nft_order", a, 7, a),
+        ];
+        for (n, network, chain, kind, signer, token, owner) in seeds {
+            let net = if chain == 1 {
+                ChainNet::Ethereum
+            } else {
+                ChainNet::Matic
+            };
+            let marketplace = crate::market::trade_events::marketplaces(net)[0].0;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract, created_at) \
+                 VALUES (md5('t{n}')::uuid, '{network}', {chain}, 's{n}', 'h{n}', '{{}}', '{signer}', '{kind}', '2100-01-01', '2000-01-01', '{marketplace}', \
+                         timestamp '2023-01-01' + make_interval(days => {n})); \
+                 INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, extra) \
+                 VALUES (md5('sent{n}')::uuid, md5('t{n}')::uuid, 'sent', {sent_type}, '{c}', '0x'), \
+                        (md5('received{n}')::uuid, md5('t{n}')::uuid, 'received', 1, '0xmana', '0x'); \
+                 INSERT INTO shop.{sent_table} (asset_id, {sent_column}) VALUES (md5('sent{n}')::uuid, '{token}'); \
+                 INSERT INTO shop.trade_assets_erc20 (asset_id, amount) VALUES (md5('received{n}')::uuid, {n}); \
+                 INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) VALUES (md5('t{n}')::uuid, lower('{network}'), 'open', 0); \
+                 INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+                 VALUES (lower('{network}'), '{c}', {token}, '{owner}', 1, 1, 1, 0, 1)",
+                sent_type = if kind == "public_nft_order" { 3 } else { 4 },
+                sent_table = if kind == "public_nft_order" { "trade_assets_erc721" } else { "trade_assets_item" },
+                sent_column = if kind == "public_nft_order" { "token_id" } else { "item_id" },
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let now = Utc::now().naive_utc();
+        let ids = async |sql: String, binds: &[String]| -> Vec<String> {
+            let mut q =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id FROM ({sql}) r")))
+                    .bind(now)
+                    .bind(None::<chrono::NaiveDateTime>);
+            for b in binds {
+                q = q.bind(b);
+            }
+            q.fetch_all(&pool).await.unwrap()
+        };
+        let mut t = std::collections::HashMap::new();
+        for n in [1, 3, 5, 7] {
+            let id: String = sqlx::query_scalar("SELECT md5('t' || $1)::uuid::text")
+                .bind(n.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            t.insert(n, id);
+        }
+        let t = |n: i32| t[&n].clone();
+        for (network, want) in [
+            (Some("MATIC"), vec![t(7), t(3), t(1)]),
+            (Some("ETHEREUM"), vec![t(5)]),
+            (None, vec![t(7), t(5), t(3), t(1)]),
+        ] {
+            let q: Vec<(&str, &str)> = network.map(|n| ("network", n)).into_iter().collect();
+            let f = parse_filters(&pairs(&q)).unwrap();
+            let (extra, binds, param) = trades_filters(&f).unwrap();
+            let read = ids(trades_leg_sql(&extra, param.as_deref()), &binds).await;
+            // The read over every verified listing: the same filter, applied after.
+            let whole = ids(trades_leg_sql(&extra, None), &binds).await;
+            assert_eq!(read, want, "{network:?}");
+            assert_eq!(read, whole, "{network:?}");
+        }
+        own.drop().await;
+    }
+
     #[test]
     fn parses_repeated_items_and_the_window() {
         let (items, per) = parse_open_by_items(&pairs(&[
@@ -1709,7 +1817,7 @@ mod tests {
             ])
         );
         assert_eq!(legacy_order_by(f.sort_by), ("price", "asc"));
-        let sql = trades_leg_sql(" AND u.signer = $3");
+        let sql = trades_leg_sql(" AND u.signer = $3", None);
         assert!(
             sql.contains("JOIN shop.nft n")
                 && sql.contains("JOIN land_authz.token_right n")
