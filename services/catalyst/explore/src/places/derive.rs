@@ -1424,8 +1424,16 @@ mod tests {
         assert!(categories("72,72").await.is_empty());
 
         // The sync cannot read the list: the pass still succeeds and derives
-        // the new scene; the failure comes back beside it.
+        // the new scene, whose listed parcel gets no `poi`; the failure comes
+        // back beside it.
         scene(&pool, "bafypoilate", "74,74", &["74,74"], None).await;
+        crate::api::lists::replace(
+            &pool,
+            crate::api::lists::POIS,
+            &["70,71".to_string(), "74,74".to_string()],
+        )
+        .await
+        .unwrap();
         sqlx::query("DROP TABLE explore_api.lists_local")
             .execute(&pool)
             .await
