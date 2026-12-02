@@ -859,16 +859,28 @@ fn same_place<'a>(scene: &Scene, replaced: &'a [Scene]) -> Vec<&'a Scene> {
 /// Content may no longer hold what a scene replaced (the history prune): a
 /// chain that ends there continues the row on its base parcel or footprint
 /// whose entity content no longer accounts for.
-/// `claimed` holds the ids this pass has given out: a second claimant of one
-/// gets the id of its own deployment instead of taking over the row.
+/// Content records the nearest successor on a replaced scene, whatever order
+/// deployments arrive in: one that arrives late with an older timestamp takes
+/// the recorded predecessor of the scene standing on its parcels. When the two
+/// are not the same place, the standing scene, if it has no row yet, starts a
+/// new place here, while Places, which saw them in arrival order, keeps it.
+///
+/// `claimed` maps each id this pass has given out to the entity holding it.
+/// A pass reads its pages one after another, so a scene can be replaced after
+/// its page was written: the replacing scene, read on a later page, follows
+/// its chain to the id the replaced one holds and takes it over, since the
+/// place is its own now. Any other second claimant of an id gets the id of
+/// its own deployment instead.
 async fn assign_ids(
     pool: &PgPool,
     rows: &DerivedRows,
     scenes: &[Scene],
-    claimed: &mut HashSet<String>,
+    claimed: &mut HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let mut ids: Vec<Option<String>> = vec![None; scenes.len()];
     let mut at: Vec<Scene> = scenes.to_vec();
+    // The replaced scenes each chain went through.
+    let mut walked: Vec<HashSet<String>> = vec![HashSet::new(); scenes.len()];
     for depth in 0..=MAX_LINEAGE {
         let open: Vec<usize> = (0..scenes.len()).filter(|&i| ids[i].is_none()).collect();
         if open.is_empty() {
@@ -957,6 +969,7 @@ async fn assign_ids(
             let own = || super::deployment_place_id(&at[i].entity).to_string();
             ids[i] = match earlier {
                 Some(old) if depth < MAX_LINEAGE => {
+                    walked[i].insert(old.entity.clone());
                     at[i] = old;
                     None
                 }
@@ -979,16 +992,16 @@ async fn assign_ids(
     Ok(ids
         .into_iter()
         .zip(scenes)
-        .map(|(id, scene)| {
+        .zip(walked)
+        .map(|((id, scene), walked)| {
             let own = || super::deployment_place_id(&scene.entity).to_string();
             let id = id.unwrap_or_else(own);
-            if claimed.insert(id.clone()) {
-                id
-            } else {
-                let id = own();
-                claimed.insert(id.clone());
-                id
-            }
+            let id = match claimed.get(&id) {
+                Some(holder) if *holder != scene.entity && !walked.contains(holder) => own(),
+                _ => id,
+            };
+            claimed.insert(id.clone(), scene.entity.clone());
+            id
         })
         .collect())
 }
@@ -1000,17 +1013,29 @@ async fn run_once_with_storage(
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
 ) -> Result<PassSummary> {
+    run_pass(pool, scope, content_public_url, storage, notices, PAGE).await
+}
+
+/// One pass over the scenes, `page_size` at a time.
+async fn run_pass(
+    pool: &PgPool,
+    scope: DeriveScope,
+    content_public_url: &str,
+    storage: Option<&crate::storage::Storage>,
+    notices: Option<&Notices>,
+    page_size: i64,
+) -> Result<PassSummary> {
     let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
         .fetch_one(pool)
         .await?;
     let mut pass = notices.map(|cfg| PassNotices::new(cfg, started));
     let mut last_id = BEFORE_FIRST_SCENE;
     let mut derived = 0usize;
-    let mut claimed: HashSet<String> = HashSet::new();
+    let mut claimed: HashMap<String, String> = HashMap::new();
     let existing = DerivedRows::load(pool).await?;
     loop {
         let rows = sqlx::query(SELECT_SCENES)
-            .bind(PAGE)
+            .bind(page_size)
             .bind(last_id)
             .bind(scope == DeriveScope::Local)
             .fetch_all(pool)
@@ -1140,7 +1165,7 @@ async fn run_once_with_storage(
                 .bind(&failed).execute(pool).await?;
         }
         upsert_page(pool, page, pass.as_mut()).await?;
-        if fetched < PAGE {
+        if fetched < page_size {
             break;
         }
     }
@@ -2658,6 +2683,258 @@ mod tests {
             places(&pool).await,
             [(parcel_id, "2,2".into(), "bafylater".into())]
         );
+        db.drop().await;
+    }
+
+    /// `old` is redeployed as `entity` while a pass is under way: right after
+    /// the pass writes the row of `written` (an entity), or at its first write
+    /// when `written` is `None`. The new deployment keeps the base parcel and
+    /// footprint.
+    async fn redeploy_during_the_pass(
+        pool: &PgPool,
+        written: Option<&str>,
+        old: i32,
+        entity: &str,
+    ) {
+        let armed: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let written = written.map_or("NULL".to_string(), |written| format!("'{written}'"));
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE FUNCTION explore.test_redeploy() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             DECLARE new_id integer; \
+             BEGIN \
+                 IF EXISTS (SELECT 1 FROM content.deployments WHERE entity_id = '{entity}') THEN \
+                     RETURN NULL; \
+                 END IF; \
+                 IF {written}::text IS NULL OR EXISTS (SELECT 1 FROM explore.place \
+                      WHERE raw->>'entity_id' = {written} AND fetched_at >= '{armed}'::timestamp) THEN \
+                     INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, \
+                            entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+                     SELECT deployer_address, version, entity_type, '{entity}', entity_metadata, \
+                            timezone('UTC', clock_timestamp()), entity_pointers, \
+                            timezone('UTC', clock_timestamp()), auth_chain \
+                       FROM content.deployments WHERE id = {old} \
+                     RETURNING id INTO new_id; \
+                     UPDATE content.deployments SET deleter_deployment = new_id WHERE id = {old}; \
+                 END IF; \
+                 RETURN NULL; \
+             END $$"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("DROP TRIGGER IF EXISTS test_redeploy ON explore.place")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER test_redeploy AFTER INSERT OR UPDATE ON explore.place \
+             FOR EACH STATEMENT EXECUTE FUNCTION explore.test_redeploy()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A pass of one scene per page.
+    async fn paged_pass(pool: &PgPool) {
+        run_pass(pool, DeriveScope::All, "/content", None, None, 1)
+            .await
+            .unwrap();
+    }
+
+    /// The deployment that replaced `old`, by entity.
+    async fn replaced_by(pool: &PgPool, old: i32) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT n.entity_id FROM content.deployments d \
+             JOIN content.deployments n ON n.id = d.deleter_deployment WHERE d.id = $1",
+        )
+        .bind(old)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A scene is redeployed after the running pass wrote its page: the new
+    /// scene, read on a later page, takes over the row the replaced one just
+    /// claimed, and the next pass keeps it. Giving the new scene an id of its
+    /// own instead would drop the place's row at the next pass.
+    #[tokio::test]
+    async fn a_scene_redeployed_after_its_page_was_written_passes_its_id_on() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("midpass", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let row = |id: &str, base: &str, entity: &str| (id.to_string(), base.into(), entity.into());
+
+        // A row bound to its scene.
+        let first = scene(&pool, "bafyone", "1,1", &["1,1"], None).await;
+        // A row keyed by its base parcel, from before rows named their entity.
+        let early = scene(&pool, "bafyearly", "2,2", &["2,2"], None).await;
+        pass(&pool, None).await;
+        let parcel_id = super::super::parcel_place_id("2,2");
+        sqlx::query("UPDATE explore.place SET id = $1, raw = raw - 'entity_id' || jsonb_build_object('id', $1) WHERE id = $2")
+            .bind(&parcel_id)
+            .bind(born("bafyearly"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        redeploy_during_the_pass(&pool, Some("bafyone"), first, "bafytwo").await;
+        paged_pass(&pool).await;
+        assert_eq!(replaced_by(&pool, first).await.as_deref(), Some("bafytwo"));
+        let expected = [
+            row(&born("bafyone"), "1,1", "bafytwo"),
+            row(&parcel_id, "2,2", "bafyearly"),
+        ];
+        assert_eq!(places(&pool).await, expected);
+
+        redeploy_during_the_pass(&pool, Some("bafyearly"), early, "bafylater").await;
+        paged_pass(&pool).await;
+        assert_eq!(
+            replaced_by(&pool, early).await.as_deref(),
+            Some("bafylater")
+        );
+        let expected = [
+            row(&born("bafyone"), "1,1", "bafytwo"),
+            row(&parcel_id, "2,2", "bafylater"),
+        ];
+        assert_eq!(places(&pool).await, expected);
+
+        // A place created and redeployed within one pass.
+        let third = scene(&pool, "bafythree", "3,3", &["3,3"], None).await;
+        redeploy_during_the_pass(&pool, Some("bafythree"), third, "bafyfour").await;
+        paged_pass(&pool).await;
+        assert_eq!(replaced_by(&pool, third).await.as_deref(), Some("bafyfour"));
+        let expected = [
+            row(&born("bafyone"), "1,1", "bafytwo"),
+            row(&parcel_id, "2,2", "bafylater"),
+            row(&born("bafythree"), "3,3", "bafyfour"),
+        ];
+        assert_eq!(places(&pool).await, expected);
+
+        sqlx::query("DROP TRIGGER test_redeploy ON explore.place")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pass(&pool, None).await;
+        assert_eq!(places(&pool).await, expected);
+        db.drop().await;
+    }
+
+    /// A scene is redeployed while a pass is under way and before the pass
+    /// reaches it. The pass no longer finds the replaced scene, so it has to
+    /// read the new one, which continues the row: a pass bounded to the
+    /// deployments present at its start would write neither, and its prune
+    /// would drop the place's row.
+    #[tokio::test]
+    async fn a_scene_redeployed_before_its_page_was_read_passes_its_id_on() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("midpass2", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let row = |id: &str, base: &str, entity: &str| (id.to_string(), base.into(), entity.into());
+
+        scene(&pool, "bafyzero", "0,0", &["0,0"], None).await;
+        let first = scene(&pool, "bafyone", "1,1", &["1,1"], None).await;
+        pass(&pool, None).await;
+        let parcel_id = super::super::parcel_place_id("1,1");
+        sqlx::query("UPDATE explore.place SET id = $1, raw = raw - 'entity_id' || jsonb_build_object('id', $1) WHERE id = $2")
+            .bind(&parcel_id)
+            .bind(born("bafyone"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        redeploy_during_the_pass(&pool, None, first, "bafytwo").await;
+        paged_pass(&pool).await;
+        assert_eq!(replaced_by(&pool, first).await.as_deref(), Some("bafytwo"));
+        assert_eq!(
+            places(&pool).await,
+            [
+                row(&born("bafyzero"), "0,0", "bafyzero"),
+                row(&parcel_id, "1,1", "bafytwo"),
+            ]
+        );
+        db.drop().await;
+    }
+
+    /// Two scenes whose chains end at one row, neither replaced by the other:
+    /// the first keeps the row and the second is a place of its own.
+    #[tokio::test]
+    async fn two_unrelated_scenes_never_share_a_row() {
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("claimed", crate::db::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        scene(&pool, "bafygone", "5,5", &["5,5", "5,6"], None).await;
+        pass(&pool, None).await;
+        sqlx::query("DELETE FROM content.deployments WHERE entity_id = 'bafygone'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Content holds nothing either scene replaced: one stands on the
+        // row's base parcel, the other has its exact footprint.
+        scene(&pool, "bafybase", "5,5", &["5,5"], None).await;
+        scene(&pool, "bafyprint", "5,6", &["5,5", "5,6"], None).await;
+        for _ in 0..2 {
+            pass(&pool, None).await;
+            assert_eq!(
+                places(&pool).await,
+                [
+                    (born("bafygone"), "5,5".into(), "bafybase".into()),
+                    (born("bafyprint"), "5,6".into(), "bafyprint".into()),
+                ]
+            );
+        }
+        db.drop().await;
+    }
+
+    /// A chain of replaced scenes is followed for [`MAX_LINEAGE`] steps: a
+    /// longer one is cut there, and the scene it stops at seeds the id.
+    #[tokio::test]
+    async fn a_lineage_is_cut_at_its_length_bound() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "longchain",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let last = MAX_LINEAGE + 5;
+        let mut previous = None;
+        for n in 0..=last {
+            let deployment = scene(&pool, &format!("bafychain{n}"), "4,4", &["4,4"], None).await;
+            if let Some(previous) = previous {
+                supersede(&pool, previous, Some(deployment)).await;
+            }
+            previous = Some(deployment);
+        }
+        for _ in 0..2 {
+            pass(&pool, None).await;
+            assert_eq!(
+                places(&pool).await,
+                [(
+                    born(&format!("bafychain{}", last - MAX_LINEAGE)),
+                    "4,4".into(),
+                    format!("bafychain{last}")
+                )]
+            );
+        }
         db.drop().await;
     }
 

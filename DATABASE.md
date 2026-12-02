@@ -7418,11 +7418,15 @@ the catalogue with no index, sorted: 110 ms for 26 000 derived rows among
 52 000 of 1 kB on a development machine), held in memory for the pass, tens of
 thousands of short strings. A lookup by entity for each page instead filtered
 the whole catalogue a page at a time, 540 ms per page of 1000 on the same
-table. In steady state every scene is bound to a row and nothing else is read.
-Only a scene new to the catalogue goes further, per step and for at most 64
-steps: one read of `content.deployments` for the scenes it replaced
+table. A scene bound to a row reads nothing else. A scene with no row bound to
+it goes further, per step and for at most 64 steps: one read of
+`content.deployments` for the scenes it replaced
 (`deleter_deployment = ANY(...)`), and, for a scene with none on record, one
-read by `entity_id` of the rows its base parcel or footprint could continue.
+read of `content.deployments` by the `entity_id` of the rows its base parcel
+or footprint could continue. That is a scene new to the catalogue, and also,
+on every pass while it lasts, a scene whose row a pass could not write: its
+derived id belongs to a mirrored or imported row, or its `scene.json` cannot
+be read and it has no row yet.
 
 Invariants:
 
@@ -7447,7 +7451,25 @@ Invariants:
   content still holds, replaced by a deployment it also holds, is never taken
   over this way: that place went elsewhere.
 - A pass gives an id to one scene only; a second claimant gets the id of its
-  own deployment.
+  own deployment. The exception is a redeployment that lands while the pass
+  runs: a scene replaced after its page was written passes the id on to the
+  scene that replaced it, read on a later page, which rewrites the row. A pass
+  is not bounded to the deployments present at its start: a scene replaced
+  before its page was read is written by neither that page nor a later one
+  under such a bound, and the prune would delete the place's row.
+- A row an operator disabled (`explore.place_moderation`) continues like any
+  other, so a redeployment keeps the id the disable is keyed by. Places
+  continues only an enabled place.
+- When the history prune removed a scene that a place elsewhere replaced
+  before any pass saw the replacement (the derive job stopped for longer than
+  the grace period), its row is bound to a scene content no longer accounts
+  for, and a later scene on that base parcel or footprint continues it. Places
+  creates a new place there.
+- Content records the nearest successor on a replaced scene, whatever order
+  deployments arrive in, so a deployment that arrives late with an older
+  timestamp takes the recorded predecessor of the scene standing on its
+  parcels. When the two are not the same place and the standing scene has no
+  row yet, it is a new place, while Places keeps the place.
 - The row a place leaves behind (a scene replaced by a different place) is
   removed by the pass's prune, as before. A mirrored row is never overwritten:
   a derived scene whose id a mirrored row holds writes nothing.
