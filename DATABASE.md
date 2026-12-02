@@ -516,16 +516,13 @@ introduced.
 
 Preserve the reviewed method, path, scope and query authorization contract for scene-host storage requests. Handle security acceptance through the private review workflow.
 
-Single world and player storage values (never env values or listings) are
-read through a per-process LRU, as upstream: on unless `STORAGE_CACHE_ENABLED`
-is exactly `false`, at most `STORAGE_CACHE_MAX` entries (8000, least recently
-used evicted first), each fresh for `STORAGE_CACHE_TTL_SECONDS` (60) after it
-was cached, values over `STORAGE_CACHE_MAX_VALUE_BYTES` (32768) never cached,
-misses never cached. Invalidation is local to the process that wrote: with
-several storage-serving processes, a read may return a value up to the TTL
-old after another process's write or delete, as on upstream's replicas.
-`FLEET_JOBS_ENABLED` does not make that cache coherent. A deployment needing
-immediate cross-process freshness sets `STORAGE_CACHE_ENABLED=false`.
+Single world and player storage values read their scoped primary-key row on every
+request. An acknowledged write, delete, namespace clear or player clear is visible
+on a subsequent read through any replica using the shared database. Missing values
+are not retained. SQL errors remain errors, including after a successful prior
+read. The `STORAGE_CACHE_*` configuration keys remain accepted for rolling
+configuration compatibility but do not enable a value cache. Environment values,
+listings and scope authorization retain their own existing SQL contracts.
 
 Permission-source outages deliberately return 503 instead of upstream's 401,
 without granting access. Transient permission/RPC outages carry
@@ -2734,8 +2731,9 @@ Alias downloads extract the UUID and use the existing primary key to resolve the
 shared image or thumbnail hash. The nullable column adds no index or backfill:
 existing rows retain their hash URLs. Migration `0045_camera_reel_original_filename`
 adds the column without replacing rows or blob bytes. Local `/api/files` downloads
-apply the camera row's review state and the shared blob denylist. Image redirects
-preserve the requested filename without querying the database. After storing both
+apply the camera row's current SQL review state and the shared blob authority.
+UUID filename redirects resolve the live non-rejected photo in SQL before returning
+the requested filename; deleted or rejected aliases return 404. After storing both
 blobs, a new upload releases previous deletion withholding for those hashes only
 when a live non-rejected photo references them and no rejected photo does. It
 retains moderation rejections and operator or remote denials. Configure
@@ -3895,7 +3893,23 @@ transaction.
 
 A page can request up to 50 wallets across the configured networks. Each wallet qualifies through its published economic activity, through either side of a non-mint transfer, as the recipient of a mint transfer, or as the recipient of a v1 Issue or NAME registration. The event lookup uses the requested network and address and stops at the published block. The receipt index contains only the two receipt kinds. Transfers use the existing sender and recipient indexes.
 
-On 5,503,872 fixture events (10,000 receipts), building the 872 KiB receipt index took 6.79 s. PostgreSQL held a table `ShareLock`, and a concurrent request for the writer's `RowExclusiveLock` waited 6.62 s. The schema migration retains its locks until commit. Schedule a writer pause for the object pass, or prebuild the same named index concurrently outside the migration transaction and check its definition and validity before activation. See [the wallet read and write measurements](METRICS.md#marketplace-account-inventory-by-wallet).
+Building `nft_event_receipt_to_idx` on 5,503,872 rows of `shop.nft_event` (10,000 receipts) took 6.79 s on the fixture. The index occupied 872 KiB. PostgreSQL held a table `ShareLock`, and a concurrent request for the writer's `RowExclusiveLock` waited 6.62 s. The schema migration retains its locks until commit. See [the wallet read and write measurements](METRICS.md#marketplace-account-inventory-by-wallet).
+
+On a large or busy table, run this statement in autocommit before deploying.
+
+```sql
+CREATE INDEX CONCURRENTLY nft_event_receipt_to_idx
+    ON shop.nft_event (network, to_address, block_number)
+    WHERE kind IN ('issue_v1', 'name_registered');
+```
+
+Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass checks the schema-qualified index name, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name.
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid = to_regclass('shop.nft_event_receipt_to_idx');
+```
 
 ## Shop open-trades reads that name a contract
 
@@ -4480,7 +4494,35 @@ The accounting job reads three mainnet cursors per network. Step `0064_shop_sale
 
 `shop.sale_payout` records the integer amount and recipient of each matched payment leg. Receipts are checked against their transaction, block hash and venue log. The split covers seller, creator royalty, venue fee, store fee and any division remainder retained by an off-chain payer. A missing receipt or ambiguous match leaves `settled` false. A missing receipt is retried. A trade consisting only of existing ERC-721 tokens has its token IDs in the trade event and needs no receipt. A trade that mints an item still reads the receipt for its issued token ID, even when there is no payment. Store mints read collection creatorship at the receipt block and reverse later changes in the same block to identify the seller separately from the payee.
 
-The fold groups payments by currency. UTC-day rows keep gross volume, counts, NAME fees, creator earnings, venue fees, store fees and burns. The original NAME controller and fees paid to the registered Ethereum MANA burners contribute to burns separately from venue fees. Item and wallet rows keep priced activity per day. Wallet totals use the wallet's days, and first-purchase rows date the first buyer, seller and item relationship for cumulative distinct counts. Recomputing a day replaces its rows and recomputes all affected wallets. A rewind or same-height repair records the earliest affected block. The fold keeps the preceding executions and replaces groups for both removed and replacement UTC days. A newly backfilled collection keeps the prefix before the earliest late collection. A change of source identity or a loss of collection coverage requires a new proof from the start. When no prefix can be reused, the first refold transaction removes the old executions and rebuilds every affected day and wallet total. Its locks and WAL volume grow with the previous history. Later passes replay the replacement history in bounded windows. [Full-refold follow-up](https://github.com/decentraland/dcl-one/issues/2287)
+The fold groups payments by currency. UTC-day rows keep gross volume, counts, NAME fees, creator earnings, venue fees, store fees and burns. The original NAME controller and fees paid to the registered Ethereum MANA burners contribute to burns separately from venue fees. Item and wallet rows keep priced activity per day. Wallet totals use the wallet's days, and first-purchase rows date the first buyer, seller and item relationship for cumulative distinct counts. Recomputing a day replaces its rows and recomputes all affected wallets. A rewind or same-height repair records the earliest affected block. The fold keeps the preceding executions and replaces groups for both removed and replacement UTC days. A newly backfilled collection keeps the prefix before the earliest late collection. Changes to covered collections bound the replay at the earliest old or new collection start.
+
+`shop.sale_input_change` holds at most one pending change per accounting input and network.
+The primary key serves the producer upsert and the network lookup before a refold. Each
+record links the epoch and revision at publication to the latest writer version and names
+the last unaffected block and its canonical hash. A null hash records conflicting
+observations at the same predecessor height. This dispute survives later source writes
+until accounting replays. The producer also marks the history dirty from block zero
+so consumers using the numeric dirty boundary discard the disputed block. An operator rebuild of a later-deployed
+input can retain sales from before that input's start. Historical repairs spend spare
+RPC budget on the predecessor. Within one epoch, an existing dirty block still bounds
+replay if a writer could not extend the version-linked record. A matching or earlier
+unacknowledged boundary also covers subsequent changes at later heights. The accounting job validates the hashes, rechecks the versions
+and pending records under the publication cursor locks, and consumes the proof in the
+transaction that replaces the affected suffix. Reads resume when the publication covers the current input versions.
+
+If the provider lacks the optional predecessor, the operator rebuild and historical repair
+can still advance. Conflicting stored hashes for a single height require full replay,
+even when that height is pruned or is also an input tip. If the stored hashes agree,
+a missing predecessor leaves the same-epoch dirty boundary and other verified inputs usable. An unavailable retained publication header retries. A cross-epoch gap starts full replay. A transport or provider error retries with
+the proof intact. Publication still requires the ordinary canonical input and window
+headers. When the history cannot be linked, accounting also replays from the network start. Its first
+transaction removes the old executions and recomputes affected UTC days and wallet totals.
+The index process exports `catalyst_index_sales_full_replays_total` by network and reason
+after the first replacement transaction commits. A fresh installation counts its first
+publication under `missing_publication`. The reasons are `epoch_change`,
+`revision_without_boundary`, `missing_publication`, `incompatible_publication`,
+`boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
+the new publication.
 
 `shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker.
 
@@ -5578,9 +5620,10 @@ into `shop.committee_event` over the `TRADE_RPC_URLS` 137 entry, else on
 mainnet `RPC_ENDPOINT_POLYGON`, once the endpoint answers chain id 137 (tens of
 rows, appended with the cursor advance in `shop.chain_cursor`, deleted past a
 reorg rewind). The testnet pair schedules no committee walk. When Polygon is in
-scope, Shop accounts require a fresh committee fold covering the published
-sales block and include every indexed member through that block, including
-former members. The builder reads neither table for the committee.
+scope, including the default two-network request, `GET /v1/accounts` returns
+HTTP 503 `committee-index` if its committee gate is disabled or lacks a fresh
+fold covering the published sales block. The page includes every indexed
+member through that block, including former members. The builder reads neither table for the committee.
 
 ## Third-party registry
 
@@ -9038,3 +9081,226 @@ The capped total of every open order reads each open order's owner until it
 counts 5,000 open ones; in the synthetic data 98% of the open orders' tokens
 had moved or had no owner row, so it read all 130,050. Production row counts are
 unmeasured.
+
+## Internal signed request replay workload
+
+The gatekeeper consumes nonces after verifying the dedicated HMAC signature for
+Pulse joins, renewals and releases, or message-router startup and reconnect
+requests. Pulse renews each peer/room lease at half its two-second TTL, with 128
+authority jobs. The 16,384-lease bound permits that many renewals per second as
+offered load before churn; it does not establish supported throughput. The
+existing serve pool defaults to 60 connections shared with other work.
+
+Comms owns `social.internal_request_authority` (`scope`, `clock_second`,
+`nonce_count`), `social.internal_request_nonce` (`scope`, `nonce`,
+`expires_second`) and `social.internal_request_shard` (`scope`, `shard`,
+`clock_second`, `nonce_count`). The old authority rows retain the nonce foreign
+key and the clock floor used at cutover; their counters are not maintained by
+new admission. A previously unused domain creates its parent row on first use.
+Ordinary requests do not update or take an exclusive/update lock on a
+domain-wide authority row; nonce foreign-key checks can take compatible key-share
+locks. No importer reads or writes these operational relations.
+
+Pulse uses 256 partitions with quota 1,024 each; the router uses 16 with quota 64.
+The totals remain 262,144 and 1,024 per database, shared across all replicas,
+audiences, identities and key rotations. The first SHA-256 byte of the canonical
+16-byte nonce, modulo the domain's partition count, selects the partition in
+SQL. Both clients generate random nonce bytes. The mapping is fixed across
+processes and restarts; a full partition refuses a new request even if other
+partitions have space. These are exact logical retention caps, not memory,
+disk-size or throughput guarantees.
+
+The original `(scope, nonce)` primary key remains the exclusion boundary.
+Each partition tracks its exact retained count and effective clock floor.
+The function can refuse a known nonce or an out-of-window timestamp without
+a row lock, cleanup or accounting update. A potentially admissible request locks
+its partition, reads the greater of its floor and the current database second,
+and rechecks freshness and duplication. Freshness is inclusive at ±5 seconds
+for Pulse and ±30 for the router. Rows expire 11/61 seconds after acceptance,
+covering the complete window for future-dated requests.
+
+Cleanup selects at most 1,024 expired entries from the selected partition's
+expression index `(scope, derived shard, expires_second)` and deletes their
+`ctid` values within the same statement. Function-local planner settings prevent
+sequential/bitmap scans from turning the bounded selection into a whole-table
+scan or sort, including before statistics exist. Expired unswept entries still
+count and conservatively exclude reuse. Deletion, insertion, exact accounting
+and every clock advance needed for them commit together. Stale/seen refusals do
+not repeatedly rewrite hot rows. Accepted traffic still creates tuple versions;
+long snapshots, vacuum lag, index size and WAL require operational observation.
+
+The helper sends `SET LOCAL` deadlines and the function in one implicit SQL
+transaction through the existing pool. Only fixed scope text, hex-encoded nonce
+bytes and a parsed integer enter the SQL. Its total deadline is 500 ms; server
+lock and statement limits are 400 ms. `RawSql::fetch_all` drains the final
+`ReadyForQuery` after commit. A result row alone never authorizes work. Errors,
+timeouts and uncertain commits refuse; a downstream failure consumes the nonce,
+so a retry needs newly signed bytes. Cancellation must release or discard the
+connection without leaving a transaction or settings behind.
+
+Pulse retains a 650 ms aggregate server budget and a 750 ms caller timeout;
+separate full deadlines for each phase would violate that caller limit. Router
+handlers have 16 nonwaiting permits per serve and a 500 ms body-read deadline;
+exhaustion returns 503 and body timeout returns 408. After HMAC verification,
+application-clock filters reject timestamps more than 65/90 seconds away before
+SQL. They only refuse and do not replace SQL's narrower acceptance window.
+An application clock fault can refuse valid requests. For Pulse, a well-formed
+bad signature is unauthorized even when stale, while malformed headers and a
+verified stale timestamp are invalid; these distinctions both use HTTP 401.
+
+The opt-in signed-handler workload uses loopback HTTP with the actual 750 ms
+request deadline, a bounded initial population, at most 128 concurrent authority
+jobs, the shared pool, unrelated reads, churn, synchronized/staggered renewal,
+and optional expired backlog or database delay. Compare the previous serialized
+SQL body and partitioned SQL with the same workload; report local RTT, latency,
+failures and retained members at increasing rates, including the first failing
+envelope. An always-allow room policy remains an optimistic fixture, not an
+actual Pulse/LiveKit or production-capacity proof. Full-capacity and production
+operation require measurements at the intended placement over multiple retention
+windows; configured maxima and successful small fixtures are not that evidence.
+
+Fresh bootstrap and the missing-object pass install the new partition relation,
+its seed, the expression index and hash-named function from `schemas/40_social.sql`.
+A conditional pre-initialization block locks the old authority and nonce tables
+against writers. The seed initializes all 272 partitions atomically from actual
+retained rows and inherited domain floors, including empty partitions. It checks
+old count agreement and each quota. An overfull partition aborts the entire
+transaction; no live facts, expiry or floor are rewritten. Repeated migration
+leaves initialized partitions alone. Existing schema receipts remain unchanged.
+
+Close both routes and their callers on every old replica, drain in-flight work,
+and wait at least 61 seconds after the last old admission before reopening only
+new replicas. Migration must complete first; mixed old/new writers are unsupported.
+If an overfull legacy partition prevents initialization, waiting alone does not
+remove its expired rows. Use this bounded maintenance procedure only before the
+partition relation has been successfully initialized:
+
+1. Keep both routes and callers closed and verify all old transactions are drained.
+   Verify synchronized database time, old count/row agreement, absence of
+   `social.internal_request_shard`, and that the installed old release supplies
+   `social.admit_internal_request_0465f07f42ed` with its reviewed cleanup behavior.
+2. In an explicit transaction with finite lock/statement limits, call that function
+   for the affected fixed scope with a 16-byte zero nonce and timestamp `0`.
+   Require result `1` (stale) before committing; otherwise roll back and stop.
+   The old function performs its bounded expiry cleanup before refusing that
+   timestamp, inserts no nonce, and maintains its count and monotonic clock floor.
+3. Repeat only while safely expired backlog remains, then retry migration. Never
+   call the old function after partition initialization: it would bypass the
+   partition counters. Do not manually delete nonce rows or lower clock floors.
+
+A future floor can leave protected rows beyond the ordinary 61-second wait.
+Keep admission closed as needed and wait for synchronized time to reach stored
+expiry values before cleanup. A clock reset or floor decrease could make an old
+future-dated signature valid again later. Recovery therefore retains floors;
+a faster key/epoch cutover needs separate review. Database restore that may lose
+committed admissions requires both routes and callers closed, drained old writers,
+a synchronized clock and at least 61 seconds after the last old admission before
+reopening. Retained future floors and expiry boundaries still apply.
+See the [replay authority decision](docs/adr/2026-12-01-internal-request-replay-authority.md).
+
+## Replica display projections and blob authority
+
+Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
+mirrors, runs the display followers. Explorer flags, satellite regions and the
+world manifest reload every 5 seconds. Read and installation share a domain
+mutex with startup and manual reload. Flags and local overrides come from one
+SQL statement. A missing manifest row clears the current document. Startup logs
+an unavailable manifest and continues so background jobs can retry. A changed
+manifest is read before its bytes replace the held document atomically; a failed
+or cancelled replacement read clears the previous document. Metadata changes
+for the same CID reuse the held bytes. The follower retries missing bytes even
+when the SQL row is unchanged. An absent held document makes the mirror fetch
+unconditionally, allowing a lost blob to be restored. Replicas require access
+to the shared blob store for the referenced document.
+
+The world index and anonymous Shop pick counts retain their bounded page memos.
+Each has a singleton owner revision: `worlds.index_revision` covers index fields
+in `worlds.worlds` and `worlds.world_scenes`; `shop.picks_revision` covers
+`shop.picks`. `credits.packs_revision` covers `credits.packs`, and Camera's
+`camera_reel.withheld_revision` covers the retained `camera_reel.withheld_blobs`
+overlay. Transition-table triggers skip empty INSERT/DELETE sets and unchanged
+UPDATE projections before taking the singleton lock. World comparisons include
+`worlds.name`, `worlds.blocked_since` and scene `world_name`, `entity_id`, `entity`,
+`parcels` and `created_at`; mirror bookkeeping and permission/settings changes
+alone do not alter index output. Other owners compare affected complete rows.
+TRUNCATE conservatively advances the revision. Application, operator, mirror and
+import writers share these triggers in their transaction. The singleton UPSERT
+orders actual revision changes; rollback publishes nothing. Imports never copy
+source revision numbers.
+
+Migration `0104_display_cache_revisions` retains its immutable receipt.
+`0105_display_revision_changes` replaces its existing function bodies;
+the schema object pass adds the transition-table and TRUNCATE triggers. Existing
+no-argument triggers become inert. Steps and object installation commit in one
+transaction, so concurrent writers cannot observe partially installed triggers.
+Existing rows and revisions are preserved.
+
+Each replica probes these four scalar revisions every 5 seconds. Unchanged
+revisions cause no catalogue/page scans. A changed world-index or pick revision
+makes existing pages eligible for request-driven refill; retained pages provide
+an outage fallback. In-flight fills retain the generation they started with and
+cannot become current after a later observed revision. Active packs reload their
+small complete row set only after a revision change; reload and local invalidation
+share a mutex. Camera reloads the complete retained overlay only at startup or
+changed revision; local moderation/deletion callbacks re-read their touched hashes
+under the same reload gate, and do not acknowledge the full-set revision. SQL
+errors do not acknowledge a revision or destroy an existing
+display value. Cached hits do not acquire a SQL connection. Catalogue publication
+and order-book keys continue to govern the other catalogue page inputs.
+
+The healthy convergence interval is the 5-second probe interval plus successful
+query and requested-page refill time. Probes have a 5-second timeout; this is a
+work budget, not a freshness guarantee under SQL outage or pool exhaustion.
+World-index and pick refills coalesce requests for the same key; unrelated keys
+can fill concurrently through the existing pool. Their memos retain a bounded
+number of inactive entries and release excess entries after active fills settle
+or are cancelled. Active packs retain their domain reload gate. All three have
+a 5-second total wait/refill budget and a transaction-local SQL statement budget
+capped at 2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
+retained data during an outage. Content and Explore denylist projections reload
+at 5-second intervals; remote denylist sources keep their independent schedules.
+
+Blob reads have a separate authority boundary. Root `serve` attaches its existing
+pool to `storage::Denylist` before serving. Storage reads exactly
+`content.denylist.id` and `camera_reel.withheld_blobs.hash` by indexed existence
+checks in one statement; it writes neither domain. Content owns operator entries
+and Camera owns rejection/deletion withholding. Remote source sets remain
+independent: release by one source cannot lift another source's denial. Storage
+keeps no SQL moderation verdict cache. Each authority check has a 5-second total
+budget and caps the server statement at 2 seconds, preserving a shorter caller
+statement timeout. A pooled read opens one transaction to scope that setting;
+a caller already in a SQLx transaction reuses it and restores the previous setting
+after success. Outside a transaction, a passed connection opens one outer
+transaction on itself. Errors abort and propagate for the caller to roll back;
+a cancelled statement finishes within its server budget before the connection
+returns to the pool. The separate timeout setup precedes the authority statement
+so PostgreSQL enforces its deadline. Canonical content responses and stored poster
+hits establish one authority boundary and reuse a borrowed checked-read handle
+tied to that Storage instance and hash; the handle is not a moderation cache.
+Conditional responses, HEAD, ranges and redirects pass this boundary before
+returning. Entity image and thumbnail routes check entity ids, file hashes and
+case-insensitive operator pointer denials together in one statement. Pointer
+lookups use the expression index on `content.denylist(lower(id))`; ordinary
+content reads use the primary key. Invalid content identifiers are rejected before
+SQL. Authority failures return a server error with `Cache-Control: no-store`
+(503 on byte routes); missing or denied content remains 404. Camera photo lists
+and original/thumbnail alias resolution also read current SQL state. Legacy
+Camera redirects encode the object name as one URL path segment and reject
+actual separators, controls and dot segments. Reserved characters in legitimate
+filenames remain literal object-name characters after URL decoding.
+Social's cached conversions check authority before returning original or derived
+bytes for recognized content hashes; arbitrary remote media URLs retain their
+existing policy. Poster read-through responses check the resulting CID before
+returning downloaded bytes.
+The authority statement is the read boundary; it cannot retract bytes already
+sent or an external origin's own cached copies.
+
+Callers that already hold a connection pass it to Storage's `retrieve_on`,
+`file_info_on`, `file_path_on` or `read_range_on`: partial-world staging and reclaim,
+world publication thumbnail validation, content history
+pruning and corrupt-file eviction, GC pin reads and Social uploaded community content. This preserves the
+existing transaction snapshot and avoids a nested checkout, including a pool of
+one. Ordinary request paths use the attached pool. Separate standalone Storage
+instances without an attached authority retain their explicitly supplied local
+source sets; root `serve` always attaches authority. Referral eligibility reads
+Explore's local-over-mirror deny decision directly through Explore's owner query.
