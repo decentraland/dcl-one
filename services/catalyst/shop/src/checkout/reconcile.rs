@@ -339,8 +339,10 @@ async fn dead_reclaims(
 }
 
 /// The number of otherwise retryable reclaims released as dead that name
-/// another escrow than the configured one, as this process last logged it.
-static FOREIGN_RECLAIMS_LOGGED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// another escrow than the configured one, by chain id, as this process last
+/// logged it.
+static FOREIGN_RECLAIMS_LOGGED: std::sync::Mutex<std::collections::BTreeMap<i64, i64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Logs the reclaims released as dead that name another escrow than the
 /// configured one: the retry never selects them (a reclaim is sent only to
@@ -360,9 +362,13 @@ async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &s
     .await;
     match count {
         Ok(count) => {
-            let logged = FOREIGN_RECLAIMS_LOGGED.swap(count, std::sync::atomic::Ordering::Relaxed);
+            let logged = FOREIGN_RECLAIMS_LOGGED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(chain, count)
+                .unwrap_or(0);
             if count > 0 && count != logged {
-                tracing::error!(count, escrow = %escrow_hex, "reconcile: reclaims released as dead name another escrow than the configured one; they are not sent again (DATABASE.md, reclaims left in escrow)");
+                tracing::error!(count, chain, escrow = %escrow_hex, "reconcile: reclaims released as dead name another escrow than the configured one; they are not sent again (DATABASE.md, reclaims left in escrow)");
             }
         }
         Err(e) => {
