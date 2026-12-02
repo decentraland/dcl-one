@@ -9068,108 +9068,119 @@ unmeasured.
 
 ## Internal signed request replay workload
 
-The gatekeeper consumes nonces only after verifying the dedicated HMAC signature
-for Pulse room-authority joins, renewals and releases, or message-router startup
-and reconnect tokens. Pulse renews a peer/room lease at half its two-second TTL,
-about once per second, with 128 authority jobs in flight. Its 16,384-lease bound
-therefore permits an estimated maximum offered rate of 16,384 renewals/s, before
-joins/releases, but does not establish supported throughput. The default serve
-pool has 60 connections, shared with other work. Its replay domain retains at
-most 262,144 nonces. The router domain retains at
-most 1,024. These are fleet-wide limits per database, including different
-configured audiences and identities, rather than per-process budgets.
+The gatekeeper consumes nonces after verifying the dedicated HMAC signature for
+Pulse joins, renewals and releases, or message-router startup and reconnect
+requests. Pulse renews each peer/room lease at half its two-second TTL, with 128
+authority jobs. The 16,384-lease bound permits that many renewals per second as
+offered load before churn; it does not establish supported throughput. The
+existing serve pool defaults to 60 connections shared with other work.
 
 Comms owns `social.internal_request_authority` (`scope`, `clock_second`,
-`nonce_count`) and `social.internal_request_nonce` (`scope`, `nonce`,
-`expires_second`), written only by the hash-named
-`social.admit_internal_request_*` function that `shared::signed_replay` invokes. The two fixed
-route domains persist across key rotation and process/source restart. The
-16-byte nonce primary key is `(scope, nonce)`; its scope FK shares the authority's
-lifecycle. No credential, key, signature or request body is stored. No importer
-reads or writes either operational relation.
+`nonce_count`), `social.internal_request_nonce` (`scope`, `nonce`,
+`expires_second`) and `social.internal_request_shard` (`scope`, `shard`,
+`clock_second`, `nonce_count`). The old authority rows retain the nonce foreign
+key and the clock floor used at cutover; their counters are not maintained by
+new admission. A previously unused domain creates its parent row on first use.
+Ordinary requests do not update or take an exclusive/update lock on a
+domain-wide authority row; nonce foreign-key checks can take compatible key-share
+locks. No importer reads or writes these operational relations.
 
-Admission sends its `SET LOCAL` deadlines and the function call in one
-simple-query message using the existing serve pool. Only a fixed scope,
-hex-encoded nonce and parsed integer enter the formatted SQL. PostgreSQL runs
-the batch as an implicit transaction; the function takes the scope row
-`FOR UPDATE`, reads
-`clock_timestamp()` after acquiring the lock, and uses the greater of that
-integer second and the scope's persisted `clock_second`. Freshness is inclusive
-at ±5 seconds for Pulse and ±30 seconds for the router. New rows expire after
-11/61 seconds from that same instant, including the last valid second for a
-future-dated request. A clock rollback cannot reopen a nonce already deleted:
-the persisted maximum continues to reject its expired timestamp. Clock rollback
-can temporarily refuse otherwise legitimate clients.
+Pulse uses 256 partitions with quota 1,024 each; the router uses 16 with quota 64.
+The totals remain 262,144 and 1,024 per database, shared across all replicas,
+audiences, identities and key rotations. The first SHA-256 byte of the canonical
+16-byte nonce, modulo the domain's partition count, selects the partition in
+SQL. Both clients generate random nonce bytes. The mapping is fixed across
+processes and restarts; a full partition refuses a new request even if other
+partitions have space. These are exact logical retention caps, not memory,
+disk-size or throughput guarantees.
 
-The `(scope, expires_second)` index serves cleanup of at most 1,024 expired rows
-on every verified admission. Rows not yet swept continue to count against the
-cap and conservatively exclude nonce reuse until swept. Deletion, insertion,
-exact row-count adjustment and clock advancement commit together under the scope
-lock. The server executes this work without a client round trip under that lock.
-Candidate selection walks the ordered expiry index and the delete uses those
-candidates' `ctid` values in the same statement. Function-local
-`enable_seqscan=off` and `enable_bitmapscan=off` keep fresh or stale statistics
-from choosing a full relation scan or a bitmap scan plus sort before the limit.
-They restore on function success/error and do not change shared-pool defaults.
-The real-plan regression checks index/TID scan row counts, including a populated
-table without statistics; affected-row count alone is insufficient evidence.
- Rejected verified requests also commit cleanup
-and clock advancement. Idle rows remain within the cap; full capacity rejects
-without evicting live nonces. The row check bounds the maintained count, whose
-agreement with the nonce rows is enforced by this one write path. Manual row
-deletion would violate that invariant and must not be used as maintenance.
-The helper bounds the complete transaction to 500 ms with 400 ms SQL lock and
-statement timeouts. Pulse additionally retains its existing request deadline.
-Database failure or uncertain commit means refusal, with no local fallback.
-The caller uses SQLx `RawSql::fetch_all`, which drains the result stream through
-the final `ReadyForQuery` after implicit commit. A function result row alone
-never authorizes downstream work. A downstream failure requires a fresh signed
-nonce to retry. The implicit batch rolls back automatically on statement or
-commit error, so a failed request does not leave an explicit transaction open
-on the shared pool.
+The original `(scope, nonce)` primary key remains the exclusion boundary.
+Each partition tracks its exact retained count and effective clock floor.
+The function can refuse a known nonce or an out-of-window timestamp without
+a row lock, cleanup or accounting update. A potentially admissible request locks
+its partition, reads the greater of its floor and the current database second,
+and rechecks freshness and duplication. Freshness is inclusive at ±5 seconds
+for Pulse and ±30 for the router. Rows expire 11/61 seconds after acceptance,
+covering the complete window for future-dated requests.
 
-The opt-in `pulse_replay_load_envelope` scenario measures the production signed
-handler with synchronized/staggered members, observed database RTT, 128 in-flight
-requests, the shared pool, unrelated reads, ongoing joins/releases and an
-optional expired backlog. It reports request latency, admission/renewal failures,
-lease survival and pool/lock occupancy. Its always-allow room policy makes this
-an optimistic authority-path measurement, not a deployed capacity claim. Required
-rollout evidence includes no lost leases across multiple retention windows in
-the intended workload and database placement; the configured lease cap is not
-that evidence.
+Cleanup selects at most 1,024 expired entries from the selected partition's
+expression index `(scope, derived shard, expires_second)` and deletes their
+`ctid` values within the same statement. Function-local planner settings prevent
+sequential/bitmap scans from turning the bounded selection into a whole-table
+scan or sort, including before statistics exist. Expired unswept entries still
+count and conservatively exclude reuse. Deletion, insertion, exact accounting
+and every clock advance needed for them commit together. Stale/seen refusals do
+not repeatedly rewrite hot rows. Accepted traffic still creates tuple versions;
+long snapshots, vacuum lag, index size and WAL require operational observation.
 
-Measured on 2026-12-01 with PostgreSQL 18.6 and a native macOS handler, each
-24-second case joined and retained all 128 members. Each used a 60-connection
-shared pool, at most 128 authority jobs, nominal unrelated reads at 100/s and
-fresh join/release pairs at 5/s. All four cases had zero join, renewal,
-background-query or churn failures. The full backlog contained 262,144 expired
-nonce rows. The reported SQL RTT is observed through the fixture proxy,
-including its scheduling overhead, rather than its configured delay.
+The helper sends `SET LOCAL` deadlines and the function in one implicit SQL
+transaction through the existing pool. Only fixed scope text, hex-encoded nonce
+bytes and a parsed integer enter the SQL. Its total deadline is 500 ms; server
+lock and statement limits are 400 ms. `RawSql::fetch_all` drains the final
+`ReadyForQuery` after commit. A result row alone never authorizes work. Errors,
+timeouts and uncertain commits refuse; a downstream failure consumes the nonce,
+so a retry needs newly signed bytes. Cancellation must release or discard the
+connection without leaving a transaction or settings behind.
 
-| Arrivals and backlog | SQL RTT median | Request p99 |
-|---|---:|---:|
-| Synchronized, empty backlog, delayed SQL | 14.596 ms | 224.864 ms |
-| Staggered, empty backlog, delayed SQL | 13.472 ms | 78.582 ms |
-| Staggered, empty backlog, local SQL | 1.205 ms | 10.772 ms |
-| Synchronized, full expired backlog, delayed SQL | 13.931 ms | 445.255 ms |
+Pulse retains a 650 ms aggregate server budget and a 750 ms caller timeout;
+separate full deadlines for each phase would violate that caller limit. Router
+handlers have 16 nonwaiting permits per serve and a 500 ms body-read deadline;
+exhaustion returns 503 and body timeout returns 408. After HMAC verification,
+application-clock filters reject timestamps more than 65/90 seconds away before
+SQL. They only refuse and do not replace SQL's narrower acceptance window.
+An application clock fault can refuse valid requests. For Pulse, a well-formed
+bad signature is unauthorized even when stale, while malformed headers and a
+verified stale timestamp are invalid; these distinctions both use HTTP 401.
 
-These are signed-handler measurements with modeled client lease deadlines and
-an always-allow policy. An actual Pulse/LiveKit stack, production policy cost,
-Linux execution and larger populations remain unverified. The
-[load scenario](services/catalyst/tests/internal_request_replay_pulse.rs)
-records the workload and counters; failed admission is not counted as survival.
+The opt-in signed-handler workload uses loopback HTTP with the actual 750 ms
+request deadline, a bounded initial population, at most 128 concurrent authority
+jobs, the shared pool, unrelated reads, churn, synchronized/staggered renewal,
+and optional expired backlog or database delay. Compare the previous serialized
+SQL body and partitioned SQL with the same workload; report local RTT, latency,
+failures and retained members at increasing rates, including the first failing
+envelope. An always-allow room policy remains an optimistic fixture, not an
+actual Pulse/LiveKit or production-capacity proof. Full-capacity and production
+operation require measurements at the intended placement over multiple retention
+windows; configured maxima and successful small fixtures are not that evidence.
 
+Fresh bootstrap and the missing-object pass install the new partition relation,
+its seed, the expression index and hash-named function from `schemas/40_social.sql`.
+A conditional pre-initialization block locks the old authority and nonce tables
+against writers. The seed initializes all 272 partitions atomically from actual
+retained rows and inherited domain floors, including empty partitions. It checks
+old count agreement and each quota. An overfull partition aborts the entire
+transaction; no live facts, expiry or floor are rewritten. Repeated migration
+leaves initialized partitions alone. Existing schema receipts remain unchanged.
 
-Fresh bootstrap and the production migrator's missing-object pass create both
-tables, their index and the hash-named function from `schemas/40_social.sql`,
-preserving existing data.
-No additive step modifies an existing table. Migration must precede starting the
-new binary. Close the two internal routes on every old replica and wait at least
-61 seconds after the last old admission before reopening only on new replicas.
-A mixed-version deployment retains the old local-cache vulnerability. Database
-restore with possible lost commits requires the same closed-admission window
-and a synchronized database clock. See the
-[replay authority decision](docs/adr/2026-12-01-internal-request-replay-authority.md).
+Close both routes and their callers on every old replica, drain in-flight work,
+and wait at least 61 seconds after the last old admission before reopening only
+new replicas. Migration must complete first; mixed old/new writers are unsupported.
+If an overfull legacy partition prevents initialization, waiting alone does not
+remove its expired rows. Use this bounded maintenance procedure only before the
+partition relation has been successfully initialized:
+
+1. Keep both routes and callers closed and verify all old transactions are drained.
+   Verify synchronized database time, old count/row agreement, absence of
+   `social.internal_request_shard`, and that the installed old release supplies
+   `social.admit_internal_request_0465f07f42ed` with its reviewed cleanup behavior.
+2. In an explicit transaction with finite lock/statement limits, call that function
+   for the affected fixed scope with a 16-byte zero nonce and timestamp `0`.
+   Require result `1` (stale) before committing; otherwise roll back and stop.
+   The old function performs its bounded expiry cleanup before refusing that
+   timestamp, inserts no nonce, and maintains its count and monotonic clock floor.
+3. Repeat only while safely expired backlog remains, then retry migration. Never
+   call the old function after partition initialization: it would bypass the
+   partition counters. Do not manually delete nonce rows or lower clock floors.
+
+A future floor can leave protected rows beyond the ordinary 61-second wait.
+Keep admission closed as needed and wait for synchronized time to reach stored
+expiry values before cleanup. A clock reset or floor decrease could make an old
+future-dated signature valid again later. Recovery therefore retains floors;
+a faster key/epoch cutover needs separate review. Database restore that may lose
+committed admissions requires both routes and callers closed, drained old writers,
+a synchronized clock and at least 61 seconds after the last old admission before
+reopening. Retained future floors and expiry boundaries still apply.
+See the [replay authority decision](docs/adr/2026-12-01-internal-request-replay-authority.md).
 
 ## Replica display projections and blob authority
 
