@@ -87,6 +87,18 @@ pub struct WorldManifestState {
     reload: tokio::sync::Mutex<()>,
 }
 
+/// A known replacement must not leave the previous document current on error
+/// or cancellation. Successful reads install their bytes before disarming this.
+struct PendingReplacement<'a>(Option<&'a WorldManifestState>);
+
+impl Drop for PendingReplacement<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = self.0 {
+            *state.current.write() = None;
+        }
+    }
+}
+
 impl WorldManifestState {
     pub fn snapshot(&self) -> Option<Arc<Held>> {
         self.current.read().clone()
@@ -110,15 +122,25 @@ impl WorldManifestState {
             *self.current.write() = None;
             return Ok(());
         };
-        if self
-            .snapshot()
-            .is_some_and(|held| held.cid == cid && held.fetched_at == fetched_at)
-        {
+        let counts = Counts {
+            occupied,
+            roads,
+            empty,
+        };
+        if let Some(held) = self.snapshot().filter(|held| held.cid == cid) {
+            if held.fetched_at != fetched_at || held.counts != counts {
+                self.set(Held {
+                    body: held.body.clone(),
+                    cid,
+                    counts,
+                    fetched_at,
+                });
+            }
             return Ok(());
         }
-        // SQL has established a replacement. Do not retain the old document
-        // while reading it, including I/O/authority failure or cancellation.
-        *self.current.write() = None;
+        // Keep serving during the read, then atomically install the replacement.
+        // Failed or cancelled reads clear the superseded document.
+        let mut replacement = PendingReplacement(Some(self));
         match storage
             .retrieve(&cid)
             .await
@@ -127,15 +149,12 @@ impl WorldManifestState {
             Some(body) => self.set(Held {
                 body,
                 cid,
-                counts: Counts {
-                    occupied,
-                    roads,
-                    empty,
-                },
+                counts,
                 fetched_at,
             }),
             None => anyhow::bail!("world manifest blob {cid} is unavailable"),
         }
+        replacement.0 = None;
         Ok(())
     }
 }

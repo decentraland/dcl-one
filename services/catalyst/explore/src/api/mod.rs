@@ -627,11 +627,13 @@ impl State {
             .load(&state.pool)
             .await
             .context("loading the satellite region index")?;
-        state
+        if let Err(error) = state
             .world_manifest
             .load(&state.pool, &state.content.storage)
             .await
-            .context("loading the mirrored world manifest")?;
+        {
+            tracing::warn!(%error, "world manifest unavailable at startup; background jobs will retry");
+        }
         Ok(state)
     }
 

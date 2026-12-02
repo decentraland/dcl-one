@@ -4975,6 +4975,154 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
 }
 
 #[tokio::test]
+async fn manifest_startup_tolerates_missing_and_withheld_bytes() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let body = bytes::Bytes::from_static(br#"{"occupied":[[0,0]]}"#);
+    let cid = crate::auth::hash::hash_bytes_v1(&body);
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,$2,1,0,0,now(),now())")
+        .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
+    for withheld in [false, true] {
+        let (content, _tmp) = content_state(db.pool.clone()).await;
+        if withheld {
+            content.storage.store(&cid, body.clone()).await.unwrap();
+            content.storage.denylist().add(&cid);
+        }
+        let node = State::new(
+            Settings::for_tests(Sources::defaults()),
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            content.clone(),
+        )
+        .await
+        .expect("unavailable manifest bytes must not prevent startup");
+        let app = router(node.clone());
+        assert_eq!(
+            call(&app, "GET", "/world-manifest.json", None).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(
+            node.world_manifest
+                .load(&db.pool, &content.storage)
+                .await
+                .is_err()
+        );
+        content.storage.denylist().remove(&cid);
+        content.storage.store(&cid, body.clone()).await.unwrap();
+        node.world_manifest
+            .load(&db.pool, &content.storage)
+            .await
+            .unwrap();
+        let (status, headers, served) = call(&app, "GET", "/world-manifest.json", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(served, body);
+        assert_eq!(headers[header::ETAG], format!("\"{cid}\""));
+    }
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn manifest_swaps_without_a_gap_and_reuses_identical_bytes() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let replica = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let state = replica.state.clone();
+    let storage = &state.content.storage;
+    let first = bytes::Bytes::from_static(br#"{"occupied":[[0,0]]}"#);
+    let second = bytes::Bytes::from_static(br#"{"occupied":[[1,1]]}"#);
+    let first_id = crate::auth::hash::hash_bytes_v1(&first);
+    let second_id = crate::auth::hash::hash_bytes_v1(&second);
+    storage.store(&first_id, first.clone()).await.unwrap();
+    storage.store(&second_id, second.clone()).await.unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,$2,1,0,0,now(),now())")
+        .bind(&first_id).bind(i64::try_from(first.len()).unwrap()).execute(&db.pool).await.unwrap();
+    state.world_manifest.load(&db.pool, storage).await.unwrap();
+    let authority = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&authority)
+        .await
+        .unwrap();
+    storage.denylist().bind_authority(authority.clone());
+    let app = router(state.clone());
+    for (cid, cancel) in [(&second_id, false), (&first_id, true)] {
+        sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1, fetched_at=now() WHERE id=1")
+            .bind(cid)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut blocker = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let loading = state.clone();
+        let task = tokio::spawn(async move {
+            loading
+                .world_manifest
+                .load(&loading.pool, &loading.content.storage)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')")
+                    .bind(pid).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("replacement must reach its blocked authority read");
+        let (status, _, served) = call(&app, "GET", "/world-manifest.json", None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "pending replacements keep the held document available"
+        );
+        assert_eq!(
+            served.as_slice(),
+            if cancel { &second[..] } else { &first[..] }
+        );
+        if cancel {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert_eq!(
+                call(&app, "GET", "/world-manifest.json", None).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            blocker.rollback().await.unwrap();
+        } else {
+            blocker.rollback().await.unwrap();
+            task.await.unwrap().unwrap();
+            let held = state.world_manifest.snapshot().unwrap();
+            assert_eq!(held.body, second);
+            let path = storage.file_path(&second_id).await.unwrap().unwrap();
+            tokio::fs::remove_file(&path).await.unwrap();
+            tokio::fs::create_dir(&path).await.unwrap();
+            sqlx::query("UPDATE explore.world_manifest SET fetched_at=fetched_at + interval '1 second' WHERE id=1")
+                .execute(&db.pool).await.unwrap();
+            state.world_manifest.load(&db.pool, storage).await.unwrap();
+            let refreshed = state.world_manifest.snapshot().unwrap();
+            assert!(refreshed.fetched_at > held.fetched_at);
+            assert_eq!(
+                refreshed.body.as_ptr(),
+                held.body.as_ptr(),
+                "metadata changes reuse the immutable bytes"
+            );
+            let (status, headers, served) = call(&app, "GET", "/world-manifest.json", None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(served, second);
+            assert_eq!(headers[header::ETAG], format!("\"{second_id}\""));
+        }
+    }
+    authority.close().await;
+    db.teardown().await;
+}
+
+#[tokio::test]
 async fn changed_manifest_discards_old_bytes_on_read_errors_and_recovers_without_sql_edit() {
     let Some(db) = scratch_database().await else {
         return;
