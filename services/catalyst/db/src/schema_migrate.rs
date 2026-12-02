@@ -2289,7 +2289,12 @@ mod tests {
             .into_iter()
             .find(|migration| migration.name == step)
             .unwrap();
-        // Reproduce a database where the step's SQL already ran outside the ledger.
+        // Start the fee column from its pre-0064 state, then apply the real step
+        // outside the ledger so its NOT VALID check exists when migrate runs.
+        sqlx::query("ALTER TABLE shop.sale_event DROP COLUMN bid_fee")
+            .execute(pool)
+            .await
+            .unwrap();
         sqlx::query("DELETE FROM meta.schema_steps WHERE step=$1")
             .bind(step)
             .execute(pool)
