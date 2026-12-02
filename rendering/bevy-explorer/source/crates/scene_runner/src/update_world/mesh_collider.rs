@@ -1244,7 +1244,13 @@ impl SceneColliderData {
         results
     }
 
-    pub fn avatar_constraints(&mut self, translation: DVec3) -> (DVec3, DVec3) {
+    /// The least and greatest offsets that move an avatar standing at `translation` out of the
+    /// colliders it overlaps, leaving out the colliders in `ignore`.
+    pub fn avatar_constraints(
+        &mut self,
+        translation: DVec3,
+        ignore: &HashSet<ColliderId>,
+    ) -> (DVec3, DVec3) {
         self.update_bvh();
 
         let avatar_inner_segment = avatar_centre_line();
@@ -1256,6 +1262,9 @@ impl SceneColliderData {
             translation,
             PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
             |slf, h| {
+                if slf.get_id(h).is_some_and(|id| ignore.contains(id)) {
+                    return;
+                }
                 let collided = slf.collider_set.get(h).unwrap();
                 let result = parry::query::closest_points(
                     &Isometry::from(Vector::from(translation)),

@@ -482,3 +482,55 @@ fn time_a_frame_of_player_collider_queries() {
         );
     }
 }
+
+/// A step 0.28 m high whose face stands 0.1 m from `player` towards -z: clear of the capsule's
+/// centre line, inside its 0.3 m radius, so the push-out lifts the player and moves it off.
+fn add_step_beside(colliders: &mut SceneColliderData, player: Vec3) {
+    add_box(
+        colliders,
+        0,
+        Entity::PLACEHOLDER,
+        player + Vec3::new(0.0, 0.0, -0.6),
+        Vec3::new(4.0, 0.56, 1.0),
+    );
+}
+
+/// The player at [`IN_THE_SCENE`] beside [`add_step_beside`]'s step, with the step among the
+/// colliders the last solve found across the player's centre line when `stood_inside`. Returns
+/// how far the solve moved the player and the push it recorded.
+fn lift_off_a_step(stood_inside: bool) -> (Vec3, Vec3) {
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    add_step_beside(&mut colliders, IN_THE_SCENE);
+    let scene = world.spawn(colliders).id();
+    if stood_inside {
+        world
+            .resource_mut::<CentralCollisions>()
+            .0
+            .insert(scene, HashSet::from_iter([collider_id(0)]));
+    }
+
+    world.run_system_once(resolve_collisions).unwrap();
+
+    (
+        position(&world, player) - IN_THE_SCENE,
+        world.resource::<CollisionPush>().0,
+    )
+}
+
+#[test]
+fn walking_out_of_a_collider_the_player_stood_inside_is_not_a_push() {
+    // a player placed inside a level's floor by `movePlayerTo` steps off it
+    let (moved, push) = lift_off_a_step(true);
+
+    assert!(moved.y > 0.0, "{moved}");
+    assert_eq!(push, Vec3::ZERO);
+}
+
+#[test]
+fn a_collider_the_player_did_not_stand_inside_pushes_it() {
+    let (moved, push) = lift_off_a_step(false);
+
+    assert!(moved.y > 0.0, "{moved}");
+    assert_near(push, moved);
+}

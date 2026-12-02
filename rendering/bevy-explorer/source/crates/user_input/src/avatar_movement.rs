@@ -954,29 +954,20 @@ const DELIBERATE_PENETRATION_CLEAR_FRAMES: u32 = 2;
 
 // (scene entity -> collider ids) intersecting the avatar's central segment, at the
 // post-depenetration position. Computed once in `resolve_collisions`; `apply_movement`
-// excludes them from the sweep since they can't be resolved by pushing out.
+// excludes them from the sweep since they can't be resolved by pushing out, and the next
+// `resolve_collisions` leaves the lift out of them out of the collision push.
 #[derive(Resource, Default)]
 pub struct CentralCollisions(HashMap<Entity, HashSet<ColliderId>>);
 
-fn resolve_collisions(
-    mut player: Query<(&mut Transform, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
-    mut scenes: Query<(Entity, &mut SceneColliderData)>,
-    mut push: ResMut<CollisionPush>,
-    time: Res<Time>,
-    mut movement_control: ResMut<EngineMovementControl>,
-    mut central: ResMut<CentralCollisions>,
-    mut resolved_frames: Local<u32>,
-) {
-    if !movement_control.suppress_clipping.is_empty()
-        || !movement_control.suppress_avatar_physics.is_empty()
-    {
-        return;
-    }
-
-    let Ok((mut transform, movement)) = player.single_mut() else {
-        return;
-    };
-
+/// The offset that moves an avatar standing at `translation` out of the scenes' colliders,
+/// leaving out each scene's colliders in `ignore`, and the least and greatest offsets the
+/// colliders allow.
+fn depenetration(
+    scenes: &mut Query<(Entity, &mut SceneColliderData)>,
+    translation: DVec3,
+    ignore: &HashMap<Entity, HashSet<ColliderId>>,
+) -> (DVec3, DVec3, DVec3) {
+    let none = HashSet::new();
     let mut constraint_min = DVec3::NEG_INFINITY;
     let mut constraint_max = DVec3::INFINITY;
 
@@ -987,13 +978,14 @@ fn resolve_collisions(
     {
         prev = current_offset;
 
-        let position = transform.translation.as_dvec3() + current_offset;
-        for (_, mut collider_data) in scenes.iter_mut() {
+        let position = translation + current_offset;
+        for (scene, mut collider_data) in scenes.iter_mut() {
             if !collider_data.reaches_avatar(position) {
                 continue;
             }
             // Note: collisions that intersect the avatar central segment are automatically excluded here
-            let (scene_min, scene_max) = collider_data.avatar_constraints(position);
+            let (scene_min, scene_max) =
+                collider_data.avatar_constraints(position, ignore.get(&scene).unwrap_or(&none));
 
             constraint_min = constraint_min.max(scene_min + current_offset);
             constraint_max = constraint_max.min(scene_max + current_offset);
@@ -1018,9 +1010,35 @@ fn resolve_collisions(
         iteration += 1;
     }
 
+    (current_offset, constraint_min, constraint_max)
+}
+
+fn resolve_collisions(
+    mut player: Query<(&mut Transform, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
+    mut scenes: Query<(Entity, &mut SceneColliderData)>,
+    mut push: ResMut<CollisionPush>,
+    time: Res<Time>,
+    mut movement_control: ResMut<EngineMovementControl>,
+    mut central: ResMut<CentralCollisions>,
+    mut resolved_frames: Local<u32>,
+) {
+    if !movement_control.suppress_clipping.is_empty()
+        || !movement_control.suppress_avatar_physics.is_empty()
+    {
+        return;
+    }
+
+    let Ok((mut transform, movement)) = player.single_mut() else {
+        return;
+    };
+
+    let translation = transform.translation.as_dvec3();
+    let (current_offset, constraint_min, constraint_max) =
+        depenetration(&mut scenes, translation, &HashMap::new());
+
     if (constraint_min, constraint_max) != (DVec3::NEG_INFINITY, DVec3::INFINITY) {
         debug!(
-            "constraining {:.7} to ({:.7}, {:.7}) -> {:.7} ({iteration} iterations)",
+            "constraining {:.7} to ({:.7}, {:.7}) -> {:.7}",
             transform.translation,
             constraint_min,
             constraint_max,
@@ -1042,18 +1060,24 @@ fn resolve_collisions(
         debug!(
             "deliberate penetration: offset {current_offset:.4} moving {moving} bounds ({constraint_min:.4}, {constraint_max:.4})"
         );
-    } else {
-        let current_offset = current_offset.as_vec3();
+    } else if current_offset != DVec3::ZERO {
+        // The colliders the player stood embedded in were left out of the solve and of the last
+        // sweep, so a step can carry the player partly out of one, and the solve then lifts it
+        // out. That lift is the player's own movement, not a collider's push: only the rest
+        // reaches `external_velocity`.
+        let pushed = if central.0.is_empty() {
+            current_offset
+        } else {
+            depenetration(&mut scenes, translation, &central.0).0
+        };
+        push.0 = pushed.as_vec3();
+        debug!(
+            "depenetration {:.4}, external velocity {:.4}",
+            current_offset,
+            push.0 / time.delta_secs()
+        );
 
-        if current_offset != Vec3::ZERO {
-            push.0 = current_offset;
-            debug!(
-                "depenetration external velocity {:.4}",
-                current_offset / time.delta_secs()
-            );
-
-            transform.translation += current_offset;
-        }
+        transform.translation += current_offset.as_vec3();
     }
 
     central.0 = scenes
