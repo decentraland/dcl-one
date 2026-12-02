@@ -118,8 +118,10 @@ def run_transfer(command, env, mirrors, timeout=None):
                         other_error = True
             returncode = apt.wait()
         except BaseException:
-            # Downloads in a separate session do not receive the installer's interrupt.
-            if timer is not None:
+            if timer is None:
+                apt.kill()
+            else:
+                # The separate download session may still have running helpers.
                 stop_download()
             raise
         finally:

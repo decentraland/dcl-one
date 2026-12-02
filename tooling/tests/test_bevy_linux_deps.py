@@ -296,9 +296,16 @@ class LinuxDependenciesTest(unittest.TestCase):
                    "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
                    "'import time; time.sleep(10)'])"]
         started = deps.time.monotonic()
-        deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=0.5)
+        deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=2)
         self.assertLess(deps.time.monotonic() - started, 5)
 
+    def test_interrupted_update_stops_apt(self):
+        apt = self.apt_process('APT progress\n')
+        with (patch.object(deps.subprocess, 'Popen', return_value=apt),
+              patch.object(deps, 'print', side_effect=KeyboardInterrupt, create=True)):
+            with self.assertRaises(KeyboardInterrupt):
+                deps.run_transfer(['apt-get', 'update'], {}, self.root / 'apt-mirrors.txt')
+        apt.kill.assert_called_once_with()
 
     def test_interrupted_download_cleans_up_its_process_group(self):
         apt = self.apt_process('APT progress\n')
