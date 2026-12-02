@@ -87,7 +87,7 @@ async fn display_revisions_upgrade_preserves_rows_and_covers_every_statement_wri
         DROP FUNCTION credits.advance_packs_revision() CASCADE;
         DROP FUNCTION shop.advance_picks_revision() CASCADE;
         DROP FUNCTION camera_reel.advance_withheld_revision() CASCADE;
-        DELETE FROM meta.schema_steps WHERE step LIKE '0101%';",
+        DELETE FROM meta.schema_steps WHERE step LIKE '0104%';",
     )
     .execute(&db.pool)
     .await

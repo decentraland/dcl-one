@@ -7189,7 +7189,7 @@ changes after any statement writing `shop.picks`. `credits.packs_revision` cover
 operator, mirror and import writers in their transaction. The singleton UPSERT
 serializes revision changes, so rollback publishes nothing and commit order
 cannot move backwards. These are derived target facts; imports never copy source
-revision numbers. Migration `0101_display_cache_revisions` and additive schema
+revision numbers. Migration `0104_display_cache_revisions` and additive schema
 installation preserve existing rows.
 
 Each replica probes these four scalar revisions every 5 seconds. Unchanged
@@ -7244,7 +7244,7 @@ sent or an external origin's own cached copies.
 
 Callers that already hold a connection pass it to Storage's `retrieve_on`,
 `file_info_on` or `file_path_on`: partial-world staging and reclaim, content history
-pruning, GC pin reads and Social uploaded community content. This preserves the
+pruning and corrupt-file eviction, GC pin reads and Social uploaded community content. This preserves the
 existing transaction snapshot and avoids a nested checkout, including a pool of
 one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
