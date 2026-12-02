@@ -795,8 +795,10 @@ impl DirectSigner {
     /// [`NONCE_PROBES`] of them:
     ///
     /// - [`Lookup::Absent`] (an explicit null for both the transaction and
-    ///   its receipt): `n` is a gap a send that reached no node left, and is
-    ///   filled;
+    ///   its receipt) for a send stored at least [`NONCE_GAP_SECS`] ago: `n`
+    ///   is a gap a send that reached no node left, and is filled. A send
+    ///   stored more recently may only be unseen by the backend asked, so
+    ///   nothing is filled: `last + 1`;
     /// - [`Lookup::Found`]: the node holds `n` (slow to mine, or the count
     ///   came from a backend that has not seen it), so the next nonce is
     ///   tried. A send held longer than [`NONCE_HELD_ALERT_SECS`] is logged
@@ -807,7 +809,9 @@ impl DirectSigner {
     ///
     /// Only a nonce the node answered for is filled, and a fill never signs a
     /// nonce the node holds. A backend that lags answers null as well, which
-    /// the window covers: the lookup is checked only once it has passed.
+    /// the window covers twice: the lookups run only once the wallet's window
+    /// has passed, and a null fills a nonce only once its own send is older
+    /// than the window.
     async fn fill_or_pass(
         &self,
         lock: &mut Option<Transaction<'static, Postgres>>,
@@ -854,6 +858,10 @@ impl DirectSigner {
                 break;
             }
             match self.look_up(&tx_hash).await {
+                Lookup::Absent if held_secs < f64::from(NONCE_GAP_SECS) => {
+                    tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, tx_hash = %tx_hash, held_secs, pending, last_nonce = last, "the node does not know the relayer transaction stored at this nonce, but it was sent within the window and the backend asked may not have seen it yet; signing past the stored nonce");
+                    return Ok(past_last);
+                }
                 Lookup::Absent => {
                     tracing::warn!(
                         relayer = %self.relayer_address,

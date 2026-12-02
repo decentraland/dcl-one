@@ -260,6 +260,21 @@ async fn on_the_sends(pool: &PgPool, signer: &DirectSigner, sql: &'static str) {
         .unwrap();
 }
 
+/// Moves every stored send of `signer`'s wallet's `sent_at` past the window.
+async fn age_the_sends(pool: &PgPool, signer: &DirectSigner) {
+    sqlx::query(
+        "UPDATE shop.relayer_sent_nonces \
+            SET sent_at = sent_at - make_interval(secs => $3) \
+          WHERE chain_id = $1 AND address = $2",
+    )
+    .bind(i64::try_from(signer.chain_id()).unwrap())
+    .bind(format!("{:#x}", signer.relayer_address()))
+    .bind(f64::from(NONCE_GAP_SECS + 1))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// Ends the session holding `signer`'s nonce lock, as the server does to a session idle in a
 /// transaction past its bound; answers how many sessions it ended.
 async fn end_the_nonce_lock_session(pool: &PgPool, signer: &DirectSigner) -> i64 {
@@ -322,6 +337,7 @@ async fn a_lost_send_leaves_a_gap_that_is_filled_after_the_window() {
     assert_eq!(node.pending(), 0, "nonce 1 waits behind the gap");
 
     age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
     send(&a).await.unwrap();
     assert_eq!(node.signed(), vec![0, 1, 0], "the gap is filled");
     assert_eq!(node.pending(), 2);
@@ -348,6 +364,7 @@ async fn several_gaps_in_a_row_are_filled_one_window_each() {
     node.lose.store(false, SeqCst);
     for _ in 0..6 {
         age_past_the_window(&pool, &a).await;
+        age_the_sends(&pool, &a).await;
         send(&a).await.unwrap();
     }
     assert_eq!(node.signed(), vec![0, 1, 2, 0, 3, 1, 4, 2, 5]);
@@ -412,6 +429,7 @@ async fn a_gap_behind_a_held_transaction_is_still_filled() {
     send(&b).await.unwrap();
     node.stale(Some(0));
     age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
     send(&b).await.unwrap();
     assert_eq!(
         node.signed(),
@@ -421,7 +439,8 @@ async fn a_gap_behind_a_held_transaction_is_still_filled() {
     assert_eq!(last_nonce(&pool, &a).await, Some(2));
 }
 
-/// Past the window, a stored transaction the node answers an explicit null for is filled.
+/// Past the window, a stored transaction sent a window ago that the node answers an explicit
+/// null for is filled.
 #[tokio::test]
 async fn an_absent_stored_transaction_is_filled_after_the_window() {
     let Some((pool, node, a, b)) = twins().await else {
@@ -432,8 +451,40 @@ async fn an_absent_stored_transaction_is_filled_after_the_window() {
     send(&a).await.unwrap();
     node.lose.store(false, SeqCst);
     age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
     send(&b).await.unwrap();
     assert_eq!(node.signed(), vec![0, 0]);
+}
+
+/// Past the wallet's window, a null for a send stored seconds ago fills nothing: a send at
+/// `last_nonce + 1` leaves that window expired, and the backend asked may not have seen it yet.
+/// Once the send itself is a window old, its nonce is filled.
+#[tokio::test]
+async fn a_recent_send_the_node_answers_null_for_is_not_filled() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    send(&a).await.unwrap();
+    node.stale(Some(0));
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+    node.lose.store(true, SeqCst);
+    send(&b).await.unwrap();
+    node.lose.store(false, SeqCst);
+    assert_eq!(node.signed(), vec![0, 1], "0 held, 1 lost right after");
+    send(&a).await.unwrap();
+    assert_eq!(
+        node.signed(),
+        vec![0, 1, 2],
+        "1 sent moments ago: not filled"
+    );
+    age_the_sends(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(
+        node.signed(),
+        vec![0, 1, 2, 1],
+        "1 filled once a window old"
+    );
 }
 
 /// Past the window, a lookup of the stored transaction that fails fills nothing: the send signs
@@ -452,6 +503,7 @@ async fn an_unclear_stored_transaction_is_not_filled() {
     assert_eq!(node.signed(), vec![0, 1]);
     *node.lookups.lock().unwrap() = Lookups::Truthful;
     age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
     send(&b).await.unwrap();
     assert_eq!(node.signed(), vec![0, 1, 0], "filled once the node answers");
 }

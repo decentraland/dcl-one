@@ -54,8 +54,11 @@ Under the lock, with `p` the `pending` count:
   filled. The stored transactions from `p` up are looked up in nonce order, at
   most four of them (`NONCE_PROBES`, two RPCs each). For each nonce `n`:
   - when the node answers an explicit null for both the transaction and its
-    receipt (`Lookup::Absent`), `n` is taken as a send that reached no node.
-    The nonce is `n`, which fills the gap, and a warning is logged;
+    receipt (`Lookup::Absent`), and the transaction was stored at least
+    `NONCE_GAP_SECS` ago, `n` is taken as a send that reached no node. The
+    nonce is `n`, which fills the gap, and a warning is logged. A null for a
+    transaction stored more recently fills nothing: the nonce is
+    `last_nonce + 1`;
   - when the node finds the transaction (pending or mined), `n` is held,
     whether the transaction is slow to mine or the count came from another
     backend, and the next nonce is tried;
@@ -71,7 +74,12 @@ A fill therefore needs both the window to pass and the node to answer that it
 does not know the transaction at that nonce. A nonce whose transaction the node
 holds is never filled, however many sends past the window read a stale count,
 so a gap behind it is still filled and only a real conflict blocks. The lookup
-never makes a fill sooner, because a lagging backend answers null too.
+never makes a fill sooner, for the wallet or for any one nonce, because a
+lagging backend answers null too: the wallet's window must have passed, and so
+must the window since the send at that nonce. A send at `last_nonce + 1` does
+not restart the wallet's window, so without the second condition a fill could
+replace a send made seconds before, which a backend asked for it had not seen
+yet.
 
 A transaction the node holds but never mines keeps the count at or below its
 nonce, and every later transaction waits behind it. When the transaction a send

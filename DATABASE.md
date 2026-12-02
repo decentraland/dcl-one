@@ -2269,7 +2269,8 @@ the database clock. After that the signer reads up to four
 `shop.relayer_sent_nonces` rows from `p` up (one primary-key range read) and
 looks up each transaction in nonce order. It fills the first nonce whose
 transaction the node answers an explicit null for, both the transaction and its
-receipt. It passes over a nonce whose transaction the node finds, and logs an
+receipt, once that transaction's `sent_at` is `NONCE_GAP_SECS` old; a null for
+a newer one fills nothing. It passes over a nonce whose transaction the node finds, and logs an
 error when that transaction was sent more than ten minutes before. It signs
 `last_nonce + 1` when a lookup fails, when a nonce has no row, or when the rows
 it read are all held. After `eth_sendRawTransaction` was attempted, one statement
