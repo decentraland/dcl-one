@@ -194,6 +194,79 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
       expect(demo.wallet.sent).toHaveLength(0);
     });
+
+    it("a change undone within one batch, before the page renders again, still ends the confirmation: nothing is relayed", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      const quantities: (number | undefined)[] = [];
+      const off = demo.cart.subscribe(() => quantities.push(demo.cart.getSnapshot().lines[0]?.quantity));
+      act(() => {
+        demo.cart.setQuantity(lineId, 2);
+        demo.cart.setQuantity(lineId, 1);
+      });
+      off();
+      expect(quantities).toEqual([2, 1]);
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("the wallet switching accounts while the sign-in stays: nothing is relayed, and the credit goes back", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => demo.wallet.emit("accountsChanged", [BOOK.reseller]));
+      await waitFor(() => expect(screen.getByText("Your wallet switched accounts")).toBeTruthy());
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a switch away and back within one batch still ends the confirmation: nothing is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("accountsChanged", [BOOK.reseller]);
+        demo.wallet.emit("accountsChanged", [BOOK.buyer]);
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    it("the stock running out at the same price before the wallet answers: nothing is relayed, and the credit goes back", async () => {
+      onTestFinished(marketplaceOn());
+      let soldOut = false;
+      const { demo } = renderCart({ session: "web3", lines: [MIXED[0]!] }, (d) => {
+        const read = d.services.fetchOffers!;
+        d.services.fetchOffers = async (ls, signal) => {
+          const offers = await read(ls, signal);
+          return soldOut ? Object.fromEntries(Object.entries(offers).map(([id, o]) => [id, o ? { ...o, available: 0 } : o])) : offers;
+        };
+      });
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      soldOut = true;
+      // Another item added to the cart has the cart check its prices again; the reviewed line keeps its price.
+      const other = wearableResale(demo.session);
+      act(() => demo.cart.add({ asset: other.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Other" }, seen: other }));
+      await waitFor(() => expect(screen.getByRole("article", { name: "Rainbow Hat" }).textContent).toMatch(/out of stock|only 0 left/i));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("Resume keeps the same contract: the wallet switching accounts before it answers relays nothing", async () => {
+      const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], checkout: seeded("failed") });
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("resume-checkout"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      act(() => demo.wallet.emit("accountsChanged", [BOOK.reseller]));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
   });
 
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
