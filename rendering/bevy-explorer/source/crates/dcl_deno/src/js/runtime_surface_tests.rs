@@ -89,6 +89,46 @@ fn console_log_reaches_the_scene_log() {
     );
 }
 
+/// A listener that throws is logged, and the dispatch and the scene go on, every time, even when
+/// logging the thrown value throws.
+#[test]
+fn a_throwing_event_listener_is_logged_and_dispatch_goes_on() {
+    let mut runtime = client_runtime();
+    let outcome = eval(
+        &mut runtime,
+        r#"
+        const ran = [];
+        const thrown = {
+            first: new Error("first listener failed"),
+            unloggable: { get detail() { throw new Error("logging failed"); } },
+            second: new Error("second listener failed"),
+        };
+        for (const [name, value] of Object.entries(thrown)) {
+            const controller = new AbortController();
+            controller.signal.addEventListener("abort", () => { throw value; });
+            controller.signal.addEventListener("abort", () => ran.push(name));
+            controller.abort();
+        }
+        ran.join(",")
+        "#
+        .to_owned(),
+    );
+    assert_eq!(outcome.as_deref(), Ok("first,unloggable,second"));
+    let state = runtime.op_state();
+    let state = state.borrow();
+    let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
+    for name in ["first", "second"] {
+        assert!(
+            logs.iter().any(|log| log
+                .message
+                .starts_with(r#"ERROR "Uncaught error in event listener: ""#)
+                && log.message.contains(&format!("{name} listener failed"))),
+            "{name} not logged in {:?}",
+            logs.iter().map(|log| &log.message).collect::<Vec<_>>()
+        );
+    }
+}
+
 /// serde_v8 results are null-prototype objects; scenes get ordinary objects at every depth.
 #[test]
 fn op_results_are_ordinary_objects_at_every_depth() {
