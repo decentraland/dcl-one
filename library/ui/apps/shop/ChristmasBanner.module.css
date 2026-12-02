@@ -1,0 +1,81 @@
+.banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 72px 16px 24px;
+  background: var(--dcl-neutrals-charcoal);
+  color: var(--dcl-neutrals-snow);
+}
+
+.tree {
+  flex: 0 0 132px;
+  width: 132px;
+  height: 132px;
+}
+
+.message {
+  flex: 1;
+  min-width: 0;
+}
+
+.message h2 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.message p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+
+.snow {
+  fill: var(--dcl-neutrals-snow);
+}
+.trunk {
+  fill: var(--dcl-brand-orange);
+}
+.branches {
+  fill: var(--dcl-system-green);
+}
+.gold {
+  fill: var(--dcl-brand-yellow);
+}
+.ornaments {
+  fill: var(--dcl-brand-ruby);
+}
+.garland {
+  fill: none;
+  stroke: var(--dcl-brand-yellow);
+  stroke-width: 3;
+}
+.ribbon {
+  stroke: var(--dcl-brand-ruby);
+  stroke-width: 4;
+}
+
+@media (max-width: 768px) {
+  .banner {
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 48px 20px 24px;
+  }
+
+  .tree {
+    flex-basis: 88px;
+    width: 88px;
+    height: 88px;
+  }
+
+  .message h2 {
+    font-size: 24px;
+  }
+}
