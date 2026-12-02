@@ -1849,6 +1849,34 @@ pub fn build_nfts_total(
     (b.sql, b.args)
 }
 
+/// Whether an on-sale read of `f` may read its owner's held tokens instead
+/// of every listed token, when that owner holds at most
+/// [`LARGE_OWNER_TOKENS`] ([`holds_many`] counts `shop.nft.owner`): an
+/// owner's Polygon collection items only. A LAND or lessor read also takes
+/// `land_authz` rights and tokens held for the lessor, which that count
+/// does not bound, so it keeps the listed tokens.
+fn reads_own_tokens(f: &NftFilters, sources: Sources) -> bool {
+    on_sale_only(f)
+        && f.unclaimed_land.is_empty()
+        && sources.collections
+        && !sources.names
+        && !sources.land
+        && collection_networks(f) == [ChainNet::Matic]
+}
+
+/// Whether the route reads an on-sale page of `f` from its owner's tokens:
+/// [`reads_own_tokens`], and the owner holds at most [`LARGE_OWNER_TOKENS`].
+async fn small_owner_on_sale(
+    conn: &mut PgConnection,
+    f: &NftFilters,
+    sources: Sources,
+) -> Result<bool, sqlx::Error> {
+    match &f.owner {
+        Some(owner) if reads_own_tokens(f, sources) => Ok(!holds_many(conn, owner).await?),
+        _ => Ok(false),
+    }
+}
+
 /// [`build_nfts_page`] and [`build_nfts_total`] of a read that keeps only
 /// the listed tokens ([`on_sale_only`]) in one statement, so that the
 /// listings and the `on_sale` rows they hang on ([`on_sale_ctes_sql`]) are
@@ -1857,10 +1885,12 @@ pub fn build_nfts_total(
 /// sort and window, the total its legs and cap. Each output row carries the
 /// capped total (`on_sale_capped_total`); an empty page is one row whose
 /// page columns are NULL (`contract_address` among them), so the total
-/// survives a window past the last row.
+/// survives a window past the last row. With `own_tokens` the candidates
+/// are the owner's held tokens, each looking its listing up
+/// ([`reads_own_tokens`]), instead of every listed token's `on_sale` row.
 #[allow(
     clippy::too_many_arguments,
-    reason = "build_nfts_page's inputs without the routing"
+    reason = "build_nfts_page's inputs without the routing, and the owner's size"
 )]
 pub fn build_nfts_on_sale(
     f: &NftFilters,
@@ -1871,13 +1901,19 @@ pub fn build_nfts_on_sale(
     now_ms: i64,
     since: Option<chrono::NaiveDateTime>,
     last_sale: LastSale,
+    own_tokens: bool,
 ) -> (String, sqlx::postgres::PgArguments) {
     debug_assert!(on_sale_only(f));
+    debug_assert!(!own_tokens || f.owner.is_some());
     let mut b = Builder::new();
     let mut wheres = Vec::new();
     push_filters(&mut b, f, &mut wheres);
     let window = b.bind_i64(first + skip);
-    let from = Candidates::ListedWhenFiltered;
+    let from = if own_tokens {
+        Candidates::Every
+    } else {
+        Candidates::ListedWhenFiltered
+    };
     let whole = SoldPart::Whole;
     let (prefix, legs, _) = candidate_legs(
         &mut b,
@@ -2377,9 +2413,14 @@ pub(super) async fn list_page_at(
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
     let (rows, total) = if on_sale_only(f) {
         // Page and total in one statement, each row with the total; an
-        // empty page is one row without a token.
-        let (sql, args) =
-            build_nfts_on_sale(f, sources, land, first, skip, now_ms, since, last_sale);
+        // empty page is one row without a token. A small owner's Polygon
+        // collection items are read from that owner's tokens.
+        let own_tokens = small_owner_on_sale(conn, f, sources)
+            .await
+            .map_err(index_read_error)?;
+        let (sql, args) = build_nfts_on_sale(
+            f, sources, land, first, skip, now_ms, since, last_sale, own_tokens,
+        );
         let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
             .fetch_all(&mut *conn)
             .await
@@ -3000,6 +3041,7 @@ mod tests {
             1,
             None,
             LastSale::default(),
+            false,
         );
         assert!(
             one.matches("v3_listed AS MATERIALIZED (").count() == 1
@@ -3488,6 +3530,7 @@ mod tests {
                                 now,
                                 None,
                                 LastSale::default(),
+                                false,
                             )
                         };
                         let (sql, args) = combined();
@@ -4201,6 +4244,236 @@ mod tests {
         own.drop().await;
     }
 
+    /// A small owner's on-sale page of Polygon collection items reads that
+    /// owner's tokens, each looking its listing up, and answers what the
+    /// listed tokens' `on_sale` rows answer: the same ordered pages, prices
+    /// and totals, at exactly [`LARGE_OWNER_TOKENS`] tokens and one past it
+    /// (where the route keeps the listed tokens). Owner `a` lists five
+    /// tokens with legacy orders and one with a v3 listing; `b`'s listing
+    /// is not `a`'s.
+    #[tokio::test]
+    async fn a_small_owners_on_sale_page_reads_their_tokens_like_the_listed_ones() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("nftsaleowner").await else {
+            return;
+        };
+        let pool = own.pool.clone();
+        let now = 1_700_000_000_000;
+        let at = chrono::DateTime::from_timestamp_millis(now).map(|t| t.naive_utc());
+        crate::market::trade_events::tests::publish_cursors_at(&pool, at).await;
+        let c = "0x00000000000000000000000000000000000000ca";
+        let a = "0x00000000000000000000000000000000000000aa";
+        let b = "0x00000000000000000000000000000000000000bb";
+        let held = LARGE_OWNER_TOKENS;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c}', 137, 'Owned', '{a}', '{a}', 'urn:decentraland:matic:collections-v2:{c}', true, true, false, 1, 1, 1, now()); \
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c}', 0, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:{c}:0', '{a}', 'rare', 1, 5000, 1, 5, 'i', 'Hat', 'hat', ARRAY['BaseMale'], true, 1, 1, 1, now()); \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             SELECT 'matic', '{c}', g, '{a}', 0, g, 1, 100 + g, 1, 0, 100 + g FROM generate_series(1, {held}) g; \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('matic', '{c}', 5000, '{b}', 0, 5000, 1, 100, 1, 0, 100); \
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'matic', '{c}', v.token, 'o' || v.token, '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', v.seller, v.price, 4000000000000, 10 + v.token, 10 + v.token, 1, 0 \
+             FROM (VALUES (1, '{a}', 50), (2, '{a}', 40), (3, '{a}', 30), (4, '{a}', 20), (5, '{a}', 10), (5000, '{b}', 1)) v(token, seller, price); \
+             INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract, created_at) \
+             VALUES (md5('t1')::uuid, 'MATIC', 137, 's1', 'h1', '{{}}', '{a}', 'public_nft_order', '2100-01-01', '2000-01-01', '{marketplace}', timestamp '2023-01-02'); \
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, extra) \
+             VALUES (md5('sent1')::uuid, md5('t1')::uuid, 'sent', 3, '{c}', '0x'), (md5('received1')::uuid, md5('t1')::uuid, 'received', 1, '0xmana', '0x'); \
+             INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) VALUES (md5('sent1')::uuid, '6'); \
+             INSERT INTO shop.trade_assets_erc20 (asset_id, amount) VALUES (md5('received1')::uuid, 7); \
+             INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) SELECT id, 'matic', 'open', 0 FROM shop.trades; \
+             ANALYZE shop.nft, shop.nft_order;",
+            marketplace = crate::market::trade_events::marketplaces(ChainNet::Matic)[0].0,
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id)
+             VALUES ('nft', 'matic', 0, 100, 100, 100, $1, true, 137)",
+        )
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::market::trade_listing::test_support::assert_matches_live_at(&pool, at.unwrap())
+            .await;
+        let state = MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        );
+        // The page (ordered keys with their prices) and the capped total of
+        // one shape of the statement.
+        type Page = (Vec<(String, String, Option<String>, Option<i64>)>, i64);
+        let read = |f: NftFilters, first: i64, skip: i64, own_tokens: bool| {
+            let pool = pool.clone();
+            async move {
+                let (sql, args) = build_nfts_on_sale(
+                    &f,
+                    sources_for(&f),
+                    None,
+                    first,
+                    skip,
+                    now,
+                    None,
+                    LastSale::default(),
+                    own_tokens,
+                );
+                assert_eq!(!sql.contains("on_sale AS MATERIALIZED ("), own_tokens, "{sql}");
+                let rows = sqlx::query_with(
+                    sqlx::AssertSqlSafe(format!(
+                        "SELECT p.on_sale_capped_total, p.contract_address, p.token_text, \
+                                p.order_price::text AS price_text, p.order_created_at FROM ({sql}) p"
+                    )),
+                    args,
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                let total: i64 = rows[0].get("on_sale_capped_total");
+                let page = rows
+                    .iter()
+                    .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
+                    .map(|r| {
+                        (
+                            r.get("contract_address"),
+                            r.get("token_text"),
+                            r.get("price_text"),
+                            r.get("order_created_at"),
+                        )
+                    })
+                    .collect();
+                (page, total)
+            }
+        };
+        let route = |f: NftFilters| {
+            let (state, pool) = (&state, pool.clone());
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let (page, total) = list_page_at(
+                    state,
+                    &f,
+                    24,
+                    0,
+                    sources_for(&f),
+                    &mut tx,
+                    chrono::DateTime::from_timestamp_millis(now).unwrap(),
+                    LastSale::default(),
+                )
+                .await
+                .unwrap();
+                (page.len(), total)
+            }
+        };
+        // At the bound, a read that is not an on-sale read of one owner's
+        // Polygon collection items keeps the listed tokens.
+        for q in [
+            vec![("owner", a), ("isOnSale", "true")],
+            vec![("network", "MATIC"), ("isOnSale", "true")],
+            vec![("network", "ETHEREUM"), ("owner", a), ("isOnSale", "true")],
+            vec![("network", "MATIC"), ("owner", a), ("isOnSale", "true"), ("category", "ens")],
+            vec![("network", "MATIC"), ("owner", a), ("sortBy", "cheapest")],
+        ] {
+            let f = parse_filters(&pairs(&q)).unwrap();
+            let mut conn = pool.acquire().await.unwrap();
+            assert!(
+                !small_owner_on_sale(&mut conn, &f, sources_for(&f)).await.unwrap(),
+                "{q:?}"
+            );
+        }
+        // The same read with the NAMEs or LAND merged in (an owner's page
+        // can merge them) keeps the listed tokens too.
+        let f = parse_filters(&pairs(&[("network", "MATIC"), ("owner", a), ("isOnSale", "true")]))
+            .unwrap();
+        // So does a lessor's page, which also reads tokens held for it.
+        let lessor = NftFilters {
+            unclaimed_land: vec![format!("{LAND_REGISTRY_MAINNET}-5")],
+            ..f.clone()
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(
+            !small_owner_on_sale(&mut conn, &lessor, sources_for(&lessor))
+                .await
+                .unwrap()
+        );
+        drop(conn);
+        for merged in [
+            Sources {
+                names: true,
+                ..sources_for(&f)
+            },
+            Sources {
+                land: true,
+                ..sources_for(&f)
+            },
+        ] {
+            let mut conn = pool.acquire().await.unwrap();
+            assert!(!small_owner_on_sale(&mut conn, &f, merged).await.unwrap());
+        }
+        for (held, many) in [(LARGE_OWNER_TOKENS, false), (LARGE_OWNER_TOKENS + 1, true)] {
+            let mut conn = pool.acquire().await.unwrap();
+            assert_eq!(holds_many(&mut conn, a).await.unwrap(), many, "{held} tokens");
+            drop(conn);
+            for sort in ["cheapest", "recently_listed", "newest", "name"] {
+                let f = parse_filters(&pairs(&[
+                    ("network", "MATIC"),
+                    ("owner", a),
+                    ("isOnSale", "true"),
+                    ("sortBy", sort),
+                ]))
+                .unwrap();
+                let mut conn = pool.acquire().await.unwrap();
+                assert_eq!(
+                    small_owner_on_sale(&mut conn, &f, sources_for(&f)).await.unwrap(),
+                    !many,
+                    "{held} tokens, {sort}"
+                );
+                drop(conn);
+                for (first, skip) in [(24, 0), (2, 3), (5, 6), (24, 100)] {
+                    let own: Page = read(f.clone(), first, skip, true).await;
+                    let listed: Page = read(f.clone(), first, skip, false).await;
+                    assert_eq!(own, listed, "{held} tokens, {sort} first={first} skip={skip}");
+                    assert_eq!(own.1, 6, "{held} tokens, {sort}");
+                }
+                assert_eq!(route(f.clone()).await, (6, 6), "{held} tokens, {sort}");
+            }
+            let cheapest = parse_filters(&pairs(&[
+                ("network", "MATIC"),
+                ("owner", a),
+                ("isOnSale", "true"),
+                ("sortBy", "cheapest"),
+            ]))
+            .unwrap();
+            let prices: Vec<Option<String>> = read(cheapest, 24, 0, true)
+                .await
+                .0
+                .into_iter()
+                .map(|(_, _, price, _)| price)
+                .collect();
+            assert_eq!(
+                prices,
+                ["7", "10", "20", "30", "40", "50"].map(|p| Some(p.to_string())),
+                "the v3 listing, then the legacy orders, cheapest first"
+            );
+            if !many {
+                // One more held token: past the bound the route keeps the
+                // listed tokens.
+                sqlx::query(
+                    "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+                     VALUES ('matic', $1, 4000, $2, 0, 4000, 1, 100, 1, 0, 100)",
+                )
+                .bind(c)
+                .bind(a)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        own.drop().await;
+    }
+
     /// An on-sale read's total in one statement with its page is capped
     /// as the separate count is: one past [`MAX_WINDOW`] in SQL, the
     /// window itself through the route, and exact at the window.
@@ -4244,7 +4517,7 @@ mod tests {
             let (state, pool, f) = (&state, pool.clone(), f.clone());
             async move {
                 let (sql, args) =
-                    build_nfts_on_sale(&f, s, None, first, skip, now, None, LastSale::default());
+                    build_nfts_on_sale(&f, s, None, first, skip, now, None, LastSale::default(), false);
                 let capped: i64 = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
                     .fetch_all(&pool)
                     .await
