@@ -2270,6 +2270,32 @@ mod tests {
                 ),
             ]
         );
+        // The invalid scene redeployed within the hour is another entity on
+        // the same place: its error is not reported again.
+        let again = raw_scene(&pool, "bafyinvalidagain", scene_meta("7,7"), &[], 0).await;
+        sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
+            .bind(again).bind(&hash).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE content.deployments SET deleter_deployment = $1 WHERE entity_id = 'bafyinvalid'")
+            .bind(again)
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_once_with_storage(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            Some(&storage),
+            Some(&cfg),
+        )
+        .await
+        .unwrap();
+        let invalid: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM explore.moderation_hooks WHERE kind = 'error' AND dedupe_key LIKE 'invalid:%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(invalid, 1);
         tokio::fs::remove_dir_all(root).await.unwrap();
         db.drop().await;
     }

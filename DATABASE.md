@@ -7417,6 +7417,8 @@ pass in steady state; none on a pass that changes nothing.
   `edit_bucket` to the hour of their pass, so the table's `UNIQUE (channel,
   subject, kind, edit_bucket)` keeps one of each kind per place or world per
   hour: a world redeployed in a loop posts its first change of each hour. A
+  scene error sets the same bucket under its place, so a malformed scene
+  redeployed in a loop, a new entity each time, reports once per hour. A
   key frees when the outbox's thirty-day retention deletes its row.
 - Bounds: at most 20 new and updated notices per pass (a full pass or a
   targeted world refresh, a fresh node's first pass included), the rest
