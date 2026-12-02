@@ -275,6 +275,30 @@ fn upstream_url(var: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> 
 }
 
 impl Settings {
+    fn declares_live_participant_reads(&self, livekit: &LiveKit) -> bool {
+        livekit.configured
+            && self
+                .livekit_live_participants_api_url
+                .as_deref()
+                .is_some_and(|endpoint| {
+                    endpoint.trim_end_matches('/') == livekit.api_url.trim_end_matches('/')
+                })
+    }
+
+    /// Require the operator's endpoint-bound declaration before durable webhook
+    /// admission is enabled. This does not inspect the remote server's mode.
+    pub fn validate_webhook_startup(&self, social_writes_enabled: bool) -> anyhow::Result<()> {
+        if social_writes_enabled
+            && self.livekit.configured
+            && !self.declares_live_participant_reads(&self.livekit)
+        {
+            return Err(anyhow!(
+                "durable LiveKit webhook admission requires LIVEKIT_LIVE_PARTICIPANTS_API_URL to match the resolved RoomService API URL (LIVEKIT_API_HOST or LIVEKIT_HOST); verify api.enable_psrpc_for_get_list_participants=true on the self-hosted LiveKit deployment before declaring that endpoint (URL equality does not verify its mode)"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the credentials the way the old binary did at startup: unset or
     /// placeholder LiveKit credentials refuse to start unless the dev opt-in
     /// is set; a non-wallet authoritative address is refused.
@@ -352,15 +376,6 @@ impl Settings {
             "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
             raw.livekit_live_participants_api_url.as_deref(),
         )?;
-        if livekit_live_participants_api_url
-            .as_deref()
-            .map(|url| url.trim_end_matches('/'))
-            != Some(endpoints.api_url.trim_end_matches('/'))
-        {
-            tracing::warn!(
-                "LIVEKIT_LIVE_PARTICIPANTS_API_URL missing or mismatched; replacement webhook joins remain retryable. Verify api.enable_psrpc_for_get_list_participants on the self-hosted LiveKit endpoint and declare its API URL"
-            );
-        }
         Ok(Self {
             livekit_live_participants_api_url,
             livekit: LiveKit {
@@ -881,14 +896,7 @@ impl CommsState {
     /// persisted inventory. The operator declaration is bound to the API URL;
     /// matching it does not remotely verify the server configuration.
     pub(crate) fn require_live_participant_reads(&self) -> Result<(), errors::ApiError> {
-        let trusted = self
-            .settings
-            .livekit_live_participants_api_url
-            .as_deref()
-            .is_some_and(|endpoint| {
-                endpoint.trim_end_matches('/') == self.livekit.api_url.trim_end_matches('/')
-            });
-        if !self.livekit.configured || !trusted {
+        if !self.settings.declares_live_participant_reads(&self.livekit) {
             return Err(errors::ApiError::http(
                 503,
                 "Live participant observation capability is unknown",

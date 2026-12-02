@@ -426,9 +426,10 @@ and configure `api.enable_psrpc_for_get_list_participants: true` before setting
 That application setting is an operator declaration, not a remote configuration
 check. Re-establish the capability when the endpoint or server implementation
 changes. The checked source contract covers LiveKit 1.13.10 and the development
-package 1.13.11; the development launcher configures both sides. Default
-store-backed readers and managed endpoints without equivalent evidence remain
-unknown: dependent session replacements return retryable 503 responses.
+package 1.13.11. The development launcher configures both sides. A serve with
+configured LiveKit credentials and Social writes enabled refuses to start if the declaration is missing or disagrees with its RoomService API
+URL. Configure every webhook receiver before restarting it. A provider outage
+after startup leaves session replacements retryable.
 `ListRooms` cannot establish a room incarnation. A returning participant with a
 new SID requires the live reader even when the previous session has left. Do not
 remove that check or treat a stored inventory as current to clear a 503. Confirm
