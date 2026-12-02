@@ -27,8 +27,8 @@ with `rendering/bevy-explorer/source/scripts/scene-export.mjs` (the scene's `exp
 `export-native` scripts), the script that exports the bridge scene for the web, so the two exports
 are made the same way: a production build, then a static realm `MovementScene` whose scene
 content url is relative (`../`), so it resolves beside the realm wherever the realm is served or
-read from. The export refuses a Git LFS pointer anywhere in the scene outside `node_modules` and
-`bin`, and a refused or failed export removes the previous one.
+read from. The export fails on a Git LFS pointer anywhere in the scene outside `node_modules` and
+`bin`, as the shared UI's checks do, and a refused or failed export removes the previous one.
 
 - **Web.** `apps/bevy-explorer/build-web.py` exports it into the web app's
   `movement-scene/static/`. The tested web app carries it to Sites (`tooling/play-artifact.py`
@@ -76,5 +76,5 @@ The bundled scene is a startup portable like the world it replaces, and is pinne
 - The world `movecontroller.dcl.eth` remains the fallback for clients that find no export: the
   Creator Hub scene editor's own engine page, which takes the engine from npm, the Nix
   `bevy-explorer` package, which installs the binaries alone, the headless binaries, and a desktop
-  binary run without an export, such as a checkout that has not run `export-native` or whose
-  scene's Git LFS files are not pulled. It is deployed by hand, separately from releases.
+  binary run without an export, such as a checkout that has not run `export-native`. It is
+  deployed by hand, separately from releases.

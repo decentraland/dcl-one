@@ -12,8 +12,8 @@
 // (unset: SCENE_BASE_URL, unset or empty: `../`, which resolves beside the realm wherever it is
 // served or read from). The previous export goes first, and an export refused here leaves none,
 // rather than an older scene a build would ship as its own: with any of the scene's Git LFS files
-// still a pointer it exports nothing and exits with LFS_MISSING, and a failed build or export, or
-// a realm that does not name the scene by that url, removes what it wrote.
+// still a pointer it fails and exports nothing, and a failed build or export, or a realm that does
+// not name the scene by that url, removes what it wrote.
 import { spawnSync } from 'node:child_process'
 import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -21,9 +21,6 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const LFS_POINTER = 'version https://git-lfs.github.com/spec/v1'
-// the exit status when the scene's Git LFS files are pointers: the justfile's native runs go on
-// without the movement scene's export, on its world
-const LFS_MISSING = 3
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -95,7 +92,7 @@ if (pointers.length > 0) {
   const include = relative(fileURLToPath(new URL('../../../../', import.meta.url)), scene).replaceAll('\\', '/')
   console.error(`Git LFS pointers instead of assets (git lfs pull --include "${include}/**"):`)
   for (const file of pointers) console.error(`  ${relative(scene, file)}`)
-  process.exit(LFS_MISSING)
+  process.exit(1)
 }
 try {
   sdk('build', '--production', '--skip-install')
@@ -105,7 +102,6 @@ try {
 } catch (error) {
   // a refused export goes too: the native file-realm loader ignores its baseUrl and would load it
   rmSync(destination, { recursive: true, force: true })
-  // LFS_MISSING is this script's own answer, never a failed command's
-  if (error instanceof CommandFailed) process.exit(error.status === LFS_MISSING ? 1 : error.status)
+  if (error instanceof CommandFailed) process.exit(error.status)
   throw error
 }

@@ -83,9 +83,8 @@ builds run the scene of their own commit.
   absent.
 
 Both scripts run `../scripts/scene-export.mjs`, which exports the bridge scene too: they build the
-scene with `--production`, export it with its content url relative to the realm, and stop (status
-3) if a file of the scene is still a Git LFS pointer; `just native-*` then runs on without the
-export:
+scene with `--production`, export it with its content url relative to the realm, and fail if a
+file of the scene is still a Git LFS pointer, as `just native-*` then does:
 
 ```sh
 git lfs pull --include "rendering/bevy-explorer/source/movement-scene/**"

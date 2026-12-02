@@ -208,7 +208,7 @@ class CheckedGraphTests(unittest.TestCase):
         self.assertEqual(run().returncode, 0)
         self.assertEqual(calls.read_text().strip(), 'bundle-native')
 
-    def test_native_movement_scene_build_output_or_unpulled_assets_do_not_rebuild(self):
+    def test_native_movement_scene_build_output_does_not_rebuild_but_unpulled_assets_do(self):
         source, calls, tools, recipe, env = self.native_recipe()
         run = lambda: subprocess.run(['sh', '-c', recipe], cwd=source, env=env, capture_output=True, text=True)
         rebuilt = lambda: (run().returncode, calls.exists() and calls.read_text().strip())
@@ -217,52 +217,49 @@ class CheckedGraphTests(unittest.TestCase):
         self.write(str(scene / 'main.crdt'), 'built scene')
         os.utime(source / 'movement-scene/main.crdt', (time.time() + 60, time.time() + 60))
         self.assertEqual(rebuilt(), (0, False))
-        # with its Git LFS files still pointers, there is no export to make
+        # a missing export is made again with the scene's Git LFS files still pointers, so the
+        # bundle fails on them rather than a run going on without the scene
         (source / 'assets/movement-scene/MovementScene/about').unlink()
         self.write(str(scene / 'assets/clip.glb'),
                    'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
-        self.assertEqual(rebuilt(), (0, False))
-        # wherever in the scene the pointer is: the export refuses any
-        self.write(str(scene / 'assets/clip.glb'), 'pulled clip')
-        self.write(str(scene / 'src/textures/ground.png'),
-                   'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'b' * 64 + '\nsize 1\n')
-        for path in ('assets/clip.glb', 'assets', 'src/textures/ground.png', 'src/textures', 'src'):
-            os.utime(source / 'movement-scene' / path, (time.time() - 60, time.time() - 60))
-        self.assertEqual(rebuilt(), (0, False))
-
-    def test_native_pointer_check_matches_the_export_and_runs_on_busybox_grep(self):
-        source, calls, tools, recipe, env = self.native_recipe()
-        run = lambda: subprocess.run(['sh', '-c', recipe], cwd=source, env=env, capture_output=True, text=True)
-        rebuilt = lambda: (run().returncode, calls.exists() and calls.read_text().strip())
-        scene = source.relative_to(self.root) / 'movement-scene'
-        (source / 'assets/movement-scene/MovementScene/about').unlink()
-        # BusyBox grep (Alpine) refuses GNU options such as --exclude-dir with status 2
-        grep = shutil.which('grep')
-        (tools / 'grep').write_text(f'#!/bin/sh\ncase "$*" in *--exclude-dir*) exit 2;; esac\nexec {shlex.quote(grep)} "$@"\n')
-        (tools / 'grep').chmod(0o755)
-        self.write(str(scene / 'assets/clip.glb'),
-                   'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
-        self.assertEqual(rebuilt(), (0, False))
-        # the export refuses only a file that starts with the pointer line, so neither does this check
-        self.write(str(scene / 'assets/clip.glb'), 'pulled clip')
-        self.write(str(scene / 'README.md'), 'Publication\nversion https://git-lfs.github.com/spec/v1 marks a pointer\n')
+        os.utime(source / 'movement-scene/assets/clip.glb', (time.time() - 60, time.time() - 60))
+        os.utime(source / 'movement-scene/assets', (time.time() - 60, time.time() - 60))
         self.assertEqual(rebuilt(), (0, 'bundle-native'))
 
-    def test_native_bundle_goes_on_without_the_movement_scene_when_its_lfs_files_are_pointers(self):
+    def test_native_bundle_fails_when_the_movement_scene_has_lfs_pointers(self):
+        # A pointer fails the scene's export and with it the bundle, as the shared UI's pointers do.
         source, calls, tools, recipe, env = self.native_recipe()
-        bundle = (Path(__file__).parents[2] / 'rendering/bevy-explorer/source/justfile').read_text()
+        tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source'
+        shutil.copy(tree / 'scripts/scene-export.mjs', source / 'scripts/scene-export.mjs')
+        scripts = json.loads((tree / 'movement-scene/package.json').read_text())['scripts']
+        (source / 'movement-scene/package.json').write_text(json.dumps({'scripts': {'export-native': scripts['export-native']}}))
+        sdk = source / 'movement-scene/node_modules/@dcl/sdk-commands'
+        sdk.mkdir(parents=True)
+        (sdk / 'package.json').write_text(json.dumps({'bin': {'sdk-commands': 'cli.js'}}))
+        (sdk / 'cli.js').write_text(FAKE_SDK)
+        # a pnpm that installs nothing and runs the scene's package script
+        pnpm = tools / 'pnpm'
+        pnpm.write_text('#!/bin/sh\n[ "$1" = run ] || exit 0\n'
+                        'exec sh -c "$(node -p "require(\'./package.json\').scripts[process.argv[1]]" "$2")"\n')
+        pnpm.chmod(0o755)
+        bundle = (tree / 'justfile').read_text()
         bundle = bundle.split('bundle-native: ts-bindings\n', 1)[1].split('\n\n', 1)[0]
         export = next(line.strip() for line in bundle.splitlines() if line.strip().startswith('cd movement-scene'))
-        pnpm = tools / 'pnpm'
-        pnpm.write_text('#!/bin/sh\n[ "$1" = run ] && exit "$EXPORT_STATUS"\nexit 0\n')
-        pnpm.chmod(0o755)
         export = export.replace('{{pnpm}}', shlex.quote(str(pnpm)))
-        for status, expected in ((3, 0), (1, 1)):
-            with self.subTest(status=status):
-                result = subprocess.run(['sh', '-c', export], cwd=source, env={**env, 'EXPORT_STATUS': str(status)},
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertEqual('warning: no movement scene export' in result.stdout, status == 3)
+        run = lambda: subprocess.run(['sh', '-c', export], cwd=source, capture_output=True, text=True,
+                                     env={**env, 'SDK_CALLS': str(self.root / 'sdk-calls')})
+        about = source / 'assets/movement-scene/MovementScene/about'
+        clip = str(source.relative_to(self.root) / 'movement-scene/assets/clip.glb')
+        self.write(clip, 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('git lfs pull --include', result.stderr)
+        self.assertFalse(about.exists())
+        # the same bundle with the files pulled exports the scene
+        self.write(clip, 'pulled clip')
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(about.is_file())
 
     def test_web_dev_runs_the_movement_scene_preview_and_exports_nothing(self):
         # The dev server starts the scene's live preview beside the bridge scene's (vite.config.ts):
@@ -925,7 +922,7 @@ class SceneExportTests(unittest.TestCase):
              'BevyExplorerUI', '--baseUrl', 'https://cdn.example/pkg/1.0.0/bridge-scene/static/', '--commsAdapter', comms]])
         self.assertTrue((self.source / 'deploy/web/bridge-scene/static/BevyExplorerUI/about').is_file())
 
-    def test_an_export_refused_for_lfs_pointers_leaves_no_earlier_export(self):
+    def test_an_export_fails_on_lfs_pointers_and_leaves_no_earlier_export(self):
         # The engine would load the earlier export as this build's scene.
         clip = self.source / 'movement-scene/assets/clip.glb'
         clip.parent.mkdir(parents=True)
@@ -936,15 +933,14 @@ class SceneExportTests(unittest.TestCase):
                 about.parent.mkdir(parents=True)
                 about.write_text('{}')
                 result = self.export('movement-scene', '.', 'MovementScene', '../' + target, '--baseUrl', '../')
-                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('git lfs pull --include', result.stderr)
                 self.assertFalse((self.source / target).exists())
                 self.assertEqual(self.sdk_calls(), [])
 
-    def test_a_failed_command_or_a_misnamed_scene_leaves_no_export_and_never_reads_as_missing_lfs_files(self):
+    def test_a_failed_command_or_a_misnamed_scene_leaves_no_export(self):
         target = self.source / 'assets/movement-scene'
-        for env, status in (({'SDK_FAIL': 'build:3'}, 1), ({'SDK_FAIL': 'export-static:3'}, 1),
-                            ({'SDK_FAIL': 'export-static:7'}, 7),
+        for env, status in (({'SDK_FAIL': 'build:3'}, 3), ({'SDK_FAIL': 'export-static:7'}, 7),
                             ({'SDK_URN': 'urn:decentraland:entity:bafkreiscene?=&baseUrl=/movement-scene/'}, 1)):
             with self.subTest(**env):
                 (target / 'MovementScene').mkdir(parents=True, exist_ok=True)
