@@ -53,7 +53,8 @@ back into the url, so a reload takes the host's default again. Because `portable
 the worlds the `alfa-global-portable-experiences` feature flag lists still join the session. With
 no bundled scene the engine's own default stands, the world (`DEFAULT_PORTABLES`).
 
-The bundled scene is a startup portable like the world it replaces, and is pinned as that world is.
+The bundled scene is a startup portable, as the world it replaces is: the engine starts it at
+launch from `LaunchOptions::portable_sources` and treats it as it treats that world.
 
 ## Alternatives
 

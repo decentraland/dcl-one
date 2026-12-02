@@ -63,15 +63,16 @@ pub struct LaunchOptions {
     #[arg(long, value_name = "true|false", help_heading = SETTINGS)]
     pub log_fps: Option<bool>,
 
-    /// `;`-separated portable/startup scene sources; absent = the movement scene shipped with the
-    /// build (`bundledPortables`), else `movecontroller.dcl.eth` (DEFAULT_PORTABLES)
+    /// `;`-separated portable/startup scene sources; absent = the movement scene the host ships
+    /// (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth`
+    /// (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)
     #[arg(long, value_name = "a;b", help_heading = SYSTEM_SCENES)]
     pub portables: Option<String>,
 
-    /// The portables the build ships, run when `portables` is absent. Set by the host page;
-    /// natively, by the desktop client's lookup of the movement scene's export in
-    /// `assets/movement-scene`
-    #[arg(long, value_name = "a;b", help_heading = HOST)]
+    /// The movement scene the build ships, run when `portables` is absent. The web pages pass
+    /// it; the desktop client finds the export in `assets/movement-scene` itself, and this flag
+    /// replaces what it finds. The headless binaries look for none
+    #[arg(long, value_name = "a;b", help_heading = SYSTEM_SCENES)]
     pub bundled_portables: Option<String>,
 
     /// Override the content server only (normally a function of the realm)

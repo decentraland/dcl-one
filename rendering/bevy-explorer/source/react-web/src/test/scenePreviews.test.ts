@@ -79,6 +79,21 @@ describe('the dev server', () => {
     expect(started()).toEqual([])
   })
 
+  it("warns that the player will not move when the movement scene's preview cannot start", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(fs.readFileSync).mockImplementation(() => {
+      throw new Error('ENOENT')
+    })
+    startDevServer()
+    await settle()
+    expect(spawn).not.toHaveBeenCalled()
+    const [bridge, movement] = warn.mock.calls.map(([message]) => String(message))
+    expect(bridge).toMatch(/^\[bridge-scene\] cannot start @dcl\/sdk-commands \(run pnpm install in .*\): Error: ENOENT\.$/)
+    expect(movement).toMatch(/^\[movement-scene\] cannot start @dcl\/sdk-commands/)
+    expect(movement).toContain('The player will not move in dev until this preview runs')
+    expect(movement).toContain('git lfs pull')
+  })
+
   it('starts neither with BRIDGE_SCENE_PREVIEW=0, for a harness that runs them itself', async () => {
     vi.stubEnv('BRIDGE_SCENE_PREVIEW', '0')
     startDevServer()

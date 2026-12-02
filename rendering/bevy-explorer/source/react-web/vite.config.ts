@@ -18,8 +18,16 @@ import { INTER_FILES, SHARED_ALIASES, SHARED_DEDUPE, SHARED_SOURCES, SHARED_TREE
 // previews as its own webServers, and a child spawned from here would outlive its SIGKILL of the
 // vite process group (own group, inherited stdio) and hang the test run's exit.
 export const SCENE_PREVIEWS = [
-  { scene: 'bridge-scene', dir: './bridge-scene', port: 8100 },
-  { scene: 'movement-scene', dir: '../movement-scene', port: 8101 }
+  { scene: 'bridge-scene', dir: './bridge-scene', port: 8100, unserved: '' },
+  {
+    scene: 'movement-scene',
+    dir: '../movement-scene',
+    port: 8101,
+    // the engine has no other movement scene in dev: a preview that does not run leaves it none
+    unserved:
+      ' The player will not move in dev until this preview runs: the engine loads its movement scene from' +
+      ' :8101 only. Run pnpm install there, and git lfs pull for its animations.'
+  }
 ] as const
 
 export function scenePreviews(): Plugin {
@@ -33,7 +41,7 @@ export function scenePreviews(): Plugin {
   }
 }
 
-function startScenePreview({ scene, dir, port }: (typeof SCENE_PREVIEWS)[number]): void {
+function startScenePreview({ scene, dir, port, unserved }: (typeof SCENE_PREVIEWS)[number]): void {
   const probe = createConnection({ port, host: '127.0.0.1' })
   probe.once('connect', () => probe.destroy()) // already running — reuse it
   probe.once('error', () => {
@@ -53,7 +61,9 @@ function startScenePreview({ scene, dir, port }: (typeof SCENE_PREVIEWS)[number]
       if (!path) throw new Error('package.json names no sdk-commands bin')
       script = join(pkgDir, path)
     } catch (error) {
-      console.warn(`[${scene}] cannot start @dcl/sdk-commands (run pnpm install in ${relative(process.cwd(), cwd) || '.'}): ${error}`)
+      console.warn(
+        `[${scene}] cannot start @dcl/sdk-commands (run pnpm install in ${relative(process.cwd(), cwd) || '.'}): ${error}.${unserved}`
+      )
       return
     }
     // Windows has no process group to signal, so the tree is stopped with taskkill.
