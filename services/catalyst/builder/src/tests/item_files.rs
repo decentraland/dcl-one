@@ -533,7 +533,7 @@ async fn files(committee: &FakeCommittee) -> Option<Files> {
         )
         .unwrap(),
     );
-    let app = super::support::mounted(&state);
+    let app = committee.published(&pool, super::support::mounted(&state));
     Some(Files {
         pool,
         app,

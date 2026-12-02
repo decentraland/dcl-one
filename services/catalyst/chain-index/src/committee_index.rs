@@ -2,8 +2,8 @@
 //! committee walk keeps in `shop.committee_event`, folded at the block its
 //! cursor published. A read answers `None` while there is no current
 //! publication for the chain asked for, under the readiness rule the
-//! `published` module states, the same one the registry index uses. No
-//! request path reads it yet.
+//! `published` module states, the same one the registry index uses. The
+//! builder decides the curation committee from it.
 
 use sqlx::PgExecutor;
 use sqlx::types::Json;

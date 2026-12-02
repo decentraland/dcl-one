@@ -33,6 +33,8 @@ fn address(key: &str) -> String {
 async fn app() -> Option<App> {
     let pool = crate::db::scratch::isolated_pool(8).await?;
     let registry = FakeRegistry::up();
+    let committee = FakeCommittee::with(&[]);
+    committee.publish(&pool).await;
     let state = Arc::new(
         crate::State::new(
             pool.clone(),
@@ -40,7 +42,7 @@ async fn app() -> Option<App> {
             Arc::default(),
             dcl_http::Outbound::for_tests(),
             dcl_http::Outbound::for_tests(),
-            Some(registry_index(&FakeCommittee::with(&[]), &registry).await),
+            Some(registry_index(&committee, &registry).await),
             None,
             Arc::default(),
             crate::Settings {

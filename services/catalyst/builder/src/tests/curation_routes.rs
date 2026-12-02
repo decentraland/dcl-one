@@ -164,7 +164,10 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
         |_| {},
     )
     .await;
-    let app = options.registry.published(&pool, app);
+    options.committee.publish(&pool).await;
+    let app = options
+        .committee
+        .published(&pool, options.registry.published(&pool, app));
     Node {
         pool,
         app,
@@ -174,7 +177,7 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
 }
 
 async fn node(options: Options) -> Option<Node> {
-    Some(node_over(super::support::scratch_pool(8).await?, options).await)
+    Some(node_over(own_pool(8).await?, options).await)
 }
 
 /// A standard collection of the owner's on chain, unapproved, named `name`.
@@ -1398,7 +1401,10 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
         },
     )
     .await;
-    let drop_member = |key: &str| committee.remove(&address(key));
+    let drop_member = async |key: &str| {
+        committee.remove(&address(key));
+        committee.publish(&n.pool).await;
+    };
     let id = standard(&n.pool, "Dropped").await;
     collection_curation(&n.pool, id, "pending").await;
     let assigning = crate::access::curate_collection(
@@ -1418,6 +1424,7 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
     .await
     .unwrap();
     let owner_rejecting = crate::access::as_committee(
+        &mut n.pool.acquire().await.unwrap(),
         &n.state,
         crate::access::curate_collection(
             &n.state,
@@ -1446,8 +1453,8 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
         status: Some(crate::curation::transitions::Status::Rejected),
         ..Default::default()
     };
-    drop_member(OWNER_KEY);
-    drop_member(FORMER_KEY);
+    drop_member(OWNER_KEY).await;
+    drop_member(FORMER_KEY).await;
     let rejected = crate::curation::writes::update_collection(&n.state, rejecting, reject()).await;
     let owner_rejected =
         crate::curation::writes::update_collection(&n.state, owner_rejecting, reject()).await;
@@ -1488,7 +1495,7 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    drop_member(ADMIN_KEY);
+    drop_member(ADMIN_KEY).await;
     holder.commit().await.unwrap();
     let assigned = assigning.await.unwrap();
     let assignee: Option<String> = sqlx::query_scalar(
@@ -1515,12 +1522,13 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
     );
 }
 
-/// A member the collections subgraph stops listing is refused its next
-/// curation write at once, and its curation reads once the kept read is
-/// older than the read window.
+/// A member the committee index stops holding is refused its next curation
+/// write at once, and its curation reads once the kept read is older than
+/// the read window. A committee it cannot read at all refuses the write
+/// with 503, never with the member's own refusal.
 #[tokio::test]
-async fn a_member_the_subgraph_stops_listing_is_refused_its_next_write_and_its_reads_past_the_window()
- {
+async fn a_member_the_index_stops_holding_is_refused_its_next_write_and_its_reads_past_the_window()
+{
     let committee = FakeCommittee::with(&[&address(COMMITTEE_KEY)]);
     let Some(n) = node(Options {
         committee: committee.clone(),
@@ -1564,6 +1572,29 @@ async fn a_member_the_subgraph_stops_listing_is_refused_its_next_write_and_its_r
     n.state.committee.outdate();
     let (late, _) = call(&n.app, Some(COMMITTEE_KEY), "GET", &path, None).await;
     assert_eq!(late, 403);
+
+    committee.set(None);
+    n.state.committee.outdate();
+    let (unreadable, body) = call(
+        &n.app,
+        Some(COMMITTEE_KEY),
+        "PATCH",
+        &path,
+        Some(json!({ "curation": { "status": "approved" } })),
+    )
+    .await;
+    assert_eq!(
+        (unreadable, body["error"].as_str()),
+        (
+            503,
+            Some("The curation committee is not available. Try again later.")
+        ),
+        "a committee it cannot read refuses the write without deciding"
+    );
+    assert_eq!(
+        statuses(&n.pool, Curation::Collection, id).await,
+        ["pending"]
+    );
 }
 
 /// A committee member who also creates the collection on chain decides its

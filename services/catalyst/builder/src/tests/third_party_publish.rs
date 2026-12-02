@@ -41,6 +41,7 @@ async fn world_with(settings: crate::Settings) -> Option<World> {
     let pool = crate::db::scratch::isolated_pool(8).await?;
     super::support::copy_pass(&pool, 0).await;
     let committee = FakeCommittee::with(&[&address(COMMITTEE_KEY)]);
+    committee.on_chain(settings.network.chain_id);
     let registry = FakeRegistry::up();
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
@@ -57,6 +58,8 @@ async fn world_with(settings: crate::Settings) -> Option<World> {
         true => registry.published(&pool, app),
         false => app,
     };
+    committee.publish(&pool).await;
+    let app = committee.published(&pool, app);
     Some(World {
         pool,
         app,
