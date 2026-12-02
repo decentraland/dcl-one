@@ -32,8 +32,8 @@ use std::{
 
 use prost_reflect::MessageDescriptor;
 use rquickjs::{
-    atom::PredefinedAtom, convert::Coerced, function::Opt, Array, Atom, Ctx, Exception, Function,
-    Object, Persistent, Result, Value,
+    atom::PredefinedAtom, convert::Coerced, function::Opt, qjs, Array, Atom, Ctx, Exception,
+    Function, IntoJs, Object, Persistent, Result, Value,
 };
 
 use ui_nodes::{
@@ -137,6 +137,9 @@ struct Input {
 
 struct Ui {
     host: Host,
+    names: Names,
+    elem_fields: places::Fields<4>,
+    keys: Keys,
     components: [u32; PARTS],
     messages: [MessageDescriptor; PARTS],
     tree: Vec<Fiber>,
@@ -181,61 +184,73 @@ fn text(value: &Value<'_>) -> Result<Option<String>> {
     }))
 }
 
-/// The names and marks an element is read by, made once a pass.
-struct Names<'js> {
-    type_of: Atom<'js>,
-    kind: Atom<'js>,
-    key: Atom<'js>,
-    props: Atom<'js>,
-    children: Atom<'js>,
-    value: Atom<'js>,
-    on_change: Atom<'js>,
-    on_submit: Atom<'js>,
-    components: [Atom<'js>; PARTS],
-    listeners: [Atom<'js>; 7],
-    element: Value<'js>,
-    fragment: Value<'js>,
-    provider: Value<'js>,
+/// The names and marks an element is read by, made once per renderer and kept for the life of
+/// the interpreter.
+struct Names {
+    type_of: qjs::JSAtom,
+    kind: qjs::JSAtom,
+    key: qjs::JSAtom,
+    props: qjs::JSAtom,
+    children: qjs::JSAtom,
+    value: qjs::JSAtom,
+    on_change: qjs::JSAtom,
+    on_submit: qjs::JSAtom,
+    components: [qjs::JSAtom; PARTS],
+    listeners: [qjs::JSAtom; 7],
+    element: Kept<Value<'static>>,
+    fragment: Kept<Value<'static>>,
+    provider: Kept<Value<'static>>,
     // `Array.from`, for children that are some other iterable
-    from: Function<'js>,
+    from: Kept<Function<'static>>,
 }
 
-impl<'js> Names<'js> {
-    fn new(ctx: &Ctx<'js>) -> Result<Self> {
-        let atom = |name| Atom::from_str(ctx.clone(), name);
+impl Names {
+    fn new(ctx: &Ctx<'_>) -> Result<Self> {
         let symbol: Function = ctx.globals().get::<_, Object>("Symbol")?.get("for")?;
-        let symbol = |name: &str| symbol.call::<_, Value>((name,));
+        let symbol = |name: &str| -> Result<Kept<Value<'static>>> {
+            Ok(Persistent::save(ctx, symbol.call::<_, Value>((name,))?))
+        };
+        let element = symbol("react.element")?;
+        let fragment = symbol("react.fragment")?;
+        let provider = symbol("react.provider")?;
+        let from = Persistent::save(
+            ctx,
+            ctx.globals()
+                .get::<_, Object>("Array")?
+                .get::<_, Function>("from")?,
+        );
+        let atom = |name| places::atom(ctx, name);
         let [transform, text, background, input, dropdown, binding] = COMPONENTS;
         Ok(Self {
-            type_of: atom("$$typeof")?,
-            kind: atom("type")?,
-            key: atom("key")?,
-            props: atom("props")?,
-            children: atom("children")?,
-            value: atom("value")?,
-            on_change: atom("onChange")?,
-            on_submit: atom("onSubmit")?,
+            type_of: atom("$$typeof"),
+            kind: atom("type"),
+            key: atom("key"),
+            props: atom("props"),
+            children: atom("children"),
+            value: atom("value"),
+            on_change: atom("onChange"),
+            on_submit: atom("onSubmit"),
             components: [
-                atom(transform)?,
-                atom(text)?,
-                atom(background)?,
-                atom(input)?,
-                atom(dropdown)?,
-                atom(binding)?,
+                atom(transform),
+                atom(text),
+                atom(background),
+                atom(input),
+                atom(dropdown),
+                atom(binding),
             ],
             listeners: [
-                atom(LISTENERS[0])?,
-                atom(LISTENERS[1])?,
-                atom(LISTENERS[2])?,
-                atom(LISTENERS[3])?,
-                atom(LISTENERS[4])?,
-                atom(LISTENERS[5])?,
-                atom(LISTENERS[6])?,
+                atom(LISTENERS[0]),
+                atom(LISTENERS[1]),
+                atom(LISTENERS[2]),
+                atom(LISTENERS[3]),
+                atom(LISTENERS[4]),
+                atom(LISTENERS[5]),
+                atom(LISTENERS[6]),
             ],
-            element: symbol("react.element")?,
-            fragment: symbol("react.fragment")?,
-            provider: symbol("react.provider")?,
-            from: ctx.globals().get::<_, Object>("Array")?.get("from")?,
+            element,
+            fragment,
+            provider,
+            from,
         })
     }
 }
@@ -300,9 +315,12 @@ fn without_place(mut bytes: &[u8]) -> &[u8] {
 /// One rendering of the tree.
 struct Pass<'a, 'js> {
     ctx: &'a Ctx<'js>,
-    names: Names<'js>,
-    elem_fields: places::Kind<'js, 4>,
-    keys: Keys<'js>,
+    names: &'a Names,
+    elem_fields: &'a places::Fields<4>,
+    keys: &'a Keys,
+    element: Value<'js>,
+    fragment: Value<'js>,
+    provider: Value<'js>,
     sdk: Vec<Value<'js>>,
     messages: &'a [MessageDescriptor; PARTS],
     nodes: &'a mut Nodes,
@@ -338,27 +356,28 @@ impl<'js> Pass<'_, 'js> {
             return Ok(Child::Nothing);
         }
         let raw_obj = object.as_raw();
-        let field = |slot: usize, name: &Atom<'js>| -> Result<Value<'js>> {
+        let field = |slot: usize, name: qjs::JSAtom| -> Result<Value<'js>> {
             match self.elem_fields.value(raw_obj, slot) {
                 Some(raw) => Ok(places::held(self.ctx, raw)),
-                None => object.get(name.clone()),
+                None => places::get(self.ctx, object, name),
             }
         };
-        let mark: Value = field(0, &self.names.type_of)?;
-        if mark != self.names.element {
+        let mark: Value = field(0, self.names.type_of)?;
+        if mark != self.element {
             if mark.is_symbol() {
                 return Err(unsupported(self.ctx, &described(&mark)));
             }
             let iterator: Value = object.get(PredefinedAtom::SymbolIterator)?;
             if iterator.is_function() {
-                return Ok(Child::List(self.names.from.call((value.clone(),))?));
+                let from = self.names.from.clone().restore(self.ctx)?;
+                return Ok(Child::List(from.call((value.clone(),))?));
             }
             return Err(throw(self.ctx, "Objects are not valid as a React child"));
         }
-        let kind: Value = field(1, &self.names.kind)?;
+        let kind: Value = field(1, self.names.kind)?;
         let kind = if kind.is_string() {
             Type::Entity
-        } else if kind == self.names.fragment {
+        } else if kind == self.fragment {
             Type::Fragment
         } else if kind.is_function() {
             match self.sdk.iter().position(|component| *component == kind) {
@@ -368,8 +387,8 @@ impl<'js> Pass<'_, 'js> {
         } else if kind.is_symbol() {
             return Err(unsupported(self.ctx, &described(&kind)));
         } else if let Some(exotic) = kind.as_object() {
-            let mark: Value = exotic.get(self.names.type_of.clone())?;
-            if mark != self.names.provider {
+            let mark = places::get(self.ctx, exotic, self.names.type_of)?;
+            if mark != self.provider {
                 return Err(unsupported(self.ctx, &described(&mark)));
             }
             Type::Provider(kind)
@@ -379,8 +398,8 @@ impl<'js> Pass<'_, 'js> {
                 "an element whose type is nothing a UI can render",
             ));
         };
-        let key_val = field(2, &self.names.key)?;
-        let props: Object = field(3, &self.names.props)?.get()?;
+        let key_val = field(2, self.names.key)?;
+        let props: Object = field(3, self.names.props)?.get()?;
         Ok(Child::Element(Element {
             kind,
             key: text(&key_val)?,
@@ -509,7 +528,7 @@ impl<'js> Pass<'_, 'js> {
             props,
         }) = &child
         {
-            child = self.classify(props.get(self.names.children.clone())?)?;
+            child = self.classify(places::get(self.ctx, props, self.names.children)?)?;
         }
         let mut gone = Vec::new();
         let slots = match child {
@@ -584,7 +603,7 @@ impl<'js> Pass<'_, 'js> {
                 let (kind, children) = match kind {
                     Type::Fragment => {
                         let old = old.map_or_else(Vec::new, |old| old.children);
-                        let children = props.get(self.names.children.clone())?;
+                        let children = places::get(self.ctx, &props, self.names.children)?;
                         (Kind::Fragment, self.children(old, children)?)
                     }
                     Type::Entity => self.entity(old, None, &props)?,
@@ -673,10 +692,9 @@ impl<'js> Pass<'_, 'js> {
             }) => (provider, children),
             _ => (Persistent::save(self.ctx, provider.clone()), Vec::new()),
         };
-        let value: Value = props.get(self.names.value.clone())?;
+        let value = places::get(self.ctx, props, self.names.value)?;
         let before: Value = self.provide.call((provider.clone(), value))?;
-        let children = props
-            .get(self.names.children.clone())
+        let children = places::get(self.ctx, props, self.names.children)
             .and_then(|children| self.children(old, children));
         self.restore.call::<_, ()>((provider, before))?;
         Ok((Kind::Provider { provider: kept }, children?))
@@ -709,20 +727,22 @@ impl<'js> Pass<'_, 'js> {
             let Some(kind) = which else {
                 break None;
             };
-            match self.keys.read(kind, &props)? {
+            match self.keys.read(self.ctx, kind, &props)? {
                 Some(read) => break Some(read),
                 None => (which, props) = self.ask(kind, &props)?,
             }
         };
         let props = &props;
         let inside = match (&read, which) {
-            (None, _) => props.get(self.names.children.clone())?,
+            (None, _) => places::get(self.ctx, props, self.names.children)?,
             // only a `UiEntity` and the areas put their children inside themselves
-            (Some(read), Some(which)) if which.is_entity() => read.children.clone(),
-            _ => None,
+            (Some(read), Some(which)) if which.is_entity() => read
+                .children
+                .clone()
+                .unwrap_or_else(|| Value::new_undefined(self.ctx.clone())),
+            _ => Value::new_undefined(self.ctx.clone()),
         };
         let start = self.collected.len();
-        let inside = inside.unwrap_or_else(|| Value::new_undefined(self.ctx.clone()));
         let children = self.children(old, inside)?;
         // An entity is made once everything under it has been, which is the order React makes
         // them in and so the numbers they get.
@@ -780,7 +800,7 @@ impl<'js> Pass<'_, 'js> {
             )
         };
         let element = returned.as_object().ok_or_else(not_an_element)?;
-        let kind: Value = element.get(self.names.kind.clone())?;
+        let kind = places::get(self.ctx, element, self.names.kind)?;
         let which = match kind.is_string() {
             true => None,
             false => match self.sdk.iter().position(|component| *component == kind) {
@@ -788,7 +808,7 @@ impl<'js> Pass<'_, 'js> {
                 None => return Err(not_an_element()),
             },
         };
-        let props: Value = element.get(self.names.props.clone())?;
+        let props = places::get(self.ctx, element, self.names.props)?;
         Ok((which, props.into_object().ok_or_else(not_an_element)?))
     }
 
@@ -956,8 +976,8 @@ impl<'js> Pass<'_, 'js> {
             let Some(component) = component.and_then(Value::as_object) else {
                 continue;
             };
-            if component.contains_key(self.names.on_change.clone())?
-                || component.contains_key(self.names.on_submit.clone())?
+            if places::has(self.ctx, component, self.names.on_change)?
+                || places::has(self.ctx, component, self.names.on_submit)?
             {
                 self.results.call::<_, ()>((state.entity, dropdown))?;
                 state.results = true;
@@ -981,8 +1001,8 @@ impl<'js> Pass<'_, 'js> {
     /// An entity's components, and its callbacks, from its props.
     fn write(&mut self, state: &mut Entity, props: &Object<'js>, new: bool) -> Result<()> {
         let mut values = Vec::with_capacity(PARTS);
-        for name in &self.names.components {
-            values.push(props.get::<_, Value>(name.clone())?);
+        for &name in &self.names.components {
+            values.push(places::get(self.ctx, props, name)?);
         }
         for (part, value) in [
             Part::Transform,
@@ -1006,8 +1026,8 @@ impl<'js> Pass<'_, 'js> {
         }
 
         let mut listeners = 0;
-        for (which, name) in self.names.listeners.iter().enumerate() {
-            if given(&props.get(name.clone())?) {
+        for (which, &name) in self.names.listeners.iter().enumerate() {
+            if given(&places::get(self.ctx, props, name)?) {
                 listeners |= 1 << which;
             }
         }
@@ -1037,12 +1057,12 @@ impl<'js> Pass<'_, 'js> {
         let Some(object) = given.as_object() else {
             return Ok(given.clone());
         };
-        let value: Value = object.get(self.names.value.clone())?;
+        let value = places::get(self.ctx, object, self.names.value)?;
         // one that is not text is not written at all (`raw`), and the engine is told nothing
         if let Some(Err(_)) = value.as_string().map(ui_props::utf8).transpose()? {
             return Ok(given.clone());
         }
-        let value = match object.contains_key(self.names.value.clone())? {
+        let value = match places::has(self.ctx, object, self.names.value)? {
             true => Some(text(&value)?),
             false => None,
         };
@@ -1055,7 +1075,7 @@ impl<'js> Pass<'_, 'js> {
             let key = key?;
             copy.set(key.clone(), object.get::<_, Value>(key)?)?;
         }
-        copy.set(self.names.value.clone(), shown)?;
+        places::set(self.ctx, &copy, self.names.value, shown.into_js(self.ctx)?)?;
         Ok(copy.into_value())
     }
 }
@@ -1110,9 +1130,12 @@ impl Ui {
             .map(|component| component.clone().restore(ctx));
         let mut pass = Pass {
             ctx,
-            names: Names::new(ctx)?,
-            elem_fields: places::Kind::new(ctx, ["$$typeof", "type", "key", "props"]),
-            keys: Keys::new(ctx, &self.messages[Part::Transform as usize])?,
+            names: &self.names,
+            elem_fields: &self.elem_fields,
+            keys: &self.keys,
+            element: self.names.element.clone().restore(ctx)?,
+            fragment: self.names.fragment.clone().restore(ctx)?,
+            provider: self.names.provider.clone().restore(ctx)?,
             sdk: sdk.collect::<Result<_>>()?,
             messages: &self.messages,
             nodes: &mut self.nodes,
@@ -1203,24 +1226,31 @@ pub fn start<'js>(
     let function = |name: &str| -> Result<Kept<Function<'static>>> {
         Ok(Persistent::save(&ctx, host.get::<_, Function>(name)?))
     };
-    let ui = Ui {
-        host: Host {
-            call: function("call")?,
-            add_entity: function("addEntity")?,
-            remove_entity: function("removeEntity")?,
-            listen: function("listen")?,
-            results: function("results")?,
-            provide: function("provide")?,
-            restore: function("restore")?,
-            effects: function("effects")?,
-            sdk: match sdk.0 {
-                Some(sdk) if sdk.len() == SDK.len() => sdk
-                    .into_iter()
-                    .map(|component| Persistent::save(&ctx, component))
-                    .collect(),
-                _ => Vec::new(),
-            },
+    let host = Host {
+        call: function("call")?,
+        add_entity: function("addEntity")?,
+        remove_entity: function("removeEntity")?,
+        listen: function("listen")?,
+        results: function("results")?,
+        provide: function("provide")?,
+        restore: function("restore")?,
+        effects: function("effects")?,
+        sdk: match sdk.0 {
+            Some(sdk) if sdk.len() == SDK.len() => sdk
+                .into_iter()
+                .map(|component| Persistent::save(&ctx, component))
+                .collect(),
+            _ => Vec::new(),
         },
+    };
+    let names = Names::new(&ctx)?;
+    let elem_fields = places::Fields::new(&ctx, ["$$typeof", "type", "key", "props"]);
+    let keys = Keys::new(&ctx, &messages[Part::Transform as usize]);
+    let ui = Ui {
+        host,
+        names,
+        elem_fields,
+        keys,
         components,
         messages,
         tree: Vec::new(),

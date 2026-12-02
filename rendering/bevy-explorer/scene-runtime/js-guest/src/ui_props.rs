@@ -21,10 +21,10 @@
 //! text with an empty font or size. `read` answers with nothing for those
 //! (`ui-compare/src/cases/sweep-left-to-the-sdk.tsx`).
 
-use std::cell::Cell;
+use std::{cell::Cell, ops::Deref};
 
 use prost_reflect::MessageDescriptor;
-use rquickjs::{convert::Coerced, qjs, Atom, CString, Ctx, Object, Result, Value};
+use rquickjs::{convert::Coerced, qjs, CString, Ctx, Object, Result, Value};
 use ui_nodes::props::*;
 
 use crate::places;
@@ -175,30 +175,34 @@ fn find<T: Copy>(table: &Table<T>, key: qjs::JSAtom) -> Option<T> {
         .map(|(_, what)| *what)
 }
 
-/// The names props are read by, made once a rendering.
-pub(crate) struct Keys<'js> {
-    ctx: Ctx<'js>,
+/// The names props are read by, made once per renderer and kept for the life of the interpreter.
+pub(crate) struct Keys {
     props: Table<Prop>,
     layout: Table<Layout>,
     behind: Table<Behind>,
-    sides: [Atom<'js>; 4],
-    corners: [Atom<'js>; 4],
-    channels: [Atom<'js>; 4],
-    color_places: places::Kind<'js, 4>,
-    src: Atom<'js>,
-    user_id: Atom<'js>,
-    video_player: Atom<'js>,
-    wrap_mode: Atom<'js>,
-    filter_mode: Atom<'js>,
-    value: Atom<'js>,
-    variant: Atom<'js>,
-    case: Atom<'js>,
-    position: Atom<'js>,
-    reference: Atom<'js>,
-    x: Atom<'js>,
-    y: Atom<'js>,
+    sides: [qjs::JSAtom; 4],
+    corners: [qjs::JSAtom; 4],
+    channels: [qjs::JSAtom; 4],
+    color_places: places::Fields<4>,
+    src: qjs::JSAtom,
+    user_id: qjs::JSAtom,
+    video_player: qjs::JSAtom,
+    wrap_mode: qjs::JSAtom,
+    filter_mode: qjs::JSAtom,
+    value: qjs::JSAtom,
+    variant: qjs::JSAtom,
+    case: qjs::JSAtom,
+    position: qjs::JSAtom,
+    reference: qjs::JSAtom,
+    x: qjs::JSAtom,
+    y: qjs::JSAtom,
     // the `UiTransform` component's own field names that are not also props
     own: Vec<qjs::JSAtom>,
+}
+
+struct Reader<'a, 'js> {
+    ctx: &'a Ctx<'js>,
+    keys: &'a Keys,
     // The props being read have something in them that the SDK's own component does not take
     // for what it plainly says: the component is to be asked instead (`read`).
     strange: Cell<bool>,
@@ -206,21 +210,11 @@ pub(crate) struct Keys<'js> {
     not_text: Cell<bool>,
 }
 
-impl Drop for Keys<'_> {
-    fn drop(&mut self) {
-        let raw = self.ctx.as_raw().as_ptr();
-        for &(atom, _) in &self.props {
-            unsafe { qjs::JS_FreeAtom(raw, atom) };
-        }
-        for &(atom, _) in &self.layout {
-            unsafe { qjs::JS_FreeAtom(raw, atom) };
-        }
-        for &(atom, _) in &self.behind {
-            unsafe { qjs::JS_FreeAtom(raw, atom) };
-        }
-        for &atom in &self.own {
-            unsafe { qjs::JS_FreeAtom(raw, atom) };
-        }
+impl Deref for Reader<'_, '_> {
+    type Target = Keys;
+
+    fn deref(&self) -> &Self::Target {
+        self.keys
     }
 }
 
@@ -605,14 +599,11 @@ fn texture_filter(name: &str) -> Option<TextureFilter> {
     })
 }
 
-impl<'js> Keys<'js> {
+impl Keys {
     /// `transform` is the `UiTransform` component, for the names of its fields.
-    pub fn new(ctx: &Ctx<'js>, transform: &MessageDescriptor) -> Result<Self> {
+    pub fn new(ctx: &Ctx<'_>, transform: &MessageDescriptor) -> Self {
         let raw_ctx = ctx.as_raw().as_ptr();
-        let atom = |name: &str| Atom::from_str(ctx.clone(), name);
-        let raw_atom = |name: &str| -> qjs::JSAtom {
-            unsafe { qjs::JS_NewAtomLen(raw_ctx, name.as_ptr().cast(), name.len() as _) }
-        };
+        let raw_atom = |name: &str| -> qjs::JSAtom { places::atom(ctx, name) };
         fn table<T: Copy>(raw_atom: impl Fn(&str) -> qjs::JSAtom, names: &[(&str, T)]) -> Table<T> {
             names
                 .iter()
@@ -663,11 +654,8 @@ impl<'js> Keys<'js> {
                 unsafe { qjs::JS_FreeAtom(raw_ctx, name) };
             }
         }
-        Ok(Self {
-            ctx: ctx.clone(),
+        Self {
             own,
-            strange: Cell::new(false),
-            not_text: Cell::new(false),
             layout,
             props: table(
                 raw_atom,
@@ -721,30 +709,57 @@ impl<'js> Keys<'js> {
                     ("videoTexture", Behind::VideoTexture),
                 ],
             ),
-            sides: [atom("top")?, atom("right")?, atom("bottom")?, atom("left")?],
-            corners: [
-                atom("topLeft")?,
-                atom("topRight")?,
-                atom("bottomLeft")?,
-                atom("bottomRight")?,
+            sides: [
+                raw_atom("top"),
+                raw_atom("right"),
+                raw_atom("bottom"),
+                raw_atom("left"),
             ],
-            channels: [atom("r")?, atom("g")?, atom("b")?, atom("a")?],
-            color_places: places::Kind::new(ctx, ["r", "g", "b", "a"]),
-            src: atom("src")?,
-            user_id: atom("userId")?,
-            video_player: atom("videoPlayerEntity")?,
-            wrap_mode: atom("wrapMode")?,
-            filter_mode: atom("filterMode")?,
-            value: atom("value")?,
-            variant: atom("variant")?,
-            case: atom("$case")?,
-            position: atom("position")?,
-            reference: atom("reference")?,
-            x: atom("x")?,
-            y: atom("y")?,
-        })
+            corners: [
+                raw_atom("topLeft"),
+                raw_atom("topRight"),
+                raw_atom("bottomLeft"),
+                raw_atom("bottomRight"),
+            ],
+            channels: [raw_atom("r"), raw_atom("g"), raw_atom("b"), raw_atom("a")],
+            color_places: places::Fields::new(ctx, ["r", "g", "b", "a"]),
+            src: raw_atom("src"),
+            user_id: raw_atom("userId"),
+            video_player: raw_atom("videoPlayerEntity"),
+            wrap_mode: raw_atom("wrapMode"),
+            filter_mode: raw_atom("filterMode"),
+            value: raw_atom("value"),
+            variant: raw_atom("variant"),
+            case: raw_atom("$case"),
+            position: raw_atom("position"),
+            reference: raw_atom("reference"),
+            x: raw_atom("x"),
+            y: raw_atom("y"),
+        }
     }
 
+    /// Read the props of an element of `which`. Nothing if they have something in them that
+    /// the SDK's own component does not take for what it plainly says (one of the
+    /// `UiTransform` component's own field names, a string that is none of a prop's choices,
+    /// a border given whole as a string): what such props come to is the component's to say,
+    /// and it is asked.
+    pub fn read<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        which: Sdk,
+        props: &Object<'js>,
+    ) -> Result<Option<Element<'js>>> {
+        Reader {
+            ctx,
+            keys: self,
+            strange: Cell::new(false),
+            not_text: Cell::new(false),
+        }
+        .read(which, props)
+    }
+}
+
+impl<'js> Reader<'_, 'js> {
     // A text of a prop's, whatever was given for it. For one that is not text the answer is
     // empty and `not_text` is set, for the caller to leave the component it is in unwritten.
     fn text(&self, value: &Value<'js>) -> Result<Str<'js>> {
@@ -872,7 +887,7 @@ impl<'js> Keys<'js> {
             if let Some(n) = self.color_places.number(raw, idx) {
                 *channel = n as f32;
             } else {
-                let given: Value = object.get(self.channels[idx].clone())?;
+                let given = places::get(self.ctx, object, self.channels[idx])?;
                 if !absent(&given) {
                     *channel = number(&given)? as f32;
                 }
@@ -886,12 +901,12 @@ impl<'js> Keys<'js> {
     fn four<T: Copy + Default>(
         &self,
         object: &Object<'js>,
-        names: &[Atom<'js>; 4],
+        names: &[qjs::JSAtom; 4],
         read: impl Fn(&Value<'js>) -> Result<T>,
     ) -> Result<[T; 4]> {
         let mut four = [T::default(); 4];
-        for (one, name) in four.iter_mut().zip(names) {
-            let given: Value = object.get(name.clone())?;
+        for (one, &name) in four.iter_mut().zip(names) {
+            let given = places::get(self.ctx, object, name)?;
             if !absent(&given) {
                 *one = read(&given)?;
             }
@@ -986,10 +1001,7 @@ impl<'js> Keys<'js> {
         let Some(object) = value.as_object() else {
             return Ok(Edges::default());
         };
-        if !object
-            .get::<_, Value>(self.channels[2].clone())?
-            .is_undefined()
-        {
+        if !places::get(self.ctx, object, self.channels[2])?.is_undefined() {
             return Ok(Edges::all(self.color(value)?));
         }
         let [top, right, bottom, left] = self.four(object, &self.sides, |side| self.color(side))?;
@@ -1011,11 +1023,11 @@ impl<'js> Keys<'js> {
             return Ok(Scroll::Unset);
         };
         let point = |position: &Value<'js>| -> Result<Scroll<'js>> {
-            let axis = |name: &Atom<'js>| -> Result<f32> {
+            let axis = |name: qjs::JSAtom| -> Result<f32> {
                 let Some(position) = position.as_object() else {
                     return Ok(0.0);
                 };
-                let along: Value = position.get(name.clone())?;
+                let along = places::get(self.ctx, position, name)?;
                 Ok(if absent(&along) {
                     0.0
                 } else {
@@ -1023,16 +1035,16 @@ impl<'js> Keys<'js> {
                 })
             };
             Ok(Scroll::Position {
-                x: axis(&self.x)?,
-                y: axis(&self.y)?,
+                x: axis(self.x)?,
+                y: axis(self.y)?,
             })
         };
-        let union: Value = given.get(self.value.clone())?;
+        let union = places::get(self.ctx, given, self.value)?;
         if absent(&union) {
-            let along = |name: &Atom<'js>| -> Result<bool> {
-                Ok(!absent(&given.get::<_, Value>(name.clone())?))
+            let along = |name: qjs::JSAtom| -> Result<bool> {
+                Ok(!absent(&places::get(self.ctx, given, name)?))
             };
-            return if along(&self.x)? || along(&self.y)? {
+            return if along(self.x)? || along(self.y)? {
                 point(value)
             } else {
                 Ok(Scroll::Unset)
@@ -1041,15 +1053,17 @@ impl<'js> Keys<'js> {
         let Some(union) = union.as_object() else {
             return Ok(Scroll::Unset);
         };
-        let case: Value = union.get(self.case.clone())?;
+        let case = places::get(self.ctx, union, self.case)?;
         let case = match case.as_string() {
             // (one that is not text is none of them)
             Some(case) => case.to_string().unwrap_or_default(),
             None => return Ok(Scroll::Unset),
         };
         Ok(match case.as_str() {
-            "position" => point(&union.get(self.position.clone())?)?,
-            "reference" => Scroll::Reference(self.text(&union.get(self.reference.clone())?)?),
+            "position" => point(&places::get(self.ctx, union, self.position)?)?,
+            "reference" => {
+                Scroll::Reference(self.text(&places::get(self.ctx, union, self.reference)?)?)
+            }
             _ => Scroll::Unset,
         })
     }
@@ -1059,7 +1073,7 @@ impl<'js> Keys<'js> {
             return Ok(());
         };
         let transform = &mut read.rest;
-        places::for_each_own_prop(&self.ctx, object, |key, get_val| {
+        places::for_each_own_prop(self.ctx, object, |key, get_val| {
             let Some(prop) = find(&self.layout, key) else {
                 // one of the component's own fields, which the SDK's components pass on as it
                 // is, under what the props say of the same field
@@ -1154,19 +1168,25 @@ impl<'js> Keys<'js> {
     fn texture(
         &self,
         value: &Value<'js>,
-        name: &Atom<'js>,
+        name: qjs::JSAtom,
     ) -> Result<Option<(Option<Str<'js>>, Option<TextureWrap>, Option<TextureFilter>)>> {
         let Some(object) = value.as_object() else {
             return Ok(None);
         };
-        let of: Value = object.get(name.clone())?;
+        let of = places::get(self.ctx, object, name)?;
         let of = if absent(&of) {
             None
         } else {
             Some(self.text(&of)?)
         };
-        let wrap = self.choice(&object.get(self.wrap_mode.clone())?, texture_wrap)?;
-        let filter = self.choice(&object.get(self.filter_mode.clone())?, texture_filter)?;
+        let wrap = self.choice(
+            &places::get(self.ctx, object, self.wrap_mode)?,
+            texture_wrap,
+        )?;
+        let filter = self.choice(
+            &places::get(self.ctx, object, self.filter_mode)?,
+            texture_filter,
+        )?;
         Ok(Some((of, wrap, filter)))
     }
 
@@ -1184,7 +1204,7 @@ impl<'js> Keys<'js> {
         let mut read = before.unwrap_or_default();
         let mut portrait = None;
         let mut video = None;
-        places::for_each_own_prop(&self.ctx, object, |key, get_val| {
+        places::for_each_own_prop(self.ctx, object, |key, get_val| {
             any = true;
             let Some(prop) = find(&self.behind, key) else {
                 return Ok(());
@@ -1224,23 +1244,27 @@ impl<'js> Keys<'js> {
                     }
                 }
                 Behind::Texture => {
-                    if let Some((of, wrap, filter)) = self.texture(&value, &self.src)? {
+                    if let Some((of, wrap, filter)) = self.texture(&value, self.src)? {
                         read.texture = Some((false, of, wrap, filter));
                     }
                 }
-                Behind::AvatarTexture => portrait = self.texture(&value, &self.user_id)?,
+                Behind::AvatarTexture => portrait = self.texture(&value, self.user_id)?,
                 Behind::VideoTexture => {
                     if let Some(object) = value.as_object() {
-                        let player: Value = object.get(self.video_player.clone())?;
+                        let player = places::get(self.ctx, object, self.video_player)?;
                         let player = if absent(&player) {
                             0
                         } else {
                             number(&player)? as u32
                         };
-                        let wrap =
-                            self.choice(&object.get(self.wrap_mode.clone())?, texture_wrap)?;
-                        let filter =
-                            self.choice(&object.get(self.filter_mode.clone())?, texture_filter)?;
+                        let wrap = self.choice(
+                            &places::get(self.ctx, object, self.wrap_mode)?,
+                            texture_wrap,
+                        )?;
+                        let filter = self.choice(
+                            &places::get(self.ctx, object, self.filter_mode)?,
+                            texture_filter,
+                        )?;
                         video = Some((player, wrap, filter));
                     }
                 }
@@ -1292,18 +1316,11 @@ impl<'js> Keys<'js> {
         Ok(())
     }
 
-    /// Read the props of an element of `which`. Nothing if they have something in them that
-    /// the SDK's own component does not take for what it plainly says (one of the
-    /// `UiTransform` component's own field names, a string that is none of a prop's choices,
-    /// a border given whole as a string): what such props come to is the component's to say,
-    /// and it is asked.
-    pub fn read(&self, which: Sdk, props: &Object<'js>) -> Result<Option<Element<'js>>> {
-        self.strange.set(false);
-        self.not_text.set(false);
+    fn read(&self, which: Sdk, props: &Object<'js>) -> Result<Option<Element<'js>>> {
         let mut element = Element::default();
         if which == Sdk::Button {
             // what a button has before it is given anything, which is its variant's to say
-            let variant: Value = props.get(self.variant.clone())?;
+            let variant = places::get(self.ctx, props, self.variant)?;
             let secondary = variant.as_string().is_some_and(|variant| {
                 variant
                     .to_string()
@@ -1321,7 +1338,7 @@ impl<'js> Keys<'js> {
             });
         }
         let mut at = 0;
-        places::for_each_own_prop(&self.ctx, props, |key, get_val| {
+        places::for_each_own_prop(self.ctx, props, |key, get_val| {
             at += 1;
             let Some(prop) = find(&self.props, key) else {
                 return Ok(());
@@ -1376,7 +1393,7 @@ impl<'js> Keys<'js> {
                     Prop::Text => {
                         if let Some(object) = value.as_object() {
                             element.has_text = true;
-                            places::for_each_own_prop(&self.ctx, object, |key, get_val| {
+                            places::for_each_own_prop(self.ctx, object, |key, get_val| {
                                 let Some(prop) = find(&self.props, key) else {
                                     return Ok(());
                                 };

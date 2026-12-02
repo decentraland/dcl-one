@@ -20,6 +20,7 @@
 use std::{
     cell::Cell,
     ffi::{c_int, c_void},
+    ops::Deref,
 };
 
 use rquickjs::{qjs, Atom, Ctx, Error, Object, Result, Value};
@@ -55,21 +56,17 @@ extern "C" {
     ) -> Raw;
 }
 
-/// One kind of object that is read: the names of the fields of it that are, each asked for
-/// by its number among them, and where the last object that had each kept it.
-pub(crate) struct Kind<'js, const N: usize> {
-    ctx: Ctx<'js>,
+/// Field names of one kind of object, and where the last object that had each kept it.
+/// Kept for the life of the interpreter so callers that run every tick do not re-intern atoms.
+pub(crate) struct Fields<const N: usize> {
     names: [qjs::JSAtom; N],
     last: [Cell<c_int>; N],
 }
 
-impl<'js, const N: usize> Kind<'js, N> {
-    pub(crate) fn new(ctx: &Ctx<'js>, names: [&str; N]) -> Self {
-        let raw = ctx.as_raw().as_ptr();
-        let names = names
-            .map(|name| unsafe { qjs::JS_NewAtomLen(raw, name.as_ptr().cast(), name.len() as _) });
+impl<const N: usize> Fields<N> {
+    pub(crate) fn new(ctx: &Ctx<'_>, names: [&str; N]) -> Self {
+        let names = names.map(|name| atom(ctx, name));
         Self {
-            ctx: ctx.clone(),
             names,
             last: std::array::from_fn(|_| Cell::new(0)),
         }
@@ -133,13 +130,85 @@ impl<'js, const N: usize> Kind<'js, N> {
     }
 }
 
+/// One kind of object that is read, freeing its atoms when dropped.
+pub(crate) struct Kind<'js, const N: usize> {
+    ctx: Ctx<'js>,
+    fields: Fields<N>,
+}
+
+impl<'js, const N: usize> Kind<'js, N> {
+    pub(crate) fn new(ctx: &Ctx<'js>, names: [&str; N]) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            fields: Fields::new(ctx, names),
+        }
+    }
+}
+
+impl<const N: usize> Deref for Kind<'_, N> {
+    type Target = Fields<N>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
 impl<const N: usize> Drop for Kind<'_, N> {
     fn drop(&mut self) {
         let raw = self.ctx.as_raw().as_ptr();
-        for name in self.names {
+        for name in self.fields.names {
             unsafe { qjs::JS_FreeAtom(raw, name) };
         }
     }
+}
+
+/// Interns a property name as a QuickJS atom kept for the life of the interpreter.
+pub(crate) fn atom(ctx: &Ctx<'_>, name: &str) -> qjs::JSAtom {
+    unsafe { qjs::JS_NewAtomLen(ctx.as_raw().as_ptr(), name.as_ptr().cast(), name.len() as _) }
+}
+
+/// Reads an object's property by an already-interned atom.
+pub(crate) fn get<'js>(
+    ctx: &Ctx<'js>,
+    object: &Object<'js>,
+    name: qjs::JSAtom,
+) -> Result<Value<'js>> {
+    let raw = unsafe { qjs::JS_GetProperty(ctx.as_raw().as_ptr(), object.as_raw(), name) };
+    if unsafe { qjs::JS_VALUE_GET_TAG(raw) } == qjs::JS_TAG_EXCEPTION {
+        return Err(Error::Exception);
+    }
+    Ok(unsafe { Value::from_raw(ctx.clone(), raw) })
+}
+
+/// Whether an object (or its prototype chain) has a property with this atom.
+pub(crate) fn has(ctx: &Ctx<'_>, object: &Object<'_>, name: qjs::JSAtom) -> Result<bool> {
+    let res = unsafe { qjs::JS_HasProperty(ctx.as_raw().as_ptr(), object.as_raw(), name) };
+    if res < 0 {
+        return Err(Error::Exception);
+    }
+    Ok(res != 0)
+}
+
+/// Sets an object's property by an already-interned atom.
+pub(crate) fn set<'js>(
+    ctx: &Ctx<'js>,
+    object: &Object<'js>,
+    name: qjs::JSAtom,
+    value: Value<'js>,
+) -> Result<()> {
+    let raw_ctx = ctx.as_raw().as_ptr();
+    let res = unsafe {
+        qjs::JS_SetProperty(
+            raw_ctx,
+            object.as_raw(),
+            name,
+            qjs::JS_DupValue(raw_ctx, value.as_raw()),
+        )
+    };
+    if res < 0 {
+        return Err(Error::Exception);
+    }
+    Ok(())
 }
 
 /// A value one of these functions answered with, for the caller to keep: its own from here.
