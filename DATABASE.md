@@ -7443,8 +7443,9 @@ content reads use the primary key. Invalid content identifiers are rejected befo
 SQL. Authority failures return a server error with `Cache-Control: no-store`
 (503 on byte routes); missing or denied content remains 404. Camera photo lists
 and original/thumbnail alias resolution also read current SQL state. Legacy
-Camera redirects reject encoded or unsafe path segments before constructing an
-external URL, while retaining ordinary filenames and extensions.
+Camera redirects encode the object name as one URL path segment and reject
+actual separators, controls and dot segments. Reserved characters in legitimate
+filenames remain literal object-name characters after URL decoding.
 Social's cached conversions check authority before returning original or derived
 bytes for recognized content hashes; arbitrary remote media URLs retain their
 existing policy. Poster read-through responses check the resulting CID before
