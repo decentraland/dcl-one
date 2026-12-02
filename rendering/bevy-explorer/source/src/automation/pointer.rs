@@ -62,21 +62,24 @@ const DEFAULT_TIMEOUT_FRAMES: u32 = 600;
 const FOREIGN_HIT: u32 = u32::MAX;
 
 /// The scene input action `/click_entity --button` presses: its SDK name in lowercase without
-/// the `IA_` prefix. `IA_ANY` matches any action in a scene's entry and is bound to no input, so
-/// it is refused.
+/// the `IA_` prefix.
 fn button_action(name: &str) -> Option<CommonInputAction> {
-    InputAction::from_str_name(&format!("IA_{}", name.to_uppercase()))
-        .filter(|action| *action != InputAction::IaAny && button_name(*action) == name)
+    pressable_actions()
+        .find(|action| button_name(*action) == name)
         .map(|action| action.to_common())
 }
 
 /// The names `--button` takes, in the SDK's order.
 fn button_names() -> Vec<String> {
+    pressable_actions().map(button_name).collect()
+}
+
+/// The SDK's input actions but `IA_ANY`, which matches any action in a scene's entry and is
+/// bound to no input.
+fn pressable_actions() -> impl Iterator<Item = InputAction> {
     (0..)
         .map_while(InputAction::from_i32)
         .filter(|action| *action != InputAction::IaAny)
-        .map(button_name)
-        .collect()
 }
 
 fn button_name(action: InputAction) -> String {
@@ -398,8 +401,8 @@ pub struct ClickEntityCommand {
     /// rather than at its origin (the origin when it has none)
     #[arg(long)]
     bounds: bool,
-    /// The scene input action to press, by its lowercase SDK name: pointer, primary, secondary,
-    /// forward, backward, right, left, jump, walk, action_3 to action_6 or modifier
+    /// The scene input action to press, by its SDK name in lowercase without IA_ (pointer, jump,
+    /// action_3...); an unknown name is refused with the list
     #[arg(long, default_value = "pointer")]
     button: String,
     /// click (down then up), down or up
