@@ -1679,6 +1679,7 @@ dependencies = [
  "catalyst-shop",
  "catalyst-social",
  "catalyst-storage",
+ "catalyst-testing",
  "catalyst-worlds",
  "chrono",
  "clap",
@@ -1729,13 +1730,15 @@ dependencies = [
  "catalyst-chain-index",
  "catalyst-content",
  "catalyst-db",
+ "catalyst-jobs",
  "catalyst-shared",
  "catalyst-storage",
  "chrono",
  "dcl-auth",
  "dcl-http",
- "dcl-metrics",
+ "futures",
  "hex",
+ "regex",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -1758,7 +1761,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
- "catalyst-builder",
  "catalyst-content",
  "catalyst-db",
  "catalyst-jobs",
@@ -2171,6 +2173,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "catalyst-db",
  "chrono",
  "dashmap",
  "dcl-auth",
@@ -2392,7 +2395,6 @@ dependencies = [
  "dcl-metrics",
  "flate2",
  "futures",
- "hashlink",
  "hex",
  "http-body-util",
  "multer",
@@ -8479,9 +8481,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"

@@ -24,7 +24,7 @@ let
     pnpm = pnpm';
     src = depsSrc;
     fetcherVersion = 4;
-    hash = "sha256-uzX9lsgYeFqjqbnKHCrBRVWgg5JyziaNy+n2lOISGNY=";
+    hash = "sha256-LzCAkObKRhTnlfi00g1ojBq88mtyOxK2KShxRBRS9iI=";
   };
   pnpmDepsKey = builtins.substring 0 12
     (builtins.hashString "sha256" (fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites"; })).drvPath);
@@ -61,6 +61,8 @@ let
       (sites + /vite.config.ts) (sites + /react-router.config.ts) (sites + /tsconfig.json)
       (ui + /src) (ui + /public)
       (ui + /vite.validate.js) (ui + /package.json)
+      # The /play web host Sites compiles; its bare imports resolve to Sites' packages (../node_modules below).
+      (root + /apps/bevy-explorer/src/play)
       (root + /library/catalyst-api) (root + /library/shop) (root + /library/hashing/src) (root + /library/web-core)
       (root + /library/ui/index.ts)
       (root + /library/ui/css-modules.d.ts)
@@ -174,7 +176,8 @@ in runCommand "foundation-sites${settlementSuffix}-${version}" {
   ln -s ${playWeb}/avatar-preview/index.html "$out/build/client/avatar-preview/index.html"
   ln -s ${playWeb}/avatar-preview/assets "$out/build/client/assets/avatar-preview"
   # /play/ holds the client's own static files (play/assets, play/favicon) next to
-  # /play/engine, /play/bridge-scene and /play/service_worker.js from our Bevy build.
+  # /play/engine, /play/bridge-scene, /play/movement-scene and /play/service_worker.js from our
+  # Bevy build.
   for entry in ${app}/build/client/play/* ${playWeb}/*; do
     [ "$entry" != ${playWeb}/avatar-preview ] || continue
     if [ -e "$out/build/client/play/''${entry##*/}" ]; then
