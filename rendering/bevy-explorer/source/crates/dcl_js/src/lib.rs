@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use anyhow::anyhow;
 use bevy::log::debug;
 use common::structs::SceneJsFile;
-use common::structs::{CameraFov, GlobalCrdtStateUpdate, TimeOfDay};
+use common::structs::{CameraFov, GlobalCrdtStateUpdate, TimeOfDay, SYSTEM_SCENE_STORAGE_PREFIX};
 use common::util::AsH160;
 use dcl_component::{
     proto_components::sdk::components::PbPlayerIdentityData, DclReader, FromDclReader,
@@ -353,12 +353,12 @@ pub fn storage_address(state: &impl State) -> Result<String, anyhow::Error> {
 pub struct StorageRoot(pub String);
 
 impl StorageRoot {
-    /// The root as a folder's name. None for a pid or a realm url: no folder name holds `/`.
+    /// The root as a folder's name. None unless it is a system scene's realm name.
     pub fn folder(&self) -> Option<&str> {
         let name = self.0.as_str();
-        let unsafe_name =
-            name.is_empty() || name.chars().all(|c| c == '.') || name.contains(['/', '\\']);
-        (!unsafe_name).then_some(name)
+        let safe_name =
+            name.starts_with(SYSTEM_SCENE_STORAGE_PREFIX) && !name.contains(['/', '\\']);
+        safe_name.then_some(name)
     }
 }
 
@@ -460,7 +460,7 @@ mod storage_address_tests {
     }
 
     #[test]
-    fn a_storage_root_names_a_folder_only_when_it_is_one_name() {
+    fn only_a_system_scene_storage_root_names_a_folder() {
         let folder = |root: &str| StorageRoot(root.to_owned()).folder().map(str::to_owned);
         assert_eq!(
             folder("system-scene.BevyExplorerUI").as_deref(),
@@ -475,7 +475,10 @@ mod storage_address_tests {
             ".",
             "..",
             "urn:decentraland:entity:bafkreione?=&baseUrl=https://play.example/",
+            "urn:decentraland:entity:bafkreione",
             "a\\b",
+            "system-scene.a/b",
+            "system-scene.a\\b",
         ] {
             assert_eq!(folder(root), None, "{root}");
         }

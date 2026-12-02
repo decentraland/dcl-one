@@ -21,7 +21,7 @@ use common::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
         IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
         ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, StartupScenes,
-        WorldHold,
+        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
@@ -882,7 +882,10 @@ pub fn storage_root(
     {
         // encoded: the web runtime uses the root as a folder name
         Some(realm) if portable.super_user => {
-            format!("system-scene.{}", urlencoding::encode(realm))
+            format!(
+                "{SYSTEM_SCENE_STORAGE_PREFIX}{}",
+                urlencoding::encode(realm)
+            )
         }
         _ => portable.pid.clone(),
     }
