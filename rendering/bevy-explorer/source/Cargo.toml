@@ -261,6 +261,8 @@ hyper = { version = "1", default-features = false, features = [
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 anyhow = "1.0.70"
 thiserror = "2.0"
+# the layout engine bevy_ui runs scene UI on; a test drives it directly (patched below)
+taffy = "0.7"
 url = "2"
 livekit-signaling = "0.1.7"
 http = "1.4"
@@ -566,6 +568,11 @@ livekit-signaling = { git = "https://github.com/decentraland/dcl-one", rev = "b2
 # carried on a fork branch off the 0.17.1 tag. not an upstream backport —
 # naga_oil main is 0.22; revisit only if bevy's pinned naga_oil moves.
 naga_oil = { git = "https://github.com/decentraland/dcl-one", rev = "b90aa836dcd1f0226779473c5550e9e04b37f224" }
+# taffy 0.7.7 plus upstream DioxusLabs/taffy#1152: a flex row sized by its content counts a
+# non-shrinking child's negative main-axis margin as a length. Without it the row collapses to
+# its padding (scene UI that Yoga lays out correctly). Drop the patch when bevy moves to a taffy
+# release that has the fix.
+taffy = { git = "https://github.com/decentraland/dcl-one", rev = "51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5" }
 # rANS refill never refills on 32-bit targets (wasm32), corrupting every stream
 # whose encoder chose the branchless refill strategy. fix PR'd upstream as
 # reearth/draco-oxide#34; drop these patches when it lands in a release.

@@ -1973,4 +1973,74 @@ mod tests {
             assert!(scenes.contains(&entity));
         }
     }
+
+    // Rat Scape's level timer: a centred row sized by its content holds an icon, the time and the
+    // tenths, which a negative margin pulls back under the time. Yoga, which scenes are written
+    // against, sizes the row to its children's outer widths; taffy 0.7.7 collapsed it to its
+    // padding whenever a non-shrinking child had a negative main-axis margin.
+    #[test]
+    fn a_content_sized_row_subtracts_a_negative_margin_of_a_non_shrinking_child() {
+        use taffy::prelude::*;
+
+        let mut tree: TaffyTree<()> = TaffyTree::new();
+        tree.disable_rounding();
+        let fixed = |width: f32, margin_left: f32, margin_right: f32| Style {
+            size: Size {
+                width: length(width),
+                height: length(26.0),
+            },
+            flex_shrink: 0.0,
+            margin: Rect {
+                left: length(margin_left),
+                right: length(margin_right),
+                top: zero(),
+                bottom: zero(),
+            },
+            ..Default::default()
+        };
+        let icon = tree.new_leaf(fixed(26.0, 0.0, 14.0)).unwrap();
+        let time = tree.new_leaf(fixed(113.0, 0.0, 0.0)).unwrap();
+        let tenths = tree.new_leaf(fixed(22.7, -14.0, 0.0)).unwrap();
+        let row = tree
+            .new_with_children(
+                Style {
+                    size: Size {
+                        width: auto(),
+                        height: length(58.0),
+                    },
+                    align_items: Some(AlignItems::Center),
+                    padding: Rect {
+                        left: length(18.0),
+                        right: length(26.0),
+                        top: zero(),
+                        bottom: zero(),
+                    },
+                    ..Default::default()
+                },
+                &[icon, time, tenths],
+            )
+            .unwrap();
+        let container = tree
+            .new_with_children(
+                Style {
+                    size: Size {
+                        width: length(1280.0),
+                        height: auto(),
+                    },
+                    justify_content: Some(JustifyContent::Center),
+                    ..Default::default()
+                },
+                &[row],
+            )
+            .unwrap();
+        tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+
+        // padding, icon and its margin, time, tenths less the margin that pulls it back
+        let expected = 18.0 + 26.0 + 14.0 + 113.0 + 22.7 - 14.0 + 26.0;
+        let width = tree.layout(row).unwrap().size.width;
+        assert!(
+            (width - expected).abs() < 0.01,
+            "row width {width}, expected {expected}"
+        );
+    }
 }

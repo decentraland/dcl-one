@@ -70,4 +70,5 @@ dcl_wasm = { workspace = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+taffy = { workspace = true }
 test_logging = { workspace = true }
