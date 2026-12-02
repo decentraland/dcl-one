@@ -172,11 +172,3 @@ export function creditOperationReused(e: unknown): boolean {
 export function tooManyLiveCredits(e: unknown): boolean {
   return isShopApiError(e) && e.status === 409 && !creditPriceChanged(e) && !creditOperationReused(e);
 }
-
-/**
- * No answer of the node's could be read for the request: it never answered (a network failure: status 0), the request
- * timed out at a gateway (408), or the server failed (5xx). The request may still have been carried out.
- */
-export function shopRequestUnanswered(e: unknown): boolean {
-  return isShopApiError(e) && (e.status === 0 || e.status === 408 || e.status >= 500);
-}

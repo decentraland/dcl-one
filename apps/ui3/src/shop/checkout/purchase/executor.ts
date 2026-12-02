@@ -17,7 +17,7 @@
 
 import type { Hex } from "viem";
 
-import { insufficientCredits, isShopApiError, creditsDisabled, creditOperationReused, creditPriceChanged, shopRequestUnanswered, tooManyLiveCredits } from "@shop/api/client";
+import { insufficientCredits, isShopApiError, creditsDisabled, creditOperationReused, creditPriceChanged, tooManyLiveCredits } from "@shop/api/client";
 import type { CreditBatchAuthorization, CreditBatchRequest } from "@shop/api/types";
 import { prepareResume, resumePlan, type GroupEvent } from "@shop/cart/machine";
 import type { CartGroup } from "@shop/cart/partition";
@@ -100,9 +100,12 @@ export type CheckoutDeps = {
    * handed to `onAuthorizeDispatch` before each post; when no answer of the node's could be read, the same request is posted
    * once more (the node replays it if the first was carried out); and if that leaves it unknown too, or is itself refused,
    * the group ends `authUnknown`: the first post may have reserved a credit, and nothing here says otherwise. Absent, the
-   * request and its failures are handled as they always were.
+   * request and its failures are handled as they always were. One group at a time: `runGroup` alone runs a group under it
+   * (runGroups and resumeCheckout run nothing with it).
    */
   operationId?: string;
+  /** With `operationId`: how long one post may take, its answer read whole, before it is taken as unanswered (AUTHORIZE_MS). */
+  authorizeTimeoutMs?: number;
   /**
    * With `operationId`: the exact request about to be posted (`attempt` 1, or 2 for the one retry), before it goes, so the
    * caller can keep that it may have been sent and what reproduces it. False: nothing is posted (on the retry, the group
@@ -115,6 +118,9 @@ export type CheckoutDeps = {
    */
   onAuthorized?: (credit: { id: string; expiresAt: number }) => boolean | void;
 };
+
+/** How long one named authorization post may take, its answer read whole, before it counts as unanswered. */
+export const AUTHORIZE_MS = 20_000;
 
 /** A credits group's authorization request as it is about to be posted, with the signed session that goes beside it. */
 export type AuthorizationDispatch = { operationId: string; attempt: 1 | 2; body: CreditBatchRequest; session?: SignedSession };
@@ -220,7 +226,7 @@ type Asked =
   | { kind: "unkept" }
   | { kind: "unknown" };
 
-/** An answer that names a credit; anything else is an answer that couldn't be read. */
+/** An answer that doesn't name a credit as the node issues one; it is read as no answer. */
 class UnreadableAuthorization extends Error {
   constructor() {
     super("The node's answer to the credit authorization couldn't be read.");
@@ -228,14 +234,45 @@ class UnreadableAuthorization extends Error {
   }
 }
 
+/** A post that took longer than its bound, its answer not read whole: whatever comes of it later is never used. */
+class AuthorizationTimedOut extends Error {
+  constructor() {
+    super("The credit authorization took too long to answer.");
+    this.name = "AuthorizationTimedOut";
+  }
+}
+
+const SALT = /^0x[0-9a-f]{64}$/i;
+
+/** The credit as the node issues it: a bytes32 salt and a positive whole number of Unix seconds, read as they are. */
 function readable(auth: CreditBatchAuthorization): CreditBatchAuthorization {
   const credit = (auth as { credit?: { id?: unknown; expiresAt?: unknown } } | null)?.credit;
-  if (!credit || typeof credit.id !== "string" || credit.id === "" || !Number.isFinite(Number(credit.expiresAt))) throw new UnreadableAuthorization();
+  if (!credit || typeof credit.id !== "string" || !SALT.test(credit.id)) throw new UnreadableAuthorization();
+  if (typeof credit.expiresAt !== "number" || !Number.isSafeInteger(credit.expiresAt) || credit.expiresAt <= 0) throw new UnreadableAuthorization();
   return auth;
 }
 
-/** No answer of the node's could be read: it may have carried the request out. */
-const unanswered = (e: unknown): boolean => e instanceof UnreadableAuthorization || shopRequestUnanswered(e);
+/** A refusal the node gave in its own words: a 4xx carrying its envelope (`ok: false`, `error`). Nothing was reserved by it. */
+function nodeRefusal(e: unknown): boolean {
+  if (!isShopApiError(e) || e.status < 400 || e.status >= 500) return false;
+  const body = e.body as { ok?: unknown; error?: unknown } | null;
+  return body != null && typeof body === "object" && body.ok === false && typeof body.error === "string";
+}
+
+/** Stopped before anything was posted: the confirmation had ended, or there was no sign-in to sign the request with. */
+function beforePost(e: unknown): boolean {
+  return e instanceof ReviewEndedError || (isShopApiError(e) && e.status === 401 && e.code === "signInRequired");
+}
+
+/** `deps`' hook at a checkpoint: false, or a throw, is the caller not keeping it. */
+function checkpoint(check: () => boolean | void): boolean {
+  try {
+    return check() !== false;
+  } catch (e) {
+    console.warn("[shop/checkout] a checkpoint couldn't keep the purchase", e);
+    return false;
+  }
+}
 
 /** A group's credit asked for as it always was (no operationId): its answer, or its refusal, whatever it is. */
 async function authorizeOnce(post: () => Promise<CreditBatchAuthorization>): Promise<Asked> {
@@ -247,10 +284,25 @@ async function authorizeOnce(post: () => Promise<CreditBatchAuthorization>): Pro
 }
 
 /**
+ * One named post, bounded through its answer read whole: a credit as the node issues it, or a throw. Past `ms` it throws
+ * AuthorizationTimedOut, and whatever that post answers later is dropped.
+ */
+async function postWithin(post: () => Promise<CreditBatchAuthorization>, ms: number): Promise<CreditBatchAuthorization> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new AuthorizationTimedOut()), ms)));
+  try {
+    return readable(await Promise.race([post(), late]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * A group's credit asked for under `operationId` (CheckoutDeps.operationId). The request is handed to the caller before each
- * post. A refusal of the first post is a refusal. When no answer could be read, the same request goes once more, while the
- * caller lets it: a credit then is the one the node keys by this id (the first one replayed, or the only one); anything else
- * leaves it unknown, a refusal included, because it speaks of the retry and the first post may still have reserved.
+ * post. A refusal in the node's own words, or a stop before anything was posted, is a refusal. Anything else (no answer, a
+ * timeout, an abort, an answer that isn't the node's) may have reserved: the same request goes once more while the caller
+ * lets it, and a credit then is the one the node keys by this id; anything else leaves it unknown, a refusal included,
+ * because it speaks of the retry and the first post may still have reserved.
  */
 async function authorizeNamed(
   deps: CheckoutDeps,
@@ -260,16 +312,17 @@ async function authorizeNamed(
   post: () => Promise<CreditBatchAuthorization>,
 ): Promise<Asked> {
   const body: CreditBatchRequest = { items, source: "website", operationId };
-  const dispatch = (attempt: 1 | 2): boolean => deps.onAuthorizeDispatch?.({ operationId, attempt, body, ...(session ? { session } : {}) }) !== false;
+  const ms = deps.authorizeTimeoutMs ?? AUTHORIZE_MS;
+  const dispatch = (attempt: 1 | 2): boolean => checkpoint(() => deps.onAuthorizeDispatch?.({ operationId, attempt, body, ...(session ? { session } : {}) }));
   if (!dispatch(1)) return { kind: "unkept" };
   try {
-    return { kind: "authorized", auth: readable(await post()) };
+    return { kind: "authorized", auth: await postWithin(post, ms) };
   } catch (error) {
-    if (!unanswered(error)) return { kind: "refused", error };
+    if (beforePost(error) || nodeRefusal(error)) return { kind: "refused", error };
   }
   if (!deps.ctx.review.live() || !dispatch(2)) return { kind: "unknown" };
   try {
-    return { kind: "authorized", auth: readable(await post()) };
+    return { kind: "authorized", auth: await postWithin(post, ms) };
   } catch {
     return { kind: "unknown" };
   }
@@ -330,7 +383,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   auth = asked.auth;
   const creditId = auth.credit.id;
   // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
-  if (deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }) === false) {
+  if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
     const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: await release(deps, [creditId]) };
@@ -616,6 +669,10 @@ export async function runGroup(deps: CheckoutDeps, group: CartGroup, resolved: M
   return group.key.method === "credits" ? runCreditsGroup(deps, group, lines) : runManaGroup(deps, group, lines);
 }
 
+/** Why no group ran: a named authorization runs one group at a time, through runGroup. */
+export const NAMED_ONE_AT_A_TIME = "a named authorization runs one group at a time";
+const named = (deps: CheckoutDeps): boolean => deps.operationId != null || deps.onAuthorizeDispatch != null;
+
 /** Why a group didn't run: another group of the checkout was handed off and isn't confirmed yet. */
 export const AFTER_PENDING = "another part of this checkout is still being confirmed";
 
@@ -637,6 +694,12 @@ export async function runGroups(
   onResult?: (group: CartGroup, result: GroupResult) => void,
 ): Promise<Record<string, GroupResult>> {
   const results: Record<string, GroupResult> = {};
+  // A named authorization is one group's (CheckoutDeps.operationId): a batch would hand its id to other lines, and run on
+  // after an unknown one. Nothing runs, nothing is dispatched.
+  if (named(deps)) {
+    for (const group of groups) results[group.keyId] = { status: "skipped", reason: NAMED_ONE_AT_A_TIME };
+    return results;
+  }
   for (const group of groups) {
     const status = progressOf(deps.store, group.keyId)?.status;
     const idle = status === "idle" || status === "failed" || status === "expired";
@@ -718,8 +781,12 @@ export async function resumeCheckout(
   groups: CartGroup[],
   resolved: Map<string, ResolvedLine>,
 ): Promise<Record<string, GroupResult>> {
-  const plan = resumePlan(state);
   const results: Record<string, GroupResult> = {};
+  if (named(deps)) {
+    for (const group of groups) results[group.keyId] = { status: "skipped", reason: NAMED_ONE_AT_A_TIME };
+    return results;
+  }
+  const plan = resumePlan(state);
   await releaseAuthorizing(deps, state);
   for (const watching of plan.watch) results[watching.keyId] = await watchGroup(deps, watching);
   // What still runs waits while a watched group is in flight (runGroups).

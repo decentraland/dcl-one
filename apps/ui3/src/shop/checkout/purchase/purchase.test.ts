@@ -40,7 +40,7 @@ import { ASSET_TYPE, type ListingCoupon } from "./encoding";
 import { reviewCart, resolveLine, liveResolvers, partitionReservations, couponForTrade, classifyTrade, classifyStoreMint, isLineBuyable, tradeManaPrice, type ResolvedLine, type SettlementResolvers } from "./cart";
 import { catalogTransport } from "../../discovery/fixtures";
 import { createShopClient } from "@shop/api/shop";
-import { ACCOUNT_READ_MS, AFTER_PENDING, resumeCheckout, runGroup, runGroups, splitPriceOf, watchGroup, type CheckoutDeps } from "./executor";
+import { ACCOUNT_READ_MS, AFTER_PENDING, NAMED_ONE_AT_A_TIME, resumeCheckout, runGroup, runGroups, splitPriceOf, watchGroup, type CheckoutDeps } from "./executor";
 import { computePaymentOptions, distributeCreditsAcrossUnits, findOption, hasPayableOption } from "./payment-options";
 import type { RailContext } from "./rail";
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
@@ -669,7 +669,14 @@ describe("a credits group whose authorization names its purchase (operationId)",
     throw new Error("the connection dropped");
   };
   const answer = (status: number, body: unknown) => () => ({ status, body });
-  const PRICE_CHANGED = answer(409, { error: "Price changed", lines: [{ index: 0, quotedCents: 120, requestedCents: 100 }] });
+  /** A refusal in the node's own envelope, as its credits routes answer one. */
+  const refusedBy = (status: number, error: string, extra: Record<string, unknown> = {}) => answer(status, { ok: false, error, message: error, ...extra });
+  const PRICE_CHANGED = refusedBy(409, "Price changed", { lines: [{ index: 0, quotedCents: 120, requestedCents: 100 }] });
+  const aborted = () => {
+    const e = new Error("The operation was aborted.");
+    e.name = "AbortError";
+    throw e;
+  };
   /** A harness whose batch route answers each post in turn, and a record of what the caller was handed before each. */
   async function named(answers: ((r: { body: unknown }) => unknown)[], extra: Partial<CheckoutDeps> = {}) {
     let n = 0;
@@ -729,7 +736,7 @@ describe("a credits group whose authorization names its purchase (operationId)",
   });
 
   it("stays authUnknown when the retry is refused: the refusal speaks of the retry, and the first post may have reserved", async () => {
-    for (const refusal of [PRICE_CHANGED, answer(402, { error: "Insufficient credits", balanceCents: 0, requiredCents: 100 }), answer(400, { error: "credits_mana_split_off" })]) {
+    for (const refusal of [PRICE_CHANGED, refusedBy(402, "Insufficient credits", { balanceCents: 0, requiredCents: 100 }), refusedBy(400, "credits_mana_split_off")]) {
       const { h, deps, posts } = await named([lost, refusal]);
       const result = await runGroup(deps, h.group, h.resolved);
       expect(result).toEqual({ status: "authUnknown", operationId: OP });
@@ -756,8 +763,8 @@ describe("a credits group whose authorization names its purchase (operationId)",
   it("tells the node's refusals of a first post apart, and never retries one", async () => {
     const cases: [ReturnType<typeof answer>, string, RegExp][] = [
       [PRICE_CHANGED, "priceChanged", /price changed/i],
-      [answer(409, { error: "This purchase was already authorized for other items.", code: "operation_reused" }), "operationReused", /already started/i],
-      [answer(409, { error: "Too many purchases in progress.", balanceCents: 500 }), "tooManyLive", /too many purchases/i],
+      [refusedBy(409, "This purchase was already authorized for other items.", { code: "operation_reused" }), "operationReused", /already started/i],
+      [refusedBy(409, "Too many purchases in progress.", { balanceCents: 500 }), "tooManyLive", /too many purchases/i],
     ];
     for (const [refusal, kind, message] of cases) {
       const { h, deps, posts } = await named([refusal, ok]);
@@ -777,6 +784,70 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(result).toMatchObject({ status: "failed", released: [SALT] });
     expect(unkept.h.relay.posts).toHaveLength(0);
     expect(unkept.h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: [SALT] });
+  });
+
+  it("takes an abort, or an answer that isn't the node's, as no answer: the same request goes again", async () => {
+    for (const first of [aborted, answer(409, "<html>conflict</html>"), answer(400, { error: "no envelope" })]) {
+      const { h, deps, posts } = await named([first, ok]);
+      const result = await runGroup(deps, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "confirmed" });
+      expect(posts()).toHaveLength(2);
+    }
+    const twice = await named([aborted, aborted]);
+    expect(await runGroup(twice.deps, twice.h.group, twice.h.resolved)).toEqual({ status: "authUnknown", operationId: OP });
+    expect(twice.h.relay.posts).toHaveLength(0);
+  });
+
+  it("reads a credit that isn't as the node issues it as no answer, never handing it to the caller", async () => {
+    const issued = batchAuthorization([{ usdPriceCents: 100 }]);
+    for (const bad of [{ ...issued, credit: { ...issued.credit, expiresAt: null } }, { ...issued, credit: { ...issued.credit, expiresAt: "1900000000" } }, { ...issued, credit: { ...issued.credit, id: "0x1234" } }]) {
+      const seen: string[] = [];
+      const { h, deps, posts } = await named([() => bad, () => bad], { onAuthorized: ({ id }) => void seen.push(id) });
+      expect(await runGroup(deps, h.group, h.resolved)).toEqual({ status: "authUnknown", operationId: OP });
+      expect(posts()).toHaveLength(2);
+      expect(seen).toEqual([]);
+    }
+  });
+
+  it("bounds each post through its answer: two stalls end authUnknown, and a late first answer is never used", async () => {
+    const never = () => new Promise<never>(() => {});
+    const stalled = await named([never, never], { authorizeTimeoutMs: 5 });
+    expect(await runGroup(stalled.deps, stalled.h.group, stalled.h.resolved)).toEqual({ status: "authUnknown", operationId: OP });
+    expect(stalled.posts()).toHaveLength(2);
+    expect(stalled.h.relay.posts).toHaveLength(0);
+    const slow = (r: { body: unknown }) => new Promise((resolve) => setTimeout(() => resolve(ok(r)), 30));
+    const late = await named([slow, ok], { authorizeTimeoutMs: 5 });
+    expect(await runGroup(late.deps, late.h.group, late.h.resolved)).toMatchObject({ status: "confirmed" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(late.h.relay.posts).toHaveLength(1);
+  });
+
+  it("takes a checkpoint that throws as one that didn't keep it, at that very step", async () => {
+    const retry = await named([lost, ok], {
+      onAuthorizeDispatch: ({ attempt }) => {
+        if (attempt === 2) throw new Error("storage gone");
+      },
+    });
+    expect(await runGroup(retry.deps, retry.h.group, retry.h.resolved)).toEqual({ status: "authUnknown", operationId: OP });
+    expect(retry.posts()).toHaveLength(1);
+    const issued = await named([ok], {
+      onAuthorized: () => {
+        throw new Error("storage gone");
+      },
+    });
+    expect(await runGroup(issued.deps, issued.h.group, issued.h.resolved)).toMatchObject({ status: "failed", released: [SALT] });
+    expect(issued.h.relay.posts).toHaveLength(0);
+  });
+
+  it("runs no group of a batch or a resume under a named authorization, dispatching nothing", async () => {
+    const { h, deps, dispatched, posts } = await named([lost, lost, ok]);
+    const results = await runGroups(deps, [h.group, h.group], h.resolved);
+    expect(Object.values(results)).toEqual([{ status: "skipped", reason: NAMED_ONE_AT_A_TIME }]);
+    const resumed = await resumeCheckout(deps, h.store.getSnapshot().checkout!, [h.group], h.resolved);
+    expect(Object.values(resumed)).toEqual([{ status: "skipped", reason: NAMED_ONE_AT_A_TIME }]);
+    expect(dispatched).toEqual([]);
+    expect(posts()).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
   });
 
   it("without an operationId, an unanswered post fails as it always did, posted once and never retried", async () => {
