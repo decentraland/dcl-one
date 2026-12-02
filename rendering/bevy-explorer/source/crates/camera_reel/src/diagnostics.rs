@@ -139,10 +139,11 @@ fn pose_of(
         };
     }
     // a pose always waits for its landing
-    let timeout = settle::wait_timeout(true, args.timeout_seconds, DEFAULT_LANDING_SECONDS)?
-        .unwrap_or(DEFAULT_LANDING_SECONDS);
-    let point = |v: &Option<Vec<f32>>| v.as_deref().map(|v| [v[0], v[1], v[2]]);
-    let (position, look_at) = (point(&args.position), point(&args.look_at));
+    let timeout = settle::timeout(args.timeout_seconds, DEFAULT_LANDING_SECONDS)?;
+    let (position, look_at) = (
+        reply::point_flag(&args.position),
+        reply::point_flag(&args.look_at),
+    );
     if !position
         .into_iter()
         .chain(look_at)
@@ -448,13 +449,14 @@ fn land_photo_pose(
         .filter(|(request, _)| matches!(request, PhotoModeRequest::Disable))
         .map(|(_, id)| id.id)
         .max();
-    let Some(current) = landing.0.as_mut() else {
+    // taken, and put back while it still waits
+    let Some(mut done) = landing.0.take() else {
         return;
     };
-    current.elapsed += time.delta_secs();
-    let placed = cameras.p0().place(&current.pose);
+    done.elapsed += time.delta_secs();
+    let placed = cameras.p0().place(&done.pose);
     let mut warning = None;
-    if placed.is_none() && last_disable.is_some_and(|disable| disable > current.enable) {
+    if placed.is_none() && last_disable.is_some_and(|disable| disable > done.enable) {
         warning = Some("photo mode was closed before the camera was placed".to_owned());
     } else if placed.is_none() {
         let out_of_world = player.single().unwrap_or(false);
@@ -470,16 +472,16 @@ fn land_photo_pose(
             Some(PhotoModeBlock::OutOfWorld) => {
                 Some("the player left the world; photo mode did not open".to_owned())
             }
-            None if current.elapsed >= current.timeout => Some(format!(
+            None if done.elapsed >= done.timeout => Some(format!(
                 "timed out after {} s waiting for photo mode to open",
-                current.timeout
+                done.timeout
             )),
-            None => return,
+            None => {
+                landing.0 = Some(done);
+                return;
+            }
         };
     }
-    let Some(done) = landing.0.take() else {
-        return;
-    };
     let cameras = cameras.p1();
     let Ok((transform, primary, photo, in_flight, encoding, uploading)) = cameras.single() else {
         done.reply.send(Err("no primary camera".to_owned()));
@@ -625,6 +627,10 @@ mod tests {
     use super::*;
     use crate::mode::{apply_photo_mode_requests, PhotoModeChanged};
 
+    /// Keeps photo mode from opening while it is there, as a slow opening would.
+    #[derive(Resource)]
+    struct HoldShut;
+
     /// `/photo_mode`, photo mode's opening and the landing, in that order each frame, with a
     /// third-person camera and a player at the origin.
     fn app() -> (App, Entity) {
@@ -645,7 +651,7 @@ mod tests {
             Update,
             (
                 photo_mode_command,
-                apply_photo_mode_requests,
+                apply_photo_mode_requests.run_if(not(resource_exists::<HoldShut>)),
                 land_photo_pose,
             )
                 .chain(),
@@ -689,6 +695,42 @@ mod tests {
 
     fn json_of(reply: &str) -> Value {
         serde_json::from_str(reply).unwrap()
+    }
+
+    type Reply = mpsc::Receiver<Result<String, String>>;
+
+    /// Sends a `/photo_mode <line>` pose with photo mode held shut, and runs the frame that takes
+    /// it: the pose then waits for photo mode to open.
+    fn held_pose(app: &mut App, line: &str) -> Reply {
+        app.insert_resource(HoldShut);
+        let (tx, rx) = mpsc::channel();
+        app.world_mut().send_event(ConsoleCommandEntered {
+            command_name: "/photo_mode".into(),
+            args: line.split_whitespace().map(str::to_owned).collect(),
+            responder: Some(Arc::new(move |result| drop(tx.send(result)))),
+        });
+        frame(app);
+        assert!(rx.try_recv().is_err(), "the pose waits for photo mode");
+        rx
+    }
+
+    /// The state a waiting pose answers, once it has.
+    fn answered(app: &mut App, reply: &Reply) -> Value {
+        for _ in 0..10 {
+            frame(app);
+            if let Ok(reply) = reply.try_recv() {
+                assert!(app.world().resource::<PhotoLanding>().0.is_none());
+                return json_of(&reply.expect("a state"));
+            }
+        }
+        panic!("the pose did not answer");
+    }
+
+    fn player(app: &mut App) -> Entity {
+        app.world_mut()
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(app.world())
+            .unwrap()
     }
 
     #[test]
@@ -774,5 +816,76 @@ mod tests {
         // and it holds nothing back
         let state = json_of(&photo_mode(&mut app, "--position 8 4 8").unwrap());
         assert_eq!(state["settled"], true);
+    }
+
+    #[test]
+    fn a_pose_answers_when_a_scene_takes_the_camera_before_photo_mode_opens() {
+        let (mut app, camera) = app();
+        let reply = held_pose(&mut app, "--position 8 4 8");
+        app.world_mut()
+            .get_mut::<PrimaryCamera>(camera)
+            .unwrap()
+            .scene_override = Some(CameraOverride::Level(CameraZoomLevel::FirstPerson));
+        let state = answered(&mut app, &reply);
+        assert_eq!(state["active"], false);
+        assert_eq!(state["placed"], Value::Null);
+        assert_eq!(state["settled"], false);
+        assert_eq!(
+            state["warning"],
+            "a scene took the camera; photo mode did not open"
+        );
+    }
+
+    #[test]
+    fn a_pose_answers_when_the_player_leaves_the_world_before_photo_mode_opens() {
+        let (mut app, _) = app();
+        let reply = held_pose(&mut app, "--position 8 4 8");
+        let player = player(&mut app);
+        app.world_mut()
+            .entity_mut(player)
+            .insert(OutOfWorld::default());
+        let state = answered(&mut app, &reply);
+        assert_eq!(state["settled"], false);
+        assert_eq!(
+            state["warning"],
+            "the player left the world; photo mode did not open"
+        );
+    }
+
+    #[test]
+    fn a_pose_photo_mode_does_not_open_for_in_time_says_so() {
+        let (mut app, _) = app();
+        let reply = held_pose(&mut app, "--position 8 4 8 --timeout-seconds 0.04");
+        let state = answered(&mut app, &reply);
+        assert_eq!(state["settled"], false);
+        assert_eq!(
+            state["warning"],
+            "timed out after 0.04 s waiting for photo mode to open"
+        );
+    }
+
+    #[test]
+    fn a_pose_the_player_walked_away_from_lands_within_reach_and_says_so() {
+        let (mut app, camera) = app();
+        let reply = held_pose(&mut app, "--position 8 4 8");
+        // the player moves 100 m off while photo mode opens: the camera stays within reach
+        let player = player(&mut app);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_xyz(100.0, 0.0, 0.0);
+        app.world_mut().remove_resource::<HoldShut>();
+        let state = answered(&mut app, &reply);
+        assert_eq!(state["active"], true);
+        assert_eq!(state["settled"], false);
+        let warning = state["warning"].as_str().unwrap();
+        assert!(
+            warning.starts_with("the camera landed")
+                && warning.ends_with("within 50 m of the player"),
+            "{warning}"
+        );
+        let placed = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(
+            (placed.distance(Vec3::new(100.0, 0.0, 0.0)) - 50.0).abs() < 1e-3,
+            "{placed}"
+        );
     }
 }

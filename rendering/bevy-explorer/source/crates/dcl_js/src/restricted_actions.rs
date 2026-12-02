@@ -338,35 +338,29 @@ mod tests {
     }
 
     #[test]
-    fn the_op_moves_to_its_position_facing_its_targets() {
+    fn the_op_passes_each_target_to_its_own_slot() {
+        // how the targets map is `RpcCall::move_player`'s, tested in `common`; this is that the
+        // op hands each one to the right place
+        let (camera, avatar) = (vector(8.0, 9.0, 16.0), vector(0.0, 0.0, 8.0));
+        let (to, looking_at, rotation) = parts(pushed(None, None));
         // Decentraland's z is bevy's -z
-        let to = Vec3::new(8.0, 0.0, -8.0);
-        // ahead of the player at its feet' height, and to its west
-        let (camera, camera_bevy) = (vector(8.0, 0.0, 16.0), Vec3::new(8.0, 0.0, -16.0));
-        let (avatar, avatar_bevy) = (vector(0.0, 0.0, 8.0), Vec3::new(0.0, 0.0, -8.0));
-        for (camera_target, avatar_target, looking_at, camera_looks) in [
-            (None, None, None, None),
-            // the avatar faces the camera target when it has no target of its own
-            (Some(camera), None, Some(camera_bevy), Some(Vec3::NEG_Z)),
-            (None, Some(avatar), Some(avatar_bevy), None),
-            (
-                Some(camera),
-                Some(avatar),
-                Some(avatar_bevy),
-                Some(Vec3::NEG_Z),
-            ),
-        ] {
-            let case = format!("{camera_target:?} {avatar_target:?}");
-            let (pushed_to, pushed_looking_at, rotation) =
-                parts(pushed(camera_target, avatar_target));
-            assert_eq!((pushed_to, pushed_looking_at), (to, looking_at), "{case}");
-            let looks = rotation.map(|rotation: Quat| rotation * Vec3::NEG_Z);
-            match (looks, camera_looks) {
-                (Some(looks), Some(expected)) => {
-                    assert!(looks.distance(expected) < 1e-5, "{case}: {looks}")
-                }
-                (looks, expected) => assert_eq!(looks, expected, "{case}"),
-            }
-        }
+        assert_eq!(to, Vec3::new(8.0, 0.0, -8.0));
+        assert_eq!((looking_at, rotation), (None, None));
+
+        let (_, looking_at, rotation) = parts(pushed(Some(camera), None));
+        assert_eq!(looking_at, Some(Vec3::new(8.0, 9.0, -16.0)), "the camera's");
+        assert!(rotation.is_some());
+
+        let (_, looking_at, rotation) = parts(pushed(None, Some(avatar)));
+        assert_eq!(looking_at, Some(Vec3::new(0.0, 0.0, -8.0)));
+        assert!(rotation.is_none(), "no camera target, no aim");
+
+        let (_, looking_at, rotation) = parts(pushed(Some(camera), Some(avatar)));
+        assert_eq!(
+            looking_at,
+            Some(Vec3::new(0.0, 0.0, -8.0)),
+            "the avatar's own"
+        );
+        assert!(rotation.is_some());
     }
 }

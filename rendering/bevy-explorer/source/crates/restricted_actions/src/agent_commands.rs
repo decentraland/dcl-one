@@ -82,9 +82,8 @@ fn move_player_to_cmd(
     let Some(Ok(command)) = input.take() else {
         return;
     };
-    let point = |v: &Option<Vec<f32>>| v.as_deref().map(|v| [v[0], v[1], v[2]]);
-    let camera_target = point(&command.camera_target);
-    let avatar_target = point(&command.avatar_target);
+    let camera_target = reply::point_flag(&command.camera_target);
+    let avatar_target = reply::point_flag(&command.avatar_target);
     let position = [command.x, command.y, command.z];
     let finite = position
         .into_iter()
@@ -121,7 +120,6 @@ fn move_player_to_cmd(
             elapsed: 0.0,
             last: None,
             still_for: 0.0,
-            landed: false,
             reply,
         });
         pending.push_receiver(rx, |reply| reply, responder);
@@ -156,8 +154,6 @@ struct MoveWait {
     last: Option<Vec3>,
     /// How long the player has been landed and still, in seconds.
     still_for: f32,
-    /// Whether the player stood on the ground in the last frame seen.
-    landed: bool,
     reply: RpcResultSender<Result<String, String>>,
 }
 
@@ -207,7 +203,6 @@ impl MoveWait {
         // a move to a point in the air holds the player there until the movement scene takes it
         // back, so a player off the ground has not settled however still it is; still is a speed,
         // not a distance a frame, and a frame that took no time says nothing
-        self.landed = landed;
         if let Some(last) = self.last.filter(|_| dt > 0.0) {
             let still = landed && last.distance(position) / dt < STILL_SPEED;
             self.still_for = if still { self.still_for + dt } else { 0.0 };
@@ -216,7 +211,7 @@ impl MoveWait {
         if self.still_for >= STILL_SECONDS {
             self.finish(Some(position), None)
         } else if expired {
-            let waiting = if self.landed {
+            let waiting = if landed {
                 "the player to be still"
             } else {
                 "the player to land"
@@ -555,12 +550,11 @@ mod tests {
     }
 
     #[test]
-    fn the_targets_map_as_the_scene_op_maps_them() {
+    fn the_targets_reach_the_move_it_asks_for() {
+        // how the targets map is `RpcCall::move_player`'s, tested in `common`; this is that each
+        // flag reaches its own slot
         let (mut app, _) = app();
-        send(
-            &mut app,
-            "8 -1 -8 2.5 --camera-target 8 9 2 --avatar-target 3 0 -4",
-        );
+        send(&mut app, "8 -1 -8 2.5 --camera-target 8 9 2");
         let Some(RpcCall::MovePlayer {
             to,
             looking_at,
@@ -573,12 +567,21 @@ mod tests {
         };
         // Decentraland world points, so bevy's z is their -z
         assert_eq!(to, Vec3::new(8.0, -1.0, 8.0));
-        assert_eq!(looking_at, Some(Vec3::new(3.0, 0.0, 4.0)));
+        assert_eq!(looking_at, Some(Vec3::new(8.0, 9.0, -2.0)), "the camera's");
         assert_eq!(duration, Some(2.5));
-        // the camera turns along the line from the new position to its target: 10 up, 10 ahead
-        let looks = camera_rotation.expect("an aim") * Vec3::NEG_Z;
-        let expected = Vec3::new(0.0, 1.0, -1.0).normalize();
-        assert!(looks.distance(expected) < 1e-5, "{looks}");
+        assert!(camera_rotation.is_some());
+
+        send(&mut app, "8 0 -8 --avatar-target 3 0 -4");
+        let Some(RpcCall::MovePlayer {
+            looking_at,
+            camera_rotation,
+            ..
+        }) = moves(&mut app).pop()
+        else {
+            panic!("a move");
+        };
+        assert_eq!(looking_at, Some(Vec3::new(3.0, 0.0, 4.0)));
+        assert!(camera_rotation.is_none(), "no camera target, no aim");
     }
 
     #[test]
@@ -713,6 +716,23 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_move_fails_when_the_player_is_removed() {
+        let (mut app, player) = app();
+        let answer = send(&mut app, "8 0 8 --wait");
+        answer_move(&mut app, true);
+        frame(&mut app);
+        assert!(reply(&answer).is_none(), "it waits for the player");
+        app.world_mut().despawn(player);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(
+            reply(&answer),
+            Some(Err("the player was removed".to_owned()))
+        );
+        assert!(app.world().resource::<MoveWaits>().0.is_empty());
+    }
+
+    #[test]
     fn the_wait_and_its_timeout_are_checked_before_anything_moves() {
         let (mut app, _) = app();
         for line in [
@@ -730,9 +750,14 @@ mod tests {
             );
             assert!(moves(&mut app).is_empty(), "{line}");
         }
-        // a default past the flag's cap is not a value the caller gave
+        // a default past the flag's cap is not a value the caller gave: it waits, the cap
         let answer = send(&mut app, "8 0 8 295 --wait");
         assert!(reply(&answer).is_none(), "it waits");
         assert_eq!(moves(&mut app).len(), 1);
+        let waits = &app.world().resource::<MoveWaits>().0;
+        assert_eq!(
+            waits.iter().map(|wait| wait.timeout).collect::<Vec<_>>(),
+            [300.0]
+        );
     }
 }
