@@ -478,14 +478,18 @@ export function useCheckout(
       }),
     [services.cart, endReview],
   );
-  // The wallet's own account events, as they come: a switch away from the account that signs (even one switched back
-  // before the page renders) or a disconnect ends a web3 review at once.
+  // The wallet's own events, as they come: a switch away from the account that signs (even one switched back before the
+  // page renders), an empty account list or the provider's `disconnect` (even one followed by a reconnect) ends a web3
+  // review at once.
   useLayoutEffect(
     () =>
       subscribeWallet(provider, {
         onAccountsChanged: (next) => {
           const reviewed = reviewedCart.current;
           if (reviewed?.wallet && next !== reviewed.wallet) endReview();
+        },
+        onDisconnect: () => {
+          if (reviewedCart.current?.wallet) endReview();
         },
       }),
     [provider, endReview],

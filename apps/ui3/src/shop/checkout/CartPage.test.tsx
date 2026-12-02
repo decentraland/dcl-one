@@ -232,6 +232,21 @@ describe("the cart page", () => {
       expect(demo.wallet.sent).toHaveLength(0);
     });
 
+    it.each([
+      ["a disconnect", false],
+      ["a disconnect then a reconnect", true],
+    ])("%s from the wallet, its account kept: nothing is relayed, and the credit goes back", async (_case, reconnect) => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("disconnect", { code: 1011, message: "Disconnected" });
+        if (reconnect) demo.wallet.emit("connect", { chainId: "0x89" });
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
     it("the stock running out at the same price before the wallet answers: nothing is relayed, and the credit goes back", async () => {
       onTestFinished(marketplaceOn());
       let soldOut = false;
