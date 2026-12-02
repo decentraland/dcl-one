@@ -1253,6 +1253,12 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .unwrap();
     // With the catalogue published, a missing Issue still leaves attribution
     // unresolved for an item creator who does not own the collection.
+    let v1_wearables =
+        format!("/v1/sales?network=ETHEREUM&contractAddress={CARL}&tokenId=42&category=wearable");
+    let (code, wearable) = get_json(&app, &v1_wearables).await;
+    assert_eq!(code, StatusCode::OK, "{wearable}");
+    assert_eq!(wearable["total"], 1);
+    assert_eq!(wearable["data"][0]["tokenId"], "42");
     let move_issue = "UPDATE shop.nft_event SET block_number=$1
         WHERE network='ethereum' AND kind='issue_v1' AND contract_address=$2";
     sqlx::query(move_issue)
@@ -1261,6 +1267,9 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .execute(&db.pool)
         .await
         .unwrap();
+    let (code, no_issue) = get_json(&app, &v1_wearables).await;
+    assert_eq!(code, StatusCode::OK, "{no_issue}");
+    assert_eq!(no_issue, json!({"data": [], "total": 0}));
     let (code, incomplete) = get_json(&app, &format!("/v1/sales/summary?seller={CARL}")).await;
     assert_eq!(code, StatusCode::OK, "{incomplete}");
     assert_eq!(incomplete["data"]["royalties"]["royaltiesWei"], Value::Null);
