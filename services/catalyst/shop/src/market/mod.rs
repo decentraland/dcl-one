@@ -1112,26 +1112,35 @@ impl MarketplaceState {
         self.rpc_url_for(net, self.settings.market.indexes.chain_id(net))
     }
 
-    /// Whether this deployment walks the Polygon curation committee index:
-    /// the switch on a node serving mainnet Polygon
-    /// ([`chain_walk::IndexSettings::walks_committee`]) with a Polygon mainnet
-    /// RPC to walk it with ([`Self::polygon_mainnet_rpc_url`]). The committee
-    /// job runs exactly then, and the Builder's curation console answers a
-    /// missing publication as this deployment's own lag exactly then. The
-    /// cursor is monitored on the switch alone, so a missing RPC stays
-    /// visible as a gap.
+    /// Whether this deployment walks the curation committee index: the
+    /// switch with an endpoint for the Polygon chain it indexes
+    /// ([`Self::polygon_index_rpc_url`]). The committee job runs exactly
+    /// then, and the Builder's curation console answers a missing
+    /// publication as this deployment's own lag exactly then. The cursor is
+    /// monitored on the switch alone, so a missing RPC stays visible as a
+    /// gap.
     pub fn walks_committee(&self) -> bool {
-        self.settings.market.indexes.walks_committee() && self.polygon_mainnet_rpc_url().is_some()
+        self.settings.market.indexes.committee_enabled && self.polygon_index_rpc_url().is_some()
     }
 
-    /// The `TRADE_RPC_URLS` 137 entry, with `RPC_ENDPOINT_POLYGON` as a
-    /// fallback when `ETH_NETWORK` is mainnet. Callers verify the chain ID.
-    pub fn polygon_mainnet_rpc_url(&self) -> Option<String> {
-        self.chain_rpc_url(chain_walk::ChainNet::Matic).or_else(|| {
-            (self.land_network() == Some(crate::land_authz::LAND_MAINNET))
-                .then(|| self.settings.polygon_rpc_url.clone())
-                .flatten()
-        })
+    /// The endpoint the committee and third-party-registry walks read: the
+    /// `TRADE_RPC_URLS` entry of the Polygon chain this catalogue indexes
+    /// (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), with `RPC_ENDPOINT_POLYGON` as
+    /// a fallback where that is the chain `ETH_NETWORK` pairs. Callers
+    /// verify the chain ID.
+    pub fn polygon_index_rpc_url(&self) -> Option<String> {
+        let net = chain_walk::ChainNet::Matic;
+        let chain_id = self.settings.market.indexes.chain_id(net);
+        self.settings
+            .market
+            .trade_rpc_urls
+            .for_chain(chain_id)
+            .map(str::to_string)
+            .or_else(|| {
+                (self.settings.catalogue_chain(net) == Some(chain_id))
+                    .then(|| self.settings.polygon_rpc_url.clone())
+                    .flatten()
+            })
     }
 
     fn rpc_url_for(&self, net: chain_walk::ChainNet, chain_id: i64) -> Option<String> {

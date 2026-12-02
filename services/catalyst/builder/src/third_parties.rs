@@ -88,14 +88,17 @@ fn unavailable() -> ApiError {
 /// Where the node reads the registry.
 #[derive(Clone)]
 enum Source {
-    Index(PgPool),
+    Index(PgPool, i64),
     Subgraph(Arc<ChainIndex>, String),
 }
 
 impl Source {
     fn of(state: &crate::State) -> Option<Self> {
         if state.registry_indexed() {
-            return Some(Self::Index(state.items.pool().clone()));
+            return Some(Self::Index(
+                state.items.pool().clone(),
+                state.settings.network.chain_id,
+            ));
         }
         Some(Self::Subgraph(
             state.market.clone()?,
@@ -108,9 +111,9 @@ impl Source {
             Self::Subgraph(market, url) => {
                 crate::chain_index::third_parties::registry(market, url).await
             }
-            Self::Index(pool) => {
+            Self::Index(pool, chain_id) => {
                 let mut providers: Vec<Provider> =
-                    third_party_index::providers(pool, None, None, false)
+                    third_party_index::providers(pool, *chain_id, None, None, false)
                         .await
                         .map_err(|error| error.to_string())?
                         .ok_or(
@@ -150,11 +153,13 @@ pub async fn cheque_consumed(
         Source::Subgraph(market, url) => {
             crate::chain_index::third_parties::receipt_exists(&market, &url, receipt).await
         }
-        Source::Index(pool) => third_party_index::receipts(&pool, provider, receipt)
-            .await
-            .map_err(|error| error.to_string())?
-            .map(|found| !found.is_empty())
-            .ok_or_else(|| "the registry index has no current publication".to_string()),
+        Source::Index(pool, chain_id) => {
+            third_party_index::receipts(&pool, chain_id, provider, receipt)
+                .await
+                .map_err(|error| error.to_string())?
+                .map(|found| !found.is_empty())
+                .ok_or_else(|| "the registry index has no current publication".to_string())
+        }
     }
 }
 

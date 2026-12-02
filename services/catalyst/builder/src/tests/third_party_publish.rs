@@ -2000,7 +2000,15 @@ async fn a_publication_dated_after_a_read_began_is_current_and_one_in_the_future
         .execute(&mut *read)
         .await
         .unwrap();
-        let answer = providers(&mut *read, None, None, false).await.unwrap();
+        let answer = providers(
+            &mut *read,
+            crate::network::POLYGON.chain_id,
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             answer.is_some(),
             current,
