@@ -33,7 +33,7 @@ import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
 import { manaWeiToNumber } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
-import { manaBalanceQuery } from "@shop/credits/mana-balance-query";
+import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
 import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
 import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -117,6 +117,15 @@ function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1
       <option value={polygon}>{chainLabel(polygon)}</option>
     </WebSelect>
   );
+}
+
+function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<ChainReader, "call">) {
+  return {
+    queryKey: manaBalanceKey(account, chainId),
+    enabled: account !== null,
+    staleTime: 30_000,
+    queryFn: () => readManaBalanceWei(account!, chainId, reader),
+  };
 }
 
 /** The Sites host adapts real chrome state; the shared component owns navigation UI. */

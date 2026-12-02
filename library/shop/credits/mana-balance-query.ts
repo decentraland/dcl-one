@@ -14,11 +14,6 @@ export async function readManaBalanceWei(address: string, chainId: number, reade
 }
 
 /** Header and Shop balances share their account and chain key so a settled purchase invalidates both. */
-export function manaBalanceQuery(address: string | null | undefined, chainId: number, reader: BalanceReader) {
-  return {
-    queryKey: [MANA_BALANCE_QUERY_KEY, address?.toLowerCase() ?? null, chainId],
-    enabled: !!address,
-    staleTime: 30_000,
-    queryFn: () => readManaBalanceWei(address!, chainId, reader),
-  };
+export function manaBalanceKey(address: string | null | undefined, chainId: number) {
+  return [MANA_BALANCE_QUERY_KEY, address?.toLowerCase() ?? null, chainId] as const;
 }
