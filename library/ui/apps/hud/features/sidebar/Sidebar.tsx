@@ -329,7 +329,7 @@ export function Sidebar({
               }}
             />
           )}
-          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} />
+          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} data-rail-skybox="" />
           <IconButton
             icon="settings"
             art={glyph(volumeArt)}
@@ -353,6 +353,7 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
+            data-rail-friends=""
           />
           <IconButton
             icon="camera"

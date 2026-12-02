@@ -21,9 +21,10 @@ const UI3_ALIAS = {
   'react-dom': path.dirname(require.resolve('react-dom/package.json')),
 };
 
-// The inspector takes only the foundations (icons, tokens) from the `@dcl/one-ui` entry: the full
-// entry also carries the sites and Shop apps, whose assets and styles this bundle doesn't load.
-// `tsconfig.json` and `vitest.config.js` map the bare name the same way.
+// This React 18 host takes only the foundations (icons, tokens) from the `@dcl/one-ui` entry: the
+// full entry also carries the sites and Shop apps, whose assets and styles this bundle doesn't load
+// (Tooltip comes by its own path). `tsconfig.json`, `tsconfig.ui3.json` and `vitest.config.js` map
+// the bare name the same way; extend them with any new export.
 const ONE_UI_FOUNDATIONS = path.resolve(__dirname, '../../../../library/ui/foundations/index.ts');
 const oneUiFoundationsPlugin = {
   name: 'one-ui-foundations',
