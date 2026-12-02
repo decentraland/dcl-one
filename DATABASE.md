@@ -1278,6 +1278,20 @@ credentials and compliance metric outcomes. Delayed DNS, combined network phases
 and deployed providers remain unverified; the probes do not establish exhaustive
 provider equivalence.
 
+## Place creator filter workload
+
+`GET /api/places`, `/api/map/places` and `/api/destinations` filter by
+`creator_address` as an OR of three lowercased equalities over
+`explore.place` (`places/query.rs` `CREATOR_FILTER_EXPRS`): the served column,
+`raw->>'metadata_creator'` and `raw->>'creator_address'`. Each has its own
+index (`place_creator_idx`, `place_metadata_creator_idx`,
+`place_raw_creator_idx`), so the filter is a BitmapOr of three index scans.
+With `only_served_creator=true`, `GET /api/places` keeps the column leg alone:
+one equality probe of `place_creator_idx` per request, sent by the sites tip
+screen once per tip shown. A wallet's own places are few, so the probe returns
+a handful of rows however many scenes name that wallet in their metadata. The
+parameter adds no index and no write.
+
 ## Community place ids
 
 `social.community_places.place_id` holds a places catalogue id or a world name,
