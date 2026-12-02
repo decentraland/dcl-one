@@ -54,7 +54,7 @@ import type {
 } from "./types";
 
 type Opts = Pick<RequestInput, "signal" | "headers">;
-type SignedOpts = Opts & Pick<RequestInput, "metadata">;
+type SignedOpts = Opts & Pick<RequestInput, "metadata" | "beforeSend">;
 type Q = QueryParams;
 
 export function createShopClient(options: ShopApiOptions | ShopApi) {

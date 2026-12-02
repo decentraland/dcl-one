@@ -33,7 +33,21 @@ export type RequestInput = {
   signal?: AbortSignal;
   metadata?: Record<string, unknown>;
   headers?: Record<string, string>;
+  /**
+   * Run once the request is signed, right before it is handed to the transport: a throw stops it there, and nothing is sent.
+   * For a caller whose request may have stopped being wanted while it was signed.
+   */
+  beforeSend?: () => void;
 };
+
+/** Errors this client raised itself, before handing anything to the transport (raisedBeforeTransport). */
+const local = new WeakSet<object>();
+const raisedLocally = (e: ShopApiError): ShopApiError => (local.add(e), e);
+
+/** Whether `e` is an error this client raised itself before anything was handed to the transport: nothing was sent. */
+export function raisedBeforeTransport(e: unknown): boolean {
+  return e != null && typeof e === "object" && local.has(e);
+}
 
 export type ShopApiOptions = {
   /** Where the API is, as the host resolved it; one trailing slash is dropped. */
@@ -91,12 +105,8 @@ export function createShopApi(opts: ShopApiOptions): ShopApi {
     path(endpoint, params) {
       if (mode === "legacy") {
         if (!endpoint.legacy) {
-          throw new ShopApiError(
-            `${endpoint.method} ${SHOP_API_PREFIX}${endpoint.path} has no local legacy alias`,
-            0,
-            endpoint.path,
-            null,
-            "noLegacyAlias",
+          throw raisedLocally(
+            new ShopApiError(`${endpoint.method} ${SHOP_API_PREFIX}${endpoint.path} has no local legacy alias`, 0, endpoint.path, null, "noLegacyAlias"),
           );
         }
         return fill(endpoint.legacy, params);
@@ -113,10 +123,12 @@ export function createShopApi(opts: ShopApiOptions): ShopApi {
       if (hasBody) headers["content-type"] = "application/json";
       const signer = endpoint.auth === "public" ? null : await resolveSigner();
       if (endpoint.auth === "signed" && !signer) {
-        throw new ShopApiError("Sign in to continue.", 401, url, null, "signInRequired");
+        throw raisedLocally(new ShopApiError("Sign in to continue.", 401, url, null, "signInRequired"));
       }
       const signPath = new URL(url, "http://shop.invalid").pathname;
       if (signer) Object.assign(headers, await signer.sign(endpoint.method, signPath, input.metadata ?? {}));
+      // The caller's last word, signed and not yet sent: a throw keeps it from going.
+      input.beforeSend?.();
       const req: TransportRequest = {
         url,
         method: endpoint.method,

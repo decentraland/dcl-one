@@ -58,7 +58,7 @@ describe("naming the purchase a credit is for (operationId)", () => {
       { usdPriceCents: 115, ...ITEM },
       { usdPriceCents: 40, ...ITEM2 },
     ];
-    await authorizeUsdCreditGroup(units, "website", stub, reviewAttempt(), undefined, OP);
+    await authorizeUsdCreditGroup(units, "website", stub, reviewAttempt(), undefined, { operationId: OP });
     expect(sent).toEqual([{ route: "group", body: { items: units, source: "website", operationId: OP } }]);
     // No line carries it: the node digests the lines apart from the id.
     expect((sent[0]!.body as { items: object[] }).items.every((l) => !("operationId" in l))).toBe(true);
@@ -66,14 +66,40 @@ describe("naming the purchase a credit is for (operationId)", () => {
 
   it("goes beside a split's Credits part with its session still signed", async () => {
     const { stub, sent } = client();
-    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], "website", stub, reviewAttempt(), { walletKind: "web3" }, OP);
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], "website", stub, reviewAttempt(), { walletKind: "web3" }, { operationId: OP });
     expect(sent).toEqual([{ route: "group", body: { items: [{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], source: "website", operationId: OP }, metadata: { walletKind: "web3" } }]);
   });
 
   it("goes at the top level of the single route's body, which is the line itself", async () => {
     const { stub, sent } = client();
-    await authorizeUsdCredit(115, { item: ITEM, operationId: OP }, stub, reviewAttempt());
+    await authorizeUsdCredit(115, { item: ITEM, named: { operationId: OP } }, stub, reviewAttempt());
     expect(sent).toEqual([{ route: "single", body: { usdPriceCents: 115, ...ITEM, source: "website", operationId: OP } }]);
+  });
+
+  it("refuses an id that isn't a UUID before anything is signed or sent, on both routes", async () => {
+    for (const bad of ["", "not-a-uuid", `${OP}0`]) {
+      const { stub, sent } = client();
+      await expect(authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "website", stub, reviewAttempt(), undefined, { operationId: bad })).rejects.toThrow(/UUID/);
+      await expect(authorizeUsdCredit(115, { item: ITEM, named: { operationId: bad } }, stub, reviewAttempt())).rejects.toThrow(/UUID/);
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it("hands the caller's last check to the client beside the signed session", async () => {
+    const seen: unknown[] = [];
+    const stub = {
+      authorizations: {
+        authorizeGroup: async (_body: unknown, o?: { metadata?: unknown; beforeSend?: unknown }) => (seen.push([o?.metadata ?? null, typeof o?.beforeSend]), {}),
+        authorize: async (_body: unknown, o?: { metadata?: unknown; beforeSend?: unknown }) => (seen.push([o?.metadata ?? null, typeof o?.beforeSend]), {}),
+      },
+    } as unknown as ShopClient;
+    const beforeSend = () => {};
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], "website", stub, reviewAttempt(), { walletKind: "web3" }, { operationId: OP, beforeSend });
+    await authorizeUsdCredit(115, { item: ITEM, named: { operationId: OP, beforeSend } }, stub, reviewAttempt());
+    expect(seen).toEqual([
+      [{ walletKind: "web3" }, "function"],
+      [null, "function"],
+    ]);
   });
 
   it("leaves both bodies exactly as before when no purchase is named", async () => {

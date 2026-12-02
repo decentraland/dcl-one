@@ -850,6 +850,47 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(h.relay.posts).toHaveLength(0);
   });
 
+  it("starts nothing for an empty or malformed id, or a dispatch hook without an id, rather than run unnamed", async () => {
+    for (const extra of [{ operationId: "" }, { operationId: "not-a-uuid" }, { operationId: undefined }] as Partial<CheckoutDeps>[]) {
+      const { h, deps, posts } = await named([ok], { onAuthorizeDispatch: () => false, ...extra });
+      const result = await runGroup(deps, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+      expect(posts()).toHaveLength(0);
+      expect(h.relay.posts).toHaveLength(0);
+    }
+  });
+
+  it("never sends an attempt given up while it was being signed, even once the signature comes, the confirmation ended or not", async () => {
+    for (const revoke of [true, false]) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const review = reviewAttempt();
+      const { h, deps, posts } = await named([ok], { authorizeTimeoutMs: 5, onAuthorizeDispatch: ({ attempt }) => attempt === 1 });
+      const signer = { address: BOOK.buyer, sign: async () => (await gate, { "x-identity-auth-chain-0": "fake" }) };
+      const client = createShopClient({ base: "https://node.test", mode: "canonical", transport: h.shop.transport, signer });
+      const result = await runGroup({ ...deps, ctx: { ...deps.ctx, client, review } }, h.group, h.resolved);
+      expect(result).toEqual({ status: "authUnknown", operationId: OP });
+      if (revoke) review.revoke();
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(posts()).toHaveLength(0);
+      expect(h.relay.posts).toHaveLength(0);
+    }
+  });
+
+  it("takes a remote 401 or a 408 as no answer, whatever they say, and the client's own missing sign-in as nothing sent", async () => {
+    for (const first of [answer(401, { error: "signInRequired" }), refusedBy(408, "Request Timeout")]) {
+      const { h, deps, posts } = await named([first, ok]);
+      expect(await runGroup(deps, h.group, h.resolved)).toMatchObject({ status: "confirmed" });
+      expect(posts()).toHaveLength(2);
+    }
+    const { h, deps, posts } = await named([ok]);
+    const unsigned = createShopClient({ base: "https://node.test", mode: "canonical", transport: h.shop.transport, signer: null });
+    const result = await runGroup({ ...deps, ctx: { ...deps.ctx, client: unsigned } }, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed" });
+    expect(posts()).toHaveLength(0);
+  });
+
   it("without an operationId, an unanswered post fails as it always did, posted once and never retried", async () => {
     const h = await harness({ handlers: { authorizeCreditBatch: answer(503, { error: "unavailable" }) } });
     const result = await runGroup(h.deps, h.group, h.resolved);
