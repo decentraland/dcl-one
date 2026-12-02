@@ -110,10 +110,12 @@ WebSocket handshakes use the browser's WebSocket transport.
 
 ## Network capabilities
 
-For native Fetch and WebSocket, use engine-assigned scene identity and the Rust transport's address
-policy. Verify that dialled addresses are checked, including addresses selected after a redirect
-where the transport follows redirects. Keep link-local and metadata addresses blocked. State the
-scope for each transport and platform in the [running guide](running.md).
+Use engine-assigned scene identity for permission grants. Apply the Rust address policy wherever a
+Rust transport dials for a scene. This applies to native Fetch and WebSocket as well as the node
+forwarder for routed web Fetch. Verify that dialled addresses are checked, including addresses
+selected after a redirect where the transport follows redirects. Keep link-local and metadata
+addresses blocked.
+State the scope for each transport and platform in the [running guide](running.md).
 
 On the web, the service worker adds a `Content-Security-Policy` to the
 sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
@@ -178,6 +180,10 @@ which checks apply, which evidence is missing, and why any check is out of scope
   handshake separately, including destination cookies. Retain supported worker APIs and message
   scheduling such as `MessageChannel`. Use Chromium regressions for the affected worker and loader
   paths. See [Web platform guidance](platforms.md#web).
+- **Routed Fetch.** Follow the browser route into the Catalyst
+  [node forwarder](../../../../services/catalyst/src/scene_proxy.rs) where used. Verify the host
+  allowlist and guarded public DNS and dial policy. The forwarder returns redirects without following
+  them. Check Catalyst's forwarder coverage as well as browser coverage when both sides are affected.
 
 ### Native scene runtime
 
