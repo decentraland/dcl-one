@@ -2,9 +2,9 @@
 
 ## The model
 
-Scene code and values it passes to runtime ops are untrusted. Capability allowlists and browser
-loading policy limit what scene code can use. Execution boundaries protect engine memory and signing
-keys. The engine or its relay enforces privilege and scene identity:
+Scene code is untrusted. The JS op surface is not a security boundary and cannot be made one:
+JS is too leaky. An allowlist in the sandbox does not stop a scene reaching an op through the
+deno object or by reloading the wasm bundle. All security is memory protection:
 
 - Scene code never has access to engine memory.
 - The signing key never lives in a process that runs scene code.
@@ -27,10 +27,13 @@ isolation between scenes inside it.
 
 ## Rules
 
-**Enforce privilege in Rust.** Privileged operations go over `SystemApi`. Every scene has access to
-`RpcCalls`. Treat JavaScript capability restrictions as defense in depth and trace direct op calls to
-their Rust authorization checks. On web, extend caller validation in the relay
-(`crates/dcl_wasm/src/inner/relay.rs`, the `ToEngine::SystemApi` arm).
+**Privilege is granted in Rust, never checked in JS.** Anything a scene must not be able to do
+by default goes over `SystemApi`, not `RpcCalls` (every scene has that queue). Do not add
+allowlists, op filters or "is this the system scene" checks in `sandbox_worker.js` or any other
+JS; they are not a guard and future code may come to rely on them. On web the relay already
+validates the caller (`crates/dcl_wasm/src/inner/relay.rs`, the `ToEngine::SystemApi` arm). If
+caller validation ever needs extending, extend the relay. When reviewing a new scene capability
+ask: what stops this in Rust if the scene reaches the op directly?
 
 **The signing key stays in a process that runs no scene code, and signing stays in the
 engine.** On native the wallet lives in the engine process and never goes to the sidecar. On web
@@ -148,14 +151,16 @@ with the SHA-256 of the bytes it receives before it processes the request.
 
 ## Reviewing the scene sandbox
 
-Review the changed path from guest code to its effect, including the production loader or launcher and
+Review the changed path from scene code to its effect, including the production loader or launcher and
 the receiving side of each boundary. Start with the PR base and head. For stacked changes, identify
 which protections are inherited. Check the affected browser, native desktop and headless modes, and
-distinguish the V8 sandbox, isolate and realm, host process, and OS or container policy.
+distinguish the V8 sandbox, isolate and realm, host process, and OS or container policy. Recheck the
+base and head before the verdict. Verify review approval, merge and deployment status separately
+from CI when making those claims.
 
 - **Web worker.** Check the scene, worker and navigator capabilities and the effective policy for
-  modules, network and storage. Verify service-worker control and CSP at guest startup where used,
-  including redirected bundles. Keep guest execution disabled when required policy is unavailable.
+  modules, network and storage. Verify service-worker control and CSP before scene startup where used,
+  including redirected bundles. Keep scene code from running when required policy is unavailable.
   Verify scene Fetch omits ambient credentials and leaves shared caches untouched. For WebSocket,
   check the browser transport's cookie behavior. Use browser worker regressions for affected SDK
   behavior such as `MessageChannel`.
@@ -167,13 +172,15 @@ distinguish the V8 sandbox, isolate and realm, host process, and OS or container
 - **Authority and lifecycle.** Check engine-assigned scene and peer ownership at the receiver. Verify
   effective Fetch and WebSocket destinations, including applicable redirects and proxies, and keep storage
   scoped to a signed-in player and scene. For host changes, check the production child environment,
-  fail-closed enforcement of required OS policy before V8 startup, readiness before scene assignment,
-  IPC admission and cancellation before privileged side effects.
+  IPC admission and cancellation before privileged side effects. If the reviewed host requires OS
+  confinement, verify that it fails closed before V8 startup. Where it has a readiness handshake,
+  verify that scene assignment waits for readiness.
 - **Build and evidence.** Verify that the V8 archive and Deno pins match each consuming workspace.
-  Check the relevant web, native and Headless Smoke jobs for the reviewed revision. When a change claims
-  restricted-image enforcement, look for a run that exercises the production launch with the required
-  policy. Record the platform, host mode, covered limits and gaps. Recheck the base and head before the
-  verdict, and report CI, review approval, merge and deployment status separately.
+  Trace Explorer's pins from its [Cargo lockfile](../../source/Cargo.lock) to the
+  [native Nix package](../../../../infra/packages/bevy-explorer-native.nix). Check the relevant web,
+  native and Headless Smoke jobs for the reviewed revision. When a change claims restricted-image
+  enforcement, look for a run that exercises the production launch with the required policy. Record
+  the platform, host mode, covered limits and gaps.
 
 ## Reporting
 
