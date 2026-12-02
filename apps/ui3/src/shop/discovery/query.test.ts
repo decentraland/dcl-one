@@ -128,6 +128,21 @@ describe("useInfiniteShopQuery's later pages", () => {
     await waitFor(() => expect(result.current.items).toEqual(["grid left 1", "grid left 2"]));
   });
 
+  it("starts from the first page again when it comes back to a key", async () => {
+    const { result, rerender } = renderHook(
+      ({ grid }: { grid: string }) => useInfiniteShopQuery<string>([grid], async (skip) => ({ items: [`${grid} ${skip + 1}`], total: 2 })),
+      { initialProps: { grid: "grid back" } },
+    );
+    await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+    act(() => result.current.fetchNextPage());
+    await waitFor(() => expect(result.current.items).toEqual(["grid back 1", "grid back 2"]));
+    rerender({ grid: "grid away" });
+    await waitFor(() => expect(result.current.items).toEqual(["grid away 1"]));
+    rerender({ grid: "grid back" });
+    await waitFor(() => expect(result.current.items).toEqual(["grid back 1"]));
+    expect(result.current.hasNextPage).toBe(true);
+  });
+
   it("drops the later pages when the first page is read again", async () => {
     let reads = 0;
     const { result } = renderHook(() =>

@@ -224,14 +224,16 @@ export function useInfiniteShopQuery<T, M = undefined>(
   fetchRef.current = fetchPage;
   const pending = useRef<{ controller: AbortController; id: string; base: unknown } | null>(null);
 
+  // On a new key or first page: abort a read made for an older one, and drop state that is not the current page's, so
+  // coming back to a key starts from its first page again, never with old pages or an aborted read's loading flag.
+  // State made for the current page (a page asked for before this effect ran) is kept.
   useEffect(() => {
     const p = pending.current;
     if (p && (p.id !== id || p.base !== base)) {
       p.controller.abort();
       pending.current = null;
-      // the aborted read settles nothing, so the state it owned would stay loading if this key and first page return
-      setMore((m) => (m.id === p.id && m.base === p.base ? { ...m, loading: false } : m));
     }
+    setMore((m) => (m.id === id && m.base === base ? m : { id, base, pages: [], loading: false, failed: false }));
   }, [id, base]);
   useEffect(() => () => pending.current?.controller.abort(), []);
 
