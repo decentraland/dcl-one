@@ -15,6 +15,7 @@ name: UUAV
       - flake.nix
       - flake.lock
       - .github/workflows/uuav.yml
+      - .github/actions/install-nix/**
   push:
     branches: [main]
     paths:

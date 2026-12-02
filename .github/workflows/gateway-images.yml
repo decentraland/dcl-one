@@ -22,6 +22,7 @@ on:
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - '.github/workflows/gateway-images.yml'
+      - '.github/actions/install-nix/**'
   workflow_dispatch:
     inputs:
       publish:
