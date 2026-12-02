@@ -86,6 +86,8 @@ export interface LoginDriver {
    *  the login footer bar. Optional — the mock has no engine to download. */
   loadProgress?(): number
   loadStep?(): string | null
+  /** Why the engine failed to start before it was ready to launch, or null. Optional — mock. */
+  bootError?(): string | null
   /** Last Rust panic text captured from the engine, or null. Optional — the mock has no engine. */
   enginePanic?(): { message: string } | null
   /** Clear the stashed panic once consumed, so a later read can't surface a stale one. Optional — mock. */

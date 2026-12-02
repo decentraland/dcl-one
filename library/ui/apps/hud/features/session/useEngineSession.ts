@@ -3038,6 +3038,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const d = driverRef.current
       setLoadProgress(d?.loadProgress?.() ?? 0)
       setLoadStep(d?.loadStep?.() ?? null)
+      const bootError = d?.bootError?.()
+      if (bootError != null) {
+        setFatalError((prev) => prev ?? { message: bootError, source: 'launch' })
+        clearInterval(id)
+        return
+      }
       if (d?.engineReady?.() === true) {
         setEngineReady(true)
         setLoadProgress(100)

@@ -34,6 +34,23 @@ class BootPanicDriver extends FakeDriver {
   }
 }
 
+// An engine stuck booting: never ready to launch, until `failure` is the error its start threw.
+class BootFailureDriver extends FakeDriver {
+  failure: string | null = null
+  engineReady(): boolean {
+    return false
+  }
+  loadProgress(): number {
+    return 90
+  }
+  loadStep(): string | null {
+    return 'workers'
+  }
+  bootError(): string | null {
+    return this.failure
+  }
+}
+
 // DOMAIN: session — login flow, world-entry fetches, nav actions, engine viewport,
 // scene-loading / menu / chat-visibility streams, logout.
 describe('session domain', () => {
@@ -328,6 +345,16 @@ describe('session domain', () => {
           source: 'launch'
         }),
       { timeout: 2000 }
+    )
+  })
+
+  it('an engine that fails to start before it is ready shows the fatal launch crash, not a frozen loading bar', async () => {
+    const driver = new BootFailureDriver()
+    const h = renderSession({ userId: null }, driver)
+    await waitFor(() => expect(h.session().login.loadStep).toBe('workers'))
+    driver.failure = 'wasm.__bevy_page_functions is not a function'
+    await waitFor(() =>
+      expect(h.session().fatalError).toEqual({ message: 'wasm.__bevy_page_functions is not a function', source: 'launch' })
     )
   })
 

@@ -17,6 +17,7 @@ type EngineWindow = Window & {
   __bevyLoadProgress?: number
   __bevyLoadStep?: string | null
   __bevyPanic?: { message: string }
+  __bevyBootError?: string
   __rearmCrashWatchdog?: () => void
 }
 
@@ -40,6 +41,11 @@ export class EngineRpc {
   /** Current boot step id ('download'|'compile'|'init'|'workers'|'gpu') or null. */
   loadStep(): string | null {
     return this.win?.__bevyLoadStep ?? null
+  }
+
+  /** Why the engine failed to start before it could launch, or null. */
+  bootError(): string | null {
+    return this.win?.__bevyBootError ?? null
   }
 
   /** Last Rust panic text captured from the engine console (manualParams boot), or null. The throw

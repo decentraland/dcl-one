@@ -509,4 +509,6 @@ initEngine()
   .catch((e) => {
     console.error('[boot] engine init failed', e)
     window.reportEngineError?.(e, 'boot')
+    // the host's boot poll reads this and shows its crash screen instead of a frozen loading bar
+    window.__bevyBootError = String(e?.message || e || 'The engine failed to start.')
   })

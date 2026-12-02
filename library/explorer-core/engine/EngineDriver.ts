@@ -140,6 +140,10 @@ export class EngineDriver implements LoginDriver {
     return this.rpc.loadStep()
   }
 
+  bootError(): string | null {
+    return this.rpc.bootError()
+  }
+
   enginePanic(): { message: string } | null {
     return this.rpc.enginePanic()
   }
