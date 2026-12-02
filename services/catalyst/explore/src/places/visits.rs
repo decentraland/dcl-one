@@ -180,7 +180,8 @@ mod tests {
     }
 
     /// One collector pass at `taken_at`: `(pointer, wallets)` per scene.
-    async fn pass(pool: &PgPool, taken_at: NaiveDateTime, scenes: &[(&str, &[&str])]) {
+    /// Answers the snapshot id, which grows with every pass written.
+    async fn pass(pool: &PgPool, taken_at: NaiveDateTime, scenes: &[(&str, &[&str])]) -> i64 {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO presence.snapshots (taken_at) VALUES ($1) RETURNING id",
         )
@@ -204,6 +205,7 @@ mod tests {
             .await
             .unwrap();
         }
+        id
     }
 
     async fn visits(pool: &PgPool) -> Vec<(String, i32)> {
@@ -304,6 +306,73 @@ mod tests {
             }
         );
         assert_eq!(visits(&pool).await, vec![("plaza".to_string(), 2)]);
+        db.drop().await;
+    }
+
+    /// The window is `taken_at` in `(now - 30 days, now]`, whatever the
+    /// snapshot ids say. A pass older than the window, or exactly at its
+    /// start, counts nothing even when its id lies between the ids of two
+    /// passes of the window; the passes one microsecond after the start and
+    /// exactly at `now` count.
+    #[tokio::test]
+    async fn the_window_follows_taken_at_inside_its_id_range() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_window",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        place(&pool, "plaza", "0,0", &["0,0"], false).await;
+        place(&pool, "after-start", "1,1", &["1,1"], false).await;
+        place(&pool, "old", "2,2", &["2,2"], false).await;
+        place(&pool, "at-start", "3,3", &["3,3"], false).await;
+        place(&pool, "at-now", "4,4", &["4,4"], false).await;
+
+        let now = at(30);
+        let start = now - chrono::Duration::days(WINDOW_DAYS);
+        // The ids follow the order written: the two passes outside the
+        // window sit between the window's first and last ids.
+        let first = pass(
+            &pool,
+            start + chrono::Duration::microseconds(1),
+            &[("0,0", &["0xfirst"]), ("1,1", &["0xfirst"])],
+        )
+        .await;
+        let old = pass(
+            &pool,
+            now - chrono::Duration::days(WINDOW_DAYS + 1),
+            &[("0,0", &["0xold"]), ("2,2", &["0xold"])],
+        )
+        .await;
+        let at_start = pass(
+            &pool,
+            start,
+            &[("0,0", &["0xstart"]), ("3,3", &["0xstart"])],
+        )
+        .await;
+        let last = pass(&pool, now, &[("0,0", &["0xnow"]), ("4,4", &["0xnow"])]).await;
+        assert!(first < old && old < at_start && at_start < last);
+
+        let out = refresh(&pool, now).await.unwrap();
+        assert_eq!(
+            out,
+            Refreshed {
+                places: 3,
+                removed: 0
+            }
+        );
+        assert_eq!(
+            visits(&pool).await,
+            vec![
+                ("after-start".to_string(), 1),
+                ("at-now".to_string(), 1),
+                ("plaza".to_string(), 2),
+            ]
+        );
         db.drop().await;
     }
 
