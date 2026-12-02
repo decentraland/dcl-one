@@ -1490,19 +1490,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   capped at 50 m/s over gravity's, and the speed sent at 50 m/s. While gliding the whole
   vertical speed, up and down, fades toward the sink speed (`gliding_falling_speed`) with time
   constant sink / g. Each step is exact and the reply sends the step's travel, so the same push
-  gives the same height at any frame rate. unity-explorer keeps impulses in a speed of their own
+  gives the same height at any frame rate, except a push on the tick of a jump from the ground,
+  which goes in after the step and lifts higher at lower frame rates. unity-explorer keeps impulses in a speed of their own
   that fades at 1.5/s, cancels the fall on an upward impulse, adds forces to its gravity speed,
   which counts gravity 4× while it points up, and while gliding clamps only the fall at the
   sink speed and scales forces by 1.5. Consequences:
-  - An impulse from standing reaches within 5% of unity-explorer's height, from 3 to 100 m/s.
+  - An impulse from standing reaches within 5% of unity-explorer's height, from 3 to 50 m/s;
+    above 50 m/s the cap holds it at the 50 m/s height (20.5 m).
   - An impulse that arrives while the player falls keeps the fall speed. On the tick the player
     lands the ground stops the fall first, so a pad whose trigger fires on contact launches
     alike at any landing speed, and one whose trigger fires above the surface does not (it
     varies in unity-explorer too).
+  - The 50 m/s cap on the speed sent is the only limit on a fall, so a free fall speeds up for
+    5 s (it stopped at 30 m/s after 3 s), and horizontal knockbacks up to 50 m/s get through.
+    unity-explorer limits neither a fall nor the speed sent.
   - A steady upward force over g lifts the player and settles at (F − g) × 0.55 m/s.
     unity-explorer hovers below 4g and accelerates without limit above it.
   - An impulse while gliding fades with the glide's time constant: a 25 m/s ring lifts about
-    2 m, about 14 m in unity-explorer.
+    2 m, about 14 m in unity-explorer. The time constant follows the sink speed: at a sink of 0
+    the glider cancels every push, and at a sink of 10 m/s it fades pushes over 1 s, so a pad
+    throws a glider higher than a player who isn't gliding.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.

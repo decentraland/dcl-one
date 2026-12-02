@@ -11,7 +11,7 @@ const RATES = [30, 60, 144]
 // The avatar's height as the engine moves it: each tick the scene takes the push the engine reported, runs the frame's
 // step, and the engine moves the avatar at the reply's vertical speed for the frame. The avatar starts in the air at
 // rest, or with `landing` on the ground on the tick it lands at that speed; `push(t)` is the tick's push (an impulse, or
-// a force times the frame).
+// a force over the mass times the frame).
 function fly(fps: number, push: (t: number, dt: number) => number, seconds: number, glide = false, landing?: number) {
   initParameters(undefined, undefined)
   const dt = 1 / fps
@@ -64,12 +64,12 @@ test('a pad that launches the avatar on the tick it lands sends it as high whate
 
 test('a steady upward force climbs at (F - g) * tau at every frame rate', () => {
   for (const fps of RATES) {
-    close(fly(fps, (_, dt) => 20 * dt, 4).speed, (20 - G) * VERTICAL_DAMP_TIME, 0.005, `20 N at ${fps} fps`)
+    close(fly(fps, (_, dt) => 20 * dt, 4).speed, (20 - G) * VERTICAL_DAMP_TIME, 0.005, `20 m/s² at ${fps} fps`)
   }
 })
 
 test('a steady upward force while gliding climbs at (F - g) * sink / g at every frame rate', () => {
   for (const fps of RATES) {
-    close(fly(fps, (_, dt) => 20 * dt, 3, true).speed, (20 - G) * (1 / G), 0.005, `20 N gliding at ${fps} fps`)
+    close(fly(fps, (_, dt) => 20 * dt, 3, true).speed, (20 - G) * (1 / G), 0.005, `20 m/s² gliding at ${fps} fps`)
   }
 })
