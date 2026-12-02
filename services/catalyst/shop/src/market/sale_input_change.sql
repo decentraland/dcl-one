@@ -9,18 +9,26 @@ WITH version AS (
     LEFT JOIN shop.sale_input_change p ON (p.indexer,p.network)=(v.indexer,v.network)
         AND (p.end_epoch,p.end_revision)=(v.previous_epoch,v.revision-1)
         AND (p.base_epoch,p.base_revision)=(m.input_epochs[v.slot],m.input_revisions[v.slot])
+), saved AS (
+    INSERT INTO shop.sale_input_change AS pending
+        (network,indexer,base_epoch,base_revision,end_epoch,end_revision,through_block,through_hash)
+    SELECT network,indexer,coalesce(base_epoch,previous_epoch),coalesce(base_revision,revision-1),
+           epoch,revision,least(through_block,$4::bigint),
+           CASE WHEN through_block < $4 THEN through_hash
+                WHEN through_block = $4 AND $5 IS NULL THEN through_hash
+                WHEN through_block = $4 AND through_hash IS DISTINCT FROM $5 THEN NULL
+                ELSE $5 END
+    FROM span
+    WHERE $5 IS NOT NULL OR through_block <= $4
+    ON CONFLICT (network,indexer) DO UPDATE SET
+        base_epoch=excluded.base_epoch,base_revision=excluded.base_revision,
+        end_epoch=excluded.end_epoch,end_revision=excluded.end_revision,
+        through_block=excluded.through_block,through_hash=excluded.through_hash
+    WHERE pending.through_hash IS NOT NULL
+    RETURNING network,indexer,through_hash
 )
-INSERT INTO shop.sale_input_change
-    (network,indexer,base_epoch,base_revision,end_epoch,end_revision,through_block,through_hash)
-SELECT network,indexer,coalesce(base_epoch,previous_epoch),coalesce(base_revision,revision-1),
-       epoch,revision,least(through_block,$4::bigint),
-       CASE WHEN through_block < $4 THEN through_hash
-            WHEN through_block = $4 AND $5 IS NULL THEN through_hash
-            WHEN through_block = $4 AND through_hash IS DISTINCT FROM $5 THEN NULL
-            ELSE $5 END
-FROM span
-WHERE $5 IS NOT NULL OR through_block <= $4
-ON CONFLICT (network,indexer) DO UPDATE SET
-    base_epoch=excluded.base_epoch,base_revision=excluded.base_revision,
-    end_epoch=excluded.end_epoch,end_revision=excluded.end_revision,
-    through_block=excluded.through_block,through_hash=excluded.through_hash
+-- An older accounting binary only reads sale_dirty_from. It must also
+-- discard the prefix when two observations disagree at the same height.
+UPDATE shop.chain_cursor c SET sale_dirty_from=0
+FROM saved WHERE (c.network,c.indexer)=(saved.network,saved.indexer)
+  AND saved.through_hash IS NULL AND c.sale_dirty_from IS DISTINCT FROM 0

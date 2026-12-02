@@ -309,6 +309,20 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    *chain.unavailable_http_header.lock() = Some(first - 1);
+    assert!(
+        sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
+            .await
+            .is_err()
+    );
+    assert_eq!(xmin(candidate.pool.clone()).await, before_missing);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM shop.sale_input_change)")
+            .fetch_one(&candidate.pool)
+            .await
+            .unwrap()
+    );
+    *chain.unavailable_http_header.lock() = None;
     *chain.missing_headers.lock() = vec![first - 1, tip];
     assert!(
         sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
@@ -370,17 +384,31 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
             "revision_without_boundary",
         ),
         (
+            Some("WITH changed AS (UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
+                 sale_dirty_from=last_block WHERE indexer IN ('sales','nft') RETURNING *) INSERT INTO shop.sale_input_change
+                 SELECT network,indexer,sale_input_epoch,sale_history_revision-1,sale_input_epoch,
+                 sale_history_revision,last_block-CASE indexer WHEN 'nft' THEN 2 ELSE 1 END,'0x'||repeat('f',64) FROM changed"),
+            "boundary_hash_mismatch",
+        ),
+        (
             Some("WITH changed AS (UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
                  WHERE indexer='sales' RETURNING *) INSERT INTO shop.sale_input_change
                  SELECT network,indexer,sale_input_epoch,sale_history_revision-1,sale_input_epoch,
-                 sale_history_revision,last_block-1,'0x'||repeat('f',64) FROM changed"),
-            "boundary_hash_mismatch",
+                 sale_history_revision,last_block-1,'0x'||lpad(to_hex(last_block-1),64,'0') FROM changed"),
+            "boundary_hash_unavailable",
         ),
         (
             Some("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,sale_dirty_from=1 WHERE indexer='sales'"),
             "no_surviving_prefix",
         ),
     ] {
+        if reason == "boundary_hash_mismatch" {
+            // Missing NFT evidence cannot hide the contradictory sales header.
+            chain.missing_headers.lock().push(first-1);
+        }
+        if reason == "boundary_hash_unavailable" {
+            chain.missing_headers.lock().push(first);
+        }
         if let Some(change) = change {
             sqlx::query(change).execute(&db.pool).await.unwrap();
         }
@@ -412,6 +440,8 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
     let settings = index_settings(4, 100);
     let st = state_over(db.pool.clone(), &url, settings.clone(), false);
     let rpc = Rpc::at(&st.http, &url);
+    let reference = ScratchDb::create().await.unwrap();
+    seed(&reference.pool, &chain, first, 4).await;
     seed(&db.pool, &chain, first, 4).await;
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
     let oldest = || {
@@ -460,6 +490,18 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
         p.end_revision=c.sale_history_revision FROM shop.sale_input_change p JOIN shop.chain_cursor c USING(network,indexer)
         WHERE p.network='matic' AND p.indexer='nft'").fetch_one(&db.pool).await.unwrap();
     assert_eq!(proof, (through as i64, chain.hash_of(through), true));
+    order_receipt(&chain, tip - 1, 3, ALICE);
+    for pool in [&db.pool, &reference.pool] {
+        sqlx::query(
+            "UPDATE shop.nft_event SET from_address=$1,block_time=4*86400 WHERE block_number=$2",
+        )
+        .bind(ALICE)
+        .bind(tip as i64 - 1)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sale_fold::pass(&reference.pool, &rpc, net).await.unwrap();
     // An older same-epoch writer still accumulates the dirty block and leaves
     // this proof's end revision behind. The independently bounded prefix survives.
     sqlx::query(
@@ -478,11 +520,57 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
             .unwrap()
             .is_some()
     );
+    assert_same_accounting(&db.pool, &reference.pool).await;
+    // A linked witness can also be pruned while the same-epoch dirty block
+    // still independently proves the suffix.
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
+        sale_dirty_from=$1 WHERE network='matic' AND indexer='nft'",
+    )
+    .bind(through as i64 + 1)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sale_history::record_change(
+        &mut tx,
+        "nft",
+        net,
+        None,
+        through as i64,
+        Some(&chain.hash_of(through)),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    chain.missing_headers.lock().push(through);
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(oldest().await.unwrap(), original);
+    assert_same_accounting(&db.pool, &reference.pool).await;
     // This window has spare budget but the predecessor is pruned. The
     // ordinary tip brackets and versioned dirty block still cover the repair.
     chain.missing_headers.lock().push(through);
     sqlx::query("UPDATE shop.chain_cursor SET sale_verified_through=$1 WHERE network='matic' AND indexer='nft'")
         .bind(through as i64).execute(&db.pool).await.unwrap();
+    *chain.unavailable_http_header.lock() = Some(through);
+    assert!(
+        sale_history::repair(
+            &db.pool,
+            &chain_walk::RpcSource::new(rpc),
+            &ix,
+            &owner,
+            Some((tip, &chain.hash_of(tip))),
+            10,
+            &mut 100
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        sale_history::pending(&db.pool, &ix).await.unwrap(),
+        Some(through as i64 + 1)
+    );
+    *chain.unavailable_http_header.lock() = None;
     let spent = sale_history::repair(
         &db.pool,
         &chain_walk::RpcSource::new(rpc),
@@ -503,5 +591,123 @@ async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
     );
     sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
     assert_eq!(oldest().await.unwrap(), original);
+    reference.drop().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
+    let Some(reference) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = nft_index::deployments::Deployments::mainnet(net).start + 1000;
+    let disputed = first + 2;
+    let chain = FakeChain::new(first + 8, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let state = state_over(
+        reference.pool.clone(),
+        &url,
+        index_settings(100, 100),
+        false,
+    );
+    let rpc = Rpc::at(&state.http, &url);
+    let correct = |pool: PgPool| async move {
+        sqlx::query(
+            "UPDATE shop.nft_event SET from_address=$1,block_time=3*86400 WHERE block_number=$2",
+        )
+        .bind(ALICE)
+        .bind(disputed as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    seed(&reference.pool, &chain, first, 4).await;
+    correct(reference.pool.clone()).await;
+    order_receipt(&chain, disputed, 2, ALICE);
+    sale_fold::pass(&reference.pool, &rpc, net).await.unwrap();
+    let canonical = chain.hash_of(disputed);
+    let other = format!("0x{:064x}", 0xbad);
+    for another_new_writer in [false, true] {
+        let db = ScratchDb::create().await.unwrap();
+        seed(&db.pool, &chain, first, 4).await;
+        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+        correct(db.pool.clone()).await;
+        order_receipt(&chain, disputed, 2, ALICE);
+        let mut tx = db.pool.begin().await.unwrap();
+        for observation in [Some(canonical.as_str()), None, Some(other.as_str())] {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
+                 sale_dirty_from=least(sale_dirty_from,$1) WHERE indexer='nft' AND network='matic'",
+            )
+            .bind(disputed as i64 + 1)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sale_history::record_change(&mut tx, "nft", net, None, disputed as i64, observation)
+                .await
+                .unwrap();
+        }
+        // A legacy consumer also sees a full replay boundary.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT sale_dirty_from FROM shop.chain_cursor
+             WHERE indexer='nft' AND network='matic'"
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            0
+        );
+        // Model the narrower legacy state from before the disagreement was
+        // reflected in sale_dirty_from: it cannot erase the stored dispute.
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
+             sale_dirty_from=$1 WHERE indexer='nft' AND network='matic'",
+        )
+        .bind(disputed as i64 + 1)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        if another_new_writer {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
+                 WHERE indexer='nft' AND network='matic'",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sale_history::record_change(
+                &mut tx,
+                "nft",
+                net,
+                None,
+                disputed as i64 + 1,
+                Some(&chain.hash_of(disputed + 1)),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT through_hash IS NULL FROM shop.sale_input_change
+             WHERE indexer='nft' AND network='matic'"
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+        );
+        tx.commit().await.unwrap();
+        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+        assert_same_accounting(&db.pool, &reference.pool).await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.sale_input_change")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        db.drop().await;
+    }
+    reference.drop().await;
 }

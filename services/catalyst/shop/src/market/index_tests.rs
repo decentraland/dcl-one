@@ -171,6 +171,7 @@ struct FakeChain {
     /// Refuse every header read by number (a backend that does not answer).
     fail_headers: std::sync::atomic::AtomicBool,
     missing_headers: Mutex<Vec<u64>>,
+    unavailable_http_header: Mutex<Option<u64>>,
     /// Refuse every `eth_getLogs` whose first topics include all of these
     /// (a union of two projections' topics), when there are any.
     refuse_topics: Mutex<Vec<String>>,
@@ -265,6 +266,7 @@ impl FakeChain {
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
             missing_headers: Mutex::new(Vec::new()),
+            unavailable_http_header: Mutex::new(None),
             refuse_topics: Mutex::new(Vec::new()),
             refused: AtomicUsize::new(0),
             refuse_from: Mutex::new(None),
@@ -363,6 +365,17 @@ async fn rpc(
         }))).into_response(),
         200 => return axum::response::Html("<html>gateway response</html>").into_response(),
         _ => {}
+    }
+    if let Some(height) = *chain.unavailable_http_header.lock() {
+        let fails = |v: &Value| {
+            v["method"] == "eth_getBlockByNumber" && v["params"][0] == format!("0x{height:x}")
+        };
+        if body
+            .as_array()
+            .map_or_else(|| fails(&body), |calls| calls.iter().any(fails))
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     }
     if headers.contains_key("x-api-key") {
         chain.api_keys.fetch_add(1, Ordering::SeqCst);
@@ -1415,6 +1428,24 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
         .execute(&db.pool)
         .await
         .unwrap();
+        if published {
+            *chain.unavailable_http_header.lock() = Some(start - 1);
+            assert!(
+                try_pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT rebuild_requested_at IS NOT NULL FROM shop.chain_cursor
+                WHERE indexer='trade_events' AND network='matic'"
+                )
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+            );
+            *chain.unavailable_http_header.lock() = None;
+        }
         chain.calls.lock().clear();
         let result = pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic)).await;
         assert!(result.rebuilt, "{result:?}");

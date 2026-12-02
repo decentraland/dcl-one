@@ -121,6 +121,11 @@ impl Inputs {
         {
             return Err("incompatible_publication");
         }
+        // An older producer can advance the revision without reading the
+        // witness. Only accounting can acknowledge a recorded dispute.
+        if changes.iter().any(|change| change.through_hash.is_none()) {
+            return Err("boundary_hash_mismatch");
+        }
         let mut prefix = marker.block_number.min(self.common);
         if let Some(from) = self.first_backfill {
             prefix = prefix.min(from.checked_sub(1).ok_or("incompatible_publication")?);
@@ -574,41 +579,67 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     let previous = marker(&mut c, net).await?;
     let pending = changes(&mut c, net).await?;
     drop(c);
-    let same_history = previous.as_ref().is_some_and(|m| start.covers(m));
     let initial = casts::to_i64(nft_index::deployments::Deployments::mainnet(net).start)? - 1;
     let mut anchors = Vec::new();
     let mut prefix = start.reusable_prefix(previous.as_ref(), &pending, &mut anchors);
+    let mut verified_marker = None;
     if prefix.is_ok() && !anchors.is_empty() {
-        // A later input deployment may precede no rows in the saved book.
-        // In that case the saved publication's own hash also pins the prefix.
-        if let Some(marker) = previous.as_ref().filter(|m| prefix == Ok(m.block_number)) {
+        let retained_marker = previous.as_ref().filter(|m| prefix == Ok(m.block_number));
+        if let Some(marker) = retained_marker {
             anchors.push((marker.block_number, &marker.block_hash));
         }
-        let heights = anchors
-            .iter()
-            .map(|(h, _)| *h)
-            .map(casts::to_u64)
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        match rpc
-            .block_headers(&heights.into_iter().collect::<Vec<_>>())
-            .await
-        {
-            Ok((headers, _)) => {
-                for (height, hash) in anchors {
-                    if headers[&casts::to_u64(height)?].hash != hash {
-                        prefix = Err("boundary_hash_mismatch");
-                        break;
+        let mut missing = BTreeSet::new();
+        // On a pruned header, still verify the other producers' evidence.
+        // Each retry removes a distinct requested height (at most four).
+        while !anchors.is_empty() {
+            let heights = anchors
+                .iter()
+                .map(|(h, _)| casts::to_u64(*h))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            match rpc
+                .block_headers(&heights.into_iter().collect::<Vec<_>>())
+                .await
+            {
+                Ok((headers, _)) => {
+                    for (height, hash) in &anchors {
+                        if headers[&casts::to_u64(*height)?].hash != *hash {
+                            prefix = Err("boundary_hash_mismatch");
+                            break;
+                        }
                     }
+                    break;
                 }
+                Err(crate::chain_index::rpc::RpcError::BlockUnavailable(height)) => {
+                    let height = casts::to_i64(height)?;
+                    anchors.retain(|(h, _)| *h != height);
+                    missing.insert(height);
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => {
-                tracing::debug!(network = net.db_name(), %error, "sales refold predecessor unavailable");
-                prefix = Err("boundary_hash_unavailable");
+        }
+        if prefix.is_ok() {
+            verified_marker = retained_marker
+                .map(|m| m.block_number)
+                .filter(|h| !missing.contains(h));
+            if !missing.is_empty() {
+                // Older writers' accumulated dirty blocks are an independent
+                // same-epoch bound. Recompute it without using any witness.
+                prefix = start
+                    .reusable_prefix(previous.as_ref(), &[], &mut Vec::new())
+                    .map_err(|_| "boundary_hash_unavailable");
+                if previous.as_ref().is_some_and(|m| {
+                    prefix == Ok(m.block_number) && missing.contains(&m.block_number)
+                }) {
+                    prefix = Err("boundary_hash_unavailable");
+                }
             }
         }
     }
+    let same_history = prefix.is_ok() && previous.as_ref().is_some_and(|m| start.covers(m));
     let from = prefix.unwrap_or(initial).max(initial);
-    let preserved_marker = previous.as_ref().filter(|m| m.block_number == from);
+    let preserved_marker = previous
+        .as_ref()
+        .filter(|m| m.block_number == from && Some(from) != verified_marker);
     let limit = start.common.min(from + 250_000);
     // Limit RPC receipt work even in a dense block range. Never split a block.
     let to: i64 = sqlx::query_scalar(include_str!("window.sql"))

@@ -325,14 +325,19 @@ pub(super) async fn read_predecessor(
     source: &dyn LogSource,
     owner: &Owner,
     height: u64,
-) -> (Option<String>, usize) {
+) -> Result<(Option<String>, usize), RpcError> {
     match source.header(height).await {
-        Ok(header) => (Some(header.value.hash), header.requests),
-        Err(error) => {
-            tracing::debug!(network = owner.net.db_name(), indexer = owner.indexer, block = height,
-                %error, "sales input predecessor unavailable");
-            (None, error_requests(&error))
+        Ok(header) => Ok((Some(header.value.hash), header.requests)),
+        Err(RpcError::BlockUnavailable(_)) => {
+            tracing::debug!(
+                network = owner.net.db_name(),
+                indexer = owner.indexer,
+                block = height,
+                "sales input predecessor unavailable"
+            );
+            Ok((None, 1))
         }
+        Err(error) => Err(error),
     }
 }
 
@@ -494,7 +499,7 @@ async fn repair_window(
     // range is bracketed by the same anchor checks as the logs. On a tight
     // budget an earlier pending proof can still cover this later window.
     let predecessor = if needs_anchor && from > 0 && budget.saturating_sub(used.charge) > 1 {
-        let (hash, requests) = read_predecessor(source, owner, from - 1).await;
+        let (hash, requests) = read_predecessor(source, owner, from - 1).await?;
         used.read(requests);
         hash
     } else {

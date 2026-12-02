@@ -16,6 +16,9 @@ pub enum RpcError {
     },
     #[error("RPC request budget exhausted at range ending {upper}")]
     Budget { upper: u64, requests: usize },
+    /// The provider explicitly returned a null result for this numbered block.
+    #[error("eth_getBlockByNumber {0} returned null")]
+    BlockUnavailable(u64),
     #[error("rpc transport: {0}")]
     Transport(String),
     #[error("rpc returned an error that carries no usable block range: {0}")]
@@ -222,6 +225,9 @@ impl<'a> Rpc<'a> {
                 json!([format!("0x{number:x}"), false]),
             )
             .await?;
+        if v.get("result") == Some(&Value::Null) && v.get("error").is_none() {
+            return Err(RpcError::BlockUnavailable(number));
+        }
         let block = v
             .get("result")
             .filter(|r| !r.is_null())

@@ -382,11 +382,14 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
         if change == "proof" {
             assert!(error.contains("proof moved"), "{error}");
             assert_eq!(
-                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.sale_input_change")
-                    .fetch_one(&db.pool)
-                    .await
-                    .unwrap(),
-                1
+                sqlx::query_as::<_, (i64, String)>(
+                    "SELECT through_block,through_hash FROM shop.sale_input_change
+                WHERE network='ethereum' AND indexer='nft'"
+                )
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+                (block as i64, chain.hash_of(block))
             );
             sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
             assert_eq!(

@@ -1782,7 +1782,7 @@ async fn rebuild(
         .await?
     {
         let (hash, spent) =
-            super::sale_history::read_predecessor(source, owner, casts::to_u64(start - 1)?).await;
+            super::sale_history::read_predecessor(source, owner, casts::to_u64(start - 1)?).await?;
         out.requests += spent;
         hash
     } else {

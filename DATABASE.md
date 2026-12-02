@@ -2890,7 +2890,10 @@ The fold groups payments by currency. UTC-day rows keep gross volume, counts, NA
 `shop.sale_input_change` holds at most one pending change per accounting input and network.
 The primary key serves the producer upsert and the network lookup before a refold. Each
 record links the epoch and revision at publication to the latest writer version and names
-the last unaffected block and its canonical hash. An operator rebuild of a later-deployed
+the last unaffected block and its canonical hash. A null hash records conflicting
+observations at the same predecessor height. This dispute survives later source writes
+until accounting replays. The producer also marks the history dirty from block zero
+so an older accounting binary discards the disputed block. An operator rebuild of a later-deployed
 input can retain sales from before that input's start. Historical repairs spend spare
 RPC budget on the predecessor. Within one epoch, an existing dirty block still bounds
 replay if a writer could not extend the version-linked record. A matching or earlier
@@ -2899,12 +2902,14 @@ and pending records under the publication cursor locks, and consumes the proof i
 transaction that replaces the affected suffix. Readers continue to use the published marker.
 
 If the provider lacks the optional predecessor, the operator rebuild and historical repair
-can still advance. If accounting cannot verify a required boundary witness, it replays
-from the network start. Publication still requires the ordinary canonical input and window
+can still advance. A null header response leaves the same-epoch dirty boundary
+usable. A cross-epoch gap starts full replay. A transport or provider error retries with
+the proof intact. Publication still requires the ordinary canonical input and window
 headers. When the history cannot be linked, accounting also replays from the network start. Its first
 transaction removes the old executions and recomputes affected UTC days and wallet totals.
 The index process exports `catalyst_index_sales_full_replays_total` by network and reason
-after the first replacement transaction commits. The reasons are `epoch_change`,
+after the first replacement transaction commits. A fresh installation counts its first
+publication under `missing_publication`. The reasons are `epoch_change`,
 `revision_without_boundary`, `missing_publication`, `incompatible_publication`,
 `boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.

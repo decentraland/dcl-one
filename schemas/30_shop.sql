@@ -585,7 +585,11 @@ CREATE TABLE shop.sale_input_change (
     end_epoch uuid NOT NULL,
     end_revision bigint NOT NULL,
     through_block bigint NOT NULL,
-    through_hash text CHECK (through_hash ~ '^0x[0-9a-f]{64}$'),
+    -- NULL records two conflicting observations of the same predecessor.
+    through_hash text,
+    CONSTRAINT sale_input_change_hash_shape CHECK (through_hash ~ '^0x[0-9a-f]{64}$'),
+    CONSTRAINT sale_input_change_indexer CHECK (indexer IN ('nft','sales','trade_events')),
+    CONSTRAINT sale_input_change_height CHECK (through_block >= 0),
     PRIMARY KEY (network, indexer),
     FOREIGN KEY (indexer, network) REFERENCES shop.chain_cursor (indexer, network) ON DELETE CASCADE
 );
