@@ -1987,7 +1987,7 @@ mod tests {
         let fixed = |width: f32, margin_left: f32, margin_right: f32| Style {
             size: Size {
                 width: length(width),
-                height: length(26.0),
+                height: length(26.0_f32),
             },
             flex_shrink: 0.0,
             margin: Rect {
@@ -2006,12 +2006,12 @@ mod tests {
                 Style {
                     size: Size {
                         width: auto(),
-                        height: length(58.0),
+                        height: length(58.0_f32),
                     },
                     align_items: Some(AlignItems::Center),
                     padding: Rect {
-                        left: length(18.0),
-                        right: length(26.0),
+                        left: length(18.0_f32),
+                        right: length(26.0_f32),
                         top: zero(),
                         bottom: zero(),
                     },
@@ -2024,7 +2024,7 @@ mod tests {
             .new_with_children(
                 Style {
                     size: Size {
-                        width: length(1280.0),
+                        width: length(1280.0_f32),
                         height: auto(),
                     },
                     justify_content: Some(JustifyContent::Center),
