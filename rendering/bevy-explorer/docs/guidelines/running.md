@@ -564,7 +564,8 @@ State, in every build:
   it first (`/photo_mode off`, the photo mode key), `settled` is `false` and `warning` says why. Refused, `{"refused", "cause"}`, before anything opens: a position
   more than 50 m from the player (`cause.limit` `reach`), a scene holding the camera
   (`cause.holder` `scene`), the player out of the world, or another pose still landing
-  (`cause.holder` `photo_mode --position`).
+  (`cause.holder` `photo_mode --position`). The debug panel's "Photo mode" section binds
+  `--position`, `--look-at` and `--fov` too, one flag an input.
 - `/take_photo [button|shortcut|console]`: a photo in photo mode, captured from the window, cut to
   the photo frame, encoded and uploaded to the camera-reel service; the reply is the same state,
   and a refusal names why (mode off, a photo in flight, the storage unknown or full, the capture
@@ -630,15 +631,19 @@ Movement:
   coordinates), `parcel`, `settled`, `settleMs`. A move to a point in the air has not settled until
   the player lands. When `--timeout-seconds` runs out first, `settled` is `false` and `warning`
   names what it waited for: the move, the landing or the stillness. It defaults to 10 s after the
-  duration and takes at most 300. A move another move replaces fails with `move cancelled` either
-  way.
+  duration, held to 300, and takes at most 300. `settled` says the player is still, not that the
+  scene there is ready: the move does not wait for a scene that has not loaded, and the player can
+  settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
+  replaces fails with `move cancelled` either way. The player removed while it waits fails with
+  `the player was removed`.
 - `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
   out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
   and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
-  `blending`, with `level` and `levelInEffect` named the same way). It is refused, `{"refused", "cause"}`, while photo mode holds the camera
+  `blending`, whose `level` and `levelInEffect` use the same names: `first_person`,
+  `third_person` and `drone`). It is refused, `{"refused", "cause"}`, while photo mode holds the camera
   (`cause.holder` `photo_mode`) and while a scene's camera mode area or virtual camera does
   (`cause.holder` `scene`, with the scene's `scene` title, `sceneHash` and the `mode` it holds:
-  a level or `cinematic`).
+  a level or `cinematic`). The debug panel's "Camera" section binds it as "Zoom level".
 
 Scene animations:
 

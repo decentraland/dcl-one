@@ -494,10 +494,21 @@ export interface Position {
   z: number
 }
 
+type Point = [number, number, number]
+
+/** A photo camera pose: at least one of `position`, `lookAt` and `fov`, since `timeoutSeconds`
+ *  alone bounds nothing and the engine refuses it. */
+export type PhotoCameraPose = ({ position: Point } | { lookAt: Point } | { fov: number }) & {
+  position?: Point
+  lookAt?: Point
+  fov?: number
+  timeoutSeconds?: number
+}
+
 /** What `/move_player_to --wait` reports once the player has landed and been still for 0.25 s, or
  *  once `timeoutSeconds` ran out (`settled: false` and a `warning` naming what it waited for: the
- *  move, the landing or the stillness). `position` is Decentraland
- *  world coordinates. */
+ *  move, the landing or the stillness). `position` is Decentraland world coordinates. `settled`
+ *  says the player is still, not that the scene there is ready, which `/teleport --wait` waits for. */
 export interface MoveReport {
   position: [number, number, number] | null
   parcel: [number, number] | null
@@ -883,12 +894,7 @@ export class Explorer {
    *  (10 to 120). Resolves once it is there, or after `timeoutSeconds` (5 by default) with
    *  `settled: false`. A pose photo mode cannot take rejects with `{"refused", "cause"}` as the
    *  error's output. */
-  placePhotoCamera(pose: {
-    position?: [number, number, number]
-    lookAt?: [number, number, number]
-    fov?: number
-    timeoutSeconds?: number
-  }): Promise<PhotoPoseState> {
+  placePhotoCamera(pose: PhotoCameraPose): Promise<PhotoPoseState> {
     let line = '/photo_mode'
     if (pose.position) line += ` --position ${pose.position.join(' ')}`
     if (pose.lookAt) line += ` --look-at ${pose.lookAt.join(' ')}`

@@ -372,6 +372,14 @@ describe('Explorer', () => {
     assert.deepEqual(await explorer.placePhotoCamera({ position: [8, 4, 8], lookAt: [8, 1, 16], fov: 40 }), placed)
     await explorer.placePhotoCamera({ lookAt: [-1, 0, 2], timeoutSeconds: 2 })
     assert.deepEqual(fake.lines, ['/photo_mode --position 8 4 8 --look-at 8 1 16 --fov 40', '/photo_mode --look-at -1 0 2 --timeout-seconds 2'])
+    // a pose names at least one of position, lookAt and fov; never called, only typechecked
+    const notPoses = () => {
+      // @ts-expect-error no pose flag
+      void explorer.placePhotoCamera({})
+      // @ts-expect-error a timeout alone bounds nothing
+      void explorer.placePhotoCamera({ timeoutSeconds: 2 })
+    }
+    assert.equal(typeof notPoses, 'function')
   })
 
   test('connectedPlayers is empty on the no-players text', async () => {
