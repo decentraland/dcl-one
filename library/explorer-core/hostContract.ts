@@ -1,7 +1,7 @@
 // What each HUD host supplies through the `@hud-host` alias: the behaviours that differ between the
 // Explorer's own HUD (rendering/bevy-explorer/source/react-web) and the Sites /play host. Each host
 // maps `@hud-host` to a module implementing this contract (react-web/src/host.ts,
-// apps/ui3/src/play/host.ts), so the shared HUD code stays one copy.
+// apps/bevy-explorer/src/play/host.ts), so the shared HUD code stays one copy.
 import type { LoginDriver } from './engine/driver'
 import type { LaunchOptions } from './lib/webParams'
 
@@ -116,6 +116,18 @@ export interface HostCredits {
   onChange(fn: () => void): () => void
 }
 
+/** The player's Credits balance, where the host's page can read it as the signed-in account (Sites /play). */
+export interface HostCredits {
+  /** The signed-in account's whole Credits; null where there is none to show (nobody signed in, a guest) and on any failure. */
+  balance(): Promise<number | null>
+  /** Calls `fn` when the balance may have changed; returns the unsubscribe. */
+  onChange(fn: () => void): () => void
+  /** Whether this session can buy Credits in the host's own dialog; false on any failure. */
+  canBuy(): Promise<boolean>
+  /** Opens the host's Buy Credits dialog, which lists the packs, opens the payment page and watches the order. */
+  buy(input?: 'pointer' | 'keyboard'): Promise<void>
+}
+
 export interface HudHost {
   /** The URL this host loads a profile image from: the native HUD routes profile images through its
    *  own proxy, the web hosts load them as given. */
@@ -177,8 +189,7 @@ export interface HudHost {
   /** Whether the engine ended its own run (react-web's benchmark autopilot): the bridge scene went
    *  with it, so its silence is no fault. */
   engineExited(): boolean
-  /** Set the bridge session id the engine forwards to the scene sandbox, before it boots (/play's
-   *  editor embed uses the editor's); a no-op where the host has none. */
+  /** Set the bridge session id the engine forwards to the scene sandbox, before it boots; a no-op where the host has none. */
   seedBridgeSession(): void
   /** The web engine's launch for this entry url. */
   engineLaunch(params: URLSearchParams): EngineLaunch
