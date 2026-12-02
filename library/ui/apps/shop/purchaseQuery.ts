@@ -216,12 +216,24 @@ export function useCartReconciliations(buyer: string | null): readonly ShopCartR
  * settled already (the row goes, and the shell is told); anything else, nothing may change yet (ReconcileStart).
  */
 export async function beginCartReconcile(receipt: ShopCartReceipt): Promise<ReconcileStart> {
-  const start = await inWorldCart.beginReconcile(receipt)
-  if (start === 'applied' || start === 'resolved') {
-    reconciled(receipt.operation)
-    await acknowledge(start === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
-  }
+  const start = await inWorldCart.beginReconcile(receipt, wanted(receipt))
+  await settledBy(receipt, start)
   return start
+}
+
+/** Asked again holding the cart's lock: the shell's acknowledgement of the part, heard meanwhile, ends any action on it. */
+const wanted = (receipt: ShopCartReceipt) => ({ stillWanted: () => !acknowledged.has(receipt.operation) })
+
+/**
+ * What an action on a part's row came to, said where it ends the row: settled already (`applied`, `already`, `resolved`:
+ * the shell is told, unless it acknowledged the part meanwhile) or acknowledged meanwhile (`superseded`).
+ */
+async function settledBy(receipt: ShopCartReceipt, result: string): Promise<void> {
+  if (result === 'superseded') return reconciled(receipt.operation)
+  if (result !== 'applied' && result !== 'already' && result !== 'resolved') return
+  reconciled(receipt.operation)
+  if (acknowledged.has(receipt.operation)) return
+  await acknowledge(result === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
 }
 
 /**
@@ -229,11 +241,8 @@ export async function beginCartReconcile(receipt: ShopCartReceipt): Promise<Reco
  * (InWorldCart.reconcileEdit): `applied` or `resolved`, the part is settled already, and the row goes.
  */
 export async function editCartReconcile(receipt: ShopCartReceipt, item: { contract: string; itemId: string }, quantity: number): Promise<ReconcileEdit> {
-  const edit = await inWorldCart.reconcileEdit(receipt, item, quantity)
-  if (edit === 'applied' || edit === 'resolved') {
-    reconciled(receipt.operation)
-    await acknowledge(edit === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
-  }
+  const edit = await inWorldCart.reconcileEdit(receipt, item, quantity, wanted(receipt))
+  await settledBy(receipt, edit)
   return edit
 }
 
@@ -242,11 +251,9 @@ export async function editCartReconcile(receipt: ShopCartReceipt, item: { contra
  * shell told. False when it stays open (the cart changed, or a change is still waiting for storage, or it couldn't be kept).
  */
 export async function confirmCartReconcile(receipt: ShopCartReceipt, confirmed: readonly ShopLine[]): Promise<boolean> {
-  const outcome = await inWorldCart.resolveReceipt(receipt, confirmed)
-  if (outcome !== 'resolved' && outcome !== 'already') return false
-  reconciled(receipt.operation)
-  await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
-  return true
+  const outcome = await inWorldCart.resolveReceipt(receipt, confirmed, wanted(receipt))
+  await settledBy(receipt, outcome)
+  return outcome === 'resolved' || outcome === 'already' || outcome === 'superseded'
 }
 
 /** What an operation has come to that the page acts on, each once per operation: it succeeded, and the choice from its success dialog. */

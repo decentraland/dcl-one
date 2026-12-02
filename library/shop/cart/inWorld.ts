@@ -126,14 +126,19 @@ export interface CartReceipt {
 export type ReceiptOutcome = "applied" | "already" | "resolved" | "reconcile" | "unread" | "unkept" | "deferred" | "changed" | "superseded";
 
 /** What a quantity change made from a part's reconciliation came to (InWorldCart.reconcileEdit). */
-export type ReconcileEdit = "edited" | "applied" | "resolved" | "unread" | "unkept" | "deferred";
+export type ReconcileEdit = "edited" | "applied" | "resolved" | "unread" | "unkept" | "deferred" | "superseded";
+
+/** What every receipt action may be asked again holding the lock: whether its caller still wants it (see `superseded`). */
+export interface ReceiptOptions {
+  stillWanted?: () => boolean;
+}
 
 /**
  * Where settling a part by hand can start from: `ready` (marked started, or started already with nothing proving it was
  * taken out: the buyer may change the cart), `applied` or `resolved` (it is settled already: the row is stale), or nothing
  * done: `unread`, `unkept`, `deferred` (see ReceiptOutcome).
  */
-export type ReconcileStart = "ready" | "applied" | "resolved" | "unread" | "unkept" | "deferred";
+export type ReconcileStart = "ready" | "applied" | "resolved" | "unread" | "unkept" | "deferred" | "superseded";
 
 const keyOf = (account: string | null): string => KEY_PREFIX + (account ?? GUEST);
 /** An address as this page keeps them: lowercase. */
@@ -265,24 +270,24 @@ export interface InWorldCart {
    * is the marker), then `applied` is written. A marker already `started` is a write this page can't prove: the cart's own
    * record holding its id proves it was taken out; nothing proves it wasn't, and then the buyer checks the cart.
    */
-  applyReceipt(receipt: CartReceipt, opts?: { stillWanted?: () => boolean }): Promise<ReceiptOutcome>;
+  applyReceipt(receipt: CartReceipt, opts?: ReceiptOptions): Promise<ReceiptOutcome>;
   /**
    * A change of one of a part's items from its reconciliation, made under the lock against the cart as storage holds it now:
    * the item set to `quantity` (none: it goes). Only while the part is open (`started`); a read storage refuses writes
    * nothing, and a write it refuses is dropped, never replayed later, so the row stays open to try again (ReconcileEdit).
    */
-  reconcileEdit(receipt: CartReceipt, item: { contract: string; itemId: string }, quantity: number): Promise<ReconcileEdit>;
+  reconcileEdit(receipt: CartReceipt, item: { contract: string; itemId: string }, quantity: number, opts?: ReceiptOptions): Promise<ReconcileEdit>;
   /**
    * Before the buyer changes the cart to settle a part by hand: `started` written (and read back) where there is no
    * marker, so a delivery of the part meanwhile, however it is timed, takes nothing out (ReconcileStart).
    */
-  beginReconcile(receipt: CartReceipt): Promise<ReconcileStart>;
+  beginReconcile(receipt: CartReceipt, opts?: ReceiptOptions): Promise<ReconcileStart>;
   /**
    * The buyer settled a part by hand, confirming the cart holds `confirmed` of its items: `resolved` written only once storage
    * itself holds exactly those quantities, with no change of this page's still waiting (else `changed`), so nothing of it is
    * ever taken out on its own afterwards (see ReceiptOutcome).
    */
-  resolveReceipt(receipt: CartReceipt, confirmed: readonly ShopLine[]): Promise<ReceiptOutcome>;
+  resolveReceipt(receipt: CartReceipt, confirmed: readonly ShopLine[], opts?: ReceiptOptions): Promise<ReceiptOutcome>;
   /** Whether this page's cart lock holds across the origin's tabs: receipts are taken only then. */
   crossTab(): boolean;
 }
@@ -681,7 +686,7 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "applied")) ? "already" : "unkept";
   };
 
-  const applyReceipt = (receipt: CartReceipt, opts: { stillWanted?: () => boolean } = {}): Promise<ReceiptOutcome> =>
+  const applyReceipt = (receipt: CartReceipt, opts: ReceiptOptions = {}): Promise<ReceiptOutcome> =>
     lock((): ReceiptOutcome => {
       if (!crossTab()) return "deferred";
       // Asked again holding the lock: an acknowledgement that came while it waited for it ends it before any write.
@@ -717,9 +722,10 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return started && writeReceipts(buyer, started, op, markerOf(receipt, "applied")) ? "applied" : "unkept";
     });
 
-  const beginReconcile = (receipt: CartReceipt): Promise<ReconcileStart> =>
+  const beginReconcile = (receipt: CartReceipt, opts: ReceiptOptions = {}): Promise<ReconcileStart> =>
     lock((): ReconcileStart => {
       if (!crossTab()) return "deferred";
+      if (opts.stillWanted?.() === false) return "superseded";
       const buyer = receipt.buyer.toLowerCase();
       const record = receiptsOf(buyer);
       if (!record) return "unread";
@@ -736,9 +742,10 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "started")) ? "ready" : "unkept";
     });
 
-  const resolveReceipt = (receipt: CartReceipt, confirmed: readonly ShopLine[]): Promise<ReceiptOutcome> =>
+  const resolveReceipt = (receipt: CartReceipt, confirmed: readonly ShopLine[], opts: ReceiptOptions = {}): Promise<ReceiptOutcome> =>
     lock((): ReceiptOutcome => {
       if (!crossTab()) return "deferred";
+      if (opts.stillWanted?.() === false) return "superseded";
       const buyer = receipt.buyer.toLowerCase();
       const record = receiptsOf(buyer);
       if (!record) return "unread";
@@ -760,9 +767,12 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "resolved")) ? "resolved" : "unkept";
     });
 
-  const reconcileEdit = (receipt: CartReceipt, item: { contract: string; itemId: string }, quantity: number): Promise<ReconcileEdit> =>
+  const reconcileEdit = (receipt: CartReceipt, item: { contract: string; itemId: string }, quantity: number, opts: ReceiptOptions = {}): Promise<ReconcileEdit> =>
     lock((): ReconcileEdit => {
       if (!crossTab()) return "deferred";
+      if (opts.stillWanted?.() === false) return "superseded";
+      // A whole number of units, none to take the line out: anything else changes nothing.
+      if (!Number.isSafeInteger(quantity) || quantity < 0) return "unkept";
       const buyer = receipt.buyer.toLowerCase();
       const target = { contract: item.contract.toLowerCase(), itemId: item.itemId };
       if (!receipt.items.some((i) => sameItem({ contract: i.contract.toLowerCase(), itemId: i.itemId }, target))) return "unkept";
@@ -780,14 +790,12 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       const changes = pending.get(keyOf(buyer));
       const base = changes?.length ? changes.reduce((r, change) => change(r) ?? r, held) : held;
       const at = base.lines.findIndex((l) => sameItem(l, target));
-      if (at < 0 && quantity <= 0) return "edited";
-      if (at < 0) return "unkept";
-      const q = Math.floor(quantity);
+      if (at < 0 && quantity > 0) return "unkept";
       const next: CartRecord =
-        q <= 0
-          ? { ...base, lines: base.lines.filter((_, i) => i !== at) }
-          : (withQuantity(base, target, q) ?? base);
-      if (next === base) return "edited";
+        at < 0 ? base : quantity === 0 ? { ...base, lines: base.lines.filter((_, i) => i !== at) } : (withQuantity(base, target, quantity) ?? base);
+      // Already as asked in what storage holds: nothing to write. As asked only through this page's changes storage didn't
+      // take yet: they are written now, or it isn't edited (and they stay this page's, as they were).
+      if (next === held) return "edited";
       if (!commitRecord(buyer, next)) return "unkept";
       if (buyer === account) refresh();
       return "edited";

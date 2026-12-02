@@ -322,6 +322,46 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     expect(JSON.parse(s.data.get(RECEIPTS_KEY)!).markers[PART].state).toBe("applied");
   });
 
+  it("ends every manual action the shell acknowledged meanwhile, holding the lock, with nothing written", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    const marker = s.data.get(RECEIPTS_KEY);
+    const cartBytes = s.data.get(CART_KEY);
+    const gone = { stillWanted: () => false };
+    expect(await c.beginReconcile(receipt({ operation: opId(5) }), gone)).toBe("superseded");
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1, gone)).toBe("superseded");
+    expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 2 }], gone)).toBe("superseded");
+    expect(s.data.get(RECEIPTS_KEY)).toBe(marker);
+    expect(s.data.get(CART_KEY)).toBe(cartBytes);
+  });
+
+  it("writes a reconciliation edit's quantity seen only through this page's untaken change, or says it isn't edited", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    s.failWrite.set(CART_KEY, 1);
+    await c.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
+    expect(units(c)).toBe(1);
+    // Storage refuses again: not edited, and the page keeps its change as it was.
+    s.failWrite.set(CART_KEY, 1);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("unkept");
+    expect([units(c), units(tab(s))]).toEqual([1, 2]);
+    // Storage takes it now: written, and what the buyer confirms is what it holds.
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("edited");
+    expect(units(tab(s))).toBe(1);
+    expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("resolved");
+  });
+
+  it("changes nothing for a quantity that isn't a whole number of units", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    const cartBytes = s.data.get(CART_KEY);
+    for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, bad)).toBe("unkept");
+    expect(s.data.get(CART_KEY)).toBe(cartBytes);
+    expect(units(tab(s))).toBe(2);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 0)).toBe("edited");
+    expect(units(tab(s))).toBe(0);
+  });
+
   it("finds a start the cart's own record proves taken out when a row begins, and marks it", async () => {
     let writes = 0;
     const setItem = s.storage.setItem;

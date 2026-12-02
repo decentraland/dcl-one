@@ -22,7 +22,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
-import { useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
+import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -496,6 +496,39 @@ describe('the in-world Shop’s cart', () => {
       emit({ operation: OP(10), state: 'succeeded', cartReceipt: receipt(OP(10), { acked: true }) })
       open()
       await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+      expect(acks()).toHaveLength(0)
+    })
+
+    it('ends a row action queued behind the lock once the shell acknowledges the part: nothing changes, nothing is told', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      const rows = renderHook(() => useCartReconciliations(BUYER))
+      const actions = [
+        (r: ReturnType<typeof receipt>) => beginCartReconcile(r as never),
+        (r: ReturnType<typeof receipt>) => editCartReconcile(r as never, { contract: CONTRACT, itemId: '1' }, 1),
+        (r: ReturnType<typeof receipt>) => confirmCartReconcile(r as never, [{ contract: CONTRACT, itemId: '1', quantity: 1 }])
+      ]
+      for (const [i, action] of actions.entries()) {
+        const op = OP(20 + i)
+        const r = receipt(op, { auto: false })
+        emit({ operation: op, state: 'succeeded', cartReceipt: r })
+        await waitFor(() => expect(rows.result.current.map((x) => x.operation)).toContain(op))
+        if (i > 0) expect(await beginCartReconcile(r as never)).toBe('ready')
+        const marker = localStorage.getItem(`dcl-inworld-shop:cart-receipts:v1:${BUYER}`)
+        let open!: () => void
+        const gate = new Promise<void>((resolve) => (open = resolve))
+        Object.defineProperty(navigator, 'locks', { value: { request: <T,>(_n: string, fn: () => T): Promise<T> => gate.then(fn) }, configurable: true })
+        const queued = action(r)
+        emit({ operation: op, state: 'succeeded', cartReceipt: receipt(op, { acked: true }) })
+        open()
+        const result = await queued
+        expect([true, 'superseded']).toContain(result)
+        Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
+        expect(localStorage.getItem(`dcl-inworld-shop:cart-receipts:v1:${BUYER}`)).toBe(marker)
+        expect(rows.result.current.map((x) => x.operation)).not.toContain(op)
+      }
       expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
       expect(acks()).toHaveLength(0)
     })
