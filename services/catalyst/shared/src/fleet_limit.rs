@@ -318,8 +318,13 @@ mod tests {
         Some(base + chrono::Duration::seconds(seconds))
     }
 
+    /// An hour ahead, at the microsecond precision PostgreSQL stores: the
+    /// tests compare the stored `full_at` with times derived from it.
     fn base() -> NaiveDateTime {
-        (chrono::Utc::now() + chrono::Duration::hours(1)).naive_utc()
+        use chrono::Timelike;
+        let at = (chrono::Utc::now() + chrono::Duration::hours(1)).naive_utc();
+        at.with_nanosecond(at.nanosecond() / 1_000 * 1_000)
+            .expect("a truncated nanosecond is in range")
     }
 
     async fn full_at(pool: &PgPool, scope: &str, key: &str) -> Option<NaiveDateTime> {
