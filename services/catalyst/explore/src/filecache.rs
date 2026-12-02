@@ -34,6 +34,9 @@ const EVICT_MIN_AGE: Duration = Duration::from_secs(3600);
 const SWEEP_MAX_AGE: Duration = Duration::from_secs(86400);
 const EVICT_MIN_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_DEPTH: usize = 8;
+/// Failed reads in a row after which an entry is taken for unreadable for good.
+const READ_FAILURES_BEFORE_EVICTION: u32 = 3;
+const MAX_TRACKED_READ_FAILURES: usize = 1024;
 
 pub struct FileCache {
     root: PathBuf,
@@ -43,6 +46,8 @@ pub struct FileCache {
     touched: Mutex<HashSet<String>>,
     evicting: AtomicBool,
     last_evict: Mutex<Option<Instant>>,
+    /// Consecutive failed reads per entry, bounded by [`MAX_TRACKED_READ_FAILURES`].
+    read_failures: Mutex<HashMap<String, u32>>,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -73,6 +78,7 @@ impl FileCache {
             touched: Mutex::new(HashSet::new()),
             evicting: AtomicBool::new(false),
             last_evict: Mutex::new(None),
+            read_failures: Mutex::new(HashMap::new()),
         }
     }
 
@@ -155,21 +161,62 @@ impl FileCache {
     }
 
     /// The entry's bytes; `None` when absent or unreadable. A failed read
-    /// (which may be transient) keeps the file: only a caller that finds
-    /// the bytes bad evicts it ([`Supply::discard`]).
+    /// (which may be transient) keeps the file: a caller that finds the
+    /// bytes bad evicts it ([`Supply::discard`]), and so does the
+    /// [`READ_FAILURES_BEFORE_EVICTION`]th failed read in a row, since an
+    /// entry that never reads (a directory in its place, lost permissions)
+    /// would otherwise fail every request for good.
     pub async fn read_hit(&self, rel: &str) -> Option<Vec<u8>> {
         let path = self.path(rel)?;
         match tokio::fs::read(&path).await {
             Ok(bytes) => {
+                self.read_failures.lock().remove(rel);
                 self.note_access(rel);
                 Some(bytes)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.read_failures.lock().remove(rel);
+                None
+            }
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "cache entry unreadable, answering a miss");
+                if self.note_read_failure(rel) {
+                    tracing::warn!(path = %path.display(), error = %e, "cache entry unreadable again, evicting");
+                    let _ = self.evict_path(&path);
+                } else {
+                    tracing::warn!(path = %path.display(), error = %e, "cache entry unreadable, answering a miss");
+                }
                 None
             }
         }
+    }
+
+    /// Counts a failed read of `rel`, answering whether it is the one that
+    /// evicts the entry. A full table forgets its counts rather than grow.
+    fn note_read_failure(&self, rel: &str) -> bool {
+        let mut failures = self.read_failures.lock();
+        if failures.len() >= MAX_TRACKED_READ_FAILURES && !failures.contains_key(rel) {
+            failures.clear();
+        }
+        let count = failures.entry(rel.to_string()).or_insert(0);
+        *count += 1;
+        if *count >= READ_FAILURES_BEFORE_EVICTION {
+            failures.remove(rel);
+            return true;
+        }
+        false
+    }
+
+    /// Moves whatever is at `path`, a file or a directory, out of the store
+    /// and removes it.
+    fn evict_path(&self, path: &Path) -> std::io::Result<()> {
+        let target = self.evicted_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::rename(path, &target)?;
+        if target.is_dir() {
+            let _ = std::fs::remove_dir_all(&target);
+        } else {
+            let _ = std::fs::remove_file(&target);
+        }
+        Ok(())
     }
 
     /// Writes `bytes` to a temporary file (fsynced) and renames it into place.
@@ -748,6 +795,12 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&unreadable).unwrap();
         assert!(store.read_hit("0/k").await.is_none());
         assert!(unreadable.is_dir());
+        // An entry that keeps failing is unreadable for good and goes, so a
+        // refetch can land in its place.
+        for _ in 1..READ_FAILURES_BEFORE_EVICTION {
+            assert!(store.read_hit("0/k").await.is_none());
+        }
+        assert!(!unreadable.exists());
 
         put(&store, "0/bad", 4, Duration::ZERO);
         let supply = Supply::<String>::new(store.clone(), MEM);

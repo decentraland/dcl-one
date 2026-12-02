@@ -279,9 +279,10 @@ pub struct ImpostersConfig {
     /// community imposter CDN in the mirror posture), with the bake queue
     /// under `bake/`. Each process sweeps and evicts it on its own, so it is
     /// kept local to the process, and a local store refills from the
-    /// upstream when one is set. A shared one would need that maintenance
-    /// run as one leased job, and the baker a guard against running without
-    /// job leases.
+    /// upstream when one is set. A store shared between processes is not
+    /// supported: it would need that maintenance run as one leased job, and
+    /// the baker a guard against running without job leases, and neither
+    /// exists.
     #[arg(
         long,
         env = "BVIMPOSTERS_STORE_ROOT",
