@@ -408,4 +408,58 @@ describe('the in-world Shop’s cart', () => {
     renderShop()
     await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
   })
+
+  describe('a mixed checkout part, which leaves the cart by its receipt', () => {
+    const receipt = (op: string, over: Record<string, unknown> = {}) => ({ buyer: BUYER, operation: op, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], boughtAt: Date.now(), acked: false, auto: true, ...over })
+    const acks = () => shell.request.mock.calls.filter(([method]) => method === 'shop.cartApplied' || method === 'shop.cartResolved')
+
+    beforeEach(() => {
+      serveCatalogue()
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true })
+      const usual = shell.request.getMockImplementation()!
+      shell.request.mockImplementation(async (method: string, params?: unknown) => (method === 'shop.cartApplied' || method === 'shop.cartResolved' ? { v: 1 } : usual(method, params)))
+    })
+
+    it('takes it out once, however often it is heard, and tells the shell once it is kept', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      emit({ operation: OP(5), state: 'succeeded', cartReceipt: receipt(OP(5)) })
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await waitFor(() => expect(acks()).toEqual([['shop.cartApplied', { v: 1, operation: OP(5) }]]))
+      emit({ operation: OP(5), state: 'succeeded', cartReceipt: receipt(OP(5)) })
+      await waitFor(() => expect(acks()).toHaveLength(2))
+      expect(cartButton()).toHaveAccessibleName('Cart, 1 item')
+      expect(acks()[1]).toEqual(['shop.cartApplied', { v: 1, operation: OP(5) }])
+    })
+
+    it('does nothing for a part the shell already has acknowledged', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      emit({ operation: OP(6), state: 'succeeded', cartReceipt: receipt(OP(6), { acked: true }) })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+      expect(acks()).toHaveLength(0)
+    })
+
+    it('takes nothing out of a part past its window, and tells the shell nothing', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      emit({ operation: OP(7), state: 'succeeded', cartReceipt: receipt(OP(7), { auto: false }) })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+      expect(acks()).toHaveLength(0)
+    })
+
+    it('says it takes receipts on CHECKOUT, to a shell whose capabilities say it delivers them', async () => {
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true })))
+    })
+  })
 })

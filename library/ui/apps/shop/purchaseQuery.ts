@@ -6,9 +6,13 @@
 // dialog are acted on once per operation, however often its event or shop.status repeats them, and the
 // items' handling never acts on a NAME's. Outside the shell (the UI-only mock, a credentialless embed)
 // nothing can be bought here, and the page sends the buyer to the web Shop instead.
+//
+// A part of a cart's checkout paid with Credits and MANA together comes with a receipt instead of `cart`: it leaves the
+// cart on a durable marker (InWorldCart.applyReceipt), and the shell is told once it did (shop.cartApplied), or once the
+// buyer settled it by hand from the cart (shop.cartResolved), which a part past its window needs.
 
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { ManaWei } from '@shop/model/money'
 import { inShell, onShellMessage, shellRequest } from '@explorer-core/lib/shell'
@@ -24,6 +28,7 @@ import {
   type ShopBuyNameRequest,
   type ShopBuyRequest,
   type ShopCapabilities,
+  type ShopCartReceipt,
   type ShopItemOperation,
   type ShopLine,
   type ShopNamesMode,
@@ -138,7 +143,75 @@ export interface ShopNameActions {
  * transaction bought), once per operation however often it is heard.
  */
 function leaveCart(op: ShopItemOperation): void {
+  if (op.cartReceipt) return receive(op.cartReceipt)
   if (op.state === 'succeeded' && op.cart && op.buyer) void inWorldCart.applyPurchase(op.buyer, op.operation, op.items)
+}
+
+/** The parts the buyer settles by hand from the cart (`reconcile`), by operation, while this page is up. */
+const toReconcile = new Map<string, ShopCartReceipt>()
+const reconcileListeners = new Set<() => void>()
+let reconcileSnapshot: readonly ShopCartReceipt[] = []
+const publishReconcile = (): void => {
+  reconcileSnapshot = [...toReconcile.values()]
+  reconcileListeners.forEach((listener) => listener())
+}
+const reconciled = (operation: string): void => {
+  if (toReconcile.delete(operation)) publishReconcile()
+}
+/** Parts being taken now: a second delivery of one meanwhile waits for the next. */
+const receiving = new Set<string>()
+
+const acknowledge = (method: typeof SHOP_METHODS.cartApplied | typeof SHOP_METHODS.cartResolved, operation: string): Promise<void> =>
+  shellRequest(method, { v: SHOP_PROTOCOL, operation }).then(
+    () => {},
+    (e: unknown) => console.warn(`[shop] the shell didn't take ${method} for ${operation}`, e)
+  )
+
+/**
+ * A part's receipt, as delivered: acknowledged by the shell already, nothing to do (and nothing to settle by hand any more);
+ * else taken out of the cart once (InWorldCart.applyReceipt) and the shell told, or kept for the buyer to settle by hand.
+ * Nothing is acknowledged that storage didn't keep: a part left `unread` or `unkept` is taken again at its next delivery.
+ */
+function receive(receipt: ShopCartReceipt): void {
+  if (receipt.acked) return reconciled(receipt.operation)
+  if (receiving.has(receipt.operation)) return
+  receiving.add(receipt.operation)
+  void inWorldCart
+    .applyReceipt(receipt)
+    .then(async (outcome) => {
+      if (outcome === 'applied' || outcome === 'already') await acknowledge(SHOP_METHODS.cartApplied, receipt.operation)
+      else if (outcome === 'resolved') await acknowledge(SHOP_METHODS.cartResolved, receipt.operation)
+      else if (outcome === 'reconcile' && !toReconcile.has(receipt.operation)) {
+        toReconcile.set(receipt.operation, receipt)
+        publishReconcile()
+      }
+    })
+    .catch((e: unknown) => console.warn('[shop] a cart receipt could not be taken', e))
+    .finally(() => receiving.delete(receipt.operation))
+}
+
+/** The parts of `buyer`'s mixed checkouts to settle by hand from the cart: bought, and not taken out of it on their own. */
+export function useCartReconciliations(buyer: string | null): readonly ShopCartReceipt[] {
+  const all = useSyncExternalStore(
+    (listener) => {
+      reconcileListeners.add(listener)
+      return () => reconcileListeners.delete(listener)
+    },
+    () => reconcileSnapshot
+  )
+  return buyer == null ? [] : all.filter((r) => r.buyer === buyer.toLowerCase())
+}
+
+/** Before the buyer changes the cart from a part's reconciliation: false when the cart couldn't keep that it began. */
+export const beginCartReconcile = (receipt: ShopCartReceipt): Promise<boolean> => inWorldCart.beginReconcile(receipt)
+
+/** The buyer confirmed the cart is right for a part: it is settled by hand, and the shell told. False when it couldn't be kept. */
+export async function confirmCartReconcile(receipt: ShopCartReceipt): Promise<boolean> {
+  const outcome = await inWorldCart.resolveReceipt(receipt)
+  if (outcome !== 'resolved' && outcome !== 'already') return false
+  await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
+  reconciled(receipt.operation)
+  return true
 }
 
 /** What an operation has come to that the page acts on, each once per operation: it succeeded, and the choice from its success dialog. */
@@ -209,7 +282,9 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
   }, [queryClient])
   const request = useCallback(async (items: ShopLine[], cart: boolean, input?: PressedWith): Promise<ShopOpening> => {
     if (!inShell || items.length === 0) return 'unavailable'
-    const request: ShopBuyRequest = { v: SHOP_PROTOCOL, items, method: 'credits', ...(cart ? { cart: true as const } : {}), ...(input ? { input } : {}) }
+    // Receipts are said to take only to a shell that delivers them: an older one refuses a field it doesn't know.
+    const receipts = cart && queryClient.getQueryData(purchaseQueries.capabilities().queryKey)?.cartReceipts === true
+    const request: ShopBuyRequest = { v: SHOP_PROTOCOL, items, method: 'credits', ...(cart ? { cart: true as const } : {}), ...(receipts ? { receipts: true as const } : {}), ...(input ? { input } : {}) }
     try {
       versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buy, request, BUY_TIMEOUT_MS))
       return 'opened'
