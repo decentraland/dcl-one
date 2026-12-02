@@ -761,7 +761,8 @@ async fn stored_content_hash_of_absent_id_is_none() {
 /// The moderation guard: a listed hash is a miss on every read that hands
 /// out bytes or their metadata, on both halves of the projection, while the
 /// presence probes keep seeing the file; the entity-aware read refuses on
-/// the entity too; a listed id that is no CID is a miss, not an `InvalidId`.
+/// the entity too. Point reads reject malformed CIDs before moderation, even
+/// when the malformed string appears in a denylist.
 #[tokio::test]
 async fn a_withheld_hash_is_absent_to_every_byte_read_and_present_to_the_probes() {
     let (tmp, storage) = fresh("withheld").await;
@@ -829,7 +830,11 @@ async fn a_withheld_hash_is_absent_to_every_byte_read_and_present_to_the_probes(
     );
 
     storage.denylist().operator_insert("not a cid");
-    assert!(storage.retrieve("not a cid").await.unwrap().is_none());
+    assert!(matches!(
+        storage.retrieve("not a cid").await,
+        Err(StorageError::InvalidId(_))
+    ));
+    assert!(storage.open("not a cid").await.unwrap().is_none());
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
@@ -1434,6 +1439,11 @@ async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
     );
     assert_eq!(storage.denylist().authority_statement_count(), 1);
     for invalid in ["invalid", "../secret", ""] {
+        storage.denylist().operator_insert(invalid);
+        assert!(matches!(
+            storage.retrieve(invalid).await,
+            Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_))
+        ));
         assert!(storage.check(invalid).await.is_err());
         assert!(storage.open(invalid).await.unwrap().is_none());
     }
