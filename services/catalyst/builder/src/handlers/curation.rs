@@ -496,10 +496,14 @@ mod tests {
     /// Creator Hub curator seat.
     #[tokio::test]
     async fn a_queue_it_cannot_list_answers_the_committee_with_collections_null() {
-        use crate::tests::support::{FakeCommittee, committee_index, state_without_db};
+        use crate::tests::support::{FakeCommittee, committee_index, own_pool, state_over_with};
 
         const MEMBER: &str = "0x00000000000000000000000000000000000000bb";
+        let Some(pool) = own_pool(2).await else {
+            return;
+        };
         let fake = FakeCommittee::with(&[MEMBER]);
+        fake.publish(&pool).await;
         let one = committee_index(&fake).await;
         let both = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
             eth_collections_subgraph_url: one.settings.matic_collections_subgraph_url.clone(),
@@ -508,7 +512,8 @@ mod tests {
         both.allow_loopback_for_tests();
 
         for market in [one, both] {
-            let state = state_without_db(Some(market)).await;
+            let state =
+                state_over_with(pool.clone(), Some(market), crate::Settings::default()).await;
             let answer = get_curation_collections(State(state), Admin::for_tests())
                 .await
                 .expect("the committee is answered")

@@ -69,8 +69,10 @@ Every chain source the builder reads must serve that chain:
   chain.
 - The Polygon collections subgraph and, on Amoy, the third-party registry
   subgraph: the node can't check which chain a subgraph indexes, so the
-  rarities, the curation committee and Amoy's third-party registry follow
-  whatever chain those subgraphs index.
+  rarities and Amoy's third-party registry follow whatever chain those
+  subgraphs index.
+- The curation committee is the node's own committee index, read at the
+  published block of the cursor bound to the builder's chain.
 - On Polygon the third-party registry is the node's own registry index,
   which is bound to chain 137.
 
@@ -80,7 +82,7 @@ collections subgraph only:
 
 | Subgraph | Setting that overrides it | Mainnet (Polygon) | Sepolia (Amoy) |
 | --- | --- | --- | --- |
-| Collections (rarities, committee) | `MATIC_COLLECTIONS_SUBGRAPH_URL` | `https://subgraph.decentraland.org/collections-matic-mainnet` | `https://subgraph.decentraland.org/collections-matic-amoy` |
+| Collections (rarities) | `MATIC_COLLECTIONS_SUBGRAPH_URL` | `https://subgraph.decentraland.org/collections-matic-mainnet` | `https://subgraph.decentraland.org/collections-matic-amoy` |
 | Third-party registry (providers, slot cheque receipts) | `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` | not read: the registry index answers | `https://subgraph.decentraland.org/tpr-matic-amoy` |
 
 A setting set to a URL wins; a setting set empty reads no subgraph, which
@@ -98,20 +100,22 @@ and published items keep their URNs.
 
 The builder derives a collection's published and approved state and its
 roles from the shop's Polygon collections copy on the same node, and reads
-the curation committee from the Polygon collections subgraph.
+the curation committee from the shop's committee index on that node.
 
 - `MARKETPLACE_MIRRORS_ENABLED` with `MATIC_COLLECTIONS_SUBGRAPH_URL`: the
   collections mirror. Until its first complete pass, listings and bodies
   answer 503; once a pass is more than 30 minutes old, saves, deletes and a
   publish answer 503.
-- The collections subgraph (see "Network"), read for the committee: the
-  accounts it marks `isCommitteeMember`, in pages of 1,000. A write's decision takes a
-  read that started after the decision began; a read-only decision also
-  takes one that started up to 5 seconds before it. While the subgraph is
-  set empty, unreadable, or answers a malformed account or more than 1,000
-  members, every decision that needs the committee answers 503. The builder
-  doesn't need the shop's committee index
-  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`).
+- The shop's committee index on the same node
+  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on, with a Polygon JSON-RPC for its
+  walk, caught up and publishing), read for the committee: the wallets its
+  newest `MemberSet` logs set, at the published block of the cursor bound to
+  the builder's chain. A read-only decision takes a read that started up to
+  5 seconds before it; a write decides again inside its own transaction,
+  reading the index there. While the index is off, catching up, quarantined,
+  diverged, walking another chain, its publication older than 30 minutes, or
+  it holds more than 1,000 members, every decision that needs the committee
+  answers 503, never an empty committee.
 - `BUILDER_POLYGON_RPC_URL`: an `https` JSON-RPC of the builder's Polygon
   chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
   rarities' prices and checks a collection's contract before a save that
@@ -307,7 +311,7 @@ step, or a bound of the review, validator or outside-service areas).
 | Rows the committee's collection listing or the public search answers | 1,000 | `collections::listing::COMMITTEE_CAP` |
 | Rows an address's collection listing answers | 5,000 | `collections::listing::ADDRESS_CAP` |
 | How long before a read-only decision a third-party registry or committee read may have started and still answer it (a write's decision takes only a read that started after it began) | 5 seconds | `kept::READ_WINDOW` |
-| Committee members a read of the collections subgraph accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
+| Committee members a read of the committee index accepts; past it, committee decisions answer 503 | 1,000 | `committee::MAX_MEMBERS` |
 | Characters of a collection search's `q` | 256 | `collections::listing::Q_MAX` |
 | Assignees a collection listing filters by | 20 | `collections::listing::MAX_ASSIGNEES` |
 | Tags a collection listing filters by | 5 | `collections::listing::MAX_TAGS` |

@@ -631,17 +631,24 @@ pub async fn state_without_db(
     state_over_with(lazy_pool(), market, crate::Settings::default()).await
 }
 
-/// A loopback Polygon collections subgraph ([`committee_index`]): to a
-/// query of `accounts` it answers the committee as The Graph pages it
-/// (`first`, `skip`, ordered by id; `with` lists its members, `down` answers
-/// a GraphQL error), to a query of `rarities` the rarities it holds (`None`
-/// answers a GraphQL error), and counts the reads of each.
+/// The curation committee a test holds, published into the shop's committee
+/// index ([`FakeCommittee::published`] writes what it holds into
+/// `shop.committee_event` and its cursor before each request, `down`
+/// publishes nothing so the index can't tell), and the loopback Polygon
+/// collections subgraph the rarities read uses ([`committee_index`]): to a
+/// query of `rarities` it answers the rarities it holds (`None` answers a
+/// GraphQL error) and counts its reads.
+///
+/// A publication rewrites the index's tables, so a test that holds one needs
+/// a database of its own ([`own_pool`]).
 #[derive(Clone, Default)]
 pub struct FakeCommittee {
     members: Arc<std::sync::Mutex<Option<Vec<String>>>>,
     rarities: Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
     rarity_hits: Arc<std::sync::atomic::AtomicUsize>,
-    committee_hits: Arc<std::sync::atomic::AtomicUsize>,
+    chain: Arc<std::sync::Mutex<Option<i64>>>,
+    unpublished: Arc<std::sync::atomic::AtomicBool>,
+    publishing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FakeCommittee {
@@ -652,19 +659,73 @@ impl FakeCommittee {
     }
 
     pub fn down() -> Self {
-        Self::default()
+        let fake = Self::default();
+        fake.changed();
+        fake
     }
 
-    /// Changes the committee the subgraph answers.
+    fn changed(&self) {
+        self.unpublished
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Changes the committee the index publishes; `None` publishes none.
     pub fn set(&self, members: Option<&[&str]>) {
+        self.changed();
         *self.members.lock().unwrap() = members.map(|m| m.iter().map(|a| a.to_string()).collect());
     }
 
-    /// Drops `member` from the committee the subgraph answers.
+    /// Publishes on `chain_id` instead of the Polygon mainnet chain: for a
+    /// node whose network is another one.
+    pub fn on_chain(&self, chain_id: i64) {
+        self.changed();
+        *self.chain.lock().unwrap() = Some(chain_id);
+    }
+
+    /// Drops `member` from the committee the index publishes.
     pub fn remove(&self, member: &str) {
+        self.changed();
         if let Some(members) = self.members.lock().unwrap().as_mut() {
             members.retain(|m| m != member);
         }
+    }
+
+    /// Writes what it holds into the committee index of `pool`'s database,
+    /// if it changed since the last call and the database can be reached.
+    pub async fn publish(&self, pool: &sqlx::PgPool) {
+        let _one = self.publishing.lock().await;
+        if !self
+            .unpublished
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let members = self.members.lock().unwrap().clone();
+        let chain = self
+            .chain
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::network::POLYGON.chain_id);
+        let Ok(mut tx) = pool.begin().await else {
+            return;
+        };
+        publish_committee_index_on(&mut tx, members.as_deref(), chain).await;
+        tx.commit().await.unwrap();
+    }
+
+    /// `app` with the committee published into `pool`'s index before each
+    /// request.
+    pub fn published(&self, pool: &sqlx::PgPool, app: axum::Router) -> axum::Router {
+        let (committee, pool) = (self.clone(), pool.clone());
+        app.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let (committee, pool) = (committee.clone(), pool.clone());
+                async move {
+                    committee.publish(&pool).await;
+                    next.run(request).await
+                }
+            },
+        ))
     }
 
     /// The `rarities` the subgraph answers, each `(name, usd price, max
@@ -683,37 +744,10 @@ impl FakeCommittee {
         self.rarity_hits.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    pub fn committee_hits(&self) -> usize {
-        self.committee_hits
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
     async fn answer(
         axum::extract::State(fake): axum::extract::State<Self>,
-        axum::Json(body): axum::Json<serde_json::Value>,
+        axum::Json(_): axum::Json<serde_json::Value>,
     ) -> axum::Json<serde_json::Value> {
-        if body["query"]
-            .as_str()
-            .is_some_and(|q| q.contains("accounts"))
-        {
-            fake.committee_hits
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let Some(mut members) = fake.members.lock().unwrap().clone() else {
-                return axum::Json(
-                    serde_json::json!({ "errors": [{ "message": "indexing error" }] }),
-                );
-            };
-            members.sort();
-            let skip = body["variables"]["skip"].as_u64().unwrap_or(0) as usize;
-            let first = body["variables"]["first"].as_u64().unwrap_or(100) as usize;
-            let page: Vec<_> = members
-                .into_iter()
-                .skip(skip)
-                .take(first)
-                .map(|m| serde_json::json!({ "id": m, "address": m }))
-                .collect();
-            return axum::Json(serde_json::json!({ "data": { "accounts": page } }));
-        }
         fake.rarity_hits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         axum::Json(match fake.rarities.lock().unwrap().clone() {
@@ -723,9 +757,80 @@ impl FakeCommittee {
     }
 }
 
-/// A chain index whose Polygon collections subgraph is `fake` and whose
-/// third-party registry lists no provider, so a third-party collection's
-/// managers are its virtual third party's.
+/// The curation committee contract a test's `MemberSet` logs come from.
+pub const COMMITTEE_CONTRACT: &str = "0x00000000000000000000000000000000000c0117";
+
+/// A publication of the shop's committee index in `conn`'s database on the
+/// Polygon mainnet chain ([`publish_committee_index_on`]).
+pub async fn publish_committee_index(conn: &mut sqlx::PgConnection, members: Option<&[String]>) {
+    publish_committee_index_on(conn, members, crate::network::POLYGON.chain_id).await;
+}
+
+/// A publication of the shop's committee index in `conn`'s database: the
+/// `committee` cursor folded a second ago at block 5 on `chain_id`, with
+/// `members` set on the committee at block 1; `None` leaves no publication
+/// at all. It rewrites the index's tables, so `conn`'s database is the
+/// test's own.
+pub async fn publish_committee_index_on(
+    conn: &mut sqlx::PgConnection,
+    members: Option<&[String]>,
+    chain_id: i64,
+) {
+    sqlx::query("DELETE FROM shop.committee_event")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer = $1")
+        .bind(crate::chain_index::committee_index::INDEXER)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let Some(members) = members else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor \
+           (indexer, network, start_block, last_block, full_history, folded_block, folded_at, chain_id) \
+         VALUES ($1, 'matic', 0, 5, true, 5, timezone('UTC', now()) - interval '1 second', $2)",
+    )
+    .bind(crate::chain_index::committee_index::INDEXER)
+    .bind(chain_id)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for member in members {
+        member_set(conn, 1, COMMITTEE_CONTRACT, member, true).await;
+    }
+}
+
+/// One `MemberSet` log of `contract` at `block` in the shop's committee
+/// index: `member` put on the committee or taken off it.
+pub async fn member_set(
+    conn: &mut sqlx::PgConnection,
+    block: i64,
+    contract: &str,
+    member: &str,
+    is_member: bool,
+) {
+    sqlx::query(
+        "INSERT INTO shop.committee_event \
+           (network, block_number, log_index, block_time, contract_address, member, is_member) \
+         VALUES ('matic', $1, \
+           (SELECT coalesce(max(log_index) + 1, 0) FROM shop.committee_event WHERE block_number = $1), \
+           0, $2, $3, $4)",
+    )
+    .bind(block)
+    .bind(contract.to_ascii_lowercase())
+    .bind(member.to_ascii_lowercase())
+    .bind(is_member)
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+/// A chain index whose Polygon collections subgraph answers `fake`'s
+/// rarities and whose third-party registry lists no provider, so a
+/// third-party collection's managers are its virtual third party's.
 pub async fn committee_index(fake: &FakeCommittee) -> Arc<crate::chain_index::ChainIndex> {
     registry_index(fake, &FakeRegistry::up()).await
 }

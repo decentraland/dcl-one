@@ -464,10 +464,10 @@ async fn a_listing_charges_its_rows(
         };
         let registry = match committee {
             true => {
-                super::support::committee_index(&super::support::FakeCommittee::with(&[
-                    &super::support::address(OWNER_KEY),
-                ]))
-                .await
+                let fake =
+                    super::support::FakeCommittee::with(&[&super::support::address(OWNER_KEY)]);
+                fake.publish(&pool).await;
+                super::support::committee_index(&fake).await
             }
             false => super::support::registry_only_index().await,
         };
@@ -780,8 +780,9 @@ async fn every_item_answers_the_committee_member_at_most_its_cap() {
     .execute(&pool)
     .await
     .unwrap();
-    let registry =
-        super::support::committee_index(&super::support::FakeCommittee::with(&[&member])).await;
+    let fake = super::support::FakeCommittee::with(&[&member]);
+    fake.publish(&pool).await;
+    let registry = super::support::committee_index(&fake).await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();

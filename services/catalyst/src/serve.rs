@@ -1025,6 +1025,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
              (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)"
         );
     }
+    if !config.marketplace.marketplace_committee_index_enabled {
+        tracing::warn!(
+            "builder committee: the curation committee is read from the shop's published \
+             committee index, and this node does not run it; every committee decision answers \
+             503 unless another node publishes it on this database \
+             (MARKETPLACE_COMMITTEE_INDEX_ENABLED=true)"
+        );
+    }
     if config.create.create_writes_enabled {
         tracing::warn!("CREATE_WRITES_ENABLED=true: this node is the authority for creator writes");
     } else {

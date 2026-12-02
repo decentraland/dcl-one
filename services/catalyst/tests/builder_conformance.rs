@@ -2027,9 +2027,36 @@ async fn registry_index(pool: &sqlx::PgPool, seed: &Seed) {
     .unwrap();
 }
 
+/// The shop's committee index as the capture's chain holds it:
+/// `seed.chain`'s committee set at the published block of a current
+/// `committee` cursor on the node's Polygon chain.
+async fn committee_index(pool: &sqlx::PgPool, seed: &Seed) {
+    for (log_index, member) in roles(seed, &seed.chain.committee).iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO shop.committee_event \
+               (network, block_number, log_index, block_time, contract_address, member, is_member) \
+             VALUES ('matic', 1, $1, 0, $2, $3, true)",
+        )
+        .bind(i32::try_from(log_index).expect("seed.json committee"))
+        .bind(format!("0x{}", "c0".repeat(20)))
+        .bind(member.to_ascii_lowercase())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor \
+           (indexer, network, start_block, last_block, full_history, folded_block, folded_at, chain_id) \
+         VALUES ($1, 'matic', 0, 1, true, 1, timezone('UTC', now()), 137)",
+    )
+    .bind(catalyst::chain_index::committee_index::INDEXER)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// A loopback Polygon collections subgraph that answers `seed.chain`'s
-/// `rarities` and its `committee` as `accounts` (ordered by id, paged by
-/// `first` and `skip`); returns its URL.
+/// `rarities`; returns its URL.
 async fn collections_subgraph(seed: &Seed) -> String {
     let rarities: Vec<Value> = seed
         .chain
@@ -2038,32 +2065,11 @@ async fn collections_subgraph(seed: &Seed) -> String {
         .map(|r| serde_json::json!({ "id": r.name, "name": r.name, "price": r.price, "maxSupply": r.max_supply }))
         .collect();
     let listed = serde_json::json!({ "data": { "rarities": rarities } });
-    let mut committee: Vec<String> = roles(seed, &seed.chain.committee)
-        .iter()
-        .map(|m| m.to_ascii_lowercase())
-        .collect();
-    committee.sort();
     let app = Router::new().route(
         "/graph/collections",
-        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-            let (listed, committee) = (listed.clone(), committee.clone());
-            async move {
-                if !body["query"]
-                    .as_str()
-                    .is_some_and(|q| q.contains("accounts"))
-                {
-                    return axum::Json(listed);
-                }
-                let skip = body["variables"]["skip"].as_u64().unwrap_or(0) as usize;
-                let first = body["variables"]["first"].as_u64().unwrap_or(100) as usize;
-                let page: Vec<Value> = committee
-                    .into_iter()
-                    .skip(skip)
-                    .take(first)
-                    .map(|m| serde_json::json!({ "id": m, "address": m }))
-                    .collect();
-                axum::Json(serde_json::json!({ "data": { "accounts": page } }))
-            }
+        axum::routing::post(move |axum::Json(_): axum::Json<Value>| {
+            let listed = listed.clone();
+            async move { axum::Json(listed) }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2622,6 +2628,7 @@ async fn replay_setup() -> Option<Replay> {
     .await
     .unwrap();
     registry_index(&scratch.pool, &seed_data).await;
+    committee_index(&scratch.pool, &seed_data).await;
     let collections_subgraph = collections_subgraph(&seed_data).await;
     let index = catalyst::chain_index::ChainIndex::new(
         Outbound::for_tests(),

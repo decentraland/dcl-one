@@ -207,7 +207,10 @@ pub(super) async fn node_over(pool: PgPool, options: Options) -> Node {
         },
     )
     .await;
-    let app = options.registry.published(&pool, app);
+    options.committee.publish(&pool).await;
+    let app = options
+        .committee
+        .published(&pool, options.registry.published(&pool, app));
     Node {
         pool,
         storage,

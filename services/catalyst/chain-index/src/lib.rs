@@ -3,8 +3,7 @@
 //! marketplace subgraph clients (`graph`), the third-party registry
 //! (`third_parties`) and the reader of its published Polygon index
 //! (`third_party_index`), the reader of the published curation committee
-//! index, which no request path uses yet (`committee_index`), the DCL NAME
-//! authority interface (`names`),
+//! index (`committee_index`), the DCL NAME authority interface (`names`),
 //! the LAND registries per network (`registries`), Ethereum RPC logs and
 //! headers (`rpc`), the log source the chain walks read (`logs`), a read-only portal
 //! client the walks are compared with (`portal`), and the unavailable

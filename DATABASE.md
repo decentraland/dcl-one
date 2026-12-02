@@ -2017,7 +2017,7 @@ The builder's own rows: a `builder.collections` row is a creator's draft.
 
 The curation console's under-review listing reads the collections subgraph
 through the marketplace's subgraph readers and adds no table; its committee
-list reads the collections subgraph ("Curation committee" below). The
+list reads the shop's committee index ("Curation committee" below). The
 collection body and the collection listings read the catalogue
 ("Builder collection listings workload" below), and so do the item bodies and
 listings ("Builder items workload" below).
@@ -7289,9 +7289,7 @@ Every builder decision only the committee could grant (`builder::access`:
 the committee's listings, another wallet's collections and items, draft
 reads, curation writes, forum replies), `GET /v1/committee` and the curation
 console's committee list read the current members of the curation committee
-from the Polygon collections subgraph (`MATIC_COLLECTIONS_SUBGRAPH_URL`, else
-the builder's network's on Decentraland's subgraph worker; the accounts it
-marks `isCommitteeMember`), not from a table.
+from the shop's published committee index, below.
 `BUILDER_ADMIN_ADDRESSES` grants no committee role (its wallets' signed
 requests, like the curation console's bearer, open only the operator's item
 status routes and `GET /v1/collections/curation`). A curation write reads the
@@ -7323,9 +7321,29 @@ caller asks for. It answers no publication under the same rule the registry
 index uses (`shop.chain_cursor`: `indexer`, `network`, `chain_id`,
 `full_history`, `quarantined_at`, `diverged_at`, `folded_block`,
 `folded_at`), over `shop.committee_event` (`network`, `block_number`,
-`log_index`, `member`, `is_member`). No request path reads it yet: the
-accounts gate above checks the cursor, and the builder reads neither table
-for the committee; it reads the collections subgraph, as above.
+`log_index`, `member`, `is_member`).
+
+### Builder committee workload
+
+The builder reads those two tables through that reader, and writes neither.
+Every read asks for the cursor bound to `builder::network`'s chain, so a node
+serving Amoy reads the Amoy walk and a node serving mainnet the mainnet one,
+and one bound to another chain can't tell. The fold is one `DISTINCT ON
+(member)` over the tens of rows the walk appends, so the read costs a
+sequential pass of `shop.committee_event` and a primary-key lookup of the
+cursor.
+
+A read-only decision takes the kept read `builder::kept` holds (one read at a
+time, a read that started up to 5 seconds before the decision), so a page of
+committee requests shares one pass. A write that decides again inside its own
+transaction (`builder::access::{keeps_committee, as_committee, assignable,
+confirm_collection_sync}`, after the write's row locks) reads the index on
+that transaction's connection, never through the cache: a caller that already
+holds a connection must never wait for another, or concurrent curation writes
+starve the pool. Either way an index with no current publication, an
+unreadable one, or more than 1,000 members answers 503, never an empty
+committee. Shop's walk stays optional for a node that serves no builder;
+a node that serves one needs it (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`).
 
 ## Third-party registry
 

@@ -14,8 +14,8 @@ roles `github.com/decentraland/builder-server` at `98897af` defines:
 - a manager of a third-party collection's provider.
 
 Each role comes from a different source: the builder's own rows, the node's
-copy of the Polygon collections subgraph, the committee accounts that
-subgraph marks, and the third-party registry. A route that checks its roles by
+copy of the Polygon collections subgraph, the committee the node's committee
+index holds, and the third-party registry. A route that checks its roles by
 itself can forget one, read one from the request, or grant access when a
 source is down.
 
@@ -72,24 +72,24 @@ source is down.
   admission stands when the publish decides again inside its transaction.
 - **Managers come from the chain.** Only a collection on chain has managers,
   read from the copy. A request body never sets them.
-- **Current committee, from the collections subgraph.** The builder reads
-  the current committee as `github.com/decentraland/builder-server` reads
-  it: the accounts the Polygon collections subgraph marks
-  `isCommitteeMember` (`MATIC_COLLECTIONS_SUBGRAPH_URL`, else the builder's
-  network's subgraph on Decentraland's subgraph worker), in pages of
-  1,000 while a page is full (`builder/src/committee.rs`), through the
-  chain index's subgraph client under a 10-second bound. It reads them as
-  it reads the registry: a write's decision, and every committee check a
-  write repeats inside its transaction, accepts only a read that started
-  after the decision began; a read-only decision also accepts a read that
-  started up to 5 seconds before it; one read runs at a time and every
-  decision waiting when it started shares it. A setting set empty, a
-  read that fails, or an answer with an account that is not an address or
-  more than 1,000 members can't tell: that answer lasts 30 seconds, every
+- **Current committee, from the node's committee index.** The builder reads
+  the current committee from the shop's published committee index on the
+  same node (`chain_index::committee_index`, `builder/src/committee.rs`):
+  the wallets whose newest `MemberSet` log set them, at the published block
+  of the `committee` cursor bound to the builder's chain. Where
+  `github.com/decentraland/builder-server` reads the accounts the Polygon
+  collections subgraph marks `isCommitteeMember`, the node reads no subgraph
+  for it. A read-only decision takes the kept read as it takes the
+  registry's: one read runs at a time, every decision waiting when it started
+  shares it, and a read that started up to 5 seconds before the decision
+  answers it. A write that decides again inside its transaction, after its
+  row locks, reads the index on that transaction's own connection, so a
+  caller never holds a connection waiting for one. An index with no current
+  publication, one older than 30 minutes, a quarantined, diverged or
+  partial walk, a walk of another chain, a read that fails, or more than
+  1,000 members can't tell: a failed kept read lasts 30 seconds, every
   decision the committee could change answers 503, and so do
-  `GET /v1/committee` and the console's committee list, which answer from
-  the same read. The node can't check which chain the subgraph indexes; the
-  deployment points it at the builder's chain.
+  `GET /v1/committee` and the console's committee list.
 - **Third-party managers.** A third-party collection's provider is the
   provider id of its URN. Its managers, in the order
   `github.com/decentraland/builder-server` reads its sources:
@@ -201,8 +201,8 @@ source is down.
   that claims a provider id before another wallet registers it on chain
   keeps no access once the registry has the record.
 - A wallet removed from the committee, or added to it, counts as such for
-  writes once the collections subgraph has indexed the change, and for
-  reads at most 5 seconds later. A committee decision waits for a subgraph
+  writes once the committee index has published the change, and for
+  reads at most 5 seconds later. A committee decision waits for an index
   read that starts after it arrives, or, for a read, up to 5 seconds before.
 - While the committee can't tell, a request that only the committee could
   grant answers 503 rather than 403, and `GET /v1/committee` answers 503
@@ -233,11 +233,13 @@ source is down.
   admitting a caller by a value the request supplied.
 - **The committee from the collections subgraph, kept an hour.** A removed
   member would keep the role for up to the hour.
-- **The committee from the node's own index of the Committee contracts.**
-  A node with a new database would walk the contracts' whole history over a
-  public RPC, close to an hour on Amoy and longer on Polygon mainnet,
-  before it could answer any committee decision; the subgraph answers in
-  one request.
+- **The committee from the Polygon collections subgraph.** It is the last
+  thing the builder would read from a subgraph, and the node cannot check
+  which chain a subgraph indexes, so a deployment pointed at the wrong one
+  grants the wrong committee. A node with a new database does wait for the
+  index's first pass over the Committee contracts before it can answer any
+  committee decision, and answers 503 meanwhile, as it already does for the
+  third-party registry index.
 - **A committee that can't be read admitting only the configured admin
   addresses.** It would refuse every member with a 403 as if nobody were on
   the committee while the source is down, and give the admin addresses a
