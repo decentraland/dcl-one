@@ -1471,8 +1471,8 @@ pub async fn sync_range(
         // unresolved timestamp does; the next pass retries the range.
         let before = match rpc.block_header(upper).await {
             Ok(header) => header,
-            Err(RpcError::Rpc(message)) => {
-                tracing::warn!(network = %network, block = upper, %message, "land-authz: range header unavailable; retrying next pass");
+            Err(error @ (RpcError::Rpc(_) | RpcError::BlockUnavailable(_))) => {
+                tracing::warn!(network = %network, block = upper, %error, "land-authz: range header unavailable; retrying next pass");
                 outcome.paused = true;
                 return Ok(());
             }
