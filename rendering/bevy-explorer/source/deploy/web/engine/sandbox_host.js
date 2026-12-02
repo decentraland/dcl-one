@@ -4,6 +4,21 @@
 
 import { createSceneRoutes } from "./scene_fetch.js";
 
+// DIAGNOSTIC (temporary): when the thread that spawns the sandbox workers stops answering its
+// event loop
+const diagThread =
+  typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope ? "worker" : "window";
+let diagLastBeat = performance.now();
+const diagBeat = setInterval(() => {
+  const now = performance.now();
+  if (now - diagLastBeat > 1000) {
+    console.log(`[Diag] sandbox host thread (${diagThread}) blocked ${Math.round(now - diagLastBeat)} ms`);
+  }
+  diagLastBeat = now;
+}, 250);
+// under Node (the host's own test) the timer must not keep the process alive
+diagBeat?.unref?.();
+
 // the node's routing map for the scenes' third-party requests, read once for every worker
 const sceneRoutes = createSceneRoutes(self.fetch.bind(self));
 
@@ -115,6 +130,7 @@ export function createSandboxHost({
   // The worker runs its scene on the scene runtime, in that runtime's own memory, and relays it
   // to the engine through an engine-module instance with no glue (crates/dcl_wasm/src/inner/relay.rs).
   const spawnAndInit = async () => {
+    const diagCalled = performance.now();
     let sceneModule;
     // the engine waits on this for its queued scene, so keep trying rather than fail it
     while (!sceneModule) {
@@ -125,7 +141,9 @@ export function createSandboxHost({
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
+    const diagRuntime = performance.now();
     const routes = await sceneRoutes();
+    const diagRoutes = performance.now();
     var timeoutId;
     return new Promise((resolve, _reject) => {
       // The BUNDLE, not sandbox_worker.js. Scene code shares this worker's realm, and any
@@ -194,6 +212,9 @@ export function createSandboxHost({
             return;
           }
           if (workerEvent.data.type === "INIT_COMPLETE") {
+            console.log(
+              `[Diag] sandbox spawn: scene runtime ${Math.round(diagRuntime - diagCalled)} ms, routes ${Math.round(diagRoutes - diagRuntime)} ms, worker init ${Math.round(performance.now() - diagRoutes)} ms`
+            );
             resolve();
           }
           if (workerEvent.data.type === "INIT_FAILED") {
@@ -219,6 +240,9 @@ export function createSandboxHost({
           }
           if (workerEvent.data.type === "SCENE_READY") {
             console.debug(`[Main JS] sandbox worker running scene ${workerEvent.data.sceneId}`);
+            console.log(
+              `[Diag] sandbox scene ${workerEvent.data.sceneId} ready ${Math.round(performance.now() - diagCalled)} ms after its spawn was asked for`
+            );
             sandboxWorkers.set(workerEvent.data.sceneId, {
               worker: sandboxWorker,
               timer: undefined,

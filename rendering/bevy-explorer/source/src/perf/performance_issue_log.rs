@@ -44,6 +44,14 @@ pub fn log_performance_issue_system(
             describe_frame_time_breakdown(&breakdown),
         );
     }
+    // DIAGNOSTIC (temporary): every long frame of the web build, sampled or not
+    if cfg!(target_arch = "wasm32") && frame_ms >= 500.0 {
+        warn!(
+            target: PERFORMANCE_ISSUE_LOG_TARGET,
+            "[Diag] frame {frame_ms:.0} ms; {}",
+            describe_frame_time_breakdown(&breakdown),
+        );
+    }
     if sample_completed {
         *logged_this_sample = false;
     }

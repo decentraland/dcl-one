@@ -28,6 +28,8 @@ Object.defineProperty(Error, "prepareStackTrace", {
 });
 
 console.log("[Sandbox Worker] Starting");
+// DIAGNOSTIC (temporary): how long the worker took to run its script, and each step of its start
+console.log(`[Diag] sandbox worker script ran ${Math.round(performance.now())} ms after the creation of the worker`);
 
 const jsContext = Object.create(null);
 var jsProxy = undefined;
@@ -572,7 +574,9 @@ self.onmessage = async (event) => {
       return;
     }
 
+    const diagInit = performance.now();
     const policyInForce = await sandboxPolicyInForce();
+    const diagPolicy = performance.now();
     if (!policyInForce && event.data.payload.retryIfPolicyMissing) {
       // Let the host replace this worker before it takes a scene from the relay queue.
       postToEngine({ type: "POLICY_RETRY" });
@@ -619,9 +623,13 @@ self.onmessage = async (event) => {
       return;
     }
 
+    const diagRelay = performance.now();
     try {
       setPhase("scene construction");
       wasmContext = await sceneApi.wasm_init_scene();
+      console.log(
+        `[Diag] sandbox worker scene ${sceneId}: INIT_WORKER ${Math.round(diagInit)} ms after the creation of the worker, policy ${Math.round(diagPolicy - diagInit)} ms, relay start ${Math.round(diagRelay - diagPolicy)} ms, scene construction ${Math.round(performance.now() - diagRelay)} ms`
+      );
     } catch (e) {
       console.error("[Scene Worker] Error during scene construction:", e);
       tearDown();

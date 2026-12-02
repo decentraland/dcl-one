@@ -15,6 +15,31 @@ var gpuSessionState = {};
 var requiredItemTypes = new Map();
 var precaching = false;
 
+// DIAGNOSTIC (temporary): where the time goes while shaders and pipelines are made, and when
+// this thread stops answering its event loop.
+const diagThread =
+  typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope ? "worker" : "window";
+let diagLastBeat = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  if (now - diagLastBeat > 1000) {
+    console.log(`[Diag] gpu thread (${diagThread}) blocked ${Math.round(now - diagLastBeat)} ms`);
+  }
+  diagLastBeat = now;
+}, 250);
+let diagLastItemEnd = performance.now();
+function diagDescribe(itemType, d) {
+  try {
+    if (itemType === "shader") return `label=${d?.label} code=${d?.code?.length}`;
+    if (itemType === "pipeline") {
+      return `label=${d?.label} vs=${d?.vertex?.module?.label}:${d?.vertex?.entryPoint} fs=${d?.fragment?.module?.label}:${d?.fragment?.entryPoint} depth=${d?.depthStencil?.format} targets=${(d?.fragment?.targets ?? []).map((t) => t?.format).join(",")}`;
+    }
+    return `label=${d?.label}`;
+  } catch (e) {
+    return "undescribed";
+  }
+}
+
 const dbConfig = {
   name: "GpuCacheDB",
   version: 1,
@@ -264,6 +289,7 @@ function patchWebgpuAdapter(fakeAsync) {
 
     function wrapDeviceFunction(itemType, originalFunction) {
       return (...args) => {
+        const diagCalled = performance.now();
         const jsonArgs = JSON.stringify(args);
         const hash = simpleHash(jsonArgs);
         const cachedItem = gpuSessionState[itemType].get(hash);
@@ -271,7 +297,15 @@ function patchWebgpuAdapter(fakeAsync) {
           return cachedItem;
         }
 
+        const diagHashed = performance.now();
         const item = originalFunction.apply(device, args);
+        const diagMade = performance.now();
+        if (!precaching) {
+          console.log(
+            `[Diag] ${itemType} ${hash}: ${Math.round(diagCalled - diagLastItemEnd)} ms since the previous, hash ${Math.round(diagHashed - diagCalled)} ms, made in ${Math.round(diagMade - diagHashed)} ms; ${diagDescribe(itemType, args[0])}`
+          );
+        }
+        diagLastItemEnd = diagMade;
         item.__gpu_item_type = itemType;
         item.__gpu_hash = hash;
         gpuSessionState[itemType].set(hash, item);
@@ -338,7 +372,15 @@ function patchWebgpuAdapter(fakeAsync) {
         globalThis.lastPipelineWasValidFlag = false;
         globalThis.pendingAsyncPipelineCount++;
 
+        const diagRequested = performance.now();
+        console.log(
+          `[Diag] pipeline ${hash} requested: ${Math.round(diagRequested - diagLastItemEnd)} ms since the previous, pending ${globalThis.pendingAsyncPipelineCount}; ${diagDescribe(itemType, args[0])}`
+        );
+        diagLastItemEnd = diagRequested;
         const promise = device.createRenderPipelineAsync(args[0]).then(async (item) => {
+          console.log(
+            `[Diag] pipeline ${hash} resolved in ${Math.round(performance.now() - diagRequested)} ms, pending ${globalThis.pendingAsyncPipelineCount - 1}`
+          );
           item.__gpu_item_type = itemType;
           item.__gpu_hash = hash;
           gpuSessionState[itemType].set(hash, item);
