@@ -59,7 +59,7 @@ let balanceReads = 0
  * a shell from before codes), and BUY NAME refused when said, or busy (`busy`, SHOP_BUSY's coded answer unless
  * said) once `busyAfter` of them have opened (their dialog is up).
  */
-function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[] } = {}): void {
+function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown> } = {}): void {
   let opened = 0
   shell.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'shop.capabilities') {
@@ -75,12 +75,13 @@ function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: n
       opened++
       return { v: 1, operation: 'n1', buyer: BUYER, state: 'reviewing', items: [], name: params?.name, mode: params?.mode }
     }
+    if (method === 'shop.nameStatus' && !opts.legacyJournal) return opts.readJournal?.() ?? { v: 1, buyer: BUYER, operations: [] }
     if (method === 'shop.status') return opts.status ?? []
     throw new Error(`unexpected ${method}`)
   })
 }
 
-function renderShop(): InWorldShopProps {
+function renderShop() {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState({ data: ME }),
@@ -95,14 +96,19 @@ function renderShop(): InWorldShopProps {
     rotate: vi.fn(),
     zoom: vi.fn()
   }
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const tree = () => (
+    <QueryClientProvider client={client}>
       <InWorldShop {...props} />
       <PopupHost />
       <ToastHost />
     </QueryClientProvider>
   )
-  return props
+  const mounted = render(tree())
+  return { ...props, switchBuyer: (address: string) => {
+    props.profile = fakeProfileState({ data: { ...ME, address } })
+    mounted.rerender(tree())
+  } }
 }
 
 const claim = (): HTMLButtonElement => screen.getByRole('button', { name: /^Claim name/ })
@@ -141,6 +147,44 @@ afterEach(() => {
 })
 
 describe('CLAIM NAME in the web shell', () => {
+  it('stays in place when another tab handed off a NAME and the legacy shell can only return an empty v1 list', async () => {
+    serve()
+    const { nameManaJournal } = await import('../shell/shop/nameManaJournal')
+    const locks = { request: async (_key: string, _opts: unknown, run: (lock: object) => Promise<void>) => run({}) } as unknown as LockManager
+    const journal = nameManaJournal(() => localStorage, () => locks)
+    const record = await journal.handoff({ buyer: BUYER, name: 'Carolo', id: crypto.randomUUID(), attempt: crypto.randomUUID(), now: Date.now() }, async () => 'register')
+    expect(record.handoffs[0].hash).toBeNull()
+    try {
+      answerShell(undefined, { legacyJournal: true, status: [] })
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      renderShop()
+      await claimName()
+      expect(await screen.findByText('Refresh the Explorer to check your Ethereum NAME purchases before continuing.')).toBeInTheDocument()
+      expect(buyNameCalls()).toHaveLength(0)
+      expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+      expect(open).not.toHaveBeenCalled()
+    } finally { localStorage.clear() }
+  })
+
+  it('discards the preceding buyer’s journal response if they switch accounts during Claim', async () => {
+    serve()
+    let answer!: (result: unknown) => void
+    const lookup = new Promise(resolve => { answer = resolve })
+    answerShell(undefined, { readJournal: () => lookup })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const shop = renderShop()
+    await claimName()
+    await waitFor(() => expect(shell.request.mock.calls.some(([method]) => method === 'shop.nameStatus')).toBe(true))
+    shop.switchBuyer(CONTRACT)
+    await act(async () => answer({ v: 1, buyer: BUYER, operations: [{
+      v: 1, buyer: BUYER, name: 'PrivateLabel', mode: 'live', items: [], state: 'pending', operation: 'own'
+    }] }))
+    expect(buyNameCalls()).toHaveLength(0)
+    expect(screen.queryByText(/PrivateLabel/)).toBeNull()
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('opens the shell’s rehearsal where it simulates NAMEs: the NAME and the mode it said, nothing else', async () => {
     serve()
     answerShell('simulation')
@@ -155,7 +199,7 @@ describe('CLAIM NAME in the web shell', () => {
   })
 
   it.each([
-    ['says nothing of NAMEs', undefined, false],
+    ['reads an empty buyer journal while live sends are off', undefined, false],
     ['buys them live, which this page can’t wear yet', 'live', false],
     ['names a mode it doesn’t know', 'dry-run', false],
     ['refuses BUY NAME', 'simulation', true]

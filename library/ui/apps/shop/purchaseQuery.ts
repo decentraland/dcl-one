@@ -19,6 +19,7 @@ import { inShell, onShellMessage, shellRequest } from '@explorer-core/lib/shell'
 import { isShellError, ShellError } from '@explorer-core/lib/shellReply'
 import {
   LEGACY_SHOP_BUSY_MESSAGE,
+  isTerminal,
   parseOperationEvent,
   SHOP_BUSY,
   SHOP_EVENT,
@@ -39,6 +40,35 @@ import { readBalance } from './balance'
 import { inWorldCart } from './cartStore'
 import type { ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
+
+/**
+ * A fresh, buyer-scoped receipt of a durable journal read. A v1 shop.status list from a shell
+ * predating the journal cannot answer whether another tab handed a NAME to the wallet.
+ */
+export async function nameFallbackStatus(buyer: string | null, label: string, known: Set<string>): Promise<'clear' | 'held' | 'unreadable' | 'registered'> {
+  try {
+    const reply = await shellRequest<{ v: number; buyer: string | null; operations: unknown[] }>(SHOP_METHODS.nameStatus, {})
+    if (reply?.v !== SHOP_PROTOCOL || reply.buyer !== buyer || !Array.isArray(reply.operations)) return 'unreadable'
+    const missing = new Set(known)
+    const active: string[] = []
+    let registered = false
+    for (const raw of reply.operations) {
+      if (raw === null || typeof raw !== 'object') return 'unreadable'
+      const op = parseOperationEvent({ ...raw, type: SHOP_EVENT })
+      if (!op || op.buyer !== buyer || !op.name || op.mode !== 'live') return 'unreadable'
+      missing.delete(op.operation)
+      if (!isTerminal(op.state)) active.push(op.operation)
+      if (op.state === 'succeeded' && op.name.toLowerCase() === label.toLowerCase()) registered = true
+    }
+    if (missing.size) return 'unreadable'
+    known.clear()
+    active.forEach(id => known.add(id))
+    if (active.length) return 'held'
+    return registered ? 'registered' : 'clear'
+  } catch {
+    return 'unreadable'
+  }
+}
 
 /** The shell loads its purchase code on the first shop request; give BUY that long too. */
 const BUY_TIMEOUT_MS = 30_000
@@ -283,6 +313,9 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     const act = (op: ShopOperation): void => {
       if (op.name !== undefined) {
         // A NAME's: no items left the cart or the listings, and a simulation spent nothing.
+        if (op.mode === 'live' && op.state === 'succeeded' && once(`${op.operation}:succeeded`)) {
+          void queryClient.invalidateQueries({ queryKey: ['shop', 'names', 'availability', 1, op.name.toLowerCase()] })
+        }
         if (op.mode === 'simulation' && op.next === 'previewName' && once(`${op.operation}:previewName`)) nameActions.current.onPreviewName?.(op.name, op.buyer)
         return
       }
@@ -344,7 +377,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
   const buyAll = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, false, input), [request])
   const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith): Promise<ShopOpening> => {
     if (!inShell) return 'unavailable'
-    const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, method: 'credits', mode, ...(input ? { input } : {}) }
+    const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, ...(mode === 'live' ? { method: 'mana', mode } as const : { method: 'credits', mode } as const), ...(input ? { input } : {}) }
     try {
       versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
       return 'opened'

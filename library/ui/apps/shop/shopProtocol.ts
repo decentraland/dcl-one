@@ -24,6 +24,7 @@ export const SHOP_METHODS = {
   balance: 'shop.balance',
   buy: 'shop.buy',
   buyName: 'shop.buyName',
+  nameStatus: 'shop.nameStatus',
   status: 'shop.status',
   /** `{ v, operation }`: a mixed checkout's part left the cart, on a durable marker (its `cartReceipt`). */
   cartApplied: 'shop.cartApplied',
@@ -76,6 +77,8 @@ export interface ShopCapabilities {
   credits: boolean
   /** How the shell buys a NAME here (shop.buyName); absent where it doesn't. */
   namesMode?: ShopNamesMode
+  /** Ethereum mainnet direct wallet registration, advertised only for a qualified sender. */
+  nameEthereumMana?: true
   reason?: 'signedOut' | 'guest' | 'noWallet'
   /**
    * Whether the login may use the Marketplace (resales, bids, NAME offers): a web3 wallet that is how the account
@@ -127,17 +130,14 @@ export interface ShopBuyRequest {
   input?: 'pointer' | 'keyboard'
 }
 
-/** BUY NAME: the NAME to register, paid in Credits. */
-export interface ShopBuyNameRequest {
+/** The testnet Credits rehearsal or direct Ethereum MANA registration. */
+export type ShopBuyNameRequest = {
   v: typeof SHOP_PROTOCOL
   /** 2 to 15 ASCII letters or digits, as typed. */
   name: string
-  method: 'credits'
-  /** The mode the shell's capabilities said. It decides nothing: the shell refuses a request whose mode isn't its own. */
-  mode: ShopNamesMode
   /** How CLAIM NAME was pressed. Cosmetic. */
   input?: 'pointer' | 'keyboard'
-}
+} & ({ method: 'credits'; mode: 'simulation' } | { method: 'mana'; mode: 'live' })
 
 /**
  * reviewing: the dialog is open (loading, confirming, or short of credits); processing: signing or
@@ -266,11 +266,11 @@ export function parseBuyNameRequest(params: unknown): ShopBuyNameRequest {
   if (extra.length > 0) throw new Error(`unexpected shop.buyName fields: ${extra.join(', ')}`)
   if (p.v !== SHOP_PROTOCOL) throw new Error('unsupported shop protocol version')
   if (typeof p.name !== 'string' || !NAME.test(p.name)) throw new Error('bad shop.buyName name')
-  if (p.method !== 'credits') throw new Error('unsupported shop.buyName method')
-  if (!isNamesMode(p.mode)) throw new Error('bad shop.buyName mode')
   if (p.input !== undefined && p.input !== 'pointer' && p.input !== 'keyboard') throw new Error('bad shop.buyName input')
-  const input = p.input as ShopBuyNameRequest['input']
-  return { v: SHOP_PROTOCOL, name: p.name, method: 'credits', mode: p.mode, ...(input ? { input } : {}) }
+  const base = { v: SHOP_PROTOCOL as typeof SHOP_PROTOCOL, name: p.name, ...(p.input ? { input: p.input as ShopBuyNameRequest['input'] } : {}) }
+  if (p.method === 'credits' && p.mode === 'simulation') return { ...base, method: 'credits', mode: 'simulation' }
+  if (p.method === 'mana' && p.mode === 'live') return { ...base, method: 'mana', mode: 'live' }
+  throw new Error('unsupported shop.buyName method or mode')
 }
 
 /** `{ v, operation }` for shop.cartApplied and shop.cartResolved: the operation id, or a thrown error. */

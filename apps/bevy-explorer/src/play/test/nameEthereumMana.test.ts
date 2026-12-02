@@ -1,0 +1,221 @@
+import { describe, expect, it, vi } from 'vitest'
+import { encodeAbiParameters, encodeEventTopics, parseAbiItem, toHex } from 'viem'
+import { fetchBannedNames } from '@shop/names/api'
+import { landNetwork } from '@shop/land/contracts'
+import { NAME_PRICE_WEI, nameTokenIdOf } from '@shop/names/name'
+import { nameManaCalls } from '@shop/names/mana'
+import { createDialogSlot } from '../shell/shop/purchase'
+import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
+import { nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
+import { nameManaJournal, type NameRecord } from '../shell/shop/nameManaJournal'
+
+const buyer = '0x1111111111111111111111111111111111111111'
+const other = '0x2222222222222222222222222222222222222222'
+const hash = '0x' + 'ab'.repeat(32)
+const blockHash = '0x' + 'cd'.repeat(32)
+const network = landNetwork(1)
+const session = { buyer, login: 'test-login' }
+
+function lockManager() {
+  let tail = Promise.resolve()
+  return { request: (_key: string, _opts: unknown, run: (lock: object) => Promise<void>) => {
+    const next = tail.then(() => run({}))
+    tail = next.catch(() => {})
+    return next
+  } } as unknown as LockManager
+}
+function storage() {
+  const values = new Map<string, string>()
+  return { get length() { return values.size }, key: (i: number) => [...values.keys()][i] ?? null,
+    getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) }, clear: () => values.clear() } satisfies Storage
+}
+const input = (name = 'Mojito') => ({ id: crypto.randomUUID(), attempt: crypto.randomUUID(), now: Date.now(), buyer, name })
+
+function evidenceChain(record: NameRecord) {
+  const step = record.handoffs.at(-1)!
+  const inclusion = { blockHash, blockNumber: '0x1', transactionHash: hash, transactionIndex: '0x0' }
+  const registered = parseAbiItem('event NameRegistered(address indexed caller,address indexed beneficiary,bytes32 indexed labelHash,string subdomain,uint256 createdDate)')
+  const log = { ...inclusion, address: network.nameRegistrar, topics: encodeEventTopics({ abi: [registered], args: {
+    caller: network.nameController, beneficiary: buyer, labelHash: toHex(BigInt(nameTokenIdOf(record.name)), { size: 32 }) } }),
+    data: encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }], [record.name, 1n]) }
+  const tx = { ...inclusion, hash, to: step.to, from: buyer, input: step.data, value: '0x0' }
+  const receipt = { ...inclusion, status: '0x1', logs: [log] }
+  const rpc: NameReadRpc = async (method, args) => {
+    if (method === 'eth_getTransactionReceipt' && args[0] === hash) return receipt
+    if (method === 'eth_getBlockByNumber' && args[0] === 'finalized') return { number: '0x2' }
+    if (method === 'eth_getBlockByNumber' && args[0] === '0x1' && args[1] === true) return { number: '0x1', hash: blockHash, transactions: [tx, { from: other }] }
+    throw Error('method outside default relay or unexpected hash')
+  }
+  return { receipt, tx, rpc, log }
+}
+
+describe('mainnet NAME registration', () => {
+  it('holds a hashless approval across tabs and labels regardless of a matching finalized revert', async () => {
+    const db = storage(), locks = lockManager()
+    const first = nameManaJournal(() => db, () => locks), second = nameManaJournal(() => db, () => locks)
+    const a = input('Alpha'), b = input('Beta')
+    expect(await Promise.all([first.read(buyer), second.read(buyer)])).toEqual([[], []])
+    const [opened, denied] = await Promise.allSettled([first.handoff(a, async () => 'approve'), second.handoff(b, async () => 'approve')])
+    expect(denied.status).toBe('rejected')
+    if (opened.status !== 'fulfilled') throw opened.reason
+    const unrelated = evidenceChain(opened.value)
+    unrelated.receipt.status = '0x0'
+    const scan = vi.fn(unrelated.rpc)
+    expect(await nameEvidence(opened.value, scan)).toBe('pending')
+    expect(scan).not.toHaveBeenCalled()
+    const decide = vi.fn(async () => 'register' as const)
+    await expect(second.handoff(b, decide)).rejects.toThrow()
+    expect(decide).not.toHaveBeenCalled()
+    // A delayed wallet response to Alpha at a different nonce attaches only to the same attempt.
+    await first.update(buyer, a.id, b.attempt, { hash })
+    expect((await second.read(buyer))[0].handoffs[0].hash).toBeNull()
+    await first.update(buyer, a.id, a.attempt, { hash })
+    await first.update(buyer, a.id, a.attempt, { hash, outcome: 'confirmed' })
+    await expect(second.handoff(b, decide)).rejects.toThrow()
+    await first.endApproval(buyer, a.id)
+    expect((await second.handoff(b, decide)).handoffs[0].step).toBe('register')
+    expect(await second.read(other)).toEqual([])
+  })
+
+  it('refuses changes to the beneficiary, calldata, approval target, or native value before calling the provider', async () => {
+    const db = storage(), locks = lockManager()
+    const journal = nameManaJournal(() => db, () => locks)
+    const op = await journal.handoff(input(), async () => 'approve')
+    const provider = { request: vi.fn() }
+    for (const change of [{ to: other }, { data: op.handoffs[0].data + '00' }, { value: '0x1' }, { data: nameManaCalls(1, op.name, other).register.data }]) {
+      const altered = structuredClone(op)
+      Object.assign(altered.handoffs[0], change)
+      await expect(sendNameHandoff(altered, provider, () => true)).rejects.toThrow()
+    }
+    expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it('proves mint from the finalized transaction despite a later transfer in the block', async () => {
+    const db = storage(), locks = lockManager(), op = input('MiXed')
+    const journal = nameManaJournal(() => db, () => locks)
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const { rpc, log, tx, receipt } = evidenceChain(bound)
+    expect(await nameEvidence(bound, rpc)).toBe('confirmed')
+    const topics = [...log.topics]
+    log.topics[2] = toHex(BigInt(other), { size: 32 })
+    expect(await nameEvidence(bound, rpc)).toBe('pending')
+    log.topics.splice(0, log.topics.length, ...topics)
+    log.address = network.mana
+    expect(await nameEvidence(bound, rpc)).toBe('pending')
+    log.address = network.nameRegistrar
+    receipt.status = '0x0'
+    tx.input = '0x'
+    expect(await nameEvidence(bound, rpc)).toBe('pending')
+    tx.input = bound.handoffs[0].data
+    expect(await nameEvidence(bound, rpc)).toBe('reverted')
+    receipt.blockHash = hash
+    expect(await nameEvidence(bound, rpc)).toBe('pending')
+  })
+
+  it.each([undefined, null, {}, [1], ['Foo', false]])('requires a valid banned-name list for live purchases', async data => {
+    await expect(fetchBannedNames({ base: '', strict: true, transport: async () => ({ status: 200, body: JSON.stringify({ data }) }) })).rejects.toThrow()
+  })
+
+  const setup = (kind: 'direct' | 'safe' | 'bundler' | 'generic', code = '0x') => {
+    const provider = { request: vi.fn(async ({ method }: { method: string }) => {
+      if (method === 'eth_accounts') return [buyer]
+      if (method === 'eth_chainId') return '0x1'
+      if (method === 'eth_sendTransaction') return hash
+      throw Error(method)
+    }) }
+    const db = storage(), locks = lockManager()
+    const slot = createDialogSlot({ show: vi.fn(), hide: vi.fn() })
+    const ctx = { session: () => session, sender: () => kind === 'direct' ? provider : null,
+      enabled: () => true, balance: async () => 0n, code: async () => code, refresh: async () => {}, locks: () => locks,
+      storage: () => db, slot, busy: () => false, post: vi.fn(), id: () => crypto.randomUUID(), now: Date.now }
+    const terms = vi.fn(async () => ({ balance: NAME_PRICE_WEI, allowance: 0n }))
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    return { rail, ctx, slot, provider, terms }
+  }
+  const request = { v: 1, method: 'mana', mode: 'live', name: 'MiXed' } as const
+  it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code', async kind => {
+    const { rail, provider } = setup(kind)
+    expect(await rail.eligible()).toBe(false)
+    await expect(rail.buy(request)).rejects.toThrow()
+    expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original approval handler alive after close, a change of buyer, and a flag rollback', async () => {
+    const { rail, ctx, slot, provider } = setup('direct')
+    let answer!: (value: string) => void
+    const walletAnswer = new Promise<string>(resolve => { answer = resolve })
+    const direct = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? walletAnswer : direct(req))
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(true))
+    slot.shown()!.handlers.onClose!()
+    ctx.enabled = () => false
+    ctx.session = () => ({ buyer: other, login: 'other-login' })
+    expect(await rail.status(ctx.session())).toEqual([])
+    const before = ctx.post.mock.calls.length
+    answer(hash)
+    ctx.session = () => session
+    await vi.waitFor(async () => expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash))
+    expect(ctx.post.mock.calls.slice(before).every(([event]) => event.buyer === buyer)).toBe(true)
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+
+  it('requires a durable pre-handoff record and retains it when the hash cannot be saved', async () => {
+    const { rail, ctx, slot, provider } = setup('direct')
+    const db = ctx.storage()
+    const write = db.setItem.bind(db)
+    const set = vi.spyOn(db, 'setItem').mockImplementation(() => { throw Error('unwritable') })
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(slot.shown()?.view.step).toBe('failed'))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
+    slot.shown()!.handlers.onClose!()
+    set.mockImplementation((key, raw) => {
+      if (JSON.parse(raw).handoffs[0].hash) throw Error('hash write failed')
+      write(key, raw)
+    })
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1))
+    expect(slot.shown()?.view.step).toBe('pending')
+    expect((await rail.status(session))[0].handoffs[0].hash).toBeNull()
+    set.mockImplementation(write)
+    expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash)
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+
+  it('suppresses wallet prompts for malformed banned-name data on the live shell path', async () => {
+    const { ctx, provider } = setup('direct')
+    const read = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: {} }))
+    try {
+      await expect(createLiveNamePurchase(ctx).buy(request)).rejects.toThrow()
+      expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
+    } finally { read.mockRestore() }
+  })
+
+  it('refuses delegated accounts even when a direct adapter is present', async () => {
+    const { rail, provider } = setup('direct', '0xef0100' + '11'.repeat(20))
+    await expect(rail.buy(request)).rejects.toThrow()
+    expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it.each([0n, NAME_PRICE_WEI])('only sends the exact reviewed direct step and can read its hold with sends off', async allowance => {
+    const { rail, ctx, slot, provider, terms } = setup('direct')
+    terms.mockResolvedValue({ balance: NAME_PRICE_WEI, allowance })
+    expect(await rail.eligible()).toBe(true)
+    await rail.buy(request)
+    expect(provider.request.mock.calls.map(([r]) => r.method)).not.toContain('eth_sendTransaction')
+    slot.shown()?.handlers.onConfirm?.()
+    slot.shown()?.handlers.onConfirm?.()
+    const expected = nameManaCalls(1, request.name, buyer)[allowance === 0n ? 'approve' : 'register']
+    await vi.waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, ...expected }] }))
+    ctx.enabled = () => false
+    const records = await rail.status(session)
+    expect(records[0].handoffs).toHaveLength(1)
+    expect(records[0].handoffs[0].hash).toBe(hash)
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+})

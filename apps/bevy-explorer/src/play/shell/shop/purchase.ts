@@ -90,6 +90,8 @@ import { readShellBalance, signedInBuyer } from './balance'
 import { createManaFlow, MANA_BALANCE_TIMEOUT_MS } from './manaFlow'
 import { seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@ui/shop/checkout/purchase/splitEvidence'
+import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
+import { nameSnapshot } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
 import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
 import { hostApiOptions } from '@ui/shop/api/host'
@@ -105,12 +107,17 @@ export interface ShellShopWallet {
   provider(account: string): Eip1193Provider | null
   /** Whether `account` may use the Marketplace: a web3 wallet recorded as its sign-in, here to sign. Absent: never. */
   marketplace?(account: string): boolean
+  /** Same selected provider in a qualified direct EOA mode on Ethereum mainnet. */
+  directNameSender?(account: string, chain: 1): Eip1193Provider | null
 }
 
 /** The dialog's item without its glyph: the overlay draws the category's. */
 export type ShellPurchaseItem = Omit<ShopPurchaseItem, 'categoryIcon'> & { category?: string }
 type WithItems<S> = S extends { items: ShopPurchaseItem[] } ? Omit<S, 'items'> & { items: ShellPurchaseItem[] } : S
 export type ShellPurchaseView = WithItems<ShopPurchaseStep>
+  | { step: 'nameMana'; name: string; buyer: string; balance: bigint; result?: undefined }
+  | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
+  | { step: 'nameApproved'; name: string; buyer: string }
 
 export interface ShellPurchaseHandlers {
   onClose: () => void
@@ -231,7 +238,7 @@ export function promptingWallet(slot: DialogSlot, owner: DialogOwner, wallet: Ei
       const before = WALLET_PROMPTS.has(args.method) ? slot.shown() : null
       if (!before || before.owner !== owner) return wallet.request(args)
       // The step it covers keeps its way out (CANCEL on Authorize MANA): a wallet that never answers can't trap the buyer.
-      const close = shopStepLeave(before.view)
+      const close = before.view.step === 'nameMana' || before.view.step === 'nameApproved' ? 'Cancel' : shopStepLeave(before.view)
       const asking: ShellPurchaseView = close ? { step: 'wallet', close } : { step: 'wallet' }
       slot.show(owner, asking, { onClose: close ? before.handlers.onClose : () => {} }, before.opening)
       try {
@@ -936,8 +943,33 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const mode = who ? svc.namesMode() : null
     return who && mode ? { buyer: who.buyer, login: loginKey(who.login), mode } : null
   }
+  const liveNames = createLiveNamePurchase({
+    session: () => {
+      const who = signedIn()
+      return who ? { buyer: who.buyer, login: loginKey(who.login) } : null
+    },
+    sender: buyer => {
+      if (!usable() || deps.wallet?.kind(buyer) !== 'web3') return null
+      const direct = deps.wallet.directNameSender?.(buyer, 1)
+      return direct && direct === deps.wallet.provider(buyer) ? direct : null
+    },
+    enabled: () => productionNameManaBuild() && seesMana({ flag: svc.manaInWorld(), wallet: 'web3' }),
+    refresh: svc.primeFlags,
+    balance: buyer => svc.manaBalance(buyer, 1),
+    code: buyer => svc.reader().code(1, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
+    storage: svc.storage, locks: svc.locks, slot,
+    busy: () => starting || running || deps.otherDialogOpen?.() === true,
+    post: deps.post, id: svc.newId, now: svc.now,
+  })
+  const liveStatus = async () => {
+    const who = signedIn()
+    if (!who) return { v: SHOP_PROTOCOL, buyer: null, operations: [] }
+    const records = await liveNames.status({ buyer: who.buyer, login: loginKey(who.login) })
+    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: records.map(nameSnapshot) }
+  }
   /** BUY NAME (./namePurchase): its own operations, in memory only, in the same dialog as the items'. */
   const names = createNamePurchase({
+    live: req => liveNames.buy(req),
     session: nameSession,
     client: (key) => confirmedClient(key),
     slot,
@@ -2483,13 +2515,17 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const status = async (params: unknown): Promise<ShopOperation | ShopOperation[] | null> => {
     const who = signedIn()
     if (who) await restore(who.buyer)
+    // Legacy status is best-effort. Only nameStatus attests that the durable journal was read.
+    const live = who ? await liveStatus().then(r => r.operations).catch(() => []) : []
+    const after = signedIn()
+    if (who && (!after || loginKey(after.login) !== loginKey(who.login))) throw new Error('Your sign-in changed.')
     const empty = params == null || (typeof params === 'object' && Object.keys(params as object).length === 0)
     if (empty) {
       if (!who) return []
       // Newest first, the NAMEs' among the items'; the later of two made in the same millisecond first too
       // (the sort is stable).
       const mine = [...operations.values()].filter((o) => o.buyer === who.buyer).map((o) => ({ ...snapshot(o), createdAt: o.createdAt }))
-      return [...mine, ...names.list(who.buyer)]
+      return [...mine, ...names.list(who.buyer), ...live]
         .reverse()
         .sort((a, b) => b.createdAt - a.createdAt)
         .map(({ createdAt: _c, ...op }) => op)
@@ -2498,7 +2534,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const op = operations.get(id)
     // Only the signed-in buyer's own.
     if (!who) return null
-    return op && op.buyer === who.buyer ? snapshot(op) : names.get(id, who.buyer)
+    return op && op.buyer === who.buyer ? snapshot(op) : names.get(id, who.buyer) ?? live.find(row => row.operation === id) ?? null
   }
 
   return {
@@ -2509,8 +2545,14 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           if (who) await restore(who.buyer)
           // The MANA rule reads the flags file: it is read before the answer, once for the page.
           await readFlagsOnce()
-          return capabilities()
+          const caps = capabilities()
+          const live = await liveNames.eligible()
+          if (signedIn()?.buyer !== who?.buyer) return capabilities()
+          if (live) caps.nameEthereumMana = true
+          return caps
         }
+        case SHOP_METHODS.nameStatus:
+          return liveStatus()
         case SHOP_METHODS.balance:
           return balance()
         case SHOP_METHODS.buy:

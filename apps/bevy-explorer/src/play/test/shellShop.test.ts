@@ -1930,7 +1930,7 @@ describe('BUY NAME, simulated', () => {
       expect(t.events).toEqual([])
     }
     const t = setup(SIM)
-    await expect(t.buyName('Mojito', 'live')).rejects.toThrow(/simulation/)
+    await expect(t.buyName('Mojito', 'live')).rejects.toThrow(/method or mode/)
     for (const extra of [{ price: 1 }, { buyer: OTHER }, { contract: CONTRACT }, { items: [] }]) {
       await expect(t.shop.request('shop.buyName', { v: SHOP_PROTOCOL, name: 'Mojito', method: 'credits', mode: 'simulation', ...extra })).rejects.toThrow()
     }
