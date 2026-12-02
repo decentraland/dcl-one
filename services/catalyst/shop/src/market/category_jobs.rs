@@ -45,11 +45,11 @@ pub(super) async fn pending(
 ) -> Result<Option<Vec<(String, i64, i32)>>, sqlx::Error> {
     const LIMIT: i64 = 128;
     let names: Vec<_> = nets.iter().map(|net| net.db_name()).collect();
-    let standing:bool=sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM unnest($1::text[],$2::bigint[]) AS p(net,height)
-        WHERE NOT EXISTS (SELECT FROM shop.sale_category_scan s WHERE s.network=p.net AND s.contract_address='' AND s.complete)
-           OR EXISTS (SELECT FROM shop.sale_category_scan s WHERE s.network=p.net AND NOT s.complete AND s.after_block<=p.height)
-           OR EXISTS (SELECT FROM shop.sale_category_dirty d WHERE d.network=p.net AND d.block_number<=p.height))")
-        .bind(names).bind(published_through).fetch_one(&mut *c).await?;
+    let standing: bool = sqlx::query_scalar(include_str!("category_standing.sql"))
+        .bind(names)
+        .bind(published_through)
+        .fetch_one(&mut *c)
+        .await?;
     if standing {
         return Ok(Some(Vec::new()));
     }
@@ -64,8 +64,12 @@ pub(super) async fn pending(
         if scans.len() > 16 {
             return Ok(None);
         }
-        let mut rows: Vec<Position> = sqlx::query_as("SELECT DISTINCT block_number,log_index FROM shop.sale_category_dirty WHERE network=$1 AND block_number<=$3 ORDER BY block_number,log_index LIMIT $2")
-            .bind(net.db_name()).bind(LIMIT+1).bind(through).fetch_all(&mut *c).await?;
+        let mut rows: Vec<Position> = sqlx::query_as(include_str!("category_dirty_positions.sql"))
+            .bind(net.db_name())
+            .bind(LIMIT + 1)
+            .bind(through)
+            .fetch_all(&mut *c)
+            .await?;
         if rows.first() == Some(&(-1, -1)) {
             return Ok(None);
         }
@@ -116,11 +120,18 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     .await?;
     if let Some(scan) = &scans {
         let contract = &scan.contract_address;
+        sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+            .execute(&mut *tx)
+            .await?;
         let rows = positions(&mut tx, net, scan, i64::MAX, BATCH).await?;
         let (blocks, logs): (Vec<_>, Vec<_>) = rows.iter().copied().unzip();
-        sqlx::query("INSERT INTO shop.sale_category_dirty SELECT $1,b,l FROM unnest($2::bigint[],$3::integer[]) AS p(b,l)
-            ORDER BY b,l ON CONFLICT DO NOTHING").bind(n).bind(blocks).bind(logs).execute(&mut *tx).await?;
-        if rows.len() == 512 {
+        sqlx::query(include_str!("category_enqueue_positions.sql"))
+            .bind(n)
+            .bind(blocks)
+            .bind(logs)
+            .execute(&mut *tx)
+            .await?;
+        if rows.len() == BATCH as usize {
             let (block, log) = rows[rows.len() - 1];
             sqlx::query("UPDATE shop.sale_category_scan SET after_block=$3,after_log=$4 WHERE network=$1 AND contract_address=$2 AND scope=$5 AND asset_id=$6::text::numeric")
                 .bind(n).bind(contract).bind(block).bind(log).bind(&scan.scope).bind(&scan.asset_id).execute(&mut *tx).await?;

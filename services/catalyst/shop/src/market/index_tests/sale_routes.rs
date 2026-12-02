@@ -1582,6 +1582,119 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
 }
 
 #[tokio::test]
+async fn a_projected_mint_keeps_the_published_category_page_available() {
+    use crate::market::collections_projection::{invalidate, project_in};
+    use sale_fold::test_support::{Sale, insert, publish};
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let net = ChainNet::Matic;
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let app = market_router(state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        settings,
+        false,
+    ));
+    publish(pool, net, 100).await;
+    sqlx::query("INSERT INTO shop.collection_seed(network,contract_address,name,symbol,creator,is_approved,is_editable,read_block,read_hash,verified)
+        VALUES('matic',$1,'Hats','HAT',$2,true,true,98,'0x'||repeat('a',64),true)")
+        .bind(DAVE).bind(BOB).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address,account)
+        VALUES('matic',98,1,98,'proxy_created',$1,$2)")
+        .bind(DAVE).bind(crate::market::collections_index::FACTORIES[1].0).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address,item_id,
+        rarity,max_supply,amount,beneficiary,metadata,content_hash)
+        SELECT 'matic',99,n,99,'add_item',$1,n,'Epic',1000,5,$2,'1:w:Hat:a hat:hat:BaseMale','' FROM generate_series(1,20) n")
+        .bind(DAVE).bind(BOB).execute(pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    project_in(&mut tx, net, 100).await.unwrap();
+    tx.commit().await.unwrap();
+    crate::market::catalogue::owning::own(pool, "matic", 137, 100, 0).await;
+    insert(
+        pool,
+        &Sale {
+            net,
+            block: 100,
+            log: 1,
+            ordinal: 0,
+            time: 100,
+            execution: "order",
+            kind: "order",
+            contract: DAVE.into(),
+            item_id: Some("1".into()),
+            token_id: Some("1".into()),
+            price: "10".into(),
+            currency: None,
+            buyer: ALICE.into(),
+            seller: Some(BOB.into()),
+        },
+    )
+    .await;
+    crate::market::category_jobs::refresh(pool, net)
+        .await
+        .unwrap();
+    let path = "/v1/sales?network=MATIC&category=wearable&first=24";
+    let before = get_json(&app, path).await;
+    assert_eq!(before.0, StatusCode::OK, "{}", before.1);
+    assert_eq!(before.1["total"], 1);
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address,item_id,account,amount)
+        VALUES('matic',101,1,101,'issue',$1,1,$2,1)")
+        .bind(DAVE).bind(ALICE).execute(&mut *tx).await.unwrap();
+    let projected = project_in(&mut tx, net, 101).await.unwrap();
+    assert!(!projected.rebuilt);
+    tx.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, before);
+    let (items,supply):(i64,String)=sqlx::query_as("SELECT count(*),sum(total_supply)::text FROM shop.items WHERE network='matic' AND contract_address=$1")
+        .bind(DAVE).fetch_one(pool).await.unwrap();
+    assert_eq!((items, supply.as_str()), (20, "1"));
+    let mut tx = pool.begin().await.unwrap();
+    invalidate(&mut tx, net).await.unwrap();
+    assert!(project_in(&mut tx, net, 101).await.unwrap().rebuilt);
+    tx.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, before);
+    let owed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.sale_category_scan WHERE network='matic' AND NOT complete",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        owed, 0,
+        "an unchanged classification must not rewind its item scan"
+    );
+
+    // A rebuild must still remove an item withdrawn from the log.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM shop.collection_event WHERE kind='add_item' AND item_id=20")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    invalidate(&mut tx, net).await.unwrap();
+    project_in(&mut tx, net, 101).await.unwrap();
+    tx.commit().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.items WHERE network='matic' AND contract_address=$1",
+    )
+    .bind(DAVE)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 19);
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT asset_id::text FROM shop.sale_category_scan WHERE network='matic' AND scope='item'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(queued, ["20"]);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn sales_category_pages_count_only_classified_rows() {
     use sale_fold::test_support::{Sale, insert, publish};
 
@@ -1666,11 +1779,11 @@ async fn sales_category_pages_count_only_classified_rows() {
             (StatusCode::OK, json!({"data":[],"total":0}))
         );
     }
-    let base = format!("/v1/sales?network=MATIC&contractAddress={DAVE}&first=1");
+    let base = "/v1/sales?network=MATIC&first=1";
     for (filter, total, item) in [
-        ("&category=wearable", 1, "1"),
-        ("&category=emote", 1, "2"),
-        ("", 3, "3"),
+        ("&category=wearable".to_owned(), 1, "1"),
+        ("&category=emote".to_owned(), 1, "2"),
+        (format!("&contractAddress={DAVE}"), 3, "3"),
     ] {
         let (code, page) = get_json(&app, &format!("{base}{filter}")).await;
         assert_eq!(code, StatusCode::OK, "{page}");
@@ -1740,9 +1853,17 @@ async fn sales_category_pages_count_only_classified_rows() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let (code, _) = get_json(&app, &format!("{base}&category=emote")).await;
+    assert_eq!(
+        get_json(
+            &app,
+            &format!("{base}&contractAddress={DAVE}&category=emote")
+        )
+        .await,
+        (StatusCode::OK, rewound.clone())
+    );
+    let (code, _) = get_json(&app, "/v1/sales?network=MATIC&category=emote").await;
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(get_json(&app, &base).await.0, StatusCode::OK);
+    assert_eq!(get_json(&app, base).await.0, StatusCode::OK);
     crate::market::category_jobs::refresh(&db.pool, net)
         .await
         .unwrap();
@@ -1805,8 +1926,14 @@ async fn sales_category_pages_count_only_classified_rows() {
         .await
         .unwrap();
     assert_eq!(
-        get_json(&app, &format!("{base}&category=emote")).await.0,
+        get_json(&app, "/v1/sales?network=MATIC&category=emote")
+            .await
+            .0,
         StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        get_json(&app, &format!("{base}&buyer={ALICE}&category=emote")).await,
+        (StatusCode::OK, json!({"data":[],"total":0}))
     );
     crate::market::category_jobs::refresh(&db.pool, net)
         .await

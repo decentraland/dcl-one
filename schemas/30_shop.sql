@@ -18518,7 +18518,7 @@ CREATE TABLE shop.sale_category_dirty (
     network text NOT NULL, block_number bigint NOT NULL, log_index integer NOT NULL,
     source_tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
     PRIMARY KEY (network,block_number,log_index,source_tx)
-);
+) WITH (vacuum_truncate = false);
 -- Empty contract means the initial walk or an explicit source truncate.
 -- A completed initial walk leaves its standing row with complete=true.
 CREATE TABLE shop.sale_category_scan (
@@ -18526,7 +18526,7 @@ CREATE TABLE shop.sale_category_scan (
     scope text NOT NULL DEFAULT 'contract', asset_id numeric(78,0) NOT NULL DEFAULT -1,
     after_block bigint NOT NULL DEFAULT -1, after_log integer NOT NULL DEFAULT -1,
     complete boolean NOT NULL DEFAULT false, PRIMARY KEY (network,contract_address,scope,asset_id)
-);
+) WITH (vacuum_truncate = false);
 CREATE INDEX sale_asset_category_contract ON shop.sale_asset(network,contract_address,block_number,log_index);
 CREATE INDEX nft_event_sale_issue ON shop.nft_event(network,contract_address,token_id,block_number DESC,log_index DESC)
     WHERE kind='issue_v1';
