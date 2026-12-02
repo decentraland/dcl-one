@@ -49,8 +49,11 @@ mod sql {
          SELECT id::text, created_at FROM c";
 
     /// The refreshed state, stored only over the state the refresh selected
-    /// the coupon with (`$5`, its `checked_at`; NULL for none): a chain read
-    /// that began before another write of the row is older than that write.
+    /// the coupon with (`$5`, its `checked_at`; NULL for none): a read that
+    /// began before another write of the row does not replace that write.
+    /// Of two overlapping refreshes that selected the same state, the first
+    /// to write is kept, which may be the older chain read; uses, `cancelled`
+    /// and `revoked` only grow on chain, so the next refresh stores the rest.
     pub const UPSERT_COUPON_STATE: &str = "INSERT INTO shop.coupon_state (coupon_id, uses, cancelled, revoked, checked_at) \
          VALUES ($1::uuid, $2, $3, $4, timezone('UTC', now())) \
          ON CONFLICT (coupon_id) DO UPDATE SET \

@@ -698,7 +698,21 @@ mod tests {
             let pool = pool.clone();
             tokio::spawn(async move { run_once(&pool, "https://x/shop/", t1, &fake).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // The pass is waiting once its lock request shows ungranted.
+        for attempt in 0.. {
+            let queued: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if queued {
+                break;
+            }
+            assert!(attempt < 1000, "the pass never asked for the lock");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         assert!(!waiting.is_finished(), "the pass waits for the lock");
         let spent: Vec<NewNotification> = ["7", "8", "9"]
             .iter()

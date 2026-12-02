@@ -428,7 +428,9 @@ pub fn outcome_after(attempts: i32, result: Result<Option<String>, SendFailure>)
 
 /// Whether this claim (`attempts`) still holds its pending row, and whether
 /// the row's request is still pending; `None` when the row was claimed again
-/// after this claim's lease ended, or ended.
+/// after this claim's lease ended, or ended. It names the claim, not the time
+/// left on it: a claim whose lease ran out and that nobody took yet still
+/// sends, so the queue stays at-least-once.
 pub(super) async fn claim_at_dispatch(
     pool: &PgPool,
     claimed: &Claimed,
@@ -572,6 +574,15 @@ pub async fn run_pass(
                 }
             }
         };
+        // One bucket per row: an outcome that did not land is `lost`.
+        if !record(pool, row, now_utc(), &outcome).await? {
+            summary.lost += 1;
+            tracing::info!(
+                outbox_id = row.id,
+                "availability alert claimed again elsewhere before its outcome; left to that claim"
+            );
+            continue;
+        }
         match &outcome {
             Outcome::Sent(_) => summary.sent += 1,
             Outcome::Skipped(_) => summary.skipped += 1,
@@ -581,13 +592,6 @@ pub async fn run_pass(
         if let Outcome::Failed(e) = &outcome {
             // The recipient is PII: the row id and the item identify the failure.
             tracing::warn!(outbox_id = row.id, contract = %row.contract_address, item_id = %row.item_id, error = %e, "availability alert failed");
-        }
-        if !record(pool, row, now_utc(), &outcome).await? {
-            summary.lost += 1;
-            tracing::info!(
-                outbox_id = row.id,
-                "availability alert claimed again elsewhere before its outcome; left to that claim"
-            );
         }
     }
     Ok(summary)

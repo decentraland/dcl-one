@@ -234,7 +234,9 @@ pub fn outcome_of(claimed: &Claimed, result: Result<(), SendFailure>) -> Outcome
 }
 
 /// Whether `claimed` still holds its pending row: `false` once its lease
-/// ended and another pass claimed the row, or the row ended (expired).
+/// ended and another pass claimed the row, or the row ended (expired). It
+/// names the claim, not the time left on it: a claim whose lease ran out and
+/// that nobody took yet still sends, so the queue stays at-least-once.
 pub async fn still_claimed(pool: &PgPool, claimed: &Claimed) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         r#"
@@ -487,26 +489,30 @@ pub async fn run_pass(
         };
         // `EmailSender` never gets here: the gate above reads the same settings,
         // fixed at construction, and returns first.
-        let outcome = match outcome {
-            Outcome::Held(_) if held_too_long(row, now, max_age) => {
-                summary.expired += 1;
-                Outcome::Skipped(EXPIRED.to_string())
-            }
-            other => other,
+        let expired = matches!(outcome, Outcome::Held(_)) && held_too_long(row, now, max_age);
+        let outcome = if expired {
+            Outcome::Skipped(EXPIRED.to_string())
+        } else {
+            outcome
         };
-        match &outcome {
-            Outcome::Sent => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
-            Outcome::Failed(_) => summary.failed += 1,
-            Outcome::Retry { .. } => summary.retried += 1,
-            Outcome::Held(_) => summary.held += 1,
-        }
+        // One bucket per row: an outcome that did not land is `lost`.
         if !record(pool, row, now_utc(), &outcome).await? {
             summary.lost += 1;
             tracing::info!(
                 notification_id = %row.notification_id,
                 "notification email claimed again elsewhere before its outcome; left to that claim"
             );
+            continue;
+        }
+        match &outcome {
+            Outcome::Sent => summary.sent += 1,
+            Outcome::Skipped(_) => {
+                summary.skipped += 1;
+                summary.expired += usize::from(expired);
+            }
+            Outcome::Failed(_) => summary.failed += 1,
+            Outcome::Retry { .. } => summary.retried += 1,
+            Outcome::Held(_) => summary.held += 1,
         }
     }
     if summary.expired > 0 {
@@ -713,6 +719,10 @@ mod pg_tests {
             Outcome::Sent,
             Outcome::Failed("stale".into()),
             Outcome::Skipped("stale".into()),
+            Outcome::Retry {
+                after: Duration::from_secs(30),
+                error: "stale".into(),
+            },
             Outcome::Held(UNSIGNED),
         ] {
             assert!(!record(&pool, &first[0], later, &stale).await.unwrap());
