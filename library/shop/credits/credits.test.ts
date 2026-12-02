@@ -46,3 +46,40 @@ describe("authorizing a credit", () => {
     expect(sent).toEqual([{ route: "group", body: { items: [{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], source: "client" } }]);
   });
 });
+
+describe("naming the purchase a credit is for (operationId)", () => {
+  const OP = "0b5c2f4e-8a1d-4c3b-9e7f-1a2b3c4d5e6f";
+  const ITEM2 = { contractAddress: "0x00000000000000000000000000000000000000c2", itemId: "9" };
+
+  it("goes at the top level of the batch body, beside items kept in the order given, unit by unit", async () => {
+    const { stub, sent } = client();
+    const units = [
+      { usdPriceCents: 115, ...ITEM },
+      { usdPriceCents: 115, ...ITEM },
+      { usdPriceCents: 40, ...ITEM2 },
+    ];
+    await authorizeUsdCreditGroup(units, "website", stub, reviewAttempt(), undefined, OP);
+    expect(sent).toEqual([{ route: "group", body: { items: units, source: "website", operationId: OP } }]);
+    // No line carries it: the node digests the lines apart from the id.
+    expect((sent[0]!.body as { items: object[] }).items.every((l) => !("operationId" in l))).toBe(true);
+  });
+
+  it("goes beside a split's Credits part with its session still signed", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], "website", stub, reviewAttempt(), { walletKind: "web3" }, OP);
+    expect(sent).toEqual([{ route: "group", body: { items: [{ usdPriceCents: 115, ...ITEM, creditsCents: 50 }], source: "website", operationId: OP }, metadata: { walletKind: "web3" } }]);
+  });
+
+  it("goes at the top level of the single route's body, which is the line itself", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCredit(115, { item: ITEM, operationId: OP }, stub, reviewAttempt());
+    expect(sent).toEqual([{ route: "single", body: { usdPriceCents: 115, ...ITEM, source: "website", operationId: OP } }]);
+  });
+
+  it("leaves both bodies exactly as before when no purchase is named", async () => {
+    const { stub, sent } = client();
+    await authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "website", stub, reviewAttempt());
+    await authorizeUsdCredit(115, { item: ITEM }, stub, reviewAttempt());
+    expect(sent.map((s) => s.body)).toEqual([{ items: [{ usdPriceCents: 115, ...ITEM }], source: "website" }, { usdPriceCents: 115, ...ITEM, source: "website" }]);
+  });
+});

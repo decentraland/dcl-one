@@ -17,8 +17,8 @@
 
 import type { Hex } from "viem";
 
-import { insufficientCredits, isShopApiError, creditsDisabled, tooManyLiveCredits } from "@shop/api/client";
-import type { CreditBatchAuthorization } from "@shop/api/types";
+import { insufficientCredits, isShopApiError, creditsDisabled, creditOperationReused, creditPriceChanged, shopRequestUnanswered, tooManyLiveCredits } from "@shop/api/client";
+import type { CreditBatchAuthorization, CreditBatchRequest } from "@shop/api/types";
 import { prepareResume, resumePlan, type GroupEvent } from "@shop/cart/machine";
 import type { CartGroup } from "@shop/cart/partition";
 import type { CartStore } from "../../cart/store";
@@ -94,7 +94,30 @@ export type CheckoutDeps = {
    * and nothing is sent.
    */
   onCreditsUnkept?: () => boolean | void;
+  /**
+   * A UUID naming this credits group's authorization: the node keys it by the signer and this id, so the same request posted
+   * again replays the same credit, and the same id with other lines is refused (`operation_reused`). With it, the request is
+   * handed to `onAuthorizeDispatch` before each post; when no answer of the node's could be read, the same request is posted
+   * once more (the node replays it if the first was carried out); and if that leaves it unknown too, or is itself refused,
+   * the group ends `authUnknown`: the first post may have reserved a credit, and nothing here says otherwise. Absent, the
+   * request and its failures are handled as they always were.
+   */
+  operationId?: string;
+  /**
+   * With `operationId`: the exact request about to be posted (`attempt` 1, or 2 for the one retry), before it goes, so the
+   * caller can keep that it may have been sent and what reproduces it. False: nothing is posted (on the retry, the group
+   * ends `authUnknown`, as the first post may have reserved).
+   */
+  onAuthorizeDispatch?: (request: AuthorizationDispatch) => boolean | void;
+  /**
+   * The credit the node issued for this credits group, before anything else happens with it (no check, no signature). False:
+   * the caller couldn't keep it, and then the credit is released and nothing is signed or sent.
+   */
+  onAuthorized?: (credit: { id: string; expiresAt: number }) => boolean | void;
 };
+
+/** A credits group's authorization request as it is about to be posted, with the signed session that goes beside it. */
+export type AuthorizationDispatch = { operationId: string; attempt: 1 | 2; body: CreditBatchRequest; session?: SignedSession };
 
 /** The MANA a unit's sale moves: a mint's price, or a MANA listing's after its coupon; null for a USD-pegged one. */
 export function splitPriceOf(unit: ResolvedLine): bigint | null {
@@ -107,8 +130,20 @@ export type TopUpNeeded = { requiredCents: number; balanceCents: number };
 export type GroupResult =
   | { status: "confirmed"; txHash: string | null }
   | { status: "pending"; txHash: string | null }
-  | { status: "failed"; failure: GroupFailure; topUp?: TopUpNeeded; released: string[] }
-  | { status: "skipped"; reason: string };
+  | {
+      status: "failed";
+      failure: GroupFailure;
+      topUp?: TopUpNeeded;
+      released: string[];
+      /** Which of the node's refusals of the credit it was, when its caller acts on them apart. */
+      refusal?: "priceChanged" | "operationReused" | "tooManyLive";
+    }
+  | { status: "skipped"; reason: string }
+  /**
+   * A group with an `operationId` whose credit the node may have reserved without the answer being read (deps.operationId):
+   * nothing was signed or sent for it, and whether a credit exists is unknown until a request with the same id says so.
+   */
+  | { status: "authUnknown"; operationId: string };
 
 const FALLBACK = "We couldn't complete this part of your purchase. Nothing was charged for it.";
 
@@ -179,6 +214,67 @@ function linesOf(group: CartGroup, resolved: Map<string, ResolvedLine>): Resolve
   return lines.every((l): l is ResolvedLine => !!l) ? lines : null;
 }
 
+type Asked =
+  | { kind: "authorized"; auth: CreditBatchAuthorization }
+  | { kind: "refused"; error: unknown }
+  | { kind: "unkept" }
+  | { kind: "unknown" };
+
+/** An answer that names a credit; anything else is an answer that couldn't be read. */
+class UnreadableAuthorization extends Error {
+  constructor() {
+    super("The node's answer to the credit authorization couldn't be read.");
+    this.name = "UnreadableAuthorization";
+  }
+}
+
+function readable(auth: CreditBatchAuthorization): CreditBatchAuthorization {
+  const credit = (auth as { credit?: { id?: unknown; expiresAt?: unknown } } | null)?.credit;
+  if (!credit || typeof credit.id !== "string" || credit.id === "" || !Number.isFinite(Number(credit.expiresAt))) throw new UnreadableAuthorization();
+  return auth;
+}
+
+/** No answer of the node's could be read: it may have carried the request out. */
+const unanswered = (e: unknown): boolean => e instanceof UnreadableAuthorization || shopRequestUnanswered(e);
+
+/** A group's credit asked for as it always was (no operationId): its answer, or its refusal, whatever it is. */
+async function authorizeOnce(post: () => Promise<CreditBatchAuthorization>): Promise<Asked> {
+  try {
+    return { kind: "authorized", auth: await post() };
+  } catch (error) {
+    return { kind: "refused", error };
+  }
+}
+
+/**
+ * A group's credit asked for under `operationId` (CheckoutDeps.operationId). The request is handed to the caller before each
+ * post. A refusal of the first post is a refusal. When no answer could be read, the same request goes once more, while the
+ * caller lets it: a credit then is the one the node keys by this id (the first one replayed, or the only one); anything else
+ * leaves it unknown, a refusal included, because it speaks of the retry and the first post may still have reserved.
+ */
+async function authorizeNamed(
+  deps: CheckoutDeps,
+  operationId: string,
+  items: CreditBatchRequest["items"],
+  session: SignedSession | undefined,
+  post: () => Promise<CreditBatchAuthorization>,
+): Promise<Asked> {
+  const body: CreditBatchRequest = { items, source: "website", operationId };
+  const dispatch = (attempt: 1 | 2): boolean => deps.onAuthorizeDispatch?.({ operationId, attempt, body, ...(session ? { session } : {}) }) !== false;
+  if (!dispatch(1)) return { kind: "unkept" };
+  try {
+    return { kind: "authorized", auth: readable(await post()) };
+  } catch (error) {
+    if (!unanswered(error)) return { kind: "refused", error };
+  }
+  if (!deps.ctx.review.live() || !dispatch(2)) return { kind: "unknown" };
+  try {
+    return { kind: "authorized", auth: readable(await post()) };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
 /** Credits group: one credit, one useCredits. */
 async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: ResolvedLine[]): Promise<GroupResult> {
   const { ctx, store } = deps;
@@ -202,25 +298,43 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [] };
   }
+  const items = split ? [{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }] : units.map(checkoutLineFor);
+  const post = () => authorizeUsdCreditGroup(items, "website", ctx.client, ctx.review, split?.session, deps.operationId);
   let auth: CreditBatchAuthorization;
-  try {
-    auth = split
-      ? await authorizeUsdCreditGroup([{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }], "website", ctx.client, ctx.review, split.session)
-      : await authorizeUsdCreditGroup(units.map(checkoutLineFor), "website", ctx.client, ctx.review);
-  } catch (e) {
+  const asked = deps.operationId ? await authorizeNamed(deps, deps.operationId, items, split?.session, post) : await authorizeOnce(post);
+  if (asked.kind === "unknown") return { status: "authUnknown", operationId: deps.operationId! };
+  if (asked.kind === "unkept") {
+    const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: [] };
+  }
+  if (asked.kind === "refused") {
+    const e = asked.error;
     const short = insufficientCredits(e);
+    const refusal = creditPriceChanged(e) ? "priceChanged" : creditOperationReused(e) ? "operationReused" : tooManyLiveCredits(e) ? "tooManyLive" : undefined;
     const message = short
       ? "Your Credits balance does not cover this group. Top up to continue."
       : creditsDisabled(e)
         ? "Paying with Credits is unavailable right now. Try again in a moment."
-        : tooManyLiveCredits(e)
-          ? "You have too many purchases in progress. Complete or cancel one first."
-          : undefined;
+        : refusal === "priceChanged"
+          ? "The price changed since you confirmed it. Nothing was charged; check it again."
+          : refusal === "operationReused"
+            ? "This purchase was already started for other items. Nothing more was charged."
+            : refusal === "tooManyLive"
+              ? "You have too many purchases in progress. Complete or cancel one first."
+              : undefined;
     const failure = message ? { kind: "refused" as const, message } : failureFor(e);
     dispatchSafe(store, keyId, { type: "failed", failure });
-    return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}) };
+    return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}), ...(refusal ? { refusal } : {}) };
   }
+  auth = asked.auth;
   const creditId = auth.credit.id;
+  // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
+  if (deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }) === false) {
+    const failure: GroupFailure = { kind: "refused", message: "This browser couldn't keep a record of this purchase, so it wasn't sent. Nothing was charged." };
+    dispatchSafe(store, keyId, { type: "failed", failure });
+    return { status: "failed", failure, released: await release(deps, [creditId]) };
+  }
   dispatchSafe(store, keyId, { type: "authorized", creditIds: [creditId] });
   const credit = { ...auth.credit };
   let purchases: AnyPurchase[];

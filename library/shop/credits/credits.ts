@@ -139,9 +139,11 @@ export async function authorizeUsdCreditGroup(
   /** The buyer's confirmation these credits are for: read right before the node is asked; ended, nothing is reserved. */
   review: ReviewToken,
   session?: SignedSession,
+  /** The purchase the request names (see CreditBatchRequest): sent at the top level of the body, beside `items`. */
+  operationId?: string,
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
-  return client.authorizations.authorizeGroup({ items: lines, source }, session ? { metadata: session } : undefined);
+  return client.authorizations.authorizeGroup({ items: lines, source, ...(operationId ? { operationId } : {}) }, session ? { metadata: session } : undefined);
 }
 
 /**
@@ -159,6 +161,8 @@ export async function authorizeUsdCredit(
     creditsCents?: number;
     session?: SignedSession;
     source?: "website" | "client";
+    /** The purchase the request names (see CreditBatchRequest), at the top level of the body. */
+    operationId?: string;
   } = {},
   client: ShopClient,
   /** The buyer's confirmation this credit is for: read right before the node is asked; ended, nothing is reserved. */
@@ -173,6 +177,7 @@ export async function authorizeUsdCredit(
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
     source: opts.source ?? "website",
+    ...(opts.operationId ? { operationId: opts.operationId } : {}),
   }, signed);
 }
 

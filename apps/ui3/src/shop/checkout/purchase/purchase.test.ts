@@ -660,6 +660,134 @@ async function pairHarness(opts: { confirm?: "success" | "none" } = {}) {
 
 const authorizations = (shop: ReturnType<typeof createFakeShop>) => shop.log.filter((r) => r.name === "authorizeCreditBatch").length;
 
+describe("a credits group whose authorization names its purchase (operationId)", () => {
+  const OP = "0b5c2f4e-8a1d-4c3b-9e7f-1a2b3c4d5e6f";
+  const SALT = `0x${"a1".repeat(32)}`;
+  type Dispatched = { attempt: 1 | 2; body: unknown; posted: number };
+  const ok = ({ body }: { body: unknown }) => batchAuthorization((body as { items: { usdPriceCents: number }[] }).items);
+  const lost = () => {
+    throw new Error("the connection dropped");
+  };
+  const answer = (status: number, body: unknown) => () => ({ status, body });
+  const PRICE_CHANGED = answer(409, { error: "Price changed", lines: [{ index: 0, quotedCents: 120, requestedCents: 100 }] });
+  /** A harness whose batch route answers each post in turn, and a record of what the caller was handed before each. */
+  async function named(answers: ((r: { body: unknown }) => unknown)[], extra: Partial<CheckoutDeps> = {}) {
+    let n = 0;
+    const h = await harness({ handlers: { authorizeCreditBatch: (r) => answers[Math.min(n++, answers.length - 1)]!(r) } });
+    const dispatched: Dispatched[] = [];
+    const posts = () => h.shop.log.filter((r) => r.name === "authorizeCreditBatch");
+    const deps: CheckoutDeps = {
+      ...h.deps,
+      operationId: OP,
+      onAuthorizeDispatch: ({ attempt, body }) => {
+        dispatched.push({ attempt, body, posted: posts().length });
+      },
+      ...extra,
+    };
+    return { h, deps, dispatched, posts };
+  }
+
+  it("hands the exact request to the caller before it is posted, and posts that body with the id at its top level", async () => {
+    const { h, deps, dispatched, posts } = await named([ok]);
+    const result = await runGroup(deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "confirmed" });
+    const body = { items: [{ usdPriceCents: 100, tradeId: "trade-creator-1", contractAddress: BOOK.collection, itemId: "7" }], source: "website", operationId: OP };
+    expect(dispatched).toEqual([{ attempt: 1, body, posted: 0 }]);
+    expect(posts().map((r) => r.body)).toEqual([body]);
+  });
+
+  it("posts nothing when the caller couldn't keep the request", async () => {
+    const { h, deps, posts } = await named([ok], { onAuthorizeDispatch: () => false });
+    const result = await runGroup(deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed", failure: { kind: "refused" } });
+    expect(posts()).toHaveLength(0);
+    expect(h.relay.posts).toHaveLength(0);
+  });
+
+  it("posts the same request once more when no answer was read, and goes on with the credit the node keys by the id", async () => {
+    for (const first of [lost, answer(503, { error: "unavailable" }), answer(200, { nothing: true })]) {
+      const { h, deps, dispatched, posts } = await named([first, ok]);
+      const result = await runGroup(deps, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "confirmed" });
+      expect(dispatched.map((d) => [d.attempt, d.posted])).toEqual([
+        [1, 0],
+        [2, 1],
+      ]);
+      expect(posts().map((r) => r.body)).toEqual([posts()[0]!.body, posts()[0]!.body]);
+      expect(h.relay.posts).toHaveLength(1);
+    }
+  });
+
+  it("ends authUnknown when the retry is unanswered too, with nothing signed, sent or released", async () => {
+    const { h, deps, posts } = await named([lost, answer(502, null)]);
+    const result = await runGroup(deps, h.group, h.resolved);
+    expect(result).toEqual({ status: "authUnknown", operationId: OP });
+    expect(posts()).toHaveLength(2);
+    expect(h.relay.posts).toHaveLength(0);
+    expect(h.wallet.sent).toHaveLength(0);
+    expect(h.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(false);
+  });
+
+  it("stays authUnknown when the retry is refused: the refusal speaks of the retry, and the first post may have reserved", async () => {
+    for (const refusal of [PRICE_CHANGED, answer(402, { error: "Insufficient credits", balanceCents: 0, requiredCents: 100 }), answer(400, { error: "credits_mana_split_off" })]) {
+      const { h, deps, posts } = await named([lost, refusal]);
+      const result = await runGroup(deps, h.group, h.resolved);
+      expect(result).toEqual({ status: "authUnknown", operationId: OP });
+      expect(posts()).toHaveLength(2);
+      expect(h.relay.posts).toHaveLength(0);
+    }
+  });
+
+  it("doesn't retry once the buyer's confirmation ended while the first post was out, and leaves it unknown", async () => {
+    const review = reviewAttempt();
+    const { h, deps, posts } = await named([
+      () => {
+        // The confirmation ends while the node holds the first post, whose answer is then lost.
+        review.revoke();
+        return lost();
+      },
+      ok,
+    ]);
+    const result = await runGroup({ ...deps, ctx: { ...deps.ctx, review } }, h.group, h.resolved);
+    expect(result).toEqual({ status: "authUnknown", operationId: OP });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("tells the node's refusals of a first post apart, and never retries one", async () => {
+    const cases: [ReturnType<typeof answer>, string, RegExp][] = [
+      [PRICE_CHANGED, "priceChanged", /price changed/i],
+      [answer(409, { error: "This purchase was already authorized for other items.", code: "operation_reused" }), "operationReused", /already started/i],
+      [answer(409, { error: "Too many purchases in progress.", balanceCents: 500 }), "tooManyLive", /too many purchases/i],
+    ];
+    for (const [refusal, kind, message] of cases) {
+      const { h, deps, posts } = await named([refusal, ok]);
+      const result = await runGroup(deps, h.group, h.resolved);
+      expect(result).toMatchObject({ status: "failed", refusal: kind, failure: { kind: "refused", message: expect.stringMatching(message) } });
+      expect(posts()).toHaveLength(1);
+    }
+  });
+
+  it("hands the credit to the caller before anything is signed, and releases it when the caller couldn't keep it", async () => {
+    const seen: { id: string; posts: number }[] = [];
+    const kept = await named([ok]);
+    await runGroup({ ...kept.deps, onAuthorized: ({ id }) => void seen.push({ id, posts: kept.h.relay.posts.length }) }, kept.h.group, kept.h.resolved);
+    expect(seen).toEqual([{ id: SALT, posts: 0 }]);
+    const unkept = await named([ok], { onAuthorized: () => false });
+    const result = await runGroup(unkept.deps, unkept.h.group, unkept.h.resolved);
+    expect(result).toMatchObject({ status: "failed", released: [SALT] });
+    expect(unkept.h.relay.posts).toHaveLength(0);
+    expect(unkept.h.shop.log.find((r) => r.name === "cancelCreditAuthorizations")?.body).toEqual({ salts: [SALT] });
+  });
+
+  it("without an operationId, an unanswered post fails as it always did, posted once and never retried", async () => {
+    const h = await harness({ handlers: { authorizeCreditBatch: answer(503, { error: "unavailable" }) } });
+    const result = await runGroup(h.deps, h.group, h.resolved);
+    expect(result).toMatchObject({ status: "failed" });
+    expect(h.shop.log.filter((r) => r.name === "authorizeCreditBatch")).toHaveLength(1);
+    expect(h.shop.log.find((r) => r.name === "authorizeCreditBatch")!.body).not.toHaveProperty("operationId");
+  });
+});
+
 describe("a checkout's groups, while one of them is in flight", () => {
   it("holds the next group while the first is handed off but not mined: no second credit, no second signature", async () => {
     const h = await pairHarness({ confirm: "none" });

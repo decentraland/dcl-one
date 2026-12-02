@@ -158,6 +158,25 @@ export function creditsDisabled(e: unknown): boolean {
   return isShopApiError(e) && e.status === 404 && e.code === "USD credits are not enabled";
 }
 
+/** The node refused a credit because a line's quote changed since it was read (409 "Price changed", naming the lines). */
+export function creditPriceChanged(e: unknown): boolean {
+  return isShopApiError(e) && e.status === 409 && Array.isArray((e.body as { lines?: unknown } | null)?.lines);
+}
+
+/** The node refused a credit because its `operationId` was already authorized for other lines (409 `operation_reused`). */
+export function creditOperationReused(e: unknown): boolean {
+  return isShopApiError(e) && e.status === 409 && (e.body as { code?: unknown } | null)?.code === "operation_reused";
+}
+
+/** The node refused a credit because the buyer has too many purchases in progress: a 409 that is neither of the above. */
 export function tooManyLiveCredits(e: unknown): boolean {
-  return isShopApiError(e) && e.status === 409;
+  return isShopApiError(e) && e.status === 409 && !creditPriceChanged(e) && !creditOperationReused(e);
+}
+
+/**
+ * No answer of the node's could be read for the request: it never answered (a network failure: status 0), the request
+ * timed out at a gateway (408), or the server failed (5xx). The request may still have been carried out.
+ */
+export function shopRequestUnanswered(e: unknown): boolean {
+  return isShopApiError(e) && (e.status === 0 || e.status === 408 || e.status >= 500);
 }
