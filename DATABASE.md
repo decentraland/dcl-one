@@ -6419,10 +6419,11 @@ Invariants:
 
   A reclaim that failed before its record is `error` with no released hash
   and is left to its caller. The relayer toggle is read before each re-arm,
-  and nothing is re-armed while broadcasting is paused; a row naming another
-  escrow than `LANDILER_ESCROW_ADDRESS`, or whose columns do not parse, is
-  logged and left alone. A database error is logged and never stops the
-  rest of the pass.
+  and nothing is re-armed while broadcasting is paused. Only rows naming
+  `LANDILER_ESCROW_ADDRESS` are selected, so rows naming another escrow never
+  fill the batch; each pass counts them (same index) and logs the count when
+  it changes. A row whose columns do not parse is logged and left alone. A
+  database error is logged and never stops the rest of the pass.
 - The reconciler's re-arm (`error` to `pending`, `retry_released_count` set
   to the released hashes, `updated_at` set to the database clock and
   returned as the claim time) is fenced on the row still being `error` with

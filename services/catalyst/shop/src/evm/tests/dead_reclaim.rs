@@ -236,6 +236,48 @@ async fn only_retryable_reclaims_are_sent_again() {
     db.drop().await;
 }
 
+/// Rows naming another escrow are never selected, so more of them than one
+/// batch holds do not keep a retryable reclaim behind them from being sent.
+#[tokio::test]
+async fn reclaims_for_another_escrow_do_not_fill_the_batch() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_foreign").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    sqlx::query(
+        "INSERT INTO shop.escrow_actions (idempotency_key, action, collection, token_id, \
+         escrow_address, chain_id, status, released_tx_hashes, updated_at) \
+         SELECT 'reclaim:foreign-' || n, 'reclaim', $1, '7', \
+                '0x00000000000000000000000000000000000000e5', 137, 'error', ARRAY[$2], \
+                timezone('UTC', now()) - interval '1 hour' \
+         FROM generate_series(1, 150) n",
+    )
+    .bind(CLAIM_COLLECTION)
+    .bind(some_hash(4))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let ours = seeded_reclaim(&db.pool, "reclaim:behind", ESCROW, Some(vec![some_hash(6)])).await;
+
+    escrow_pass(&state).await;
+    assert_eq!(
+        chain.accepted_hashes().len(),
+        1,
+        "the configured escrow's row is sent"
+    );
+    assert_ne!(action_status(&db.pool, ours).await, "error");
+    let foreign_left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.escrow_actions \
+         WHERE idempotency_key LIKE 'reclaim:foreign-%' AND status = 'error'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(foreign_left, 150);
+    db.drop().await;
+}
+
 /// Two overlapping passes send a released reclaim once, and a pass that read
 /// the row before another re-armed it re-arms nothing.
 #[tokio::test]

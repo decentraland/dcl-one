@@ -227,9 +227,11 @@ pub(crate) struct DeadReclaim {
 /// The row is re-armed as its own claim ([`rearm_dead_reclaim`]) and sent by
 /// [`recorded::send_recorded`], which first restores a released transaction
 /// that mined after all. Nothing is re-armed while the operator has paused
-/// broadcasting (read before each row), and a row that names another escrow
-/// than the configured one or whose columns do not parse is logged and left
-/// alone. Errors are logged; the count of reclaims sent is returned.
+/// broadcasting (read before each row). Only rows naming the configured
+/// escrow are selected, so rows naming another one never fill the batch;
+/// they are counted and logged when their count changes. A row whose
+/// columns do not parse is logged and left alone. Errors are logged; the
+/// count of reclaims sent is returned.
 async fn retry_dead_reclaims(
     state: &State,
     signer: &DirectSigner,
@@ -244,7 +246,16 @@ async fn retry_dead_reclaims(
         );
         return 0;
     };
-    let rows = match dead_reclaims(state, signer, pass_clock).await {
+    let escrow_hex = format!("{escrow:#x}");
+    let chain: i64 = match crate::types::chain_id_column(signer.chain_id()) {
+        Ok(chain) => chain,
+        Err(e) => {
+            tracing::error!(error = %e, "reconcile: the signer's chain id does not fit; reclaims released as dead are not sent again");
+            return 0;
+        }
+    };
+    report_foreign_reclaims(&state.pool, chain, &escrow_hex).await;
+    let rows = match dead_reclaims(&state.pool, chain, &escrow_hex, pass_clock).await {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(error = %e, "reconcile: reading the reclaims released as dead failed; will retry next tick");
@@ -305,25 +316,60 @@ async fn retry_dead_reclaims(
 
 /// The due reclaims released as dead on the signer's chain, oldest first.
 async fn dead_reclaims(
-    state: &State,
-    signer: &DirectSigner,
+    pool: &sqlx::PgPool,
+    chain: i64,
+    escrow_hex: &str,
     pass_clock: NaiveDateTime,
 ) -> Result<Vec<DeadReclaim>, sqlx::Error> {
-    let chain: i64 = crate::types::chain_id_column(signer.chain_id())?;
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, collection, token_id, escrow_address, updated_at \
          FROM shop.escrow_actions \
          WHERE {DEAD_RECLAIM} AND {RETRYABLE_RECLAIM} \
-           AND chain_id = $3 AND updated_at < $4 \
-         ORDER BY id LIMIT $5"
+           AND chain_id = $3 AND lower(escrow_address) = $4 AND updated_at < $5 \
+         ORDER BY id LIMIT $6"
     )))
     .bind(MAX_RELEASED_RECLAIM_TXS)
     .bind(recorded::DEAD_RELEASE_MAX_AGE_DAYS)
     .bind(chain)
+    .bind(escrow_hex)
     .bind(due_before(pass_clock))
     .bind(DUE_BATCH)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await
+}
+
+/// The number of otherwise retryable reclaims released as dead that name
+/// another escrow than the configured one, as this process last logged it.
+static FOREIGN_RECLAIMS_LOGGED: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+
+/// Logs the reclaims released as dead that name another escrow than the
+/// configured one: the retry never selects them (a reclaim is sent only to
+/// the configured escrow), so they are an operator's. Logged when their
+/// count changes, not on every pass.
+async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &str) {
+    let count: Result<i64, sqlx::Error> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM shop.escrow_actions \
+         WHERE {DEAD_RECLAIM} AND {RETRYABLE_RECLAIM} \
+           AND chain_id = $3 AND lower(escrow_address) IS DISTINCT FROM $4"
+    )))
+    .bind(MAX_RELEASED_RECLAIM_TXS)
+    .bind(recorded::DEAD_RELEASE_MAX_AGE_DAYS)
+    .bind(chain)
+    .bind(escrow_hex)
+    .fetch_one(pool)
+    .await;
+    match count {
+        Ok(count) => {
+            let logged = FOREIGN_RECLAIMS_LOGGED.swap(count, std::sync::atomic::Ordering::Relaxed);
+            if count > 0 && count != logged {
+                tracing::error!(count, escrow = %escrow_hex, "reconcile: reclaims released as dead name another escrow than the configured one; they are not sent again (DATABASE.md, reclaims left in escrow)");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "reconcile: counting reclaims released as dead for another escrow failed");
+        }
+    }
 }
 
 /// Logs a retry that did not send. A retry that failed before its record
