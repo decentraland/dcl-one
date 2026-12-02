@@ -228,14 +228,19 @@ impl<'a> Rpc<'a> {
                 json!([format!("0x{number:x}"), false]),
             )
             .await?;
-        if v.get("result") == Some(&Value::Null) && v.get("error").is_none() {
-            if v.get("id").and_then(Value::as_u64) != Some(1)
-                || v.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            {
-                return Err(RpcError::Malformed(
-                    "unmatched null block header response".into(),
-                ));
-            }
+        if v.get("id").and_then(Value::as_u64) != Some(1)
+            || v.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        {
+            return Err(RpcError::Malformed(
+                "unmatched block header response".into(),
+            ));
+        }
+        if v.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(RpcError::Rpc(format!(
+                "eth_getBlockByNumber {number} returned {v}"
+            )));
+        }
+        if v.get("result") == Some(&Value::Null) {
             return Err(RpcError::BlockUnavailable(number));
         }
         let block = v

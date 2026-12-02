@@ -2902,8 +2902,9 @@ and pending records under the publication cursor locks, and consumes the proof i
 transaction that replaces the affected suffix. Reads resume when the publication covers the current input versions.
 
 If the provider lacks the optional predecessor, the operator rebuild and historical repair
-can still advance. A null predecessor leaves the same-epoch dirty boundary and other verified input
-witnesses usable. An unavailable retained publication header retries. A cross-epoch gap starts full replay. A transport or provider error retries with
+can still advance. Conflicting stored hashes for a single height require full replay,
+even when that height is pruned or is also an input tip. If the stored hashes agree,
+a missing predecessor leaves the same-epoch dirty boundary and other verified inputs usable. An unavailable retained publication header retries. A cross-epoch gap starts full replay. A transport or provider error retries with
 the proof intact. Publication still requires the ordinary canonical input and window
 headers. When the history cannot be linked, accounting also replays from the network start. Its first
 transaction removes the old executions and recomputes affected UTC days and wallet totals.

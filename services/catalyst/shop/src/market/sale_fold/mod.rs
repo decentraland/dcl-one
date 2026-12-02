@@ -178,6 +178,13 @@ impl Inputs {
         Ok(prefix)
     }
 
+    fn cursor_headers(&self) -> impl Iterator<Item = (i64, &str)> {
+        self.rows
+            .iter()
+            .map(|r| (r.last_block, r.hash.as_str()))
+            .chain(self.factory.iter().map(|f| (f.last_block, f.hash.as_str())))
+    }
+
     fn covers(&self, marker: &Marker) -> bool {
         matches!(marker.input_version, 1..=PUBLICATION_VERSION)
             && marker.input_epochs.starts_with(&self.epochs())
@@ -618,14 +625,22 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         // At most three input witnesses and one retained marker. Observe
         // each distinct height once; a pruned sibling cannot cause a second
         // provider answer to replace a contradiction already observed.
-        let heights: BTreeSet<_> = anchors.iter().map(|(h, _)| *h).collect();
-        for height in heights {
+        let heights: std::collections::BTreeMap<_, _> = anchors.iter().copied().collect();
+        for (height, expected) in heights {
+            // A missing header cannot reconcile two stored hashes. Include
+            // the cursor tips even when the provider serves a stale fork.
+            if anchors
+                .iter()
+                .copied()
+                .chain(start.cursor_headers())
+                .any(|(h, hash)| h == height && hash != expected)
+            {
+                prefix = Err("boundary_hash_mismatch");
+                break;
+            }
             match rpc.block_header(casts::to_u64(height)?).await {
                 Ok(header) => {
-                    if anchors
-                        .iter()
-                        .any(|(h, hash)| *h == height && *hash != header.hash)
-                    {
+                    if expected != header.hash {
                         prefix = Err("boundary_hash_mismatch");
                         break;
                     }
@@ -668,10 +683,8 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     );
     let to_block = casts::to_u64(to)?;
     let headers: BTreeSet<u64> = start
-        .rows
-        .iter()
-        .map(|r| r.last_block)
-        .chain(start.factory.iter().map(|f| f.last_block))
+        .cursor_headers()
+        .map(|(height, _)| height)
         .chain([to])
         .chain(preserved_marker.iter().map(|m| m.block_number))
         .map(casts::to_u64)
@@ -679,17 +692,20 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     let (blocks, _) = rpc
         .block_headers(&headers.into_iter().collect::<Vec<_>>())
         .await?;
-    for row in &start.rows {
+    for (height, expected) in start.cursor_headers() {
         ensure!(
-            blocks[&casts::to_u64(row.last_block)?].hash == row.hash,
+            blocks[&casts::to_u64(height)?].hash == expected,
             "sales input is on a different branch"
         );
     }
-    if let Some(f) = &start.factory {
-        ensure!(
-            blocks[&casts::to_u64(f.last_block)?].hash == f.hash,
-            "store factory input is on a different branch"
-        );
+    if prefix.is_ok() {
+        // The window end is chosen after verifying the witnesses. If its
+        // batch observes another fork at a shared height, retry the pass.
+        for (height, expected) in &anchors {
+            if let Some(block) = blocks.get(&casts::to_u64(*height)?) {
+                ensure!(block.hash == *expected, "sales witness changed during fold");
+            }
+        }
     }
     if let Some(m) = preserved_marker {
         ensure!(

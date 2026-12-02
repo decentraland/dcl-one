@@ -309,8 +309,13 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    for (status, id) in [(StatusCode::SERVICE_UNAVAILABLE, 1), (StatusCode::OK, 97)] {
-        *chain.null_header_envelope.lock() = Some((first - 1, status, id));
+    let valid_header = json!({"number": format!("0x{:x}", first-1), "hash": chain.hash_of(first-1), "timestamp": "0x1"});
+    for (status, id, result) in [
+        (StatusCode::SERVICE_UNAVAILABLE, 1, Value::Null),
+        (StatusCode::OK, 97, Value::Null),
+        (StatusCode::OK, 97, valid_header),
+    ] {
+        *chain.header_envelope.lock() = Some((first - 1, status, id, result));
         assert!(
             sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
                 .await
@@ -318,7 +323,7 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
         );
         assert_eq!(xmin(candidate.pool.clone()).await, before_missing);
     }
-    *chain.null_header_envelope.lock() = None;
+    *chain.header_envelope.lock() = None;
     *chain.unavailable_http_header.lock() = Some(first - 1);
     assert!(
         sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
@@ -839,4 +844,98 @@ async fn a_pruned_input_keeps_the_other_epoch_proof_and_a_missing_marker_retries
         );
     }
     db.drop().await;
+}
+
+#[tokio::test]
+async fn conflicting_inputs_at_a_pruned_height_and_at_the_tip_match_full_replay() {
+    let net = ChainNet::Matic;
+    let first = nft_index::deployments::Deployments::mainnet(net).start + 1000;
+    let tip = first + 4;
+    for (changed, cursor_tip) in [(tip - 1, tip), (tip, tip), (tip, tip + 1)] {
+        let Some(candidate) = ScratchDb::create().await else {
+            return;
+        };
+        let reference = ScratchDb::create().await.unwrap();
+        let chain = FakeChain::new(tip + 8, vec![], 1000, 100);
+        let url = serve(chain.clone()).await;
+        let state = state_over(
+            candidate.pool.clone(),
+            &url,
+            index_settings(100, 100),
+            false,
+        );
+        let rpc = Rpc::at(&state.http, &url);
+        for db in [&candidate, &reference] {
+            seed(&db.pool, &chain, first, 4).await;
+        }
+        sale_fold::pass(&candidate.pool, &rpc, net).await.unwrap();
+        let old_hash = chain.hash_of(changed);
+        chain.fork(changed, 0xee, vec![]);
+        for height in changed..=tip {
+            order_receipt(
+                &chain,
+                height,
+                height - first,
+                if height == changed { ALICE } else { DAVE },
+            );
+        }
+        for db in [&candidate, &reference] {
+            let mut tx = db.pool.begin().await.unwrap();
+            sqlx::query("UPDATE shop.nft_event SET block_time=block_time+86400,from_address=$1 WHERE network='matic' AND block_number=$2")
+                .bind(ALICE).bind(changed as i64).execute(&mut *tx).await.unwrap();
+            sqlx::query("UPDATE shop.chain_cursor SET last_block_hash=$1,last_block=$2 WHERE network='matic'")
+                .bind(chain.hash_of(cursor_tip)).bind(cursor_tip as i64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        sale_fold::pass(&reference.pool, &rpc, net).await.unwrap();
+        let mut tx = candidate.pool.begin().await.unwrap();
+        let new_hash = chain.hash_of(changed);
+        for (indexer, hash) in [("nft", &old_hash), ("sales", &new_hash)] {
+            if indexer == "sales" && changed == tip {
+                continue;
+            }
+            sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1, sale_dirty_from=$1 WHERE network='matic' AND indexer=$2")
+                .bind(changed as i64+1).bind(indexer).execute(&mut *tx).await.unwrap();
+            sale_history::record_change(&mut tx, indexer, net, None, changed as i64, Some(hash))
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        if changed == tip {
+            // The provider serves the old fork once at the output block.
+            // Also cover an output below every cursor tip, where only
+            // the mandatory window read can expose the contradiction.
+            chain.first_header_hash.lock().insert(tip, old_hash);
+            assert!(sale_fold::pass(&candidate.pool, &rpc, net).await.is_err());
+            assert!(
+                sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM shop.sale_input_change)")
+                    .fetch_one(&candidate.pool)
+                    .await
+                    .unwrap()
+            );
+        } else {
+            // Two stored predecessors already disagree before the RPC read.
+            chain.missing_headers.lock().push(changed);
+        }
+        sale_fold::pass(&candidate.pool, &rpc, net).await.unwrap();
+        assert_same_accounting(&candidate.pool, &reference.pool).await;
+        assert!(
+            sale_fold::snapshot(&candidate.pool, &[net], chrono::Utc::now())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.sale_input_change")
+                .fetch_one(&candidate.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        reference.drop().await;
+        candidate.drop().await;
+    }
 }

@@ -172,7 +172,7 @@ struct FakeChain {
     fail_headers: std::sync::atomic::AtomicBool,
     missing_headers: Mutex<Vec<u64>>,
     unavailable_http_header: Mutex<Option<u64>>,
-    null_header_envelope: Mutex<Option<(u64, StatusCode, u64)>>,
+    header_envelope: Mutex<Option<(u64, StatusCode, u64, Value)>>,
     first_header_hash: Mutex<HashMap<u64, String>>,
     /// Refuse every `eth_getLogs` whose first topics include all of these
     /// (a union of two projections' topics), when there are any.
@@ -269,7 +269,7 @@ impl FakeChain {
             fail_headers: std::sync::atomic::AtomicBool::new(false),
             missing_headers: Mutex::new(Vec::new()),
             unavailable_http_header: Mutex::new(None),
-            null_header_envelope: Mutex::new(None),
+            header_envelope: Mutex::new(None),
             first_header_hash: Mutex::new(HashMap::new()),
             refuse_topics: Mutex::new(Vec::new()),
             refused: AtomicUsize::new(0),
@@ -370,13 +370,13 @@ async fn rpc(
         200 => return axum::response::Html("<html>gateway response</html>").into_response(),
         _ => {}
     }
-    if let Some((height, status, id)) = *chain.null_header_envelope.lock()
+    if let Some((height, status, id, result)) = chain.header_envelope.lock().clone()
         && body["method"] == "eth_getBlockByNumber"
         && body["params"][0] == format!("0x{height:x}")
     {
         return (
             status,
-            axum::Json(json!({"jsonrpc":"2.0","id":id,"result":null})),
+            axum::Json(json!({"jsonrpc":"2.0","id":id,"result":result})),
         )
             .into_response();
     }
