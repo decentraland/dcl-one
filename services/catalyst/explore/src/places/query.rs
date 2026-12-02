@@ -666,8 +666,9 @@ mod tests {
         );
     }
 
-    /// Every read a creator filter matches has an index on the mirrored leg
-    /// of the same expression, so the filter stays a BitmapOr of index scans.
+    /// Every read a creator filter matches has an index of the same
+    /// expression on `explore.place`, which holds the derived and the
+    /// mirrored rows alike, so the filter stays a BitmapOr of index scans.
     #[test]
     fn every_creator_filter_read_has_an_index() {
         let schema = squeezed(SCHEMA);
