@@ -109,6 +109,24 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash)) bindings.delete(answer.attempt)
     return saved
   }
+  // One retry timer per original wallet answer. Persist it even if the dialog closed or
+  // the user switched accounts; publish only to the buyer who owns the record.
+  function retryBinding(answer: Binding) {
+    if (bindings.get(answer.attempt) !== answer) return
+    window.setTimeout(async () => {
+      if (bindings.get(answer.attempt) !== answer) return
+      try {
+        const saved = await bind(answer)
+        if (saved && !bindings.has(answer.attempt)) {
+          publish(saved)
+          watch(saved)
+        }
+      } catch {
+        // The pre-handoff record continues to hold the grant until storage recovers.
+      }
+      retryBinding(answer)
+    }, 15_000)
+  }
   async function checkStatus(session: Session) {
     for (const answer of bindings.values()) {
       if (answer.buyer === session.buyer) await bind(answer).catch(() => undefined)
@@ -120,7 +138,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     return result
   }
   return {
-    peek: journal.peek,
+    peek(buyer: string) {
+      const rows = journal.peek(buyer)
+      rows.forEach(watch)
+      return rows
+    },
     async status(session: Session) {
       const rows = await journal.read(session.buyer, false)
       if (!current(session)) throw new Error('Your sign-in changed.')
@@ -225,8 +247,9 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             await allowed()
             const { allowance, balance } = await terms(buyer, name)
             if (balance < NAME_PRICE_WEI) throw new InsufficientManaError(balance, NAME_PRICE_WEI)
-            if (!active() || !ctx.enabled() || ctx.sender(buyer) !== provider) throw new NameReviewError('Your wallet account changed. Reopen this NAME.')
             return allowance >= NAME_PRICE_WEI ? 'register' : 'approve'
+          }, () => {
+            if (!active() || !ctx.enabled() || ctx.sender(buyer) !== provider) throw new NameReviewError('Your checkout changed. Reopen this NAME.')
           })
           publish(handed)
           // Mark pending before awaiting the wallet. The original handler outlives the dialog and follows its own attempt.
@@ -244,7 +267,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           }
           const answer = { buyer, id, attempt, hash }
           bindings.set(attempt, answer)
-          const saved = await bind(answer)
+          const saved = await bind(answer).finally(() => retryBinding(answer))
           if (saved) {
             handed = saved
             publish(saved)

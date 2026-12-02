@@ -305,6 +305,67 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(async () => expect((await journal.read(buyer))[0].ended).toBe(true))
   })
 
+  it.each(['fresh', 'approved'])('closing a %s review waiting for the final grant lock preserves the original journal', async prior => {
+    const { ctx, terms, provider, slot } = setup('direct')
+    const locks = lockManager()
+    let stall = false
+    let grant!: () => void
+    const lockRequest = locks.request.bind(locks)
+    ctx.locks = () => ({
+      request: async (key: string, opts: LockOptions, run: LockGrantedCallback<void>) => {
+        if (stall) { stall = false; await new Promise<void>(resolve => { grant = resolve }) }
+        return lockRequest(key, opts, run)
+      }
+    }) as LockManager
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    if (prior === 'approved') {
+      const op = input(request.name)
+      await journal.handoff(op, async () => 'approve')
+      await journal.update(buyer, op.id, op.attempt, { hash })
+      await journal.update(buyer, op.id, op.attempt, { hash, outcome: 'confirmed' })
+    }
+    const before = await journal.read(buyer)
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    await rail.buy(request)
+    terms.mockImplementationOnce(async () => {
+      stall = true
+      return { balance: NAME_PRICE_WEI, allowance: prior === 'approved' ? NAME_PRICE_WEI : 0n }
+    })
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(grant).toBeTypeOf('function'))
+    slot.shown()!.handlers.onClose()
+    grant()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(await journal.read(buyer)).toEqual(before)
+    expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(false)
+  })
+
+  it('ordinary status starts one watcher and returns during slow RPC before publishing the finalized mint', async () => {
+    const { ctx, provider, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const evidence = evidenceChain(bound)
+    let resume!: () => void
+    const hold = new Promise<void>(resolve => { resume = resolve })
+    const rpc: NameReadRpc = async (method, params) => {
+      if (method === 'eth_getTransactionReceipt') await hold
+      return evidence.rpc(method, params)
+    }
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    vi.useFakeTimers()
+    try {
+      expect(rail.peek(buyer)[0].id).toBe(op.id)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(rail.peek(buyer)[0].handoffs[0].outcome).toBe('pending')
+      expect(ctx.post).not.toHaveBeenCalled()
+      resume()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(ctx.post.mock.calls.map(([event]) => event.state)).toEqual(['succeeded'])
+      expect(provider.request).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('keeps the original approval handler alive after close, a change of buyer, and a flag rollback', async () => {
     const { rail, ctx, slot, provider } = setup('direct')
     let answer!: (value: string) => void
@@ -326,8 +387,13 @@ describe('mainnet NAME registration', () => {
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
   })
 
-  it('requires a durable pre-handoff record and retains it when the hash cannot be saved', async () => {
-    const { rail, ctx, slot, provider } = setup('direct')
+  it('requires a durable pre-handoff record and retries a failed hash write after close', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, slot, provider, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const rpc: NameReadRpc = (method, params) => evidenceChain(journal.peek(buyer)[0]).rpc(method, params)
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
     const db = ctx.storage()
     const write = db.setItem.bind(db)
     const set = vi.spyOn(db, 'setItem').mockImplementation(() => { throw Error('unwritable') })
@@ -345,9 +411,14 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(() => expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1))
     expect(slot.shown()?.view.step).toBe('pending')
     expect((await rail.status(session))[0].handoffs[0].hash).toBeNull()
+    slot.shown()!.handlers.onClose()
     set.mockImplementation(write)
-    slot.shown()!.handlers.onCheckAgain!()
-    await vi.waitFor(async () => expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash))
+    // Only the retry timer can recover the hash. Reading a snapshot never performs a write.
+    await vi.advanceTimersByTimeAsync(15_000)
+    const [bound] = journal.peek(buyer)
+    expect(bound.handoffs[0]).toMatchObject({ hash, outcome: 'pending' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(journal.peek(buyer)[0].handoffs[0]).toMatchObject({ id: bound.handoffs[0].id, hash, outcome: 'confirmed' })
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
   })
 

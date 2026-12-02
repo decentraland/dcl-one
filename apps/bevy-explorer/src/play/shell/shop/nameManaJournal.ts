@@ -123,7 +123,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     // Ordinary shop.status is best-effort. Only a locked read can authorize a fallback.
     peek: (buyer: string) => list(buyer, true),
     read: (buyer: string, wait = true) => locked(buyer, rows => rows, wait),
-    async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>) {
+    async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>, assertCurrent?: () => void) {
       const { buyer, name, id, attempt, now } = input
       function available(rows: NameRecord[]) {
         const held = rows.find(holds)
@@ -147,6 +147,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
           tokenId: nameTokenIdOf(name), token: network.mana, spender: network.nameController, registrar: network.nameRegistrar,
           price: NAME_PRICE_IN_WEI, createdAt: now, handoffs: [], ended: false }
         record.handoffs.push({ id: attempt, step, ...nameManaCalls(CHAIN.ETHEREUM, name, buyer)[step], value: '0x0', hash: null, outcome: 'pending' })
+        assertCurrent?.()
         save(record)
         return record
       })
