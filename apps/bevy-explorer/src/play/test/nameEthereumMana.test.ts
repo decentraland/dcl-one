@@ -8,7 +8,7 @@ import { NAME_PRICE_WEI, nameTokenIdOf } from '@shop/names/name'
 import { nameManaCalls } from '@shop/names/mana'
 import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
 import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
-import { nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
+import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, type NameRecord } from '../shell/shop/nameManaJournal'
 
 const buyer = '0x1111111111111111111111111111111111111111'
@@ -122,7 +122,7 @@ describe('mainnet NAME registration', () => {
     for (const change of [{ to: other }, { data: op.handoffs[0].data + '00' }, { value: '0x1' }, { data: nameManaCalls(1, op.name, other).register.data }]) {
       const altered = structuredClone(op)
       Object.assign(altered.handoffs[0], change)
-      await expect(sendNameHandoff(altered, provider, () => true)).rejects.toThrow()
+      await expect(sendNameHandoff(altered, provider, () => true, journal)).rejects.toThrow()
     }
     expect(provider.request).not.toHaveBeenCalled()
   })
@@ -144,7 +144,7 @@ describe('mainnet NAME registration', () => {
       }
       throw Error(method)
     } }
-    await expect(sendNameHandoff(op, provider, () => true)).rejects.toThrow('Chain mismatch')
+    await expect(sendNameHandoff(op, provider, () => true, journal)).rejects.toThrow('Chain mismatch')
     expect(sent).toEqual([])
   })
 
@@ -192,6 +192,138 @@ describe('mainnet NAME registration', () => {
     return { rail, ctx, slot, provider, terms }
   }
   const request = { v: 1, method: 'mana', mode: 'live', name: 'MiXed' } as const
+  it.each([1, 2])('serializes an exit with a v%i sender paused at its account preflight', async version => {
+    const { ctx, provider } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const op = await journal.handoff(input(), async () => 'register')
+    if (version === 1) {
+      op.v = 1
+      delete op.handoffs[0].dispatched
+      ctx.storage().setItem(ctx.storage().key(0)!, JSON.stringify(op))
+    }
+    const direct = provider.request.getMockImplementation()!
+    let resume!: (accounts: string[]) => void
+    provider.request.mockImplementation(req => req.method === 'eth_accounts' ? new Promise(resolve => { resume = resolve }) : direct(req))
+    const result = sendNameHandoff(op, provider, () => true, journal)
+    await vi.waitFor(() => expect(resume).toBeTypeOf('function'))
+    const end = journal.release(op, 'hashless', Date.now(), () => true)
+    if (version === 2) await expect(end).resolves.toMatchObject({ released: { attempt: op.handoffs[0].id } })
+    else await expect(end).rejects.toThrow()
+    resume([buyer])
+    if (version === 2) await expect(result).rejects.toThrow()
+    else await expect(result).resolves.toBe(hash)
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(version === 2 ? 0 : 1)
+  })
+
+  it.each(['approve', 'register'] as const)('ends an outstanding %s prompt with separate consent and observes its late hash', async stage => {
+    const ui = createShopOverlay(vi.fn())
+    const { rail, ctx, slot, terms, provider } = setup('direct', '0x', ui)
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    terms.mockResolvedValue({ allowance: stage === 'approve' ? 0n : NAME_PRICE_WEI, balance: NAME_PRICE_WEI })
+    const direct = provider.request.getMockImplementation()!
+    let answer!: (result: string) => void
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? new Promise(resolve => { answer = resolve }) : direct(req))
+    try {
+      await act(async () => { await rail.buy(request); slot.shown()!.handlers.onConfirm!() })
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+      await act(async () => { slot.shown()!.handlers.onEndCheckout!() })
+      const warning = screen.getByRole('dialog')
+      expect(within(warning).getByText(stage === 'approve' ? /allowance to 100 MANA/ : /charge 100 MANA/)).toBeVisible()
+      fireEvent.keyDown(warning, { key: 'Escape' })
+      expect((await journal.read(buyer))[0].released).toBeUndefined()
+      await act(async () => { await rail.buy(request); slot.shown()!.handlers.onEndCheckout!(); slot.shown()!.handlers.onEndCheckout!() })
+      const [released] = await journal.read(buyer)
+      expect(released.released).toMatchObject({ attempt: released.handoffs[0].id, basis: 'hashless', hash: null })
+      expect(nameSnapshot(released)).toMatchObject({ state: 'pending', hold: 'label' })
+      await expect(journal.handoff(input(request.name.toLowerCase()), async () => stage)).rejects.toThrow()
+      const another = await journal.handoff(input('Another'), async () => 'register')
+      await act(async () => answer(hash))
+      await vi.waitFor(async () => expect((await journal.read(buyer))[0].handoffs[0].hash).toBe(hash))
+      await journal.update(buyer, released.id, released.handoffs[0].id, { hash, outcome: 'confirmed' })
+      const [late, pending] = await journal.read(buyer)
+      expect(late.v).toBe(2) // The v1 reader rejects this version under its own grant prefix even after confirmation.
+      expect(ctx.storage().key(0)).toContain('dcl:shop:name-mana:v1:1:')
+      expect(nameSnapshot(late).state).toBe(stage === 'approve' ? 'pending' : 'succeeded')
+      expect(late.released).toEqual(released.released)
+      expect(pending).toEqual(another)
+      expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+    } finally { await act(async () => ui.hide()) }
+  })
+
+  it.each(['missing', 'unfinalized', 'timeout', 'malformed', 'mismatch', 'finalized'] as const)('checks a bound hash before End when the receipt is %s', async kind => {
+    const { ctx, terms, slot, provider } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const evidence = evidenceChain(bound)
+    if (kind === 'mismatch') evidence.tx.from = other
+    const rpc: NameReadRpc = async (method, params) => {
+      if (kind === 'timeout') throw Error('timeout')
+      if (kind === 'malformed') return {}
+      if (kind === 'missing') return null
+      if ((kind === 'unfinalized' || kind === 'mismatch') && params[0] === 'finalized') return { number: '0x0', hash: blockHash }
+      return evidence.rpc(method, params)
+    }
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.buy(request)
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+    slot.shown()!.handlers.onCheckAgain!()
+    if (kind === 'finalized') {
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ result: 'registered', hash }))
+    } else if (kind === 'missing' || kind === 'unfinalized') {
+      await vi.waitFor(() => expect(slot.shown()?.handlers.onEndCheckout).toBeTypeOf('function'))
+      slot.shown()!.handlers.onEndCheckout!()
+      expect((await journal.read(buyer))[0].released).toBeUndefined()
+      slot.shown()!.handlers.onEndCheckout!()
+      await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toMatchObject({ basis: kind, hash }))
+    } else {
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('Check again') }))
+      expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+    }
+    expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it('refuses stale consent after the hash, session or outcome changes', async () => {
+    const { ctx } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), inputA = input()
+    const original = await journal.handoff(inputA, async () => 'register')
+    await expect(journal.release(original, 'hashless', Date.now(), () => false)).rejects.toThrow()
+    const bound = (await journal.update(buyer, inputA.id, inputA.attempt, { hash }))!
+    await expect(journal.release(original, 'hashless', Date.now(), () => true)).rejects.toThrow()
+    await journal.update(buyer, inputA.id, inputA.attempt, { hash, outcome: 'confirmed' })
+    await expect(journal.release(bound, 'missing', Date.now(), () => true)).rejects.toThrow()
+    expect((await journal.read(buyer))[0].released).toBeUndefined()
+  })
+
+  it('observes independent ownership, a transfer away and availability without attributing a purchase', async () => {
+    const { ctx, terms, slot } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const original = await journal.handoff(input(), async () => 'register')
+    await journal.release(original, 'hashless', Date.now(), () => true)
+    let height = 1, owner: string | null = buyer
+    const rpc: NameReadRpc = async (method, params) => {
+      if (method === 'eth_getBlockByNumber' && params[0] === 'finalized') return { number: toHex(height), hash: blockHash }
+      if (method !== 'eth_call') throw Error(method)
+      expect(params[1]).toEqual({ blockHash, requireCanonical: true })
+      const call = params[0] as { to: string; data: string }
+      expect(call.to).toBe(network.nameRegistrar)
+      if (call.data.startsWith('0x6352211e')) {
+        expect(BigInt('0x' + call.data.slice(10))).toBe(BigInt(nameTokenIdOf(original.name)))
+        return toHex(BigInt(owner!), { size: 32 })
+      }
+      return toHex(owner ? 0n : 1n, { size: 32 })
+    }
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.buy({ ...request, name: original.label })
+    for (owner of [buyer, other, null]) {
+      height++
+      slot.shown()!.handlers.onCheckAgain!()
+      await vi.waitFor(async () => expect((await journal.read(buyer))[0].ownership).toEqual({ height: toHex(height), blockHash, owner }))
+      expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining(owner === buyer ? 'registered to your address' : 'stays on hold') })
+      expect(nameSnapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
+    }
+  })
+
   it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code', async kind => {
     const { rail, provider } = setup(kind)
     expect(await rail.eligible()).toBe(false)
@@ -385,6 +517,31 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(async () => expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash))
     expect(ctx.post.mock.calls.slice(before).every(([event]) => event.buyer === buyer)).toBe(true)
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+
+  it('refreshes an open hashless confirmation when its original hash is recovered', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { rail, ctx, slot } = setup('direct')
+    const db = ctx.storage(), write = db.setItem.bind(db)
+    const set = vi.spyOn(db, 'setItem').mockImplementation((key, raw) => {
+      if (JSON.parse(raw).handoffs[0].hash) throw Error('temporarily full')
+      write(key, raw)
+    })
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(set.mock.calls.some(([, raw]) => JSON.parse(raw).handoffs[0].hash === hash)).toBe(true))
+    slot.shown()!.handlers.onEndCheckout!()
+    const staleConfirm = slot.shown()!.handlers.onEndCheckout!
+    set.mockImplementation(write)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(slot.shown()!.view).toMatchObject({ nameTransaction: { hash, step: 'approve' } })
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+    staleConfirm()
+    await vi.advanceTimersByTimeAsync(0)
+    const [bound] = await rail.status(session)
+    expect(bound.handoffs[0].hash).toBe(hash)
+    expect(bound.released).toBeUndefined()
   })
 
   it('requires a durable pre-handoff record and retries a failed hash write after close', async ({ onTestFinished }) => {

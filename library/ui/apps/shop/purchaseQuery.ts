@@ -79,13 +79,11 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
       present.add(op.operation)
     }
     for (const op of journal) known.observe(op)
-    let active = false
+    const holdsLabel = (op: ShopNameOperation) => op.hold !== 'label' || op.name.toLowerCase() === label.toLowerCase()
+    const active = journal.some(op => !isTerminal(op.state) && holdsLabel(op))
     let registered = false
     for (const op of known.forBuyer(buyer)) {
-      if (!isTerminal(op.state)) {
-        if (!present.has(op.operation)) return 'unreadable'
-        active = true
-      }
+      if (!isTerminal(op.state) && !present.has(op.operation)) return 'unreadable'
       if (op.state === 'succeeded' && op.name.toLowerCase() === label.toLowerCase()) registered = true
     }
     if (active) return 'held'

@@ -244,6 +244,29 @@ describe('CLAIM NAME in the web shell', () => {
     }
   })
 
+  it('narrows only the holds present in a fresh journal and rechecks on web Continue', async () => {
+    serve()
+    const released = { v: 1, buyer: BUYER, name: 'Other', mode: 'live', items: [], state: 'pending', operation: 'old', hold: 'label' } as const
+    const global = { ...released, name: 'Third', operation: 'new', hold: undefined }
+    let rows: unknown[] = [released]
+    answerShell(undefined, { readJournal: async () => ({ v: 1, buyer: BUYER, operations: rows }) })
+    const known = new ObservedNamePurchases()
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('held')
+    rows = []
+    await expect(nameFallbackStatus(BUYER, 'Carolo', known)).resolves.toBe('unreadable')
+    rows = [{ ...released, hold: 'unknown' }]
+    await expect(nameFallbackStatus(BUYER, 'Carolo', known)).resolves.toBe('unreadable')
+    rows = [released, { ...released, name: 'Fourth', operation: 'fourth' }]
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await claimName()
+    const dialog = await screen.findByRole('dialog')
+    rows.push(global)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    await waitFor(() => expect(buyNameCalls()).toHaveLength(1))
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('keeps damaged journals distinct from an empty read or missing pending operation', async () => {
     const known = new ObservedNamePurchases()
     answerShell(undefined, { readJournal: async () => { throw new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'damaged') } })

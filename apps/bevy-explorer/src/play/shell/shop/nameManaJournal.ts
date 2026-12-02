@@ -1,5 +1,5 @@
 // One shell checkout holds the buyer's mainnet MANA allowance to the NAME controller until its last
-// wallet request is resolved. Different labels use identical approvals, so they share the same lock.
+// wallet request resolves or the buyer explicitly releases the grant. Released requests keep their label hold.
 import { nameManaCalls } from '@shop/names/mana'
 import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_IN_WEI, nameTokenIdOf } from '@shop/names/name'
@@ -20,10 +20,19 @@ export interface NameHandoff {
   data: string
   value: '0x0'
   hash: string | null
+  dispatched?: boolean
   outcome: StepOutcome
 }
+export interface OwnershipObservation {
+  height: string
+  blockHash: string
+  owner: string | null
+}
+export type ExitBasis = 'hashless' | 'missing' | 'unfinalized'
 export interface NameRecord {
-  v: 1
+  v: 1 | 2
+  released?: { attempt: string; hash: string | null; basis: ExitBasis; at: number }
+  ownership?: OwnershipObservation
   chain: 1
   method: 'mana'
   id: string
@@ -42,6 +51,7 @@ export interface NameRecord {
 
 export function nameState(op: NameRecord): ShopNameOperation['state'] {
   const last = op.handoffs.at(-1)
+  if (op.released && last?.step === 'approve' && last.outcome === 'confirmed') return 'pending'
   if (last?.outcome === 'pending') return 'pending'
   if (last?.outcome === 'reverted') return 'failed'
   if (last?.outcome === 'rejected' || op.ended) return 'cancelled'
@@ -51,10 +61,12 @@ export function nameState(op: NameRecord): ShopNameOperation['state'] {
 
 export function nameSnapshot(op: NameRecord): ShopNameOperation & { createdAt: number } {
   const hash = op.handoffs.find(step => step.step === 'register')?.hash
-  return { v: 1, buyer: op.buyer, operation: op.id, mode: 'live', name: op.name, items: [], state: nameState(op), createdAt: op.createdAt, ...(hash ? { txHash: hash } : {}) }
+  return { v: 1, buyer: op.buyer, operation: op.id, mode: 'live', name: op.name, items: [], state: nameState(op), ...(op.released && nameState(op) === 'pending' ? { hold: 'label' as const } : {}), createdAt: op.createdAt, ...(hash ? { txHash: hash } : {}) }
 }
 
-const holds = (op: NameRecord) => ['reviewing', 'pending'].includes(nameState(op))
+export function holdsName(op: NameRecord, label: string) {
+  return ['reviewing', 'pending'].includes(nameState(op)) && (!op.released || op.label === label.toLowerCase())
+}
 export class InsufficientNameApproval extends Error {
   constructor() { super('Your previous approval is no longer sufficient. End this checkout and review again.') }
 }
@@ -66,13 +78,13 @@ function prefix(buyer: string): string {
   return `dcl:shop:name-mana:v1:1:${buyer}:${network.mana}:${network.nameController}:`
 }
 function validate(op: NameRecord, buyer: string, id: string): void {
-  if (op?.v !== 1 || op.method !== 'mana' || op.chain !== CHAIN.ETHEREUM || op.buyer !== buyer || !UUID.test(id) || op.id !== id ||
+  if ((op?.v !== 1 && op?.v !== 2) || op.method !== 'mana' || op.chain !== CHAIN.ETHEREUM || op.buyer !== buyer || !UUID.test(id) || op.id !== id ||
       typeof op.name !== 'string' || !NAME.test(op.name) || op.label !== op.name.toLowerCase() || op.tokenId !== nameTokenIdOf(op.name) ||
       op.token !== network.mana || op.spender !== network.nameController || op.registrar !== network.nameRegistrar || op.price !== NAME_PRICE_IN_WEI ||
       !Number.isSafeInteger(op.createdAt) || typeof op.ended !== 'boolean' || !Array.isArray(op.handoffs) || op.handoffs.length === 0 || op.handoffs.length > 2) throw storageError()
   const calls = nameManaCalls(CHAIN.ETHEREUM, op.name, buyer)
   for (const [i, h] of op.handoffs.entries()) {
-    if (!h || typeof h.id !== 'string' || !UUID.test(h.id) || (h.step !== 'approve' && h.step !== 'register') ||
+    if (!h || (op.v === 2 ? typeof h.dispatched !== 'boolean' : h.dispatched !== undefined) || typeof h.id !== 'string' || !UUID.test(h.id) || (h.step !== 'approve' && h.step !== 'register') ||
         h.to !== calls[h.step].to || h.data !== calls[h.step].data || h.value !== '0x0' ||
         (h.hash !== null && (typeof h.hash !== 'string' || !TX_HASH.test(h.hash))) ||
         !['pending', 'confirmed', 'rejected', 'reverted'].includes(h.outcome) ||
@@ -80,6 +92,14 @@ function validate(op: NameRecord, buyer: string, id: string): void {
         (h.outcome === 'rejected' && h.hash !== null) ||
         (i === 1 && (h.step !== 'register' || op.handoffs[0].step !== 'approve' || op.handoffs[0].outcome !== 'confirmed' || h.id === op.handoffs[0].id))) throw storageError()
   }
+  const last = op.handoffs.at(-1)!
+  const release = op.released
+  if (release !== undefined && (!release || op.v !== 2 || op.ended || release.attempt !== last.id ||
+      !Number.isSafeInteger(release.at) || (release.basis === 'hashless' ? release.hash !== null :
+      !['missing', 'unfinalized'].includes(release.basis) || !last.hash || release.hash !== last.hash))) throw storageError()
+  const owner = op.ownership
+  if (owner !== undefined && (!release || !owner || typeof owner.height !== 'string' || !/^0x(0|[1-9a-f][0-9a-f]*)$/.test(owner.height) ||
+      !TX_HASH.test(owner.blockHash) || (owner.owner !== null && (!ADDRESS.test(owner.owner) || owner.owner !== owner.owner.toLowerCase())))) throw storageError()
   if (op.ended && op.handoffs.some(h => h.step !== 'approve' || h.outcome !== 'confirmed')) throw storageError()
 }
 
@@ -101,7 +121,10 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         if (!bestEffort) throw damaged()
       }
     }
-    if (!bestEffort && result.filter(holds).length > 1) throw damaged()
+    if (!bestEffort) {
+      const active = result.filter(op => ['reviewing', 'pending'].includes(nameState(op)))
+      if (active.filter(op => !op.released).length > 1 || new Set(active.map(op => op.label)).size !== active.length) throw damaged()
+    }
     return result
   }
   function save(op: NameRecord) {
@@ -126,7 +149,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>, assertCurrent?: () => void) {
       const { buyer, name, id, attempt, now } = input
       function available(rows: NameRecord[]) {
-        const held = rows.find(holds)
+        const held = rows.find(row => holdsName(row, name))
         if (held && (held.id !== id || held.name !== name || nameState(held) === 'pending')) throw shopBusy()
         const previous = rows.find(row => row.id === id)
         if (previous && previous !== held) throw shopBusy()
@@ -143,13 +166,54 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         // could have consumed the allowance even if there is no longer an active hold.
         if (rows.length !== count) throw shopBusy()
         if (held?.handoffs.length && step !== 'register') throw new InsufficientNameApproval()
-        const record: NameRecord = held ?? { v: 1, chain: CHAIN.ETHEREUM, method: 'mana', id, buyer, name, label: name.toLowerCase(),
+        const record: NameRecord = held ?? { v: 2, chain: CHAIN.ETHEREUM, method: 'mana', id, buyer, name, label: name.toLowerCase(),
           tokenId: nameTokenIdOf(name), token: network.mana, spender: network.nameController, registrar: network.nameRegistrar,
           price: NAME_PRICE_IN_WEI, createdAt: now, handoffs: [], ended: false }
-        record.handoffs.push({ id: attempt, step, ...nameManaCalls(CHAIN.ETHEREUM, name, buyer)[step], value: '0x0', hash: null, outcome: 'pending' })
+        record.handoffs.push({ id: attempt, step, ...(record.v === 2 ? { dispatched: false } : {}), ...nameManaCalls(CHAIN.ETHEREUM, name, buyer)[step], value: '0x0', hash: null, outcome: 'pending' })
         assertCurrent?.()
         save(record)
         return record
+      })
+    },
+    async dispatch<T>(record: NameRecord, current: () => boolean, send: () => Promise<T>): Promise<T> {
+      const expected = record.handoffs.at(-1)!
+      const { answer } = await locked(record.buyer, rows => {
+        const op = rows.find(row => row.id === record.id)
+        const h = op?.handoffs.at(-1)
+        if (!op || !h || h.id !== expected.id || op.label !== record.label || h.to !== expected.to || h.data !== expected.data ||
+            h.value !== expected.value || h.hash || h.outcome !== 'pending' || op.released || h.dispatched || !current()) throw shopBusy()
+        if (op.v === 2) {
+          h.dispatched = true
+          save(op)
+        }
+        // Invoke the provider under the lock, then wait for its answer after releasing it.
+        return { answer: send() }
+      })
+      return answer
+    },
+    async release(record: NameRecord, basis: ExitBasis, now: number, current: () => boolean) {
+      return locked(record.buyer, rows => {
+        const op = rows.find(row => row.id === record.id)
+        const h = op?.handoffs.at(-1)
+        const expected = record.handoffs.at(-1)!
+        if (!op || op.v !== 2 || !h || !current() || op.label !== record.label || h.id !== expected.id ||
+            h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
+        if (!op.released) {
+          op.released = { attempt: h.id, hash: h.hash, basis, at: now }
+          save(op)
+        }
+        return op
+      })
+    },
+    async observe(record: NameRecord, observation: OwnershipObservation) {
+      return locked(record.buyer, rows => {
+        const op = rows.find(row => row.id === record.id)
+        if (!op || !op.released) throw storageError()
+        if (nameState(op) === 'pending' && (!op.ownership || BigInt(op.ownership.height) < BigInt(observation.height))) {
+          op.ownership = observation
+          save(op)
+        }
+        return op
       })
     },
     async update(buyer: string, id: string, attempt: string, change: { hash: string } | { outcome: Exclude<StepOutcome, 'pending'>; hash: string | null }) {

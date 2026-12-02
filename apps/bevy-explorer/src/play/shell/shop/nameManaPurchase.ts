@@ -10,9 +10,11 @@ import { checkNameController, readNameManaTerms, InsufficientManaError, NameTake
 import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
-import { nameEvidence, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { InsufficientNameApproval, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
+import { holdsName, type ExitBasis, InsufficientNameApproval, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
 import type { DialogSlot } from './purchase'
+
+type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
 
 type Session = { buyer: string; login: string }
 type Context = {
@@ -67,7 +69,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   const watching = new Set<string>()
   const openViews = new WeakMap<object, { id: string; display(record: NameRecord): Promise<void> }>()
   function watch(record: NameRecord) {
-    if (!record.handoffs.at(-1)?.hash || nameState(record) !== 'pending' || watching.has(record.id)) return
+    if ((!record.released && !record.handoffs.at(-1)?.hash) || nameState(record) !== 'pending' || watching.has(record.id)) return
     watching.add(record.id)
     window.setTimeout(async () => {
       try {
@@ -75,11 +77,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         const fresh = (await journal.read(record.buyer)).find(op => op.id === record.id)
         if (!fresh) return
         const updated = await reconcile(fresh)
-        if (nameState(updated) !== 'pending') {
+        if (nameState(updated) !== 'pending' || updated.ownership?.owner !== fresh.ownership?.owner) {
           const owner = ctx.slot.holder()
           const view = owner && openViews.get(owner)
           if (view?.id === updated.id) await view.display(updated)
-          return
+          if (nameState(updated) !== 'pending') return
         }
       } catch {
         // A temporary read failure leaves the bound transaction pending.
@@ -87,11 +89,15 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       watch(record)
     }, 15_000)
   }
-  async function reconcile(record: NameRecord) {
+  async function reconcile(record: NameRecord, checked?: Evidence) {
+    if (record.released && nameState(record) === 'pending') {
+      const observed = await readNameOwnership(record, rpc).catch(() => undefined)
+      if (observed) record = await journal.observe(record, observed)
+    }
     const h = record.handoffs.at(-1)
     if (!h?.hash || h.outcome !== 'pending') return record
-    const outcome = await nameEvidence(record, rpc).catch(() => 'pending' as const)
-    if (outcome === 'pending') return record
+    const outcome = checked ?? await checkNameEvidence(record, rpc).catch(() => 'pending' as const)
+    if (outcome !== 'confirmed' && outcome !== 'reverted') return record
     const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome })
     if (updated) {
       publish(updated)
@@ -120,6 +126,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         if (saved && !bindings.has(answer.attempt)) {
           publish(saved)
           watch(saved)
+          const holder = ctx.slot.holder()
+          const view = holder && openViews.get(holder)
+          if (ctx.session()?.buyer === saved.buyer && view?.id === saved.id && saved.handoffs.at(-1)?.id === answer.attempt) {
+            await view.display(saved)
+          }
         }
       } catch {
         // The pre-handoff record continues to hold the grant until storage recovers.
@@ -127,15 +138,18 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       retryBinding(answer)
     }, 15_000)
   }
-  async function checkStatus(session: Session) {
-    for (const answer of bindings.values()) {
-      if (answer.buyer === session.buyer) await bind(answer).catch(() => undefined)
+  function pendingMessage(saved: NameRecord, checked?: Evidence) {
+    const last = saved.handoffs.at(-1)!
+    if (saved.released) {
+      if (saved.ownership?.owner === saved.buyer) return 'This NAME is registered to your address.'
+      if (last.outcome === 'confirmed') return 'Your MANA approval was confirmed after you ended this checkout. This NAME stays on hold.'
+      return 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
-    const rows = await journal.read(session.buyer)
-    const result = await Promise.all(rows.map(reconcile))
-    if (!current(session)) throw new Error('Your sign-in changed.')
-    result.forEach(watch)
-    return result
+    if (!last.hash) return 'We couldn’t confirm this request went out.'
+    if (checked === 'missing') return 'Ethereum returned no receipt for this transaction.'
+    if (checked === 'unfinalized') return 'This transaction was found and is awaiting Ethereum finality.'
+    if (checked === 'pending') return 'We couldn’t verify the Ethereum response. Check again.'
+    return last.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
   }
   return {
     peek(buyer: string) {
@@ -180,23 +194,46 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         await ctx.refresh()
         if (!await eligible(session, provider)) throw new NameReviewError('This wallet can’t register a NAME with Ethereum MANA here.')
       }
-      async function display(saved: NameRecord) {
+      async function display(saved: NameRecord, checked?: Evidence) {
         record = saved
         op.state = nameState(saved)
         if (!active()) return
         if (op.state === 'pending') {
           watch(saved)
-          const check = () => {
-            void checkStatus(session).then(rows => {
-              const latest = rows.find(row => row.id === id)
-              if (latest) return display(latest)
-            }).catch(() => say('Reopen the Shop to check your pending NAME purchase.'))
-          }
           const last = saved.handoffs.at(-1)!
-          const msg = last.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
-          const view = last.hash ? { step: 'pending' as const, message: msg, nameTransaction: { step: last.step, hash: last.hash } }
-            : { step: 'pending' as const, message: msg, check: 'ready' as const }
-          ctx.slot.show(op, view, { onClose: close, onCheckAgain: check })
+          const reload = async () => {
+            const latest = (await journal.read(buyer)).find(row => row.id === id)
+            if (!latest || !active()) throw shopBusy()
+            return latest
+          }
+          const check = async () => {
+            const answer = bindings.get(last.id)
+            if (answer) await bind(answer)
+            const latest = await reload()
+            const evidence = await checkNameEvidence(latest, rpc).catch(() => 'pending' as const)
+            await reconcile(latest, evidence)
+            const fresh = await reload()
+            const before = latest.handoffs.at(-1)!, after = fresh.handoffs.at(-1)!
+            await display(fresh, before.id === after.id && before.hash === after.hash ? evidence : undefined)
+          }
+          const basis: ExitBasis | undefined = !last.hash ? 'hashless'
+            : checked === 'missing' || checked === 'unfinalized' ? checked : undefined
+          const warn = () => {
+            if (!active() || saved.v !== 2 || saved.released || !basis) return
+            ctx.slot.show(op, { step: 'nameExit', name, buyer, stage: last.step, hash: last.hash, message: pendingMessage(saved, checked) }, {
+              onClose: close,
+              onEndCheckout: () => {
+                if (!active()) return
+                void journal.release(saved, basis, ctx.now(), active).then(report)
+                  .catch(() => reload().then(fresh => display(fresh)).catch(() => say('Reopen the NAME to check this request.')))
+              }
+            })
+          }
+          const message = pendingMessage(saved, checked)
+          ctx.slot.show(op, { step: 'pending', message, nameTransaction: { step: last.step, hash: last.hash, name, buyer } }, {
+            onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
+            ...(saved.v === 2 && !saved.released && basis ? { onEndCheckout: warn } : {})
+          })
         } else if (op.state === 'reviewing') {
           try { await review() } catch {
             if (active()) ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { onClose: close, onEndCheckout: endCheckout })
@@ -256,7 +293,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           await display(handed)
           let hash: string
           try {
-            hash = await sendNameHandoff(handed, provider, () => active() && ctx.enabled() && ctx.sender(buyer) === provider)
+            hash = await sendNameHandoff(handed, provider, () => active() && ctx.enabled() && ctx.sender(buyer) === provider, journal)
           } catch (e) {
             // Only a rejection of the wallet handoff itself proves that it was unsent.
             if (e instanceof RefusedBeforeWallet || isWalletRefusal(e)) {
@@ -285,7 +322,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       try {
         const rows = await journal.read(session.buyer)
         if (!active()) throw shopBusy()
-        record = rows.find(row => ['pending', 'reviewing'].includes(nameState(row))) ??
+        record = rows.find(row => row.label === name.toLowerCase() && holdsName(row, name)) ?? rows.find(row => holdsName(row, name)) ??
           rows.find(row => row.label === name.toLowerCase() && nameState(row) === 'succeeded')
         openViews.set(op, { id: record?.id ?? id, display })
         if (record) {

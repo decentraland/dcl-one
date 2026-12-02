@@ -117,7 +117,8 @@ type WithItems<S> = S extends { items: ShopPurchaseItem[] } ? Omit<S, 'items'> &
 export type ShellPurchaseView = WithItems<ShopPurchaseStep>
   | { step: 'nameMana'; name: string; buyer: string; balance: bigint; result?: undefined }
   | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
-  | { step: 'pending'; message: string; nameTransaction: { step: NameStep; hash: string } }
+  | { step: 'nameExit'; name: string; buyer: string; stage: NameStep; hash: string | null; message: string }
+  | { step: 'pending'; message: string; nameTransaction: { step: NameStep; hash: string | null; name: string; buyer: string } }
   | { step: 'nameApproved'; name: string; buyer: string; message?: string }
 
 export interface ShellPurchaseHandlers {
@@ -240,7 +241,7 @@ export function promptingWallet(slot: DialogSlot, owner: DialogOwner, wallet: Ei
       const before = WALLET_PROMPTS.has(args.method) ? slot.shown() : null
       if (!before || before.owner !== owner) return wallet.request(args)
       // The step it covers keeps its way out (CANCEL on Authorize MANA): a wallet that never answers can't trap the buyer.
-      const close = before.view.step === 'nameMana' || before.view.step === 'nameApproved' ? 'Cancel' : shopStepLeave(before.view)
+      const close = before.view.step === 'nameMana' || before.view.step === 'nameApproved' || before.view.step === 'nameExit' ? 'Cancel' : shopStepLeave(before.view)
       const asking: ShellPurchaseView = close ? { step: 'wallet', close } : { step: 'wallet' }
       slot.show(owner, asking, { onClose: close ? before.handlers.onClose : () => {} }, before.opening)
       try {

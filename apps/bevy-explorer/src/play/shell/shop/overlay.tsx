@@ -19,7 +19,7 @@ function withIcon(item: ShellPurchaseItem): ShopPurchaseItem {
   return { ...rest, categoryIcon }
 }
 
-function toStep(view: Exclude<ShellPurchaseView, { step: 'nameMana' | 'nameApproved' }>): ShopPurchaseStep {
+function toStep(view: Exclude<ShellPurchaseView, { step: 'nameMana' | 'nameApproved' | 'nameExit' }>): ShopPurchaseStep {
   return 'items' in view ? ({ ...view, items: view.items.map(withIcon) } as ShopPurchaseStep) : view
 }
 
@@ -33,7 +33,20 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
       host.show(
         (quiet) => (
           <ShellDialog step={view.step} view={view} quiet={quiet} onEscape={view.step === 'processing' ? undefined : handlers.onClose}>
-            {view.step === 'nameApproved' ? (
+            {view.step === 'nameExit' ? (
+              <ShopModal label="End this checkout?" actions={<>
+                <Button appearance="hud" variant="secondary" size="dialog" onClick={handlers.onClose}>Close</Button>
+                <ArmedButton size="dialog" onClick={handlers.onEndCheckout}>End this checkout</ArmedButton>
+              </>}>
+                <ShopModalHeader><h2>End checkout for {view.name}.dcl.eth?</h2></ShopModalHeader>
+                <p>{view.message}</p>
+                {view.hash && <a href={explorerTxUrl(CHAIN.ETHEREUM, view.hash) ?? undefined} target="_blank" rel="noopener noreferrer">View transaction on Etherscan</a>}
+                <p>If your wallet still shows the request for {view.buyer} on Ethereum Mainnet, reject it there.</p>
+                <p>{view.stage === 'approve' ? 'A later approval can set your controller allowance to 100 MANA and cost ETH gas.'
+                  : 'A later registration can still charge 100 MANA plus ETH gas. A failed registration can also cost gas.'}</p>
+                <p>This NAME stays on hold. Each additional checkout can incur its own charges and fees.</p>
+              </ShopModal>
+            ) : view.step === 'nameApproved' ? (
               <ShopModal label="MANA approval confirmed" actions={<>
                 <Button appearance="hud" variant="secondary" size="dialog" onClick={handlers.onClose}>Close</Button>
                 {endCheckout}
@@ -61,11 +74,13 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
               <ShopModal label="Pending Ethereum transaction" actions={<>
                 <Button appearance="hud" variant="secondary" size="dialog" onClick={handlers.onClose}>Close</Button>
                 <Button appearance="hud" size="dialog" onClick={handlers.onCheckAgain}>Check again</Button>
+                {handlers.onEndCheckout && <Button appearance="hud" variant="secondary" size="dialog" onClick={handlers.onEndCheckout}>End this checkout</Button>}
               </>}>
                 <ShopModalHeader><h2>{view.message}</h2></ShopModalHeader>
-                <a href={explorerTxUrl(CHAIN.ETHEREUM, view.nameTransaction.hash) ?? undefined} target="_blank" rel="noopener noreferrer">
+                <p>{view.nameTransaction.name}.dcl.eth · {view.nameTransaction.step === 'approve' ? 'MANA approval' : 'Registration'} on Ethereum Mainnet for {view.nameTransaction.buyer}</p>
+                {view.nameTransaction.hash && <a href={explorerTxUrl(CHAIN.ETHEREUM, view.nameTransaction.hash) ?? undefined} target="_blank" rel="noopener noreferrer">
                   {view.nameTransaction.step === 'approve' ? 'Approval' : 'Registration'} transaction on Etherscan
-                </a>
+                </a>}
               </ShopModal>
             ) : <ShopPurchaseDialog view={toStep(view)} {...handlers} />}
           </ShellDialog>

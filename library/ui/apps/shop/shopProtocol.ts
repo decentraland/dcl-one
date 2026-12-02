@@ -194,6 +194,7 @@ export interface ShopNameOperation extends ShopOperationBase {
   /** None: a NAME's operation buys no items. */
   items: []
   name: string
+  hold?: 'label'
   mode: ShopNamesMode
   /**
    * What the buyer chose from its success dialog: a registered NAME (`live`) to wear as the avatar's name
@@ -338,6 +339,8 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
     state: state as ShopOperationState,
     ...(txHash !== undefined ? { txHash: txHash as string | null } : {})
   }
+  const hold = message.hold
+  if (hold !== undefined && (hold !== 'label' || typeof name !== 'string' || mode !== 'live' || state !== 'pending' || !buyer)) return null
   const succeeded = state === 'succeeded'
   if (name === undefined) {
     if (mode !== undefined) return null
@@ -352,5 +355,5 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
   if (typeof name !== 'string' || !NAME.test(name) || !Array.isArray(items) || items.length !== 0 || cart !== undefined || cartReceipt !== undefined || !isNamesMode(mode)) return null
   if (mode === 'simulation' && typeof txHash === 'string') return null
   if (next !== undefined && !(succeeded && ((mode === 'live' && next === 'assignName') || (mode === 'simulation' && next === 'previewName')))) return null
-  return { ...base, items: [], name, mode, ...(next ? { next: next as ShopNameOperation['next'] } : {}) }
+  return { ...base, items: [], name, mode, ...(hold ? { hold } : {}), ...(next ? { next: next as ShopNameOperation['next'] } : {}) }
 }
