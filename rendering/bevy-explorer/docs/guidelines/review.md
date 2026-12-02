@@ -75,8 +75,10 @@ merge or sort over entities composes with the system that already does it
 
 ### Security and untrusted input
 
-**R4. The security model · P0.** Apply every rule in [security](security.md#rules). In
-particular: a new scene-facing capability goes over `SystemApi`, never `RpcCalls`, and no JS
+**R4. The security model · P0.** Apply every rule in [security](security.md#rules). Run the
+[scene sandbox checks](security.md#reviewing-the-scene-sandbox) when a change affects scene
+execution or how its protections are built, launched or verified. A new privileged capability
+goes over `SystemApi`, never `RpcCalls`, and no JS
 allowlist or op filter stands in for a Rust check; ask what stops the op in Rust if the scene
 reaches it directly. Scenes reach the engine only through `SystemApi` and `RpcCalls`; a new
 route between them is a finding. No path hands a scene, the sidecar or the app page anything
