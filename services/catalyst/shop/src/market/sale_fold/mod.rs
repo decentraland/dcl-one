@@ -344,8 +344,31 @@ pub async fn snapshot(
     nets: &[ChainNet],
     now: DateTime<Utc>,
 ) -> anyhow::Result<Option<SalesSnapshot>> {
+    page_snapshot(pool, nets, now, false).await
+}
+
+pub(super) async fn page_snapshot(
+    pool: &PgPool,
+    nets: &[ChainNet],
+    now: DateTime<Utc>,
+    category: bool,
+) -> anyhow::Result<Option<SalesSnapshot>> {
     ensure!(!nets.is_empty(), "a sales snapshot needs a network");
     let mut tx = pool.begin().await?;
+    if category {
+        // TRUNCATE bypasses MVCC. LOCK takes no transaction snapshot. NOWAIT
+        // avoids a lock-order dependency on maintenance and CASCADE.
+        sqlx::query(
+            "LOCK TABLE shop.sale_asset, shop.sale_execution, shop.sale_payment,
+            shop.items, shop.nft_event, shop.v1_royalty_collection, shop.v1_royalty_item,
+            shop.sale_category, shop.sale_category_dirty, shop.sale_category_scan,
+            shop.collections, shop.collection_seed, shop.collection_event,
+            shop.mirror_state, shop.collection_projection, shop.sale_publication
+            IN ACCESS SHARE MODE NOWAIT",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;

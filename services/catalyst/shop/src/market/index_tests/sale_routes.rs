@@ -1750,42 +1750,60 @@ async fn sales_category_pages_count_only_classified_rows() {
         get_json(&app, &format!("{base}&category=emote")).await.1,
         rewound
     );
-    // Hold the reader after it takes its publication snapshot and before it
-    // touches the assets. PostgreSQL TRUNCATE can hide them from this snapshot.
-    let mut truncating = db.pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE shop.sale_category_scan IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *truncating)
-        .await
-        .unwrap();
-    let reader = app.clone();
-    let request = tokio::spawn(async move {
-        get_json(&reader, "/v1/sales?network=MATIC&category=emote&first=1").await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity
-                WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
-            )
-            .fetch_one(&mut *truncating)
+    // One entry is stored and one needs live classification. Pause validation
+    // while a second connection attempts to truncate either input.
+    sqlx::query("INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES('matic',100,2)")
+        .execute(&db.pool).await.unwrap();
+    let path = "/v1/sales?network=MATIC&category=emote&first=1&skip=1";
+    let before = get_json(&app, path).await;
+    assert_eq!(before.0, StatusCode::OK, "{}", before.1);
+    assert_eq!(before.1["total"], 2);
+    assert_eq!(before.1["data"].as_array().unwrap().len(), 1);
+    for truncate in ["TRUNCATE shop.items", "TRUNCATE shop.sale_asset"] {
+        let mut blocker = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.chain_cursor IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
             .await
             .unwrap();
-            if waiting {
-                break;
+        let reader = app.clone();
+        let request = tokio::spawn(async move { get_json(&reader, path).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting:bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_locks
+                    WHERE relation='shop.chain_cursor'::regclass AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
+                    .fetch_one(&mut *blocker).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("category reader did not reach its publication fence");
+        }).await.expect("reader did not reach publication validation");
+        let mut writer = db.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout='100ms'")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let err = sqlx::query(truncate)
+            .execute(&mut *writer)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.as_database_error().and_then(|db| db.code()).as_deref(),
+            Some("55P03")
+        );
+        writer.rollback().await.unwrap();
+        blocker.commit().await.unwrap();
+        assert_eq!(request.await.unwrap(), before);
+
+        let mut writer = db.pool.begin().await.unwrap();
+        sqlx::query(truncate).execute(&mut *writer).await.unwrap();
+        let (status, error) = get_json(&app, path).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+        assert_eq!(error["source"], "sales-index");
+        writer.rollback().await.unwrap();
+    }
     sqlx::query("TRUNCATE shop.sale_asset")
-        .execute(&mut *truncating)
+        .execute(&db.pool)
         .await
         .unwrap();
-    truncating.commit().await.unwrap();
-    let (status, error) = request.await.unwrap();
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
-    assert_eq!(error["source"], "sales-index");
     assert_eq!(
         get_json(&app, &format!("{base}&category=emote")).await.0,
         StatusCode::SERVICE_UNAVAILABLE

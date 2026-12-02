@@ -262,6 +262,14 @@ pub(crate) async fn snapshot(
     state: &MarketplaceState,
     network: Option<Network>,
 ) -> Result<(sale_fold::SalesSnapshot, &'static [ChainNet]), Response> {
+    page_snapshot(state, network, false).await
+}
+
+async fn page_snapshot(
+    state: &MarketplaceState,
+    network: Option<Network>,
+    category: bool,
+) -> Result<(sale_fold::SalesSnapshot, &'static [ChainNet]), Response> {
     let nets: &'static [ChainNet] = match network {
         Some(Network::Ethereum) => &[ChainNet::Ethereum],
         Some(Network::Matic) => &[ChainNet::Matic],
@@ -269,9 +277,15 @@ pub(crate) async fn snapshot(
     };
     require_enabled(state)?;
     let now = Utc::now();
-    let snap = sale_fold::snapshot(&state.pool, nets, now)
+    let snap = sale_fold::page_snapshot(&state.pool, nets, now, category)
         .await
-        .map_err(db_error)?
+        .map_err(|error| {
+            if category && matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(db)) if db.code().as_deref()==Some("55P03")) {
+                unavailable(Source::SalesIndex, "sale category sources are locked for maintenance")
+            } else {
+                db_error(error)
+            }
+        })?
         .ok_or_else(no_fresh_publication)?;
     Ok((snap, nets))
 }
@@ -538,7 +552,7 @@ pub(super) async fn list(
         }
     }
     let _slot = read_slot(&state.sales_pages_slots)?;
-    let (mut snap, nets) = snapshot(state, f.network).await?;
+    let (mut snap, nets) = page_snapshot(state, f.network, !f.categories.is_empty()).await?;
     if f.seller.is_some() {
         require_wallet_metadata(&mut snap, nets).await?;
     } else if f
@@ -756,7 +770,7 @@ async fn sale_page(
     if incomplete {
         return Err(unavailable(
             Source::SalesIndex,
-            "the requested sales are missing ledger rows or seller evidence",
+            "the requested sales are missing seller evidence",
         ));
     }
     ensure_fresh(snap.expires_at)?;
