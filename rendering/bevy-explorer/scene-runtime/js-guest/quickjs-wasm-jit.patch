@@ -304,7 +304,7 @@
  
      sf->is_strict_mode = b->is_strict_mode;
      sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
-@@ -18369,6 +18496,100 @@
+@@ -18369,6 +18496,103 @@
          print_func_name(b);
  #endif
  
@@ -312,7 +312,7 @@
 +    if (unlikely(b->jit_fn == 0 && b->func_kind == JS_FUNC_NORMAL &&
 +                 jit_compile_threshold > 0)) {
 +        int _do_compile = 0;
-+        if (likely(jit_compile_threshold >= 100)) {
++        if (likely(jit_compile_threshold >= 24)) {
 +            if (likely(jit_cur_tick > 0)) {
 +                uint32_t _dt = jit_cur_tick - b->jit_tick;
 +                if (unlikely(_dt != 0)) {
@@ -341,12 +341,15 @@
 +        }
 +        if (unlikely(_do_compile)) {
 +            int32_t _jidx = dcl_jit_compile_fn(ctx, b);
-+            b->jit_fn = _jidx > 0 ? _jidx : -1;
 +            if (_jidx > 0) {
++                b->jit_fn = _jidx;
 +                jit_stat_compiled++;
 +                b->jit_calls = 0;
 +                b->jit_deopts = 0;
++            } else if (_jidx == 0) {
++                b->jit_fn = -2; /* queued for batched combined-module flush */
 +            } else {
++                b->jit_fn = -1;
 +                jit_stat_refused++;
 +            }
 +        }
@@ -405,7 +408,7 @@
   restart:
      for(;;) {
          int call_argc;
-@@ -19350,17 +19571,35 @@
+@@ -19350,17 +19574,35 @@
              BREAK;
  
          CASE(OP_goto):
@@ -444,7 +447,7 @@
              if (unlikely(js_poll_interrupts(ctx)))
                  goto exception;
              BREAK;
-@@ -19378,7 +19617,11 @@
+@@ -19378,7 +19620,11 @@
                  }
                  sp--;
                  if (res) {
@@ -457,7 +460,7 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
-@@ -19398,7 +19641,11 @@
+@@ -19398,7 +19644,11 @@
                  }
                  sp--;
                  if (!res) {
@@ -470,7 +473,7 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
-@@ -19418,7 +19665,11 @@
+@@ -19418,7 +19668,11 @@
                  }
                  sp--;
                  if (res) {
@@ -483,7 +486,7 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
-@@ -19438,7 +19689,11 @@
+@@ -19438,7 +19692,11 @@
                  }
                  sp--;
                  if (!res) {
@@ -496,7 +499,7 @@
                  }
                  if (unlikely(js_poll_interrupts(ctx)))
                      goto exception;
-@@ -19856,6 +20111,7 @@
+@@ -19856,6 +20114,7 @@
                      if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                                JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
                          /* fast path */
@@ -504,7 +507,7 @@
                          set_value(ctx, &pr->u.value, sp[-1]);
                      } else {
                          goto put_field_slow_path;
-@@ -21172,6 +21428,8 @@
+@@ -21172,6 +21431,8 @@
          }
      }
      rt->current_stack_frame = sf->prev_frame;
@@ -513,11 +516,11 @@
      return ret_val;
  }
  
-@@ -37399,6 +37657,14 @@
+@@ -37399,6 +37660,14 @@
      JS_FreeAtomRT(rt, b->filename);
      js_free_rt(rt, b->pc2line_buf);
      js_free_rt(rt, b->source);
-+    if (unlikely(b->jit_fn > 0))
++    if (unlikely(b->jit_fn > 0 || b->jit_fn == -2))
 +        dcl_jit_on_free_bytecode(b);
 +    js_free_rt(rt, b->jit_ics);
 +    if (b->jit_shapes) {
@@ -528,7 +531,7 @@
  
      remove_gc_object(&b->header);
      if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
-@@ -65784,6 +66050,7 @@
+@@ -65784,6 +66053,7 @@
      tag = JS_VALUE_GET_NORM_TAG(*pv);
      if (tag != JS_TAG_INT && tag != JS_TAG_FLOAT64)
          return false;
@@ -536,7 +539,7 @@
      *pv = js_float64(number);
      return true;
  }
-@@ -65952,8 +66219,1358 @@
+@@ -65952,8 +66222,1376 @@
              return js_dup(p->prop[slot].u.value);
      }
      return JS_GetProperty(ctx, obj, atom);
@@ -771,8 +774,8 @@
 +    out->fn_math_ceil = (uint32_t)(uintptr_t)js_math_ceil;
 +    out->fn_math_trunc = (uint32_t)(uintptr_t)js_math_trunc;
 +    out->fn_math_min_max = (uint32_t)(uintptr_t)js_math_min_max;
- }
- 
++}
++
 +void qjs_jit_fn_info(JSFunctionBytecode *b, JitFnInfo *out)
 +{
 +    out->bc_buf = b->byte_code_buf;
@@ -1012,7 +1015,7 @@
 +            } else if (unlikely(b->jit_fn == 0 && b->func_kind == JS_FUNC_NORMAL &&
 +                                jit_compile_threshold > 0)) {
 +                b->jit_from_jit = 1;
-+                if (likely(jit_compile_threshold >= 100 && jit_cur_tick > 0)) {
++                if (likely(jit_compile_threshold >= 24 && jit_cur_tick > 0)) {
 +                    uint32_t _dt = jit_cur_tick - b->jit_tick;
 +                    if (unlikely(_dt != 0)) {
 +                        uint32_t _prev_tick = b->jit_tick;
@@ -1506,8 +1509,8 @@
 +    jit_arr_iter_proto = (uint32_t)(uintptr_t)arr_proto;
 +    jit_arr_iter_ctx = (uint32_t)(uintptr_t)ctx;
 +    jit_arr_iter_ok_epoch = jit_proto_epoch;
-+}
-+
+ }
+ 
 +/* Materialize a fast-array (arr, CATCH_OFFSET(idx), 0) sentinel into a real ArrayIterator.
 + * Safe to call if slots[1] is already a real iterator (no-op), and safe while an exception is pending. */
 +int32_t qjs_jit_materialize_array_iter(JSContext *ctx, JSValue *slots)
@@ -1768,6 +1771,24 @@
 +    b->jit_fast_fn = idx;
 +    if (idx > 0)
 +        jit_stat_fast_fns++;
++}
++
++void qjs_jit_finish_queued(JSFunctionBytecode *b, int32_t f_slot, int32_t fast_slot,
++                           uint32_t frame_bytes)
++{
++    if (f_slot > 0) {
++        b->jit_fn = f_slot;
++        b->jit_fast_fn = fast_slot;
++        b->jit_frame_bytes = frame_bytes;
++        b->jit_calls = 0;
++        b->jit_deopts = 0;
++        jit_stat_compiled++;
++        if (fast_slot > 0)
++            jit_stat_fast_fns++;
++    } else {
++        b->jit_fn = -1;
++        jit_stat_refused++;
++    }
 +}
 +
 +void qjs_jit_set_frame_bytes(JSFunctionBytecode *b, uint32_t bytes)

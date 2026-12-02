@@ -118,6 +118,12 @@ extern "C" {
     ) -> *mut u8;
     fn qjs_jit_set_fast_fn(b: *mut std::ffi::c_void, idx: i32);
     fn qjs_jit_set_frame_bytes(b: *mut std::ffi::c_void, bytes: u32);
+    fn qjs_jit_finish_queued(
+        b: *mut std::ffi::c_void,
+        f_slot: i32,
+        fast_slot: i32,
+        frame_bytes: u32,
+    );
     pub(crate) fn qjs_jit_set_stack_limit(bytes: u32);
     pub(crate) fn qjs_jit_set_compile_threshold(threshold: u32);
     pub(crate) fn qjs_jit_on_tick();
@@ -299,6 +305,9 @@ pub extern "C" fn jit_stat(which: u32) -> u32 {
     }
     if which == 8 {
         return COMBINED.with(|c| c.borrow().total_specialized_sites as u32);
+    }
+    if which == 9 {
+        return COMBINED.with(|c| c.borrow().total_rebuilds as u32);
     }
     let mut s = [0u32; 6];
     unsafe { qjs_jit_stats(s.as_mut_ptr()) };
@@ -5251,8 +5260,26 @@ fn emit_f_trampoline(layout: JitLayout, info: JitFnInfo, g_fn_idx: u32) -> Vec<u
     c
 }
 
-const MAX_COMBINED_FNS: usize = 128;
-const MAX_COMBINED_BYTES: usize = 512 * 1024;
+const MAX_COMBINED_FNS: usize = 512;
+const MAX_COMBINED_BYTES: usize = 2 * 1024 * 1024;
+
+// Minimal zero-import Wasm 1.0 stub modules used solely to reserve 1 or 2 table slots via the
+// existing `jit_compile` host import during a multi-function batch flush. Immediately overwritten
+// by the combined module's active Element Section (9) before returning to JS.
+const STUB_WASM_1: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + v1
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // Type: 1: () -> ()
+    0x03, 0x02, 0x01, 0x00, // Func: 1: type 0
+    0x07, 0x05, 0x01, 0x01, b'f', 0x00, 0x00, // Export: "f" -> func 0
+    0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b, // Code: unreachable
+];
+const STUB_WASM_2: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + v1
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // Type: 1: () -> ()
+    0x03, 0x03, 0x02, 0x00, 0x00, // Func: 2: type 0, type 0
+    0x07, 0x09, 0x02, 0x01, b'f', 0x00, 0x00, 0x01, b'g', 0x00, 0x01, // Exports: "f", "g"
+    0x0a, 0x09, 0x02, 0x03, 0x00, 0x00, 0x0b, 0x03, 0x00, 0x00, 0x0b, // Code: 2x unreachable
+];
 
 struct CompiledMeta {
     ctx: *mut std::ffi::c_void,
@@ -5283,6 +5310,8 @@ struct CompiledEntry {
 
 struct CombinedState {
     entries: Vec<CompiledEntry>,
+    queued: Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>,
+    first_queued_tick: u32,
     next_fn_idx: u32,
     body_bytes: usize,
     last_wasm_bytes: usize,
@@ -5290,12 +5319,15 @@ struct CombinedState {
     last_compile_tick: u32,
     needs_respecialize: bool,
     total_specialized_sites: usize,
+    total_rebuilds: usize,
 }
 
 impl CombinedState {
     const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            queued: Vec::new(),
+            first_queued_tick: 0,
             next_fn_idx: NUM_IMPORTS + 1, // right after FN_FREE_RC
             body_bytes: 0,
             last_wasm_bytes: 0,
@@ -5303,6 +5335,7 @@ impl CombinedState {
             last_compile_tick: 0,
             needs_respecialize: false,
             total_specialized_sites: 0,
+            total_rebuilds: 0,
         }
     }
 }
@@ -5311,19 +5344,14 @@ thread_local! {
     static COMBINED: RefCell<CombinedState> = const { RefCell::new(CombinedState::new()) };
 }
 
-struct PendingEntry {
+struct PreparedEntry {
+    b: *mut std::ffi::c_void,
     f_idx: u32,
     f_body: Vec<u8>,
     g_sig: Option<u32>,
     g_body: Option<Vec<u8>>,
-    meta: CompiledMeta,
-}
-
-struct CompiledModule {
-    wasm: Vec<u8>,
-    has_fast: bool,
     f_frame_bytes: u32,
-    pending: Option<PendingEntry>,
+    meta: CompiledMeta,
 }
 
 struct ExtraFn<'a> {
@@ -5332,33 +5360,46 @@ struct ExtraFn<'a> {
     f_idx: u32,
 }
 
-/// Assemble a Wasm 1.0 module containing `[FN_FREE_RC, prev_entries..., extra?]`.
-/// Active Element Section (9) segments overwrite every `prev_entry`'s table slot(s) in place.
-/// When `extra` is `Some(...)`, exports `"f"` (and optional `"g"`) for the new entry;
+/// Assemble a Wasm 1.0 module containing `[FN_FREE_RC, prev_entries..., batch_prefix..., extra?]`.
+/// Active Element Section (9) segments overwrite every `prev_entry` and `batch_prefix` table slot
+/// in place. When `extra` is `Some(...)`, exports `"f"` (and optional `"g"`) for that final entry;
 /// when `None` (in-place re-specialization), exports `"f"` for `prev_entries[0]`.
-fn assemble_combined_wasm(prev_entries: &[CompiledEntry], extra: Option<ExtraFn<'_>>) -> Vec<u8> {
+fn assemble_combined_wasm(
+    prev_entries: &[CompiledEntry],
+    batch_prefix: &[(&PreparedEntry, u32)], // (entry, reserved_f_slot)
+    extra: Option<ExtraFn<'_>>,
+) -> Vec<u8> {
     let free_rc_body = emit_free_rc_body();
     let prev_fn_count: u32 = prev_entries
         .iter()
         .map(|e| if e.g_body.is_some() { 2 } else { 1 })
+        .sum();
+    let batch_fn_count: u32 = batch_prefix
+        .iter()
+        .map(|(e, _)| if e.g_body.is_some() { 2 } else { 1 })
         .sum();
     let extra_fn_count: u32 = match &extra {
         Some(ex) if ex.g.is_some() => 2,
         Some(_) => 1,
         None => 0,
     };
-    let total_defined_fns: u32 = 1 + prev_fn_count + extra_fn_count;
+    let total_defined_fns: u32 = 1 + prev_fn_count + batch_fn_count + extra_fn_count;
     let prev_bytes: usize = prev_entries
         .iter()
         .map(|e| e.f_body.len() + e.g_body.as_ref().map_or(0, Vec::len))
+        .sum();
+    let batch_bytes: usize = batch_prefix
+        .iter()
+        .map(|(e, _)| e.f_body.len() + e.g_body.as_ref().map_or(0, Vec::len))
         .sum();
     let extra_bytes: usize = match &extra {
         Some(ex) => ex.f_body.len() + ex.g.map_or(0, |(_, b)| b.len()),
         None => 0,
     };
 
+    let elem_seg_count = prev_entries.len() + batch_prefix.len();
     let mut wasm = Vec::with_capacity(
-        prev_bytes + extra_bytes + free_rc_body.len() + prev_entries.len() * 24 + 1024,
+        prev_bytes + batch_bytes + extra_bytes + free_rc_body.len() + elem_seg_count * 24 + 1024,
     );
     wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
@@ -5406,6 +5447,12 @@ fn assemble_combined_wasm(prev_entries: &[CompiledEntry], extra: Option<ExtraFn<
             push_u32(&mut sec, gs);
         }
     }
+    for (e, _) in batch_prefix {
+        push_u32(&mut sec, 0);
+        if let Some(gs) = e.g_sig {
+            push_u32(&mut sec, gs);
+        }
+    }
     if let Some(ex) = &extra {
         push_u32(&mut sec, 0);
         if let Some((gs, _)) = ex.g {
@@ -5443,15 +5490,29 @@ fn assemble_combined_wasm(prev_entries: &[CompiledEntry], extra: Option<ExtraFn<
     }
     push_section(&mut wasm, 7, &sec);
 
-    // Element section (9): re-bind all previous combined table slots into this instance
-    if !prev_entries.is_empty() {
+    // Element section (9): re-bind all previous combined table slots + reserved batch slots
+    if elem_seg_count > 0 {
         sec.clear();
-        push_u32(&mut sec, prev_entries.len() as u32);
+        push_u32(&mut sec, elem_seg_count as u32);
         for e in prev_entries {
             sec.push(0x00); // active segment for table 0
             sec.push(0x41); // i32.const
             push_i32(&mut sec, e.f_slot as i32);
             sec.push(0x0b); // end offset expr
+            if e.g_body.is_some() {
+                push_u32(&mut sec, 2);
+                push_u32(&mut sec, e.f_idx);
+                push_u32(&mut sec, e.f_idx + 1);
+            } else {
+                push_u32(&mut sec, 1);
+                push_u32(&mut sec, e.f_idx);
+            }
+        }
+        for &(e, f_slot) in batch_prefix {
+            sec.push(0x00);
+            sec.push(0x41);
+            push_i32(&mut sec, f_slot as i32);
+            sec.push(0x0b);
             if e.g_body.is_some() {
                 push_u32(&mut sec, 2);
                 push_u32(&mut sec, e.f_idx);
@@ -5470,6 +5531,14 @@ fn assemble_combined_wasm(prev_entries: &[CompiledEntry], extra: Option<ExtraFn<
     push_u32(&mut sec, free_rc_body.len() as u32);
     sec.extend_from_slice(&free_rc_body);
     for e in prev_entries {
+        push_u32(&mut sec, e.f_body.len() as u32);
+        sec.extend_from_slice(&e.f_body);
+        if let Some(ref gb) = e.g_body {
+            push_u32(&mut sec, gb.len() as u32);
+            sec.extend_from_slice(gb);
+        }
+    }
+    for (e, _) in batch_prefix {
         push_u32(&mut sec, e.f_body.len() as u32);
         sec.extend_from_slice(&e.f_body);
         if let Some(ref gb) = e.g_body {
@@ -5592,26 +5661,192 @@ fn try_specialize_entries(state: &mut CombinedState) -> bool {
     any_changed
 }
 
+fn flush_queued_batch(queue: Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>) {
+    if queue.is_empty() {
+        return;
+    }
+    let mut layout = JitLayout::default();
+    unsafe { qjs_jit_layout(&mut layout) };
+
+    // Upgrade any existing callers first so we don't need an extra rebuild later.
+    let (mut next_idx, mut count, mut bytes) = COMBINED.with(|c| {
+        let mut c = c.borrow_mut();
+        try_specialize_entries(&mut c);
+        (c.next_fn_idx, c.entries.len(), c.body_bytes)
+    });
+
+    let mut combined_batch: Vec<PreparedEntry> = Vec::with_capacity(queue.len());
+    let mut standalone_batch: Vec<PreparedEntry> = Vec::new();
+
+    for (ctx, b) in queue {
+        let mut info = JitFnInfo::default();
+        unsafe { qjs_jit_fn_info(b, &mut info) };
+        let use_combined = count < MAX_COMBINED_FNS && bytes < MAX_COMBINED_BYTES;
+        let assigned_f_idx = if use_combined {
+            next_idx
+        } else {
+            NUM_IMPORTS + 1
+        };
+        let Some(prep) = compile_entry_bodies(ctx, b, layout, info, assigned_f_idx, use_combined)
+        else {
+            unsafe { qjs_jit_finish_queued(b, -1, 0, 0) };
+            continue;
+        };
+        if use_combined {
+            next_idx += if prep.g_body.is_some() { 2 } else { 1 };
+            count += 1;
+            bytes += prep.f_body.len() + prep.g_body.as_ref().map_or(0, Vec::len);
+            combined_batch.push(prep);
+        } else {
+            standalone_batch.push(prep);
+        }
+    }
+
+    // Install the entire combined batch in ONE combined-module build!
+    if !combined_batch.is_empty() {
+        let n = combined_batch.len();
+        let mut reserved_slots: Vec<u32> = Vec::with_capacity(n.saturating_sub(1));
+        let mut reserve_ok = true;
+        for prep in &combined_batch[..n - 1] {
+            let stub = if prep.g_body.is_some() {
+                STUB_WASM_2
+            } else {
+                STUB_WASM_1
+            };
+            let slot = unsafe { jit_compile(stub.as_ptr(), stub.len()) };
+            if slot <= 0 {
+                reserve_ok = false;
+                break;
+            }
+            reserved_slots.push(slot as u32);
+        }
+        if !reserve_ok {
+            for prep in &combined_batch {
+                unsafe { qjs_jit_finish_queued(prep.b, -1, 0, 0) };
+            }
+        } else {
+            let last = &combined_batch[n - 1];
+            let wasm = COMBINED.with(|c| {
+                let c = c.borrow();
+                let prefix: Vec<(&PreparedEntry, u32)> = combined_batch[..n - 1]
+                    .iter()
+                    .zip(reserved_slots.iter().copied())
+                    .collect();
+                let ex = ExtraFn {
+                    f_body: &last.f_body,
+                    g: last.g_body.as_deref().map(|gb| (last.g_sig.unwrap(), gb)),
+                    f_idx: last.f_idx,
+                };
+                assemble_combined_wasm(&c.entries, &prefix, Some(ex))
+            });
+            let wasm_len = wasm.len();
+            let last_slot = unsafe { jit_compile(wasm.as_ptr(), wasm_len) };
+            if last_slot > 0 {
+                reserved_slots.push(last_slot as u32);
+                let mut finish_list: Vec<(*mut std::ffi::c_void, i32, i32, u32)> =
+                    Vec::with_capacity(n);
+                COMBINED.with(|c| {
+                    let mut c = c.borrow_mut();
+                    for (prep, slot) in combined_batch.into_iter().zip(reserved_slots) {
+                        let has_fast = prep.g_body.is_some();
+                        let added_bytes =
+                            prep.f_body.len() + prep.g_body.as_ref().map_or(0, Vec::len);
+                        let added_fns = if has_fast { 2 } else { 1 };
+                        finish_list.push((
+                            prep.b,
+                            slot as i32,
+                            if has_fast { (slot + 1) as i32 } else { 0 },
+                            prep.f_frame_bytes,
+                        ));
+                        c.entries.push(CompiledEntry {
+                            f_slot: slot,
+                            f_idx: prep.f_idx,
+                            f_body: prep.f_body,
+                            g_sig: prep.g_sig,
+                            g_body: prep.g_body,
+                            meta: prep.meta,
+                        });
+                        c.next_fn_idx += added_fns;
+                        c.body_bytes += added_bytes;
+                    }
+                    c.last_wasm_bytes = wasm_len;
+                    c.last_compile_tick = c.cur_tick;
+                    c.needs_respecialize = true;
+                    c.total_rebuilds += 1;
+                });
+                for (b, f_slot, fast_slot, frame_bytes) in finish_list {
+                    unsafe { qjs_jit_finish_queued(b, f_slot, fast_slot, frame_bytes) };
+                }
+            } else {
+                for prep in &combined_batch {
+                    unsafe { qjs_jit_finish_queued(prep.b, -1, 0, 0) };
+                }
+            }
+        }
+    }
+
+    // Spillover standalone entries past MAX_COMBINED_FNS / MAX_COMBINED_BYTES
+    for prep in standalone_batch {
+        let ex = ExtraFn {
+            f_body: &prep.f_body,
+            g: prep.g_body.as_deref().map(|gb| (prep.g_sig.unwrap(), gb)),
+            f_idx: prep.f_idx,
+        };
+        let wasm = assemble_combined_wasm(&[], &[], Some(ex));
+        let idx = unsafe { jit_compile(wasm.as_ptr(), wasm.len()) };
+        if idx > 0 {
+            let fast_slot = if prep.g_body.is_some() { idx + 1 } else { 0 };
+            unsafe { qjs_jit_finish_queued(prep.b, idx, fast_slot, prep.f_frame_bytes) };
+        } else {
+            unsafe { qjs_jit_finish_queued(prep.b, -1, 0, 0) };
+        }
+    }
+}
+
 pub(crate) fn on_tick() {
     unsafe { qjs_jit_on_tick() };
-    let rebuild_wasm = COMBINED.with(|c| {
+    enum TickAction {
+        None,
+        FlushBatch(Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>),
+        Respecialize(Vec<u8>),
+    }
+    let action = COMBINED.with(|c| {
         let mut c = c.borrow_mut();
         c.cur_tick = c.cur_tick.wrapping_add(1);
+        if !c.queued.is_empty() {
+            let wait = if c.entries.is_empty() {
+                1
+            } else if c.entries.len() < 32 {
+                4
+            } else {
+                15
+            };
+            if c.queued.len() >= 64 || c.cur_tick.wrapping_sub(c.first_queued_tick) >= wait {
+                return TickAction::FlushBatch(std::mem::take(&mut c.queued));
+            }
+            return TickAction::None;
+        }
         if c.needs_respecialize && c.cur_tick.wrapping_sub(c.last_compile_tick) >= 2 {
             c.needs_respecialize = false;
             if try_specialize_entries(&mut c) && !c.entries.is_empty() {
-                return Some(assemble_combined_wasm(&c.entries, None));
+                return TickAction::Respecialize(assemble_combined_wasm(&c.entries, &[], None));
             }
         }
-        None
+        TickAction::None
     });
-    if let Some(wasm) = rebuild_wasm {
-        let wasm_len = wasm.len();
-        let idx = unsafe { jit_compile(wasm.as_ptr(), wasm_len) };
-        if idx > 0 {
-            COMBINED.with(|c| {
-                c.borrow_mut().last_wasm_bytes = wasm_len;
-            });
+    match action {
+        TickAction::None => {}
+        TickAction::FlushBatch(batch) => flush_queued_batch(batch),
+        TickAction::Respecialize(wasm) => {
+            let wasm_len = wasm.len();
+            let idx = unsafe { jit_compile(wasm.as_ptr(), wasm_len) };
+            if idx > 0 {
+                COMBINED.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.last_wasm_bytes = wasm_len;
+                    c.total_rebuilds += 1;
+                });
+            }
         }
     }
 }
@@ -5620,6 +5855,7 @@ pub(crate) fn on_tick() {
 pub extern "C" fn dcl_jit_on_free_bytecode(b: *mut std::ffi::c_void) {
     COMBINED.with(|c| {
         if let Ok(mut c) = c.try_borrow_mut() {
+            c.queued.retain(|&(_, qb)| qb != b);
             for e in &mut c.entries {
                 if e.meta.b == b {
                     e.meta.b = std::ptr::null_mut();
@@ -5629,12 +5865,14 @@ pub extern "C" fn dcl_jit_on_free_bytecode(b: *mut std::ffi::c_void) {
     });
 }
 
-fn compile_bytecode(
+fn compile_entry_bodies(
     ctx: *mut std::ffi::c_void,
     b: *mut std::ffi::c_void,
     layout: JitLayout,
     info: JitFnInfo,
-) -> Option<CompiledModule> {
+    new_f_idx: u32,
+    use_combined: bool,
+) -> Option<PreparedEntry> {
     if info.func_kind != 0 || info.bc_len == 0 || info.bc_len > 65536 || info.stack_size > 256 {
         return None;
     }
@@ -5816,12 +6054,6 @@ fn compile_bytecode(
     let for_of_depths: Vec<usize> = for_of_depth_set.into_iter().collect();
     let new_g_sig = can_fast.then_some(SIG_FAST_BASE + info.arg_count);
 
-    let (use_combined, new_f_idx) = COMBINED.with(|c| {
-        let c = c.borrow();
-        let ok = c.entries.len() < MAX_COMBINED_FNS && c.body_bytes < MAX_COMBINED_BYTES;
-        (ok, if ok { c.next_fn_idx } else { NUM_IMPORTS + 1 })
-    });
-
     let call_ics: Box<[u32]> = if use_combined {
         vec![0u32; call_pcs.len()].into_boxed_slice()
     } else {
@@ -5884,93 +6116,114 @@ fn compile_bytecode(
         (fb, None)
     };
 
-    // Assemble Wasm 1.0 binary, upgrading any existing callers with newly observed direct calls
-    let wasm = COMBINED.with(|c| {
-        let mut c = c.borrow_mut();
-        let ex = ExtraFn {
-            f_body: &f_body,
-            g: g_body.as_deref().map(|gb| (new_g_sig.unwrap(), gb)),
-            f_idx: new_f_idx,
-        };
-        if use_combined {
-            try_specialize_entries(&mut c);
-            assemble_combined_wasm(&c.entries, Some(ex))
-        } else {
-            assemble_combined_wasm(&[], Some(ex))
-        }
-    });
-
     let f_frame_bytes = if can_fast {
         176 + 9 * 6
     } else {
         176 + 9 * (17 + info.stack_size)
     };
-    Some(CompiledModule {
-        wasm,
-        has_fast: can_fast,
+    Some(PreparedEntry {
+        b,
+        f_idx: new_f_idx,
+        f_body,
+        g_sig: new_g_sig,
+        g_body,
         f_frame_bytes,
-        pending: use_combined.then_some(PendingEntry {
-            f_idx: new_f_idx,
-            f_body,
-            g_sig: new_g_sig,
-            g_body,
-            meta: CompiledMeta {
-                ctx,
-                b,
-                layout,
-                info,
-                depth_at,
-                is_target,
-                bb_starts,
-                pc_to_bb,
-                ic_pcs,
-                ic_base,
-                for_of_depths,
-                obj_templates,
-                call_pcs,
-                call_ics,
-                specialized_slots,
-            },
-        }),
+        meta: CompiledMeta {
+            ctx,
+            b,
+            layout,
+            info,
+            depth_at,
+            is_target,
+            bb_starts,
+            pc_to_bb,
+            ic_pcs,
+            ic_base,
+            for_of_depths,
+            obj_templates,
+            call_pcs,
+            call_ics,
+            specialized_slots,
+        },
     })
 }
 
 #[no_mangle]
 pub extern "C" fn dcl_jit_compile_fn(ctx: *mut std::ffi::c_void, b: *mut std::ffi::c_void) -> i32 {
+    // During onUpdate ticks (cur_tick > 0), queue for batched combined-module compilation in
+    // `on_tick()` so many newly hot functions compile together in one module build instead of
+    // rebuilding the entire combined module per function.
+    let queued = COMBINED.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.cur_tick > 0 {
+            if c.queued.is_empty() {
+                c.first_queued_tick = c.cur_tick;
+            }
+            c.queued.push((ctx, b));
+            return true;
+        }
+        false
+    });
+    if queued {
+        return 0;
+    }
+
+    // Immediate path (cur_tick == 0, e.g. onStart / explicit low-threshold tests)
     let mut layout = JitLayout::default();
     let mut info = JitFnInfo::default();
     unsafe {
         qjs_jit_layout(&mut layout);
         qjs_jit_fn_info(b, &mut info);
     }
-    let Some(compiled) = compile_bytecode(ctx, b, layout, info) else {
+    let (use_combined, new_f_idx) = COMBINED.with(|c| {
+        let c = c.borrow();
+        let ok = c.entries.len() < MAX_COMBINED_FNS && c.body_bytes < MAX_COMBINED_BYTES;
+        (ok, if ok { c.next_fn_idx } else { NUM_IMPORTS + 1 })
+    });
+    let Some(prep) = compile_entry_bodies(ctx, b, layout, info, new_f_idx, use_combined) else {
         return -1;
     };
-    let wasm_len = compiled.wasm.len();
-    let idx = unsafe { jit_compile(compiled.wasm.as_ptr(), wasm_len) };
+    let wasm = COMBINED.with(|c| {
+        let mut c = c.borrow_mut();
+        let ex = ExtraFn {
+            f_body: &prep.f_body,
+            g: prep.g_body.as_deref().map(|gb| (prep.g_sig.unwrap(), gb)),
+            f_idx: prep.f_idx,
+        };
+        if use_combined {
+            try_specialize_entries(&mut c);
+            assemble_combined_wasm(&c.entries, &[], Some(ex))
+        } else {
+            assemble_combined_wasm(&[], &[], Some(ex))
+        }
+    });
+    let wasm_len = wasm.len();
+    let idx = unsafe { jit_compile(wasm.as_ptr(), wasm_len) };
     if idx > 0 {
-        unsafe { qjs_jit_set_frame_bytes(b, compiled.f_frame_bytes) };
-        if compiled.has_fast {
+        unsafe { qjs_jit_set_frame_bytes(b, prep.f_frame_bytes) };
+        let has_fast = prep.g_body.is_some();
+        if has_fast {
             unsafe { qjs_jit_set_fast_fn(b, idx + 1) };
         }
-        if let Some(p) = compiled.pending {
+        if use_combined {
             COMBINED.with(|c| {
                 let mut c = c.borrow_mut();
-                let added_bytes = p.f_body.len() + p.g_body.as_ref().map_or(0, Vec::len);
-                let added_fns = if p.g_body.is_some() { 2 } else { 1 };
+                let added_bytes = prep.f_body.len() + prep.g_body.as_ref().map_or(0, Vec::len);
+                let added_fns = if has_fast { 2 } else { 1 };
                 c.entries.push(CompiledEntry {
                     f_slot: idx as u32,
-                    f_idx: p.f_idx,
-                    f_body: p.f_body,
-                    g_sig: p.g_sig,
-                    g_body: p.g_body,
-                    meta: p.meta,
+                    f_idx: prep.f_idx,
+                    f_body: prep.f_body,
+                    g_sig: prep.g_sig,
+                    g_body: prep.g_body,
+                    meta: prep.meta,
                 });
                 c.next_fn_idx += added_fns;
                 c.body_bytes += added_bytes;
                 c.last_wasm_bytes = wasm_len;
                 c.last_compile_tick = c.cur_tick;
                 c.needs_respecialize = true;
+                c.total_rebuilds += 1;
             });
         }
     }
