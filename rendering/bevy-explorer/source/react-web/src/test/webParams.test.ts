@@ -233,12 +233,24 @@ describe('the default portables', () => {
     expect(engineLaunch(new URLSearchParams('?bundledPortables=a')).options.bundledPortables).toBe(MOVEMENT_SCENE)
   })
 
-  it('is the export the dev server serves, with no switch, while the bridge scene stays its live preview', async () => {
-    vi.resetModules()
-    const { engineLaunch, MOVEMENT_SCENE } = await import('../lib/engineLaunch')
-    const { SYSTEM_SCENE } = await import('../lib/systemScene')
-    expect(MOVEMENT_SCENE).toBe(new URL('/movement-scene/static/MovementScene', location.href).href)
-    expect(engineLaunch(new URLSearchParams('')).options).toMatchObject({ portables: undefined, bundledPortables: MOVEMENT_SCENE })
-    expect(SYSTEM_SCENE).toBe('http://localhost:8100')
+  it("is the movement scene's live preview on the dev server, beside the bridge scene's, with no switch to either export", async () => {
+    try {
+      for (const search of ['', '?bundled=1']) {
+        window.history.replaceState(null, '', `/${search}`)
+        vi.resetModules()
+        const { engineLaunch, MOVEMENT_SCENE } = await import('../lib/engineLaunch')
+        const { SYSTEM_SCENE } = await import('../lib/systemScene')
+        expect(MOVEMENT_SCENE).toBe('http://localhost:8101')
+        expect(SYSTEM_SCENE).toBe('http://localhost:8100')
+        expect(engineLaunch(new URLSearchParams(search)).options).toMatchObject({ portables: undefined, bundledPortables: MOVEMENT_SCENE })
+      }
+      // a gate run moves both previews to loopback ports of its own
+      window.history.replaceState(null, '', '/?bridgePort=8110&movementPort=8111')
+      vi.resetModules()
+      expect((await import('../lib/engineLaunch')).MOVEMENT_SCENE).toBe('http://localhost:8111')
+      expect((await import('../lib/systemScene')).SYSTEM_SCENE).toBe('http://localhost:8110')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
   })
 })

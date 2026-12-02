@@ -10538,11 +10538,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/engineLaunch.ts",
-      "sha256": "70b378ad398d09e7ef8d3c5e2a20d2776be356c78c01f81007c32fe83e3d22d6"
+      "sha256": "cbe91da627c7526dc97672e1c043677cc0afa78f261ea0d27c488ac908878e6d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
-      "sha256": "87fc68b55efbbabab2111cbbb2e1b05e7709ddc588ac6df22571340c3c90d61f"
+      "sha256": "50c0d29fad71406aed9690c15af727200cc9ca64eb36ca67529faf3ec577068d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/hudMainThreadCost.ts",
@@ -10570,7 +10570,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/systemScene.ts",
-      "sha256": "2b0ec03ef4f09f35b9e9b2433a37f283d354a889b668b09f2974edfe0774ebd2"
+      "sha256": "874ebcedafbee4572e3e7c9b39065a00fdf3b2a7b5373e63e8106ffdabc228ec"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/main.tsx",
@@ -10781,10 +10781,6 @@
       "sha256": "8c3ee87ceb15b847c2ffb20b7a534fd063625c0561678c5bffc179ade0a460b9"
     },
     {
-      "path": "rendering/bevy-explorer/source/react-web/src/test/devServer.test.ts",
-      "sha256": "a2a5d2fac209e371f68ffc4274feab1821c9e24b5d4176fa509d49c23f4fedb4"
-    },
-    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
       "sha256": "60a08e159e35d58ebc1db87a165006b54845c66cda0cb85667c9bf8dfcec8561"
     },
@@ -10802,7 +10798,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
-      "sha256": "1394235b1267847a7502c7dc940e089152912ce3095797e83c8faa81d430bf64"
+      "sha256": "83abed654898c7fd107e1b4801274552181c7d1ce34ccf837c21d11236c7c1f7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
@@ -10843,6 +10839,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
       "sha256": "e2175a622126524f5ba4d702d392896cfd08d17d802b53807c08618d76ad3206"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
+      "sha256": "a016ed1e062acf4c64fad87093fc3c5b1e69590c571eaeb70a4b6eb98294c604"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
@@ -10898,7 +10898,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/webParams.test.ts",
-      "sha256": "98a1af7937f80f738164e838d32d5ccb1eb945fb41fef1aae47f1e7a200ac1c8"
+      "sha256": "e9bb190d15c723b735ae90c9c75d19283cc032f91501fbf3969672ec6f30244a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
@@ -10914,7 +10914,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "sha256": "29aaca8625f889f989324cc1d7c24135e604df56bc2a446bc2b87074fd056b0f"
+      "sha256": "057733a071fd6426e4f2e767dbe29fefb6839d706250afe8dc498fcef10ee31b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.shared.ts",
@@ -10995,7 +10995,6 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeVoiceChat.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/connectivityApi.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/contentCache.test.ts",
-    "rendering/bevy-explorer/source/react-web/src/test/devServer.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/editorHost.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
@@ -11011,6 +11010,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/previewRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/realmTravel.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerContentCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",

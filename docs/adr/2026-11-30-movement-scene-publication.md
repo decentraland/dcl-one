@@ -34,15 +34,18 @@ read from. The export refuses a Git LFS pointer anywhere in the scene outside `n
   requires `movement-scene/static/MovementScene/about`, Sites serves it at `/play/movement-scene/`,
   and `tooling/image-smoke.py` checks the served realm and entity against the build), and the CDN
   package job copies it into the package directory beside the bridge scene. The npm package leaves
-  the scene out (`deploy/web/.npmignore`), and its consumers load the world. For the HUD's dev
-  server `just wasm` exports it the same way, and the page always runs it, with no switch.
+  the scene out (`deploy/web/.npmignore`), and its consumers load the world. The HUD's dev
+  server runs the scene's live preview instead, as it runs the bridge scene's
+  (`react-web/vite.config.ts`): dev runs both scenes' live previews and builds ship their exports,
+  with no switch between them.
 - **Desktop.** Bevy Explorer / Desktop exports it into `assets/movement-scene`, which every
   package copies beside the executable.
 
 **Each host supplies the bundled scene as a default, never as a link's portables.** The web pages
 pass it as `bundledPortables`, a host option no entry url sets: /play
 (`apps/bevy-explorer/src/play/lib/engineLaunch.ts`) the realm under its own directory, the
-standalone web app (`react-web/src/lib/engineLaunch.ts`) the realm under its versioned base. The native binary looks
+standalone web app (`react-web/src/lib/engineLaunch.ts`) the realm under its versioned base, or on
+its dev server the live preview's. The native binary looks
 for `assets/movement-scene/MovementScene` in the roots and order in which it finds the bridge scene
 (`src/main.rs`). The engine runs that scene only when `portables` is absent, and never writes it
 back into the url, so a reload takes the host's default again. Because `portables` stays absent,

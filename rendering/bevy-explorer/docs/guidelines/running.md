@@ -159,7 +159,8 @@ the transfer traces. The web client continues to use the browser's Network panel
 ## Web
 
 `just wasm` builds the wasm package and the sandbox worker bundle, then starts the page dev
-server and the bridge. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
+server and the bridge and movement scenes' live previews (:8100, :8101), which the page runs in
+place of the exports a build ships. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
 dev server on the ports first; a reused one serves the old build.
 
 For the distributable, run `make web` in repository-root `apps/bevy-explorer`
@@ -769,6 +770,7 @@ of the contract.
   The movement scene is the same: a native run loads `assets/movement-scene` when it exists
   (`pnpm run export-native` in `movement-scene/`), else the world `movecontroller.dcl.eth`; to
   run a scene under development without exporting, pass `--portables` with its preview server.
+  The web dev server needs neither export: it runs both scenes' live previews.
 - **Local SDK builds install through overrides, never `file:` paths** in a scene's
   `package.json`. The `@dcl/sdk` tarball carries internal `file:` references that break once
   moved.
