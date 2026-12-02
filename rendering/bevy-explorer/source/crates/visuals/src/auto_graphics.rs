@@ -1081,8 +1081,9 @@ mod tests {
             run(&mut controller, &mut now, until, cost);
             assert!(now < 300.0, "no climb");
         }
+        // the hold is 60 s; `kept_at` is read up to a step of this loop late
         assert!(
-            now - kept_at >= 60.0,
+            now - kept_at >= 55.0,
             "climbed after {:.1} s",
             now - kept_at
         );
