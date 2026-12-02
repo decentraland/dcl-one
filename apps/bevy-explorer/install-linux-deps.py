@@ -12,7 +12,7 @@ from threading import Timer
 import time
 
 FALLBACK_MIRROR = 'https://mirrors.edge.kernel.org/ubuntu/'
-DOWNLOAD_TIMEOUT = 10 * 60
+APT_TRANSFER_TIMEOUT = 10 * 60
 UBUNTU_MIRROR = re.compile(
     r'https?://(?:archive\.ubuntu\.com|security\.ubuntu\.com|'
     r'[a-z0-9-]+\.ec2\.archive\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/')
@@ -88,12 +88,12 @@ class RetryableAptError(subprocess.CalledProcessError):
     """The transfer can be attempted again with a fresh APT process."""
 
 
-def run_transfer(command, env, mirrors, timeout=None):
+def run_transfer(command, env, mirrors, timeout=APT_TRANSFER_TIMEOUT):
     with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True,
-                          errors='replace', start_new_session=timeout is not None) as apt:
+                          errors='replace', start_new_session=True) as apt:
         expired = False
 
-        def stop_download():
+        def stop_transfer():
             nonlocal expired
             try:
                 os.killpg(apt.pid, signal.SIGKILL)
@@ -101,10 +101,8 @@ def run_transfer(command, env, mirrors, timeout=None):
                 return
             expired = True
 
-        timer = None
-        if timeout is not None:
-            timer = Timer(timeout, stop_download)
-            timer.start()
+        timer = Timer(timeout, stop_transfer)
+        timer.start()
 
         transfer_error = False
         other_error = False
@@ -118,20 +116,16 @@ def run_transfer(command, env, mirrors, timeout=None):
                         other_error = True
             returncode = apt.wait()
         except BaseException:
-            if timer is None:
-                apt.kill()
-            else:
-                # The separate download session may still have running helpers.
-                stop_download()
+            # APT's separate session may still have running helpers on interruption.
+            stop_transfer()
             raise
         finally:
-            if timer is not None:
-                timer.cancel()
-                timer.join()
+            timer.cancel()
+            timer.join()
 
         if expired:
-            message = (f'APT package download exceeded {timeout}s' if returncode else
-                       f'Cleaned up the APT download process group at the {timeout}s deadline')
+            message = (f'APT transfer exceeded {timeout}s' if returncode else
+                       f'Cleaned up the APT transfer process group at the {timeout}s deadline')
             print(message, file=sys.stderr, flush=True)
         if returncode:
             if not other_error and (transfer_error or expired):
@@ -151,13 +145,13 @@ def install(packages, apt_root=Path('/etc/apt')):
 
     try:
         run_transfer(update, env, mirrors)
-        run_transfer(download, env, mirrors, timeout=DOWNLOAD_TIMEOUT)
+        run_transfer(download, env, mirrors)
     except RetryableAptError:
         if prefer_fallback(mirrors):
             print(f'Preferring {FALLBACK_MIRROR} in {mirrors.name}', flush=True)
         print('APT transfer failed; retrying the signed index update and package download', flush=True)
         run_transfer(update, env, mirrors)
-        run_transfer(download, env, mirrors, timeout=DOWNLOAD_TIMEOUT)
+        run_transfer(download, env, mirrors)
 
     subprocess.run([*get_packages, '--no-download', *packages], env=env, check=True)
     print(f'Linux dependency installation: {time.monotonic() - started:.1f}s', flush=True)

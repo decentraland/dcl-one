@@ -15,9 +15,10 @@ When changing APT setup, mirror fallback, or package acquisition for native Expl
   failure and a mixed case where a fatal diagnostic vetoes fallback. On timeout, use any final
   stderr captured. Per-attempt progress lines describe attempts, so classify final package failures
   from final diagnostics.
-- Bound package acquisition separately from installation. Verify that timeout and interruption stop
-  the acquisition process group and reap APT, even if a helper still holds stderr open. Keep dpkg
-  outside that deadline and preserve APT's repository signature and package integrity checks.
+- Apply one wall-clock deadline per APT transfer to both the index update and package download, on
+  the first attempt and the retry. Verify that timeout and interruption stop the process group and
+  reap APT, even if a helper still holds stderr open. Keep dpkg outside the transfer deadline and
+  preserve APT's repository signature and package integrity checks.
 - From the repository root, run `python3 -m unittest discover -s tooling/tests -p 'test_bevy_linux_deps.py' -v`.
   For retry or timeout changes, capture an isolated Ubuntu run or failure injection showing the
   fallback decision, live diagnostics, and acquisition cleanup where applicable.

@@ -210,7 +210,7 @@ class LinuxDependenciesTest(unittest.TestCase):
         packages = ['clang', 'libavcodec-dev']
         self.assertEqual(download.args[0], [*install_args, '--download-only', *packages])
         self.assertEqual(install.call_args.args[0], [*install_args, '--no-download', *packages])
-        self.assertFalse(update.kwargs['start_new_session'])
+        self.assertTrue(update.kwargs['start_new_session'])
         self.assertTrue(download.kwargs['start_new_session'])
         self.assertTrue(install.call_args.kwargs['check'])
         self.assertNotIn('timeout', install.call_args.kwargs)
@@ -219,29 +219,33 @@ class LinuxDependenciesTest(unittest.TestCase):
             self.assertEqual(call.kwargs['env']['DEBIAN_FRONTEND'], 'noninteractive')
             self.assertEqual(call.kwargs['env']['NEEDRESTART_SUSPEND'], '1')
 
-    def test_download_timeout_refreshes_indexes_before_trying_again(self):
+    def test_either_transfer_timeout_gets_one_fresh_update_and_download(self):
         mirrors = self.root / 'apt-mirrors.txt'
-        mirrors.write_text('https://archive.ubuntu.com/ubuntu/\n')
-        expired = self.apt_process(returncode=-9)
-        with (patch.object(deps.subprocess, 'Popen', side_effect=[
-                self.apt_process(), expired, self.apt_process(), self.apt_process()]) as spawn,
-              patch.object(deps.subprocess, 'run') as install,
-              patch.object(deps.os, 'killpg', create=True) as kill,
-              patch.object(deps.signal, 'SIGKILL', 9, create=True),
-              patch.object(deps, 'Timer') as timer, redirect_stderr(StringIO()) as stderr):
-            def start_timer():
-                if timer.call_count == 1:
-                    timer.call_args.args[1]()
-            timer.return_value.start.side_effect = start_timer
-            deps.install(['clang'], self.root)
-        update, download, fresh, retry = spawn.call_args_list
-        self.assertEqual(update.args[0], fresh.args[0])
-        self.assertEqual(download.args[0], retry.args[0])
-        self.assertEqual(timer.call_count, 2)
-        self.assertEqual(timer.call_args.args[0], 600)
-        kill.assert_called_once_with(expired.pid, 9)
-        self.assertIn('exceeded 600s', stderr.getvalue())
-        install.assert_called_once()
+        for failed_step in (0, 1):
+            with self.subTest(failed_step=failed_step):
+                mirrors.write_text('https://archive.ubuntu.com/ubuntu/\n')
+                expired = self.apt_process(returncode=-9)
+                initial = [self.apt_process() for _ in range(failed_step)] + [expired]
+                retry = [self.apt_process(), self.apt_process()]
+                with (patch.object(deps.subprocess, 'Popen', side_effect=initial + retry) as spawn,
+                      patch.object(deps.subprocess, 'run') as install,
+                      patch.object(deps.os, 'killpg', create=True) as kill,
+                      patch.object(deps.signal, 'SIGKILL', 9, create=True),
+                      patch.object(deps, 'Timer') as timer, redirect_stderr(StringIO()) as stderr):
+                    def expire_one_attempt():
+                        if spawn.call_count == len(initial):
+                            timer.call_args.args[1]()
+                    timer.return_value.start.side_effect = expire_one_attempt
+                    deps.install(['clang'], self.root)
+                commands = [call.args[0] for call in spawn.call_args_list]
+                self.assertEqual(len(commands), len(initial) + 2)
+                self.assertEqual(commands[:len(initial)], commands[len(initial):2 * len(initial)])
+                self.assertEqual([call.args[0] for call in timer.call_args_list], [600] * len(commands))
+                self.assertTrue(all(call.kwargs['start_new_session'] for call in spawn.call_args_list))
+                self.assertTrue(mirrors.read_text().startswith(deps.FALLBACK_MIRROR + '\tpriority:0'))
+                kill.assert_called_once_with(expired.pid, 9)
+                self.assertIn('exceeded 600s', stderr.getvalue())
+                install.assert_called_once()
 
     def test_apt_transient_errors_include_reported_mirror_hostnames(self):
         for url, reason in (
@@ -299,24 +303,17 @@ class LinuxDependenciesTest(unittest.TestCase):
         deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=2)
         self.assertLess(deps.time.monotonic() - started, 5)
 
-    def test_interrupted_update_stops_apt(self):
-        apt = self.apt_process('APT progress\n')
-        with (patch.object(deps.subprocess, 'Popen', return_value=apt),
-              patch.object(deps, 'print', side_effect=KeyboardInterrupt, create=True)):
-            with self.assertRaises(KeyboardInterrupt):
-                deps.run_transfer(['apt-get', 'update'], {}, self.root / 'apt-mirrors.txt')
-        apt.kill.assert_called_once_with()
-
-    def test_interrupted_download_cleans_up_its_process_group(self):
-        apt = self.apt_process('APT progress\n')
-        with (patch.object(deps.subprocess, 'Popen', return_value=apt),
-              patch.object(deps, 'print', side_effect=KeyboardInterrupt, create=True),
-              patch.object(deps.os, 'killpg', create=True) as kill,
-              patch.object(deps.signal, 'SIGKILL', 9, create=True)):
-            with self.assertRaises(KeyboardInterrupt):
-                deps.run_transfer(['apt-get', 'install', '--download-only'], {},
-                                  self.root / 'apt-mirrors.txt', timeout=600)
-        kill.assert_called_once_with(apt.pid, 9)
+    def test_interrupt_stops_the_process_group_for_either_transfer(self):
+        for command in (['apt-get', 'update'], ['apt-get', 'install', '--download-only']):
+            with self.subTest(command=command):
+                apt = self.apt_process('APT progress\n')
+                with (patch.object(deps.subprocess, 'Popen', return_value=apt),
+                      patch.object(deps, 'print', side_effect=KeyboardInterrupt, create=True),
+                      patch.object(deps.os, 'killpg', create=True) as kill,
+                      patch.object(deps.signal, 'SIGKILL', 9, create=True)):
+                    with self.assertRaises(KeyboardInterrupt):
+                        deps.run_transfer(command, {}, self.root / 'apt-mirrors.txt')
+                kill.assert_called_once_with(apt.pid, 9)
 
 
 if __name__ == '__main__':
