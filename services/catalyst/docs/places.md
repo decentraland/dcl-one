@@ -34,7 +34,7 @@ The notices:
 - `:tada: New place added` (or `world`): a derived row that did not exist, with its What's On link (`PLACES_BASE_URL` with path `/whats-on`), title, description, id, the entity on the content server and the thumbnail.
 - `:white_check_mark: Place updated` (or `World`): a derived row now built from another entity, a redeployment. The same body.
 - `:x: N places overwritten in: <parcels>`: the derived places a pass removed because a new or updated place of the same pass covers one of their parcels, one notice per pass. A place removed with nothing in its parcels (an undeployment, an unpublish) has no notice.
-- `:exclamation: There was an error`, once per entity:
+- `:exclamation: There was an error`, once per entity and at most once per place per hour:
   - a scene whose stored `scene.json` cannot be read (a storage fault). The place keeps its last state and the read is retried every pass; more than 20 in one pass is one notice per hour while it lasts;
   - a scene whose stored `scene.json` is not a JSON object or exceeds 2 MiB. The place is derived from the deployment's metadata alone;
   - a scene deployment whose metadata names no scene or no base parcel, from which no place is derived.

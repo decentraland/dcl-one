@@ -26,7 +26,9 @@
 //! notices also take the hour of their pass as `edit_bucket`, so one place or
 //! world queues at most one of each kind per hour (`UNIQUE (channel, subject,
 //! kind, edit_bucket)`): a redeploy loop posts its first change of the hour
-//! and drops the rest. A pass queues at most [`PASS_BUDGET`] new and updated
+//! and drops the rest. A scene error takes the same bucket under its place,
+//! so a malformed scene redeployed in a loop reports once per hour. A pass
+//! queues at most [`PASS_BUDGET`] new and updated
 //! notices; the rest are counted in one summary. The places mirror's rows
 //! never notify.
 
@@ -293,6 +295,7 @@ impl<'a> PassNotices<'a> {
             )
             .await?;
         }
+        let hour = self.hour();
         let (unreadable, permanent): (Vec<SceneError>, Vec<SceneError>) = self
             .errors
             .into_iter()
@@ -311,11 +314,11 @@ impl<'a> PassNotices<'a> {
             )
             .await?;
         } else {
-            queue_each(tx, self.cfg, &unreadable).await?;
+            queue_each(tx, self.cfg, &unreadable, hour).await?;
         }
         // Invalid and rejected scenes stay so until redeployed: each is named
         // once, at most the budget per pass; the rest wait for the next pass.
-        queue_each(tx, self.cfg, &permanent).await?;
+        queue_each(tx, self.cfg, &permanent, hour).await?;
         Ok(())
     }
 
@@ -332,11 +335,14 @@ impl<'a> PassNotices<'a> {
 }
 
 /// One notice per scene error, keyed by its problem and entity, until
-/// [`PASS_BUDGET`] of them are queued.
+/// [`PASS_BUDGET`] of them are queued. `hour` is the notice's `edit_bucket`:
+/// a malformed scene redeployed in a loop is a new entity each time, and its
+/// place reports the first of each hour.
 async fn queue_each(
     tx: &mut Transaction<'_, Postgres>,
     cfg: &Notices,
     errors: &[SceneError],
+    hour: NaiveDateTime,
 ) -> sqlx::Result<()> {
     let mut queued = 0;
     for error in errors {
@@ -350,7 +356,7 @@ async fn queue_each(
             "error",
             &scene_error_message(cfg, error.problem, std::slice::from_ref(error)),
             &format!("{}:{}", error.problem.key(), error.entity_id),
-            None,
+            Some(hour),
         )
         .await?
         {
