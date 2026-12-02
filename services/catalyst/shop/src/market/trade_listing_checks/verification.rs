@@ -19,7 +19,7 @@ async fn compare(pool: &PgPool, now: NaiveDateTime) -> i64 {
 }
 
 async fn compare_on(conn: &mut PgConnection, now: NaiveDateTime) -> i64 {
-    let candidate = catalog::unified_trades_cte_for_listing("$1", "$2", None, None);
+    let candidate = catalog::unified_trades_cte_for_listing("$1", "$2", None, None, None);
     let query = format!("WITH old_rows AS MATERIALIZED (WITH {ORACLE} SELECT * FROM unified_trades),
         new_rows AS MATERIALIZED (WITH {candidate} SELECT * FROM unified_trades),
         missing AS (TABLE old_rows EXCEPT ALL TABLE new_rows),

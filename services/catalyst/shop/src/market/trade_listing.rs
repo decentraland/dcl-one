@@ -344,7 +344,8 @@ pub(crate) mod test_support {
     /// it (the legs), and after it every network's legs serve with nothing
     /// owed.
     pub(crate) async fn assert_matches_live_at(pool: &PgPool, now: chrono::NaiveDateTime) {
-        let served = super::super::catalog::unified_trades_cte_for_listing("$1", "$2", None, None);
+        let served =
+            super::super::catalog::unified_trades_cte_for_listing("$1", "$2", None, None, None);
         let expected = rows(pool, super::verification::ORACLE, now).await;
         assert_eq!(rows(pool, &served, now).await, expected, "before the drain");
         super::drain_all(pool).await.expect("drain");
