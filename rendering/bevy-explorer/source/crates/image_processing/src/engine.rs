@@ -400,11 +400,47 @@ fn check_assets(
     }
 }
 
+/// The loaded glTFs waiting for their processed copy, by the copy's handle. Paths that share a
+/// cache entry load the same copy, so one copy can serve several originals.
+type GltfSwaps = HashMap<Handle<Gltf>, Vec<AssetId<Gltf>>>;
+
+enum ReplacementState {
+    Loading,
+    Failed,
+    Ready,
+}
+
+/// Applies each ready replacement to every original still alive, then forgets it. An entry waits
+/// while its replacement loads, and is dropped once the replacement fails or no original is left.
+fn apply_swaps<R: Eq + std::hash::Hash, O>(
+    swaps: &mut HashMap<R, Vec<O>>,
+    mut alive: impl FnMut(&O) -> bool,
+    mut state: impl FnMut(&R) -> ReplacementState,
+    mut swap: impl FnMut(&R, &O),
+) {
+    swaps.retain(|replacement, originals| {
+        originals.retain(|original| alive(original));
+        if originals.is_empty() {
+            return false;
+        }
+        match state(replacement) {
+            ReplacementState::Loading => true,
+            ReplacementState::Failed => false,
+            ReplacementState::Ready => {
+                for original in originals.iter() {
+                    swap(replacement, original);
+                }
+                false
+            }
+        }
+    });
+}
+
 /// Puts the processed bytes in `req.cache_path` to use for `req.base_path`.
 fn follow_up(
     req: AssetForProcessing,
     asset_server: &AssetServer,
-    processing_gltfs: &mut HashMap<Handle<Gltf>, AssetId<Gltf>>,
+    processing_gltfs: &mut GltfSwaps,
 ) {
     match req.ty {
         ProcessingAssetType::Gltf => {
@@ -424,7 +460,12 @@ fn follow_up(
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let cache_path = req.cache_path;
-                processing_gltfs.insert(asset_server.load(cache_path), h.id());
+                let originals = processing_gltfs
+                    .entry(asset_server.load(cache_path))
+                    .or_default();
+                if !originals.contains(&h.id()) {
+                    originals.push(h.id());
+                }
             }
         }
         // the original never loaded, so a plain reload picks up the
@@ -447,7 +488,7 @@ fn pipe_events(
     gltfs: Res<Assets<Gltf>>,
     std_mats: Res<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut processing_gltfs: Local<HashMap<Handle<Gltf>, AssetId<Gltf>>>,
+    mut processing_gltfs: Local<GltfSwaps>,
     mut shared: Local<SharedEntries>,
     mut last_good: Local<u32>,
     mut max_bad: Local<u32>,
@@ -502,51 +543,50 @@ fn pipe_events(
 
     let mut imgs_replaced = 0;
     // gltf reload doesn't work (bevy#18267), so manually overwrite all the images
-    processing_gltfs.retain(|h_replace, id_orig| {
-        let Some(gltf) = gltfs.get(*id_orig) else {
-            return false;
-        };
+    apply_swaps(
+        &mut processing_gltfs,
+        |id_orig| gltfs.contains(*id_orig),
+        |h_replace| match asset_server.load_state(h_replace) {
+            bevy::asset::LoadState::NotLoaded | bevy::asset::LoadState::Loading => {
+                ReplacementState::Loading
+            }
+            bevy::asset::LoadState::Failed(_) => ReplacementState::Failed,
+            bevy::asset::LoadState::Loaded if gltfs.contains(h_replace) => ReplacementState::Ready,
+            bevy::asset::LoadState::Loaded => ReplacementState::Loading,
+        },
+        |h_replace, id_orig| {
+            let (Some(replace), Some(gltf)) = (gltfs.get(h_replace), gltfs.get(*id_orig)) else {
+                return;
+            };
+            for (h_mat_replace, h_mat) in replace.materials.iter().zip(gltf.materials.iter()) {
+                if let (Some(mat_replace), Some(mat)) =
+                    (std_mats.get(h_mat_replace), std_mats.get(h_mat))
+                {
+                    for (h_replace, h_item) in [
+                        (&mat_replace.base_color_texture, &mat.base_color_texture),
+                        (&mat_replace.normal_map_texture, &mat.normal_map_texture),
+                        (
+                            &mat_replace.metallic_roughness_texture,
+                            &mat.metallic_roughness_texture,
+                        ),
+                        (&mat_replace.emissive_texture, &mat.emissive_texture),
+                    ] {
+                        if let (Some(h_replace_img), Some(h_img)) =
+                            (h_replace.clone(), h_item.clone())
+                        {
+                            let Some(img) = images.get(&h_replace_img) else {
+                                continue;
+                            };
 
-        match asset_server.load_state(h_replace) {
-            bevy::asset::LoadState::NotLoaded => return true,
-            bevy::asset::LoadState::Loading => return true,
-            bevy::asset::LoadState::Failed(_) => return false,
-            bevy::asset::LoadState::Loaded => (),
-        };
-
-        let Some(replace) = gltfs.get(h_replace) else {
-            return true;
-        };
-
-        for (h_mat_replace, h_mat) in replace.materials.iter().zip(gltf.materials.iter()) {
-            if let (Some(mat_replace), Some(mat)) =
-                (std_mats.get(h_mat_replace), std_mats.get(h_mat))
-            {
-                for (h_replace, h_item) in [
-                    (&mat_replace.base_color_texture, &mat.base_color_texture),
-                    (&mat_replace.normal_map_texture, &mat.normal_map_texture),
-                    (
-                        &mat_replace.metallic_roughness_texture,
-                        &mat.metallic_roughness_texture,
-                    ),
-                    (&mat_replace.emissive_texture, &mat.emissive_texture),
-                ] {
-                    if let (Some(h_replace_img), Some(h_img)) = (h_replace.clone(), h_item.clone())
-                    {
-                        let Some(img) = images.get(&h_replace_img) else {
-                            continue;
-                        };
-
-                        let img = img.clone();
-                        images.insert(h_img.id(), img.clone());
-                        imgs_replaced += 1;
+                            let img = img.clone();
+                            images.insert(h_img.id(), img.clone());
+                            imgs_replaced += 1;
+                        }
                     }
                 }
             }
-        }
-
-        false
-    });
+        },
+    );
 
     if imgs_replaced > 0 {
         debug!("replaced {} imgs", imgs_replaced);
@@ -715,5 +755,75 @@ mod tests {
             shared.admit(request("hash", "a.png")),
             Admission::Process(_)
         ));
+    }
+
+    /// Runs `apply_swaps` with the replacements in `states` and the originals in `alive`,
+    /// returning the swaps made as (replacement, original).
+    fn swaps_made(
+        swaps: &mut HashMap<u32, Vec<u32>>,
+        states: &[(u32, fn() -> ReplacementState)],
+        alive: &[u32],
+    ) -> Vec<(u32, u32)> {
+        let mut made = Vec::new();
+        apply_swaps(
+            swaps,
+            |o| alive.contains(o),
+            |r| {
+                states
+                    .iter()
+                    .find(|(s, _)| s == r)
+                    .map_or(ReplacementState::Loading, |(_, f)| f())
+            },
+            |r, o| made.push((*r, *o)),
+        );
+        made
+    }
+
+    #[test]
+    fn a_shared_replacement_is_swapped_into_every_original_once() {
+        let mut swaps = HashMap::from([(1, vec![10, 11])]);
+        let made = swaps_made(&mut swaps, &[(1, || ReplacementState::Ready)], &[10, 11]);
+        assert_eq!(made, [(1, 10), (1, 11)]);
+        assert!(swaps.is_empty());
+    }
+
+    #[test]
+    fn a_single_original_is_swapped_once_then_forgotten() {
+        let mut swaps = HashMap::from([(1, vec![10])]);
+        let ready: &[(u32, fn() -> ReplacementState)] = &[(1, || ReplacementState::Ready)];
+        assert_eq!(swaps_made(&mut swaps, ready, &[10]), [(1, 10)]);
+        assert!(swaps.is_empty());
+        assert!(swaps_made(&mut swaps, ready, &[10]).is_empty());
+    }
+
+    #[test]
+    fn a_loading_replacement_waits_and_a_failed_one_is_dropped() {
+        let mut swaps = HashMap::from([(1, vec![10]), (2, vec![20])]);
+        let made = swaps_made(
+            &mut swaps,
+            &[
+                (1, || ReplacementState::Loading),
+                (2, || ReplacementState::Failed),
+            ],
+            &[10, 20],
+        );
+        assert!(made.is_empty());
+        assert_eq!(swaps, HashMap::from([(1, vec![10])]));
+    }
+
+    #[test]
+    fn unloaded_originals_are_skipped_and_never_keep_an_entry() {
+        let mut swaps = HashMap::from([(1, vec![10, 11]), (2, vec![20])]);
+        // 2 is still loading, but its only original is gone
+        let made = swaps_made(
+            &mut swaps,
+            &[
+                (1, || ReplacementState::Ready),
+                (2, || ReplacementState::Loading),
+            ],
+            &[11],
+        );
+        assert_eq!(made, [(1, 11)]);
+        assert!(swaps.is_empty());
     }
 }
