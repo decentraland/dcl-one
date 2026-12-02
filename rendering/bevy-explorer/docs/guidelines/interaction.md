@@ -176,17 +176,18 @@ nothing; under a `/hover_entity` or `/click_entity` aim it reads that aim's targ
 - `inPlayerScene`: the player stands in the target's scene. Cursor entries reach only such a
   target, so a neighbouring scene's entity reads `false` with every entry out of reach and not
   `tooFar`.
-- `hitPoint` and `ray` are in world coordinates, as `/world_state` reports them. `playerDistance`
-  and `cameraDistance` are measured and named as in `/click_entity`'s `hit`, rounded to the
-  centimetre. A screen-space UI target has no place in the world, so its `hitPoint`, distances
+- `hitPoint` and `ray` are world coordinates in the scene's axes (z flipped from the engine's,
+  as `/world_state` flips it), as `{x, y, z}` objects rounded to the centimetre (the ray's
+  `direction` to ten-thousandths). `playerDistance` and `cameraDistance` are measured and named
+  as in `/click_entity`'s `hit`; this reply rounds them to the centimetre, where `hit` gives them
+  unrounded. A screen-space UI target has no place in the world, so its `hitPoint`, distances
   and `inPlayerScene` are `null`; a UI target in the world has no `hitPoint` either.
 - `entries` are the target's cursor entries, in the shape of `/click_entity`'s `entries`, each
-  with its `hoverText` as the scene set it; whether one is in reach is its `enabled`. The tooltip
-  the engine draws is its own choice among them, which this reply does not repeat.
-- `rayFromScreenCenter`: the ray goes through the screen centre (the camera holds the cursor, and
-  no command aims; `/inspect_component camera PointerLock` reads the lock itself);
-  `aimedByCommand`: a pointer command's aim drives the ray. `ray` is `null` when the pipeline's last pass cast none: no camera or player, the
-  cursor outside the window, or an aim at an entity not placed yet.
+  with its `hoverText` as the scene set it; whether one is in reach is its `enabled`.
+- `rayFromScreenCenter`: the last ray went through the screen centre because the camera holds the
+  cursor and no command aims; `false` when there is no ray. `aimedByCommand`: a pointer command's
+  aim drives the ray. `ray` is `null` when the pipeline's last pass cast none: no camera or
+  player, the cursor outside the window, or an aim at an entity not placed yet.
 
 The reply reads the pipeline's last results without waiting for a fresh pass. The ray is cast
 early in the frame and the target resolved with the scene input, which the command is not ordered

@@ -131,7 +131,8 @@ export interface SceneStateReport {
 }
 
 /** A scene input action `/click_entity --button` presses: the SDK's `InputAction` name in
- *  lowercase without `IA_` (`IA_ANY` is bound to no input). */
+ *  lowercase without `IA_` (`IA_ANY` is bound to no input). `left` and `right` are the strafe
+ *  actions, not mouse buttons as in `clickAt`. */
 export type SceneAction =
   | 'pointer' | 'primary' | 'secondary' | 'forward' | 'backward' | 'right' | 'left' | 'jump' | 'walk'
   | 'action_3' | 'action_4' | 'action_5' | 'action_6' | 'modifier'
