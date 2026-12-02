@@ -838,7 +838,7 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
 }
 
 #[test]
-fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() {
+fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
     const URL: &str = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL";
     let pairs = [
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -856,7 +856,7 @@ fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() 
             .validator
             .third_party_registry_l2_subgraph_url
             .as_deref(),
-        Some("https://subgraph.decentraland.org/tpr-matic-mainnet")
+        Some("https://subgraph.decentraland.org/tpr-matic-amoy")
     );
     let custom = parsed(&[
         pairs[0],

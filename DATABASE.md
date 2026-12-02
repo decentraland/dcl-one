@@ -2759,23 +2759,22 @@ decision about a third-party collection read the third-party registry and
 providers the registry doesn't have yet: tens of rows, one per provider a
 creator started before registering it, written rarely.
 
-On Polygon the registry is the shop's published index (see "Third-party
+On every chain the registry is the shop's published index (see "Third-party
 registry"), read and never written through
 `services/catalyst/chain-index/src/third_party_index.rs`, the reader the
-shop's Lambda provider routes use on every chain. One statement returns the latest
+shop's Lambda provider routes use. The builder reads no registry subgraph.
+One statement returns the latest
 version of every provider at the `third_party_registry` cursor's published
 block; another returns a provider's receipts with a given cheque digest at
 that block. Both take the Polygon chain they are asked for — the builder
-asks for `builder::network`'s — and both answer no publication, and the
-builder 503, unless the
+asks for `builder::network`'s, 137 on mainnet and Amoy's 80002 on sepolia —
+and both answer no publication, and the builder 503, unless the
 cursor row on `matic` is bound to that chain, has `full_history`, is outside
 quarantine and divergence, and published (`folded_block`, `folded_at`) within
 the last 30 minutes. The builder reads `shop.chain_cursor` (`indexer`,
 `network`, `chain_id`, `full_history`, `quarantined_at`, `diverged_at`,
 `folded_block`, `folded_at`) and `shop.third_party_registry_event`
-(`block_number`, `log_index`, `provider_id`, `state`, `receipt`). On Amoy,
-which the shop doesn't index, the registry is the registry subgraph, read
-over HTTP.
+(`block_number`, `log_index`, `provider_id`, `state`, `receipt`).
 
 Tables and what they hold:
 

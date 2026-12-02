@@ -97,11 +97,15 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     .unwrap();
     let market = match &options.committee {
         Some(committee) => Some(rarities_index(committee).await),
-        None => Some(super::support::registry_only_index().await),
+        None => Some(super::support::index_without_subgraphs().await),
     };
     let committee = options.committee.clone();
     if let Some(committee) = &committee {
         committee.on_chain(options.network.chain_id);
+    }
+    if options.network != crate::network::POLYGON {
+        let mut conn = pool.acquire().await.unwrap();
+        super::support::publish_registry_index_on(&mut conn, false, options.network.chain_id).await;
     }
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
@@ -140,10 +144,11 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     }
 }
 
-/// A node over a database of its own where it publishes a committee into
-/// the index, over the shared one where it holds none.
+/// A node over a database of its own where it publishes a committee or a
+/// registry index of its own chain, over the shared one otherwise.
 async fn node(options: Options) -> Option<Node> {
-    let pool = match options.committee.is_some() {
+    let own = options.committee.is_some() || options.network != crate::network::POLYGON;
+    let pool = match own {
         true => super::support::own_pool(8).await?,
         false => super::support::scratch_pool(8).await?,
     };

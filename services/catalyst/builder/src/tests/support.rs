@@ -829,27 +829,34 @@ pub async fn member_set(
 }
 
 /// A chain index whose Polygon collections subgraph answers `rarities`'s
-/// rarities and whose third-party registry lists no provider, so a
-/// third-party collection's managers are its virtual third party's. It
-/// serves no committee: that is the shop's index in the node's database
-/// ([`FakeCommittee::published`]).
+/// rarities. It serves no committee and no third-party registry: those are
+/// the shop's indexes in the node's database ([`FakeCommittee::published`],
+/// [`FakeRegistry::published`]).
 pub async fn rarities_index(rarities: &FakeCommittee) -> Arc<crate::chain_index::ChainIndex> {
-    registry_index(rarities, &FakeRegistry::up()).await
+    let app = axum::Router::new().route(
+        "/subgraph",
+        axum::routing::post(FakeCommittee::answer).with_state(rarities.clone()),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let index = market_without_db(crate::chain_index::IndexSettings {
+        matic_collections_subgraph_url: Some(format!("http://{addr}/subgraph")),
+        ..crate::chain_index::IndexSettings::for_tests()
+    });
+    index.allow_loopback_for_tests();
+    index
 }
 
-/// The third-party registry a test holds, served both ways the node reads
-/// it. As a loopback registry subgraph (Amoy) it answers the providers it
-/// holds as The Graph does for the node's walk (`id_gt`, `first`, ordered by
-/// id), `down` answers a GraphQL error, and it counts its reads. As the
-/// shop's published index (Polygon) [`FakeRegistry::published`] writes what
-/// it holds into `shop.third_party_registry_event` before each request, and
-/// `down` leaves a publication older than the index's bound.
+/// The third-party registry a test holds, as the shop's published index:
+/// [`FakeRegistry::published`] writes what it holds into
+/// `shop.third_party_registry_event` before each request, and `down` leaves
+/// a publication older than the index's bound.
 #[derive(Clone, Default)]
 pub struct FakeRegistry {
     providers: Arc<std::sync::Mutex<Option<BTreeMap<String, serde_json::Value>>>>,
     receipts: Arc<std::sync::Mutex<BTreeMap<String, String>>>,
-    receipts_down: Arc<std::sync::atomic::AtomicBool>,
-    hits: Arc<std::sync::atomic::AtomicUsize>,
+    chain: Arc<std::sync::Mutex<Option<i64>>>,
     held: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     unpublished: Arc<std::sync::atomic::AtomicBool>,
     publishing: Arc<tokio::sync::Mutex<()>>,
@@ -857,19 +864,27 @@ pub struct FakeRegistry {
 
 static INDEX_POSITION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// A publication of the shop's third-party registry index in `pool`'s
-/// database: a current one, dated a second back, or one older than the
-/// index's bound when `stale`.
+/// A publication of the shop's third-party registry index in `conn`'s
+/// database on the Polygon mainnet chain ([`publish_registry_index_on`]).
 pub async fn publish_registry_index(conn: &mut sqlx::PgConnection, stale: bool) {
+    publish_registry_index_on(conn, stale, crate::network::POLYGON.chain_id).await;
+}
+
+/// A publication of the shop's third-party registry index in `conn`'s
+/// database on `chain_id`: a current one, dated a second back, or one older
+/// than the index's bound when `stale`.
+pub async fn publish_registry_index_on(conn: &mut sqlx::PgConnection, stale: bool, chain_id: i64) {
     sqlx::query(
         "INSERT INTO shop.chain_cursor \
            (indexer, network, start_block, last_block, full_history, folded_block, folded_at, chain_id) \
          VALUES ($1, 'matic', 0, 1, true, 1, \
-           timezone('UTC', now()) - CASE WHEN $2 THEN interval '31 minutes' ELSE interval '1 second' END, 137) \
-         ON CONFLICT (indexer, network) DO UPDATE SET folded_at = EXCLUDED.folded_at",
+           timezone('UTC', now()) - CASE WHEN $2 THEN interval '31 minutes' ELSE interval '1 second' END, $3) \
+         ON CONFLICT (indexer, network) \
+           DO UPDATE SET folded_at = EXCLUDED.folded_at, chain_id = EXCLUDED.chain_id",
     )
     .bind(crate::chain_index::third_party_index::INDEXER)
     .bind(stale)
+    .bind(chain_id)
     .execute(conn)
     .await
     .unwrap();
@@ -956,10 +971,15 @@ impl FakeRegistry {
         let providers = self.providers.lock().unwrap().clone();
         let receipts = self.receipts.lock().unwrap().clone();
         let held: Vec<String> = self.held.lock().unwrap().iter().cloned().collect();
+        let chain = self
+            .chain
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::network::POLYGON.chain_id);
         let Ok(mut tx) = pool.begin().await else {
             return;
         };
-        publish_registry_index(&mut tx, providers.is_none()).await;
+        publish_registry_index_on(&mut tx, providers.is_none(), chain).await;
         if let Some(providers) = providers {
             sqlx::query("DELETE FROM shop.third_party_registry_event WHERE provider_id = ANY($1)")
                 .bind(&held)
@@ -1019,6 +1039,13 @@ impl FakeRegistry {
             );
     }
 
+    /// Publishes on `chain_id` instead of the Polygon mainnet chain: for a
+    /// node whose network is another one.
+    pub fn on_chain(&self, chain_id: i64) {
+        self.changed();
+        *self.chain.lock().unwrap() = Some(chain_id);
+    }
+
     /// Drops provider `id`.
     pub fn remove(&self, id: &str) {
         self.changed();
@@ -1041,7 +1068,8 @@ impl FakeRegistry {
         }
     }
 
-    /// Answers a GraphQL error (`true`) or the providers it holds.
+    /// Leaves a publication older than the index's bound (`true`), or
+    /// publishes the providers it holds.
     pub fn fail(&self, down: bool) {
         self.changed();
         let mut providers = self.providers.lock().unwrap();
@@ -1050,10 +1078,6 @@ impl FakeRegistry {
             (false, false) => *providers = Some(BTreeMap::new()),
             _ => {}
         }
-    }
-
-    pub fn hits(&self) -> usize {
-        self.hits.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Holds the receipt `id` of `provider`: the registry consumed that
@@ -1065,100 +1089,11 @@ impl FakeRegistry {
             .unwrap()
             .insert(id.to_string(), provider.to_string());
     }
-
-    /// Answers a query of receipts with a GraphQL error (`true`) while the
-    /// providers still answer.
-    pub fn fail_receipts(&self, down: bool) {
-        self.receipts_down
-            .store(down, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    async fn answer(
-        axum::extract::State(fake): axum::extract::State<Self>,
-        axum::Json(body): axum::Json<serde_json::Value>,
-    ) -> axum::Json<serde_json::Value> {
-        fake.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Some(providers) = fake.providers.lock().unwrap().clone() else {
-            return axum::Json(serde_json::json!({ "errors": [{ "message": "indexing error" }] }));
-        };
-        if body["query"]
-            .as_str()
-            .is_some_and(|q| q.contains("receipts"))
-        {
-            if fake.receipts_down.load(std::sync::atomic::Ordering::SeqCst) {
-                return axum::Json(
-                    serde_json::json!({ "errors": [{ "message": "indexing error" }] }),
-                );
-            }
-            let id = body["variables"]["id"].as_str().unwrap_or_default();
-            let held: Vec<serde_json::Value> = fake
-                .receipts
-                .lock()
-                .unwrap()
-                .keys()
-                .filter(|r| *r == id)
-                .map(|r| serde_json::json!({ "id": r }))
-                .collect();
-            return axum::Json(serde_json::json!({ "data": { "receipts": held } }));
-        }
-        let from = body["variables"]["idFrom"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        let first = body["variables"]["first"].as_u64().unwrap_or(100) as usize;
-        let page: Vec<_> = providers
-            .into_iter()
-            .filter(|(id, _)| *id > from)
-            .take(first)
-            .map(|(_, p)| p)
-            .collect();
-        axum::Json(serde_json::json!({ "data": { "thirdParties": page } }))
-    }
 }
 
-/// A chain index whose Polygon collections subgraph answers `rarities`'s
-/// rarities and whose third-party registry is `registry`.
-pub async fn registry_index(
-    rarities: &FakeCommittee,
-    registry: &FakeRegistry,
-) -> Arc<crate::chain_index::ChainIndex> {
-    let app = axum::Router::new()
-        .route(
-            "/subgraph",
-            axum::routing::post(FakeCommittee::answer).with_state(rarities.clone()),
-        )
-        .route(
-            "/registry",
-            axum::routing::post(FakeRegistry::answer).with_state(registry.clone()),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let index = market_without_db(crate::chain_index::IndexSettings {
-        matic_collections_subgraph_url: Some(format!("http://{addr}/subgraph")),
-        third_party_registry_subgraph_url: Some(format!("http://{addr}/registry")),
-        ..crate::chain_index::IndexSettings::for_tests()
-    });
-    index.allow_loopback_for_tests();
-    index
-}
-
-/// A chain index whose only source is a third-party registry that lists
-/// no provider: a third-party collection's managers are its virtual third
-/// party's.
-pub async fn registry_only_index() -> Arc<crate::chain_index::ChainIndex> {
-    let app = axum::Router::new()
-        .route("/registry", axum::routing::post(FakeRegistry::answer))
-        .with_state(FakeRegistry::up());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let index = market_without_db(crate::chain_index::IndexSettings {
-        third_party_registry_subgraph_url: Some(format!("http://{addr}/registry")),
-        ..crate::chain_index::IndexSettings::for_tests()
-    });
-    index.allow_loopback_for_tests();
-    index
+/// A chain index with no subgraph at all.
+pub async fn index_without_subgraphs() -> Arc<crate::chain_index::ChainIndex> {
+    market_without_db(crate::chain_index::IndexSettings::for_tests())
 }
 
 /// A chain index with `settings` (no subgraph configured by default).

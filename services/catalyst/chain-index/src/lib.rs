@@ -1,8 +1,8 @@
 //! The chain-derived readers every domain shares: the collections index's
 //! readiness rule over the catalogue (`catalogue`), the collections and
-//! marketplace subgraph clients (`graph`), the third-party registry
-//! (`third_parties`) and the reader of its published Polygon index
-//! (`third_party_index`), the reader of the published curation committee
+//! marketplace subgraph clients (`graph`), the third-party registry's
+//! provider records (`third_parties`) and the reader of its published
+//! index (`third_party_index`), the reader of the published curation committee
 //! index (`committee_index`), the DCL NAME authority interface (`names`),
 //! the LAND registries per network (`registries`), Ethereum RPC logs and
 //! headers (`rpc`), the log source the chain walks read (`logs`), a read-only portal
