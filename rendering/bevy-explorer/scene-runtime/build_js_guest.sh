@@ -22,8 +22,9 @@
 # `src/number.rs` for both `JSON.stringify` and base-10 `Number::toString`). An SDK 6 scene
 # writes every component every frame to see whether it changed.
 # And with inline float and mixed int/float fast paths in QuickJS's comparison opcodes and
-# `OP_add_loc` (`quickjs-float-cmp.patch`), short-circuiting already-interned string atoms
-# in `JS_NewAtomStr`, `JS_ValueToAtomInternal` and `hasOwnProperty` (`quickjs-atom-fast.patch`),
+# `OP_add_loc` (`quickjs-float-cmp.patch`), fast string-key property reads/writes/`in`/`hasOwnProperty`
+# with cached non-atom string hashes, read-only atom lookups, and stack-copied small ropes
+# (`quickjs-atom-fast.patch`),
 # and a per-size-class LIFO free cache on QuickJS's small-block arena allocator that flushes on
 # allocation pressure (`quickjs-arena-fast-free.patch`).
 # So is `Array.prototype.fill`, leaving what it left before: the entries an array holds are
