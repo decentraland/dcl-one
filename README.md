@@ -1,4 +1,5 @@
 # dcl-one
+<!-- Build and test commands are documented below. -->
 
 [![SDK](https://img.shields.io/npm/v/@dcl/sdk?label=sdk)](https://www.npmjs.com/package/@dcl/sdk)
 
