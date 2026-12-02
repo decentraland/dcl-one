@@ -7186,23 +7186,36 @@ Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest reload every 5 seconds. Read and installation share a domain
 mutex with startup and manual reload. Flags and local overrides come from one
-SQL statement. A missing manifest row clears the current document; a changed
-manifest whose bytes are unavailable cannot continue serving the previous
-manifest. Once SQL establishes a changed row, the old document is cleared before
-reading replacement bytes, including on I/O or authority errors. The follower retries missing bytes even when the SQL row is unchanged.
-Replicas require access to the shared blob store for the referenced document.
+SQL statement. A missing manifest row clears the current document. Startup logs
+an unavailable manifest and continues so background jobs can retry. A changed
+manifest is read before its bytes replace the held document atomically; a failed
+or cancelled replacement read clears the previous document. Metadata changes
+for the same CID reuse the held bytes. The follower retries missing bytes even
+when the SQL row is unchanged. An absent held document makes the mirror fetch
+unconditionally, allowing a lost blob to be restored. Replicas require access
+to the shared blob store for the referenced document.
 
 The world index and anonymous Shop pick counts retain their bounded page memos.
-Each has a singleton owner revision: `worlds.index_revision` changes after any
-statement writing `worlds.worlds` or `worlds.world_scenes`; `shop.picks_revision`
-changes after any statement writing `shop.picks`. `credits.packs_revision` covers
-`credits.packs`. Camera's `camera_reel.withheld_revision` covers the retained
-`camera_reel.withheld_blobs` overlay. INSERT, UPDATE, DELETE and TRUNCATE triggers cover application,
-operator, mirror and import writers in their transaction. The singleton UPSERT
-serializes revision changes, so rollback publishes nothing and commit order
-cannot move backwards. These are derived target facts; imports never copy source
-revision numbers. Migration `0104_display_cache_revisions` and additive schema
-installation preserve existing rows.
+Each has a singleton owner revision: `worlds.index_revision` covers index fields
+in `worlds.worlds` and `worlds.world_scenes`; `shop.picks_revision` covers
+`shop.picks`. `credits.packs_revision` covers `credits.packs`, and Camera's
+`camera_reel.withheld_revision` covers the retained `camera_reel.withheld_blobs`
+overlay. Transition-table triggers skip empty INSERT/DELETE sets and unchanged
+UPDATE projections before taking the singleton lock. World comparisons include
+`worlds.name`, `worlds.blocked_since` and scene `world_name`, `entity_id`, `entity`,
+`parcels` and `created_at`; mirror bookkeeping and permission/settings changes
+alone do not alter index output. Other owners compare affected complete rows.
+TRUNCATE conservatively advances the revision. Application, operator, mirror and
+import writers share these triggers in their transaction. The singleton UPSERT
+orders actual revision changes; rollback publishes nothing. Imports never copy
+source revision numbers.
+
+Migration `0104_display_cache_revisions` retains its immutable receipt.
+`0105_display_revision_changes` replaces its existing function bodies;
+the schema object pass adds the transition-table and TRUNCATE triggers. Existing
+no-argument triggers become inert. Steps and object installation commit in one
+transaction, so concurrent writers cannot observe partially installed triggers.
+Existing rows and revisions are preserved.
 
 Each replica probes these four scalar revisions every 5 seconds. Unchanged
 revisions cause no catalogue/page scans. A changed world-index or pick revision
@@ -7220,10 +7233,12 @@ and order-book keys continue to govern the other catalogue page inputs.
 The healthy convergence interval is the 5-second probe interval plus successful
 query and requested-page refill time. Probes have a 5-second timeout; this is a
 work budget, not a freshness guarantee under SQL outage or pool exhaustion.
-Cold world-index, pick and active-pack display refills share their domain gate and
-have a 5-second total wait/refill budget, including waiting behind another refill.
-Pack display SQL additionally has a transaction-local statement budget capped at
-2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
+World-index and pick refills coalesce requests for the same key; unrelated keys
+can fill concurrently through the existing pool. Their memos retain a bounded
+number of inactive entries and release excess entries after active fills settle
+or are cancelled. Active packs retain their domain reload gate. All three have
+a 5-second total wait/refill budget and a transaction-local SQL statement budget
+capped at 2.5 seconds, preserving a shorter configured budget. Existing job state reports follower errors. Public metadata projections can serve
 retained data during an outage. Content and Explore denylist projections reload
 at 5-second intervals; remote denylist sources keep their independent schedules.
 
@@ -7240,13 +7255,20 @@ a caller already in a SQLx transaction reuses it and restores the previous setti
 after success. Outside a transaction, a passed connection opens one outer
 transaction on itself. Errors abort and propagate for the caller to roll back;
 a cancelled statement finishes within its server budget before the connection
-returns to the pool. This adds transaction and timeout-setup round trips to
-ordinary byte reads; separate redirect/conditional guards can repeat the check.
-Byte reads, range reads, file metadata,
-filesystem-path handoffs and byte redirects fail closed on SQL failure. Camera
-photo lists and original/thumbnail alias resolution also read current SQL state.
-Item image and thumbnail routes check both the resolved entity and file authority
-before bytes, derivatives or conditional responses.
+returns to the pool. The separate timeout setup precedes the authority statement
+so PostgreSQL enforces its deadline. Canonical content responses and stored poster
+hits establish one authority boundary and reuse a borrowed checked-read handle
+tied to that Storage instance and hash; the handle is not a moderation cache.
+Conditional responses, HEAD, ranges and redirects pass this boundary before
+returning. Entity image and thumbnail routes check entity ids, file hashes and
+case-insensitive operator pointer denials together in one statement. Pointer
+lookups use the expression index on `content.denylist(lower(id))`; ordinary
+content reads use the primary key. Invalid content identifiers are rejected before
+SQL. Authority failures return a server error with `Cache-Control: no-store`
+(503 on byte routes); missing or denied content remains 404. Camera photo lists
+and original/thumbnail alias resolution also read current SQL state. Legacy
+Camera redirects reject encoded or unsafe path segments before constructing an
+external URL, while retaining ordinary filenames and extensions.
 Social's cached conversions check authority before returning original or derived
 bytes for recognized content hashes; arbitrary remote media URLs retain their
 existing policy. Poster read-through responses check the resulting CID before
