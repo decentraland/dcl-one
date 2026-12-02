@@ -479,10 +479,42 @@ async fn owed_depth(pool: &PgPool, net: ChainNet) -> anyhow::Result<i64> {
     .await?)
 }
 
-/// When each network may be drained again after a failed pass
-/// ([`NETWORK_BACKOFF`]).
-#[derive(Default)]
-pub(crate) struct Backoff(std::collections::HashMap<&'static str, std::time::Instant>);
+/// When each network may be drained again after a failed pass: `wait`
+/// ([`NETWORK_BACKOFF`]) after its failure.
+pub(crate) struct Backoff {
+    wait: Duration,
+    until: std::collections::HashMap<&'static str, std::time::Instant>,
+}
+
+impl Backoff {
+    fn new(wait: Duration) -> Self {
+        Self {
+            wait,
+            until: std::collections::HashMap::new(),
+        }
+    }
+
+    fn waiting(&self, network: &str, now: std::time::Instant) -> bool {
+        self.until.get(network).is_some_and(|until| now < *until)
+    }
+
+    /// When every network is waiting out a failure, the earliest moment one
+    /// may run again.
+    fn all_waiting_until(&self) -> Option<std::time::Instant> {
+        let now = std::time::Instant::now();
+        ChainNet::ALL
+            .into_iter()
+            .map(|net| {
+                self.until
+                    .get(net.db_name())
+                    .copied()
+                    .filter(|until| now < *until)
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .min()
+    }
+}
 
 /// One pass over the networks.
 struct Pass {
@@ -493,8 +525,7 @@ struct Pass {
 
 /// [`drain`] of each network `backoff` lets run, each on its own: a failure
 /// is logged, counted (`catalyst_trade_listing_drain_failures_total`) and
-/// makes that network wait [`NETWORK_BACKOFF`], while the others drain on
-/// time. Then each network's journal depth is exported
+/// makes that network wait out `backoff`, while the others drain on time. Then each network's journal depth is exported
 /// (`catalyst_trade_listing_owed_entries`).
 async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
     let mut pass = Pass {
@@ -503,15 +534,11 @@ async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
     };
     for net in ChainNet::ALL {
         let network = net.db_name();
-        let waiting = backoff
-            .0
-            .get(network)
-            .is_some_and(|until| std::time::Instant::now() < *until);
-        if !waiting {
+        if !backoff.waiting(network, std::time::Instant::now()) {
             pass.ran += 1;
             match drain(pool, net).await {
                 Ok(outcome) => {
-                    backoff.0.remove(network);
+                    backoff.until.remove(network);
                     match outcome {
                         Drained::Rebuilt { entries, legs } => {
                             tracing::info!(network, entries, legs, "trade listing legs rebuilt");
@@ -527,8 +554,8 @@ async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
                     tracing::warn!(network, error = %format!("{e:#}"), "trade listing legs: the drain failed");
                     DRAIN_FAILURES.handle([network]).increment(1);
                     backoff
-                        .0
-                        .insert(network, std::time::Instant::now() + NETWORK_BACKOFF);
+                        .until
+                        .insert(network, std::time::Instant::now() + backoff.wait);
                     pass.failed.push(network);
                 }
             }
@@ -544,7 +571,7 @@ async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
 /// [`drain`] of every network, each on its own; an error names the
 /// networks that failed.
 pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
-    let pass = drain_due(pool, &mut Backoff::default()).await;
+    let pass = drain_due(pool, &mut Backoff::new(NETWORK_BACKOFF)).await;
     if pass.failed.is_empty() {
         Ok(())
     } else {
@@ -555,35 +582,58 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
     }
 }
 
+/// One pass of the job. While every network waits out a failure, it first
+/// waits (until cancelled) for the earliest to become eligible, so a shared
+/// outage neither completes a pass nor reads the database until a network
+/// may run; then [`drain_due`]. It fails when every network it ran failed.
+async fn job_pass(
+    pool: &PgPool,
+    backoff: &mut Backoff,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    if let Some(until) = backoff.all_waiting_until() {
+        tokio::select! {
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(until)) => {}
+            // Shutdown or a lost lease: the pass ends without draining.
+            () = cancel.cancelled() => return Ok(()),
+        }
+    }
+    let pass = drain_due(pool, backoff).await;
+    if pass.ran > 0 && pass.failed.len() == pass.ran {
+        Err(anyhow::anyhow!(
+            "the trade listing legs drain failed on {}",
+            pass.failed.join(", ")
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Spawns the drain as the fleet-wide job `trade-listing-legs`, every
 /// [`DRAIN_EVERY`]. A network whose drain fails waits [`NETWORK_BACKOFF`]
-/// on its own ([`drain_due`]); the job backs off only when every network it
-/// ran failed. Meanwhile the journaled trades are read live. The process
-/// installs its served chains first (`catalog::install_served_chains`):
-/// without them the legs are built for mainnet's.
+/// on its own ([`drain_due`]) while the other drains on time; while every
+/// network waits, the next pass waits for the first ([`job_pass`]).
+/// Meanwhile the journaled trades are read live. The process installs its
+/// served chains first (`catalog::install_served_chains`): without them the
+/// legs are built for mainnet's.
 pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
     if !super::catalog::served_chains_installed() {
         tracing::warn!(
             "trade listing legs: this process installed no served chains; the legs are built for mainnet (1, 137)"
         );
     }
-    let backoff = std::sync::Arc::new(tokio::sync::Mutex::new(Backoff::default()));
+    spawn_with(jobs, pool, DRAIN_EVERY, NETWORK_BACKOFF);
+}
+
+/// [`spawn`] at `every`, with `network_backoff` after a network's failure.
+fn spawn_with(jobs: &crate::jobs::Jobs, pool: PgPool, every: Duration, network_backoff: Duration) {
+    let backoff = std::sync::Arc::new(tokio::sync::Mutex::new(Backoff::new(network_backoff)));
     jobs.spawn_periodic_leased(
         "trade-listing-legs",
-        crate::jobs::PeriodicCfg::every(DRAIN_EVERY).with_error_backoff(NETWORK_BACKOFF),
-        move |_| {
+        crate::jobs::PeriodicCfg::every(every).with_error_backoff(network_backoff),
+        move |ctx| {
             let (pool, backoff) = (pool.clone(), backoff.clone());
-            async move {
-                let pass = drain_due(&pool, &mut *backoff.lock().await).await;
-                if pass.ran > 0 && pass.failed.len() == pass.ran {
-                    Err(anyhow::anyhow!(
-                        "the trade listing legs drain failed on {}",
-                        pass.failed.join(", ")
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
+            async move { job_pass(&pool, &mut *backoff.lock().await, &ctx.cancel).await }
         },
     );
 }
@@ -968,11 +1018,11 @@ mod tests {
                 .unwrap();
             }
         };
-        let mut backoff = Backoff::default();
+        let mut backoff = Backoff::new(NETWORK_BACKOFF);
         owe("ethereum").await;
         let pass = drain_due(&pool, &mut backoff).await;
         assert_eq!((pass.ran, pass.failed), (2, vec!["matic"]));
-        assert!(backoff.0.contains_key("matic") && !backoff.0.contains_key("ethereum"));
+        assert!(backoff.until.contains_key("matic") && !backoff.until.contains_key("ethereum"));
         assert_eq!(journal("ethereum").await, 0, "ethereum drained");
         // Within Polygon's backoff it is not attempted, and Ethereum drains.
         owe("ethereum").await;
@@ -992,12 +1042,91 @@ mod tests {
         holder.rollback().await.unwrap();
         // Past the backoff, Polygon drains again and leaves it.
         backoff
-            .0
+            .until
             .insert("matic", std::time::Instant::now() - Duration::from_secs(1));
         let pass = drain_due(&pool, &mut backoff).await;
         assert_eq!((pass.ran, pass.failed.len()), (2, 0));
-        assert!(backoff.0.is_empty());
+        assert!(backoff.until.is_empty());
         assert_eq!(journal("matic").await, 0);
+    }
+
+    /// Through the job runner: when every network's drain fails, the job
+    /// reports that pass failed, then completes no pass (and so reads
+    /// nothing) while both networks wait out their backoff; the first pass
+    /// after it drains for real once the journal is reachable again.
+    #[tokio::test]
+    async fn a_shared_outage_completes_no_pass_until_a_network_may_retry() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        drain_all(&pool).await.unwrap();
+        // Both drains fail at once: the journal is out of reach.
+        sqlx::query("ALTER TABLE shop.trade_listing_dirty RENAME TO trade_listing_dirty_away")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let network_backoff = Duration::from_secs(5);
+        spawn_with(&jobs, pool.clone(), Duration::from_millis(100), network_backoff);
+        let report = || {
+            jobs.report()
+                .into_iter()
+                .find(|r| r.name == "trade-listing-legs")
+                .expect("the job runs")
+        };
+        let wait_for_passes = |n: u64| {
+            let report = &report;
+            async move {
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while report().passes < n {
+                    assert!(std::time::Instant::now() < deadline, "pass {n} never completed");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        wait_for_passes(1).await;
+        let failed_at = std::time::Instant::now();
+        let first = report();
+        let error = first.last_error.clone().unwrap_or_default();
+        assert!(
+            error.contains("ethereum") && error.contains("matic"),
+            "both networks failed: {error}"
+        );
+        // While both wait, no pass completes: no success, no depth poll.
+        while failed_at.elapsed() < network_backoff - Duration::from_millis(1_500) {
+            let now = report();
+            assert_eq!(now.passes, 1, "{:?}", now.progress);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        sqlx::query("ALTER TABLE shop.trade_listing_dirty_away RENAME TO trade_listing_dirty")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_listing_dirty (network, kind, trade_id) VALUES ('matic', 'trade', gen_random_uuid())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        wait_for_passes(2).await;
+        let second = report();
+        assert!(
+            failed_at.elapsed() >= network_backoff - Duration::from_millis(500),
+            "the second pass waited for the backoff: {:?}",
+            failed_at.elapsed()
+        );
+        assert!(
+            second.progress.as_deref().is_some_and(|p| p.starts_with("pass 2 ok")),
+            "{:?}",
+            second.progress
+        );
+        let owed: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM shop.trade_listing_dirty WHERE network = 'matic'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(owed, 0, "the recovered pass drained the entry");
+        jobs.shutdown(Duration::from_secs(5)).await;
     }
 
     /// A statement past 10,000 rows journals one `rebuild` per network it
