@@ -168,6 +168,10 @@ pub enum IndexError {
     Malformed(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode the log at block {block} index {index}: {detail}")]
     Decode {
         block: i64,
@@ -387,22 +391,27 @@ pub async fn ensure_cursor(
     Ok(row)
 }
 
-/// Advances the cursor of `contract`'s log. A cursor rebound to another
-/// manager meanwhile is not this pass's: no row matches, and the window's
-/// transaction rolls back.
+/// Advances the cursor of `contract`'s log from `previous`, the block the
+/// window was read on top of, to `block`. A cursor rebound to another manager
+/// meanwhile is not this pass's, and neither is one that no longer stands at
+/// `previous` (a replay rewound it, or another pass advanced it: committing
+/// the window would leave usages between the two unread): no row matches,
+/// and the window's transaction rolls back.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     chain_id: i64,
     contract: &str,
+    previous: i64,
     block: i64,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE credits.usage_index_cursor SET last_block = $2, updated_at = timezone('UTC', now()) \
-         WHERE chain_id = $1 AND contract = $3",
+         WHERE chain_id = $1 AND contract = $3 AND last_block = $4",
     )
     .bind(chain_id)
     .bind(block)
     .bind(contract)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -688,7 +697,19 @@ impl UsageIndex {
             let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;
-            set_cursor(&mut tx, chain_id, contract, upper_col).await?;
+            set_cursor(
+                &mut tx,
+                chain_id,
+                contract,
+                block_column(next)? - 1,
+                upper_col,
+            )
+            .await?;
+            // Last before the commit: a pass whose lease another process
+            // took commits nothing ([`crate::jobs::Fence::check`]).
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
             tx.commit().await?;
             outcome.usages_written += written;
             outcome.indexed_to = upper_col;
