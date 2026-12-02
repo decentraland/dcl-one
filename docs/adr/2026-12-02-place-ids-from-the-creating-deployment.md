@@ -8,8 +8,8 @@
 A place id is public: links, favorites, likes, scene storage and scene admin
 grants are keyed by it. Places (`decentraland/places`) gave every new place a
 random UUID, so a node that derives the catalogue from its own content could
-not arrive at the same id and had to copy it from Places. A node gave a
-Genesis place the UUIDv5 of its base parcel and a world scene a random UUID.
+not arrive at the same id and had to copy it from Places. A node gave a world
+scene a random UUID, and gives a Genesis place the UUIDv5 of its base parcel.
 
 A base parcel is not an identity. Places keeps a place through a redeployment
 that moves its base over the same footprint, and gives a different scene on
@@ -26,8 +26,8 @@ stays as Places has it:
 - World: a deployment whose footprint overlaps exactly one active scene of its
   world is that place. One overlapping none or several creates a place.
 
-When the rule creates a place, both services derive its id from the creating
-deployment, with no shared state:
+When the rule creates a place, its id is derived from the creating deployment,
+the same in both services and with no shared state:
 
 | Place | Id |
 | --- | --- |
@@ -37,7 +37,15 @@ deployment, with no shared state:
 The entity id is used as the content server spells it: a `Qm…` id is
 case-sensitive and is never folded. The world name is part of the seed because
 one entity can be published to several worlds. Both codebases assert the same
-vectors (`explore::places::tests::deployment_ids_match_the_vectors_shared_with_places`).
+vectors
+(`catalyst_explore::places::place_id_tests::deployment_ids_match_the_vectors_shared_with_places`).
+
+The rule is decided for both kinds of place. On a node the world part is in
+effect: a new world scene identity takes the derived id. The Genesis part,
+the continuation rule and the id, takes effect on a node with the change that
+makes its Genesis derive pass use `deployment_place_id`; until then that
+function is only defined and tested, and a node's derived Genesis rows keep
+their base-parcel ids (`parcel_place_id`).
 
 A place keeps its id for as long as the rule continues it. Ids that exist are
 not rewritten: a place created under an earlier scheme keeps its id until the
@@ -55,8 +63,8 @@ on the row:
   after it moved to other parcels; the scene gets a random UUID.
 - It is an active Genesis place in Places: nothing serializes Genesis
   deliveries there, so this is a repeated or concurrent delivery, and nothing
-  is written. A node derives Genesis places in one pass per catalogue and
-  gives an id to one scene only.
+  is written. A node's Genesis derive pass runs once per catalogue and gives
+  an id to one scene only.
 
 A random id is the case in which the two services can disagree, and they then
 reconcile as they do for the ids that predate this decision.
@@ -71,7 +79,8 @@ reconcile as they do for the ids that predate this decision.
   starting point: a place that exists before a node starts deriving has to be
   imported with its id, and a node without the replaced deployments of a place
   derives the id of the oldest deployment it holds.
-- A Genesis id no longer names a parcel. Links under the earlier base-parcel
-  ids keep resolving to the place on that parcel (`parcel_place_id`).
+- Once the Genesis part is in effect, the id of a new Genesis place no longer
+  names a parcel. Links under the base-parcel ids keep resolving to the place
+  on that parcel (`parcel_place_id`).
 - Scene admin grants, bans and scene storage of a Genesis scene stay keyed by
   the base parcel and are unaffected.

@@ -8,10 +8,11 @@
 //! and the identity takes the new footprint (a moved base included); one
 //! overlapping none or several gets a new identity, and every overlapped one
 //! is deactivated. A new identity is derived from the deployment that creates
-//! it ([`super::world_deployment_place_id`]), the value Places derives too; the
-//! identities minted before that rule are random and stay as they are. Every `worlds.world_scenes` write calls [`assign`] for the
-//! scenes it wrote and [`retire_orphans`] after its deletes, in its own
-//! transaction under the world row; storage rows are never deleted here.
+//! it ([`super::world_deployment_place_id`]), the value Places derives too;
+//! the identities minted before that rule are random and stay as they are.
+//! Every `worlds.world_scenes` write calls [`assign`] for the scenes it wrote
+//! and [`retire_orphans`] after its deletes, in its own transaction under the
+//! world row; storage rows are never deleted here.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
