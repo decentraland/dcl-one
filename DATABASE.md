@@ -7966,10 +7966,11 @@ The posture derives the rest from the effective ownership list:
   the collections mirror of a network left to it, and for the lambdas
   catalogue's fallback while the collections index refuses a read
   (`posture::CATALOGUE_FALLBACK_READS`). The Polygon one also serves the
-  Builder's rarities read (`builder/src/rarities.rs`) until that reads the
-  rarities contract, and the repair of pre-upgrade curation history
-  (`shop/src/market/chain_jobs.rs`), which the queue's older verdicts come
-  from. Trending, owners, NAMEs and first-wear notifications read neither.
+  repair of pre-upgrade curation history (`shop/src/market/chain_jobs.rs`),
+  which the queue's older verdicts come from. The Builder reads no subgraph:
+  its rarities come from the rarities-with-oracle contract over
+  `BUILDER_POLYGON_RPC_URL` (`builder/src/rarities.rs`). Trending, owners,
+  NAMEs and first-wear notifications read neither.
 - The Builder's curation queue reads the collections index's published fold
   on this node, not a subgraph: where that index does not serve the Polygon
   catalogue, `GET /v1/collections/curation` still answers its committee,
@@ -8033,8 +8034,8 @@ lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
 
 The native Shop readers on a mainnet mirror-posture node need neither
-collections subgraph URL; the Builder's rarities read needs the Polygon one
-(above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
+collections subgraph URL; the Polygon one fills the catalogue the Builder's
+on-chain routes read (above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
 `/v3/catalog/creators`, the suggested floor and the suggest tiebreak) read
 the mainnet sales index, and `/v1/owners` reads the NFT index; that posture
 walks both. A node with `MARKETPLACE_SALES_INDEX_ENABLED` or
@@ -8082,7 +8083,7 @@ with no URL.
    through them. Remove the warming phase's explicit
    `MARKETPLACE_MIRRORS_ENABLED=true` unless a process still needs it: with
    both networks owned, the mainnet posture leaves the mirrors off (it keeps
-   the Polygon collections subgraph URL for the Builder's rarities read),
+   the Polygon collections subgraph URL for the Builder's on-chain routes),
    and the startup line names anything still on. Keep the replacement
    writers running through the first publication on every network being
    handed over.

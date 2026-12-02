@@ -1080,7 +1080,7 @@ async fn a_standard_collection_this_node_published_waits_in_the_committees_queue
     }
     let fake = super::support::FakeCommittee::with(&[&member]);
     fake.publish(&pool).await;
-    let committee = super::support::rarities_index(&fake).await;
+    let committee = super::support::index_without_subgraphs().await;
     let app = super::limits::app_over(pool, |state| {
         state.market = Some(committee);
         state.limits = crate::limits::Limits::unbounded();
