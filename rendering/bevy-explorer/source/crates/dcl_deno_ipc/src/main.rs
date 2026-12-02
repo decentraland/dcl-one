@@ -127,8 +127,12 @@ fn main() -> Result<()> {
         .build()
         .unwrap();
 
-    // get the socket name from args
-    let name_str = env::args().nth(1).expect("No socket name provided");
+    let mut args = env::args().skip(1);
+    let name_str = args.next().expect("No socket name provided");
+    if let Some(arg) = args.next() {
+        panic!("unknown argument {arg}");
+    }
+
     let name = name_str.to_fs_name::<GenericFilePath>()?;
 
     // The engine counts this host as ready when its connection is accepted.

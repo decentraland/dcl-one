@@ -24,8 +24,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 mod pool;
 pub use pool::{
-    drain_host_exits, init_runtime_with, scene_hosts, HostExit, HostExitReason, HostOptions,
-    HostState, Placement, SceneHostInfo,
+    drain_host_exits, end_scene_host, init_runtime_with, scene_host_pool, scene_hosts, HostExit,
+    HostExitReason, HostOptions, HostState, Placement, PoolInfo, SceneHostInfo,
 };
 
 // A frame over this ends the scene host. It must stay above the largest frame a host builds:
@@ -106,8 +106,7 @@ static REJECTED_HOST_MESSAGES: AtomicU64 = AtomicU64::new(0);
 /// Messages dropped from scene hosts: a scene response for a scene the host was not given, a
 /// `SystemApi` message from a host that runs no system scene, IPC data (the engine takes only
 /// `Closed` from a host).
-#[cfg(test)]
-fn rejected_host_messages() -> u64 {
+pub fn rejected_host_messages() -> u64 {
     REJECTED_HOST_MESSAGES.load(Ordering::Relaxed)
 }
 
