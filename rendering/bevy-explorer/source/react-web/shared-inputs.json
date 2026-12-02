@@ -6035,6 +6035,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopNameBuyModal.module.css",
+          "kind": "regular"
+        },
+        {
           "name": "ShopSearch.module.css",
           "kind": "regular"
         },
@@ -10286,7 +10290,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "82e486933057ff16606cdc07695d41d793d31f40d6d2530d7b32625d9820bd55"
+      "sha256": "a9fe41e0273c6351a30e4932ec44e6faeb23f185790e596f07ea333ed7b7c7c3"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -10542,11 +10546,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/engineLaunch.ts",
-      "sha256": "7506c23063ec342e3c3bbd65ad615649f7a653fabbf039127bdc21c9a0f2a8a7"
+      "sha256": "cbe91da627c7526dc97672e1c043677cc0afa78f261ea0d27c488ac908878e6d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
-      "sha256": "87fc68b55efbbabab2111cbbb2e1b05e7709ddc588ac6df22571340c3c90d61f"
+      "sha256": "50c0d29fad71406aed9690c15af727200cc9ca64eb36ca67529faf3ec577068d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/hudMainThreadCost.ts",
@@ -10574,7 +10578,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/systemScene.ts",
-      "sha256": "2b0ec03ef4f09f35b9e9b2433a37f283d354a889b668b09f2974edfe0774ebd2"
+      "sha256": "874ebcedafbee4572e3e7c9b39065a00fdf3b2a7b5373e63e8106ffdabc228ec"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/main.tsx",
@@ -10802,7 +10806,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
-      "sha256": "1394235b1267847a7502c7dc940e089152912ce3095797e83c8faa81d430bf64"
+      "sha256": "83abed654898c7fd107e1b4801274552181c7d1ce34ccf837c21d11236c7c1f7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
@@ -10843,6 +10847,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
       "sha256": "e2175a622126524f5ba4d702d392896cfd08d17d802b53807c08618d76ad3206"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
+      "sha256": "fdb8faf035f38d898535175d38711bd03af4caeb7926afe6ed87f0ac20cee824"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
@@ -10898,7 +10906,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/webParams.test.ts",
-      "sha256": "0734ddfb7636964352f62b8e41fb9e0f2b000fbd999cfd322c34ffc68cafbf35"
+      "sha256": "e9bb190d15c723b735ae90c9c75d19283cc032f91501fbf3969672ec6f30244a"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
@@ -10914,7 +10922,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "sha256": "f04acd6ec732421f79e69f73444f0ae83f48b7c01a398b04ad0d64f5d8b9b96f"
+      "sha256": "321f2e1534b1f400cd716782dc1f109ddda7969d0082e526a52b7ff80f6458e2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.shared.ts",
@@ -11010,6 +11018,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/previewRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/realmTravel.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/recoverSigner.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerContentCache.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/session.test.tsx",
@@ -16702,11 +16711,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.module.css",
-      "sha256": "86625d64314585999ba039c225c47b154d17e4110f3b2fe6b67d86788dcf6f58"
+      "sha256": "71b4487e09964af7513de21b034d08b4733131f55fbf9600a7566702d710ccc8"
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.tsx",
-      "sha256": "ba33f75fe43b8f3839ab47e99580ae7c36b25d2e479186a8a1c64780ef843267"
+      "sha256": "e2ca954b0411c7db03f0c0b573acd0fb40f97ff59933c71fe89736bae1a35b5d"
     },
     {
       "path": "library/ui/apps/sites/events/EventsPage.module.css",
@@ -16814,7 +16823,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "4081c847c25ac6251c084d4893a3b48088ba16f0fdfaa2c34abed8b570f4250b"
+      "sha256": "e90ee43e1b9a9012bd037e956c3179d984d8bbdb00e4c281858e8d377e10e044"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
@@ -16826,11 +16835,11 @@
     },
     {
       "path": "library/ui/apps/sites/flow-map/FlowMapPage.module.css",
-      "sha256": "b787ccc93680e99ef3dae6d7910e03c70a5851a4f1856908a4f87b2851cc8628"
+      "sha256": "3dadb3b12a91959aa15cffe4437671d799d38d4ca4c3ed609f55344757c8ae73"
     },
     {
       "path": "library/ui/apps/sites/flow-map/FlowMapPage.tsx",
-      "sha256": "d217ffc053e0dc3ee0df63d12490659f4ca531a9695a8be2b2357b25ddcb2492"
+      "sha256": "3faf8dd97ba1a5a5a7238c39ba817655c914588c2f62b8ce7e647faea9798e9b"
     },
     {
       "path": "library/ui/apps/sites/help/HelpAccordion.module.css",
@@ -17594,7 +17603,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "31607ebba235cea1564f5cb19c8b491e210d70e892d4bb8e8ebe100e66ff5957"
+      "sha256": "97ec599068c542ef6832154808ba27bfb2333c4d74d0e10339dca652b9dbf895"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -17662,7 +17671,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "45a42971816ffb28e544951884fdec2c94c2a5aee202d9a0d3bcd20002d6a101"
+      "sha256": "d1d534dd9e6df826785600c1bca475f5c20e702967a51518fdf6c94560dea3cd"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
