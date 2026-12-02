@@ -62,7 +62,13 @@ export function ChristmasBanner() {
         <h2>Christmas is coming!</h2>
         <p>Get into the festive spirit in Genesis City at 0,0.</p>
       </div>
-      <Button className={styles.action} href="/play/?position=0,0" variant="inverse" size="md">
+      <Button
+        className={styles.action}
+        href="/play/?position=0,0"
+        variant="primary"
+        tone="danger"
+        size="md"
+      >
         See more
       </Button>
       <CloseButton
