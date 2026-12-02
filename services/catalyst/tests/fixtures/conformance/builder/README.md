@@ -219,9 +219,9 @@ contract answers). The capture serves `chain` from its fake subgraph and its
 fake Polygon JSON-RPC to upstream; the replay writes the same collections and
 items into the node's copy of that subgraph (`shop.collections` and
 `shop.items`), records a fresh complete pass of both mirrors in
-`shop.mirror_state`, and serves the committee (as the accounts marked
-`isCommitteeMember`) and the rarities to the node's readers from a loopback
-fake subgraph, and
+`shop.mirror_state`, writes the committee into the node's committee index
+(`shop.committee_event` with a current `committee` cursor), serves the
+rarities to the node's readers from a loopback fake subgraph, and
 the oracle prices, Polygon's chain id, code at each `chain`
 collection's contract and that contract's item count from a loopback fake
 JSON-RPC, so a collection is published, a wallet is on the committee and a

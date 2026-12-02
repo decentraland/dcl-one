@@ -73,6 +73,7 @@ use uuid::Uuid;
 
 use crate::chain_index::third_parties::Provider;
 use crate::chain_state::{self, DecisionView};
+use crate::committee;
 use crate::curation::ITEM_CURATED;
 use crate::http::{ApiError, Subject};
 use crate::items::urn::ThirdPartyItemUrn;
@@ -1943,7 +1944,8 @@ pub(crate) async fn confirm_collection_sync(
         .await?
         .ok_or_else(|| not_found(sync.id, COLLECTIONS))?;
     if !c.role(&sync.signer)
-        && !(sync.committee && on_committee(state, Since::write(), &sync.signer).await?)
+        && !(sync.committee
+            && committee::is_member_on(conn, state.settings.network.chain_id, &sync.signer).await?)
     {
         return Err(unauthorized_user(&sync.signer, COLLECTIONS, sync.id));
     }
@@ -2161,19 +2163,33 @@ async fn admit(
 }
 
 /// `curator`, admitted as the committee when the signer is on it: for a
-/// write the transition table gives only the committee (503 while the
-/// committee can't be read).
-pub async fn as_committee(state: &SharedState, mut curator: Curator) -> Result<Curator, ApiError> {
+/// write the transition table gives only the committee, decided on the
+/// write's own connection (503 while the committee can't be read).
+pub async fn as_committee(
+    conn: &mut PgConnection,
+    state: &SharedState,
+    mut curator: Curator,
+) -> Result<Curator, ApiError> {
     if !curator.committee {
-        curator.committee = on_committee(state, Since::write(), &curator.signer).await?;
+        curator.committee =
+            committee::is_member_on(conn, state.settings.network.chain_id, &curator.signer).await?;
     }
     Ok(curator)
 }
 
 /// Whether `address` is on the current committee: who may be assigned a
 /// review (503 while the committee can't be read).
-pub async fn assignable(state: &State, address: &str) -> Result<bool, ApiError> {
-    on_committee(state, Since::write(), &address.to_ascii_lowercase()).await
+pub async fn assignable(
+    conn: &mut PgConnection,
+    state: &State,
+    address: &str,
+) -> Result<bool, ApiError> {
+    committee::is_member_on(
+        conn,
+        state.settings.network.chain_id,
+        &address.to_ascii_lowercase(),
+    )
+    .await
 }
 
 /// May set the status of item curations of one published collection
@@ -2275,17 +2291,27 @@ pub(crate) async fn confirm_curator(
             .with_data(json!({ "id": curator.collection, "ethAddress": s })));
     }
     keeps_role(curator, role)?;
-    keeps_committee(state, curator, false).await?;
+    keeps_committee(conn, state, curator, false).await?;
     curated_state(conn, curator, c).await
 }
 
 /// 403 when the committee admitted `curator`, no `role` on the collection
-/// still admits it, and a committee read that started after the decision no
-/// longer lists it.
-async fn keeps_committee(state: &State, curator: &Curator, role: bool) -> Result<(), ApiError> {
+/// still admits it, and the index no longer holds it on the committee at
+/// the transaction's own read.
+async fn keeps_committee(
+    conn: &mut PgConnection,
+    state: &State,
+    curator: &Curator,
+    role: bool,
+) -> Result<(), ApiError> {
     if curator.committee
         && !role
-        && !on_committee(state, Since::write(), curator.signer.as_str()).await?
+        && !committee::is_member_on(
+            conn,
+            state.settings.network.chain_id,
+            curator.signer.as_str(),
+        )
+        .await?
     {
         return Err(ApiError::forbidden("Unauthorized").with_data(
             json!({ "id": curator.item.unwrap_or(curator.collection), "ethAddress": curator.signer }),
@@ -2306,7 +2332,7 @@ pub(crate) async fn confirm_reviewer(
 ) -> Result<CuratedState, ApiError> {
     let (c, role) = curated(conn, view, curator).await?;
     keeps_role(curator, role)?;
-    keeps_committee(state, curator, role).await?;
+    keeps_committee(conn, state, curator, role).await?;
     curated_state(conn, curator, c).await
 }
 

@@ -239,8 +239,9 @@ mod tests {
         "0x3333333333333333333333333333333333333333333333333333333333333333";
 
     async fn state(committee: &str) -> Option<SharedState> {
-        let pool = crate::tests::support::scratch_pool(4).await?;
+        let pool = crate::tests::support::own_pool(4).await?;
         let fake = FakeCommittee::with(&[committee]);
+        fake.publish(&pool).await;
         let market = committee_index(&fake).await;
         Some(Arc::new(
             crate::tests::support::state(pool, Some(market), crate::Settings::default()).await,

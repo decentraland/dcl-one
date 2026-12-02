@@ -1694,6 +1694,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
     .execute(&pool)
     .await
     .unwrap();
+    committee.publish(&pool).await;
     committee.set_rarities(Some(&[("common", "10000000000000000000", "100000")]));
     let oracle = FakeOracle::with(&[("common", "4000000000000000000")]);
     let forum = crate::curation::forum::fake::FakeForum::default();
@@ -1716,7 +1717,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         crate::shared::limits::RateLimiter::new(1_000_000, std::time::Duration::from_secs(60));
     state.limits = crate::limits::Limits::unbounded();
     let shared = Arc::new(state);
-    let app = super::support::mounted(&shared);
+    let app = committee.published(&pool, super::support::mounted(&shared));
     sqlx::query(
         "INSERT INTO builder.virtual_third_parties (id, managers, raw_metadata) VALUES ($1, $2, 'tp:1:Matrix:')",
     )
@@ -2553,9 +2554,9 @@ async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it
     check(Committee, true, "listed again").await;
     committee.set(None);
     m.state.committee.outdate();
-    check(Committee, false, "subgraph down").await;
-    check(Owner, true, "subgraph down").await;
-    check(Stranger, false, "subgraph down").await;
+    check(Committee, false, "the index can't tell").await;
+    check(Owner, true, "the index can't tell").await;
+    check(Stranger, false, "the index can't tell").await;
 }
 
 #[tokio::test]

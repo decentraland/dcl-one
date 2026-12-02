@@ -165,7 +165,11 @@ async fn world() -> Option<World> {
         |state| state.limits = crate::limits::Limits::unbounded(),
     )
     .await;
-    let app = registry.published(&pool, crate::root_router(state.clone()));
+    committee.publish(&pool).await;
+    let app = committee.published(
+        &pool,
+        registry.published(&pool, crate::root_router(state.clone())),
+    );
     Some(World {
         pool,
         app,

@@ -99,6 +99,10 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
         Some(committee) => Some(committee_index(committee).await),
         None => Some(super::support::registry_only_index().await),
     };
+    let committee = options.committee.clone();
+    if let Some(committee) = &committee {
+        committee.on_chain(options.network.chain_id);
+    }
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
@@ -121,6 +125,13 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
         },
     )
     .await;
+    let app = match &committee {
+        Some(committee) => {
+            committee.publish(&pool).await;
+            committee.published(&pool, app)
+        }
+        None => app,
+    };
     Node {
         pool,
         app,
@@ -129,8 +140,14 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     }
 }
 
+/// A node over a database of its own where it publishes a committee into
+/// the index, over the shared one where it holds none.
 async fn node(options: Options) -> Option<Node> {
-    Some(node_over(super::support::scratch_pool(8).await?, options).await)
+    let pool = match options.committee.is_some() {
+        true => super::support::own_pool(8).await?,
+        false => super::support::scratch_pool(8).await?,
+    };
+    Some(node_over(pool, options).await)
 }
 
 /// A standard draft of the owner's, with `items` items created in order, each
@@ -1404,7 +1421,7 @@ async fn the_terms_route_takes_upstreams_schema_after_the_role_check() {
 #[tokio::test]
 async fn publish_answers_not_published_until_the_chain_holds_the_collection() {
     let oracle = FakeOracle::default();
-    let Some(pool) = super::support::scratch_pool(8).await else {
+    let Some(pool) = own_pool(8).await else {
         return;
     };
     let committee = FakeCommittee::with(&[&address(COMMITTEE_KEY)]);
@@ -2321,6 +2338,7 @@ async fn a_committee_member_dropped_before_the_publish_writes_nothing() {
         .unwrap();
         if dropped {
             committee.set(Some(&[]));
+            committee.publish(&node.pool).await;
         }
         let headers = axum::http::HeaderMap::new();
         let listing = crate::limits::Listing {
