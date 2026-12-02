@@ -50,8 +50,19 @@ const MIRRORED: &str = "SELECT EXISTS (SELECT 1 FROM explore_api.lists WHERE lis
 /// removed while the mirror holds no `pois` rows (no lists source, or a
 /// mirror that has not filled yet): the operator overlay alone is a few
 /// additions, not the whole list, and must not strip every other place.
+///
+/// Each statement reads its own snapshot, so the mirror check runs before the
+/// list is read: a first fill that commits between the two then leaves the
+/// check false over the whole list, which only skips this pass's removal. The
+/// other order would pair a true check with the overlay alone. Once filled,
+/// the mirror is replaced whole and never emptied (`lists::run_pass` refuses
+/// an empty upstream list), so a true check is followed by a whole list.
 pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
     let mut tx = pool.begin().await?;
+    let mirrored: bool = sqlx::query_scalar(MIRRORED)
+        .bind(POIS)
+        .fetch_one(&mut *tx)
+        .await?;
     let pois = crate::api::lists::values(&mut *tx, POIS).await?;
     let probes: Vec<Value> = pois.iter().map(|p| json!([p])).collect();
     let added = sqlx::query(ADD)
@@ -60,10 +71,6 @@ pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    let mirrored: bool = sqlx::query_scalar(MIRRORED)
-        .bind(POIS)
-        .fetch_one(&mut *tx)
-        .await?;
     let removed = if !mirrored {
         tracing::debug!("no mirrored points-of-interest list; the poi category is only added");
         0
