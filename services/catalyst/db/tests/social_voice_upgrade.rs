@@ -191,8 +191,9 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
     sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0106_livekit_webhook_retry';").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345)").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
-    let facts = "SELECT jsonb_build_array(e.event_id,e.payload,e.session,e.superseded,e.required_receivers,e.accepted_receivers,e.completed,e.claim,e.claimed_until,e.retry_at,e.created_at,e.retain_until,e.storage_bytes,(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id)) FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
-    let before: serde_json::Value = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1,345)").execute(pool).await.unwrap();
+    let facts = "SELECT jsonb_build_array(e.event_id,e.payload,e.session,e.superseded,e.required_receivers,e.accepted_receivers,e.completed,e.claim,e.claimed_until,e.retry_at,e.created_at,e.retain_until,e.storage_bytes,(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id),(SELECT to_jsonb(b) FROM social.livekit_webhook_budget b WHERE singleton))::text FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
+    let before: String = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
     let started = std::time::Instant::now();
     let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
@@ -203,7 +204,7 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
     );
     assert_eq!(migrated.steps, ["0106_livekit_webhook_retry"]);
     assert_eq!(
-        sqlx::query_scalar::<_, serde_json::Value>(facts)
+        sqlx::query_scalar::<_, String>(facts)
             .fetch_one(pool)
             .await
             .unwrap(),
@@ -238,7 +239,7 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
         17
     );
     assert_eq!(
-        sqlx::query_scalar::<_, serde_json::Value>(facts)
+        sqlx::query_scalar::<_, String>(facts)
             .fetch_one(pool)
             .await
             .unwrap(),

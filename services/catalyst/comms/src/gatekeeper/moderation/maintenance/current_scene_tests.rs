@@ -192,7 +192,14 @@ async fn current_genesis_placement_failure_remains_retryable_before_metadata_ack
     }
     assert_eq!(
         scenes.calls.lock().len(),
+        2,
+        "a duplicate before retry_at does not dispatch authority reads"
+    );
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='retry'").execute(&state.pool).await.unwrap();
+    assert_eq!(started(state.clone(), "retry").await.unwrap_err().code, 503);
+    assert_eq!(
+        scenes.calls.lock().len(),
         4,
-        "the same signed event must retry current authority"
+        "the same signed event retries current authority when due"
     );
 }

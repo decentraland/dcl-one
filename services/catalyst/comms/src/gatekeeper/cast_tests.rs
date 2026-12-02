@@ -3516,6 +3516,17 @@ async fn a_failed_join_guard_is_not_acknowledged() {
     h.livekit.fail_participants.store(false, Ordering::SeqCst);
     assert_eq!(
         revoked_publisher_joins(&h, "PA_a").await,
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE NOT completed AND session->>'room'=$1",
+    )
+    .bind(format!("scene:preview:bafkreicast{}", h.state.livekit.api_url.rsplit(':').next().unwrap()))
+    .execute(&h.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        revoked_publisher_joins(&h, "PA_a").await,
         (StatusCode::OK, false)
     );
 }
