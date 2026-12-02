@@ -59,6 +59,8 @@ pub enum RendererResponse {
     },
 }
 
+/// Maximum open reply channels for one scene in the native host and web relay.
+pub const MAX_SCENE_IPC_CHANNELS: usize = 4096;
 /// Ceiling on the RpcCalls a scene may enqueue in one tick. RpcCalls are drained into the
 /// outbound `SceneResponse` at the crdt_send flush, so an unbounded count means an unbounded
 /// frame (and unbounded engine-side work for side-effectful calls) — none of it requiring
