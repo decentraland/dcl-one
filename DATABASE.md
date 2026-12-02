@@ -3974,9 +3974,10 @@ of quarantine (see "Market chain index cursors"). A
 wallet is a member when its latest event (block, log index) at or below the
 published block (`folded_block`) set it, so rows a pass adds before its
 publish wait for it. Published membership stays readable while a pass
-runs. When Polygon is in scope, Shop accounts require a fresh committee
-fold covering the published sales block and include every indexed member
-through that block, including former members. A current publication
+runs. When Polygon is in scope, including the default two-network request,
+`GET /v1/accounts` returns HTTP 503 `committee-index` until it has a fresh committee
+fold covering the published sales block. The page includes every indexed
+member through that block, including former members. A current publication
 authorizes its members whichever process maintains it, so a node with the
 switch off still admits them when another process walks the index. With no
 publication, or one published more than 30 minutes ago (`READY_WINDOW`), only
