@@ -793,9 +793,10 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       if (at < 0 && quantity > 0) return "unkept";
       const next: CartRecord =
         at < 0 ? base : quantity === 0 ? { ...base, lines: base.lines.filter((_, i) => i !== at) } : (withQuantity(base, target, quantity) ?? base);
-      // Already as asked in what storage holds: nothing to write. As asked only through this page's changes storage didn't
-      // take yet: they are written now, or it isn't edited (and they stay this page's, as they were).
-      if (next === held) return "edited";
+      // Already as asked in what storage holds, with no change of this page's waiting: nothing to write. Otherwise this
+      // page's waiting changes are written now (retired, even where another tab already wrote the same), or it isn't edited
+      // (and they stay this page's, as they were).
+      if (next === held && !changes?.length) return "edited";
       if (!commitRecord(buyer, next)) return "unkept";
       if (buyer === account) refresh();
       return "edited";

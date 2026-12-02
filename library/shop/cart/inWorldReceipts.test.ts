@@ -351,6 +351,39 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("resolved");
   });
 
+  it("retires this page's waiting change when another tab already wrote the same, so a later write keeps that tab's additions", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    s.failWrite.set(CART_KEY, 1);
+    await c.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
+    const other = tab(s);
+    await other.setQuantity({ contract: CONTRACT, itemId: "1" }, 1);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("edited");
+    expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("resolved");
+    await other.add(item("2"));
+    await c.add(item("3"));
+    const fresh = tab(s);
+    expect([units(fresh, "1"), units(fresh, "2"), units(fresh, "3")]).toEqual([1, 1, 1]);
+  });
+
+  it("retires this page's waiting removal when another tab already removed the line", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    // Another item stays, so taking the line out is a write storage can refuse (an emptied cart's record is removed).
+    await c.add(item("9"));
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    s.failWrite.set(CART_KEY, 1);
+    await c.remove({ contract: CONTRACT, itemId: "1" });
+    const other = tab(s);
+    await other.remove({ contract: CONTRACT, itemId: "1" });
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 0)).toBe("edited");
+    expect(await c.resolveReceipt(receipt(), [])).toBe("resolved");
+    expect(units(tab(s))).toBe(0);
+    await other.add(item("2"));
+    await c.add(item("3"));
+    const fresh = tab(s);
+    expect([units(fresh, "1"), units(fresh, "2"), units(fresh, "3"), units(fresh, "9")]).toEqual([0, 1, 1, 1]);
+  });
+
   it("changes nothing for a quantity that isn't a whole number of units", async () => {
     clock = T0 + RECEIPT_AUTO_MS + DAY;
     expect(await c.beginReconcile(receipt())).toBe("ready");
