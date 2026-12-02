@@ -1107,29 +1107,44 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
     ];
     expected.sort();
     assert_eq!(diagnostics, expected);
-    // A v5 writer left these rows absent or zero. Recover them without a
-    // new block; an ordinary repeated pass must leave the count unchanged.
-    sqlx::query("DELETE FROM shop.sale_analytics_day WHERE network='ethereum'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE shop.sale_publication SET input_version=5 WHERE network='ethereum'")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    assert!(
-        crate::market::sale_fold::snapshot(&db.pool, &[net], chrono::Utc::now())
+    // An older writer can leave these counters absent or zero, first without
+    // coverage and later by advancing the block or correcting the generation.
+    let publication = || {
+        sqlx::query_as::<_, (i32,i64,uuid::Uuid)>(
+        "SELECT input_version,block_number,generation FROM shop.sale_publication WHERE network='ethereum'",
+    ).fetch_one(&db.pool)
+    };
+    let public = publication().await.unwrap();
+    assert_eq!((public.0, public.1), (5, b as i64));
+    for stale_proof in [
+        "DELETE FROM shop.sale_exclusion_coverage WHERE network='ethereum'",
+        "UPDATE shop.sale_exclusion_coverage SET block_number=block_number-1 WHERE network='ethereum'",
+        "UPDATE shop.sale_exclusion_coverage SET generation=gen_random_uuid() WHERE network='ethereum'",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(stale_proof))
+            .execute(&db.pool)
             .await
-            .unwrap()
-            .is_some(),
-        "v5 still serves public reads during the diagnostic upgrade"
-    );
-    for _ in 0..2 {
+            .unwrap();
+        sqlx::query(
+            "UPDATE shop.sale_analytics_day SET unallocated_executions=0 WHERE network='ethereum'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
         crate::market::sale_fold::pass(&db.pool, &rpc, net)
             .await
             .unwrap();
         assert_eq!(excluded().await.unwrap(), expected);
+        assert_eq!(publication().await.unwrap(), public);
+        let covered: (i64, uuid::Uuid) = sqlx::query_as(
+            "SELECT block_number,generation FROM shop.sale_exclusion_coverage WHERE network='ethereum'",
+        ).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(covered, (public.1, public.2));
     }
+    crate::market::sale_fold::pass(&db.pool, &rpc, net)
+        .await
+        .unwrap();
+    assert_eq!(excluded().await.unwrap(), expected);
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
         VALUES('items','ethereum','test',timezone('UTC',now())),('collections','ethereum','test',timezone('UTC',now()))",

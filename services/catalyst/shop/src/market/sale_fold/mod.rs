@@ -18,7 +18,7 @@ use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trad
 use crate::chain_index::rpc::Rpc;
 
 // The input decoder version is independent of how public sales are derived.
-pub(super) const PUBLICATION_VERSION: i32 = 6;
+pub(super) const PUBLICATION_VERSION: i32 = 5;
 
 fn venue_query(
     net: ChainNet,
@@ -315,8 +315,7 @@ async fn valid(
     let Some(at) = marker.published_at else {
         return Ok(None);
     };
-    // Version 6 changes only a diagnostic; version 5 has the same public rows.
-    if !(5..=PUBLICATION_VERSION).contains(&marker.input_version)
+    if marker.input_version != PUBLICATION_VERSION
         || inputs.factory.is_some()
         || !inputs.covers(&marker)
         || at > now.naive_utc()
@@ -694,9 +693,17 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .bind(net.db_name()).bind(&days).bind(&["0xed038688ecf1193f8d9717eb3930f0bf0d745cb4","0xea749fd6ba492dbc14c24fe8a3d08769229b896c"][..])
         .bind(from).fetch_one(&mut *tx).await?;
     rollups(&mut tx, net, &days).await?;
-    if previous.as_ref().is_some_and(|old| old.input_version < 6) {
-        // Old writers stored a constant zero. Only the diagnostic needs a
-        // historical backfill; account and item rollups are already correct.
+    // A v5 writer still serves and folds this publication. If it appended or
+    // corrected sales since our last pass, its day rollups can contain zeros.
+    let needs_exclusions: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM shop.sale_publication p WHERE p.network=$1 AND NOT EXISTS (
+            SELECT FROM shop.sale_exclusion_coverage c WHERE (c.network,c.block_number,c.generation)=
+                (p.network,p.block_number,p.generation)))",
+    )
+    .bind(net.db_name())
+    .fetch_one(&mut *tx)
+    .await?;
+    if needs_exclusions {
         sqlx::query(concat!(
             "WITH execution AS MATERIALIZED (SELECT *, block_time/86400*86400 AS day FROM shop.sale_execution
              WHERE network=$1 AND block_number<=$2)",
@@ -824,6 +831,11 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .bind(start.late_collections).bind(published_at).bind(replace_generation).bind(last_sale_through)
         .bind(Uuid::new_v4())
         .execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO shop.sale_exclusion_coverage AS c(network,block_number,generation)
+        SELECT network,block_number,generation FROM shop.sale_publication WHERE network=$1
+        ON CONFLICT(network) DO UPDATE SET block_number=excluded.block_number,generation=excluded.generation
+        WHERE (c.block_number,c.generation) IS DISTINCT FROM (excluded.block_number,excluded.generation)")
+        .bind(net.db_name()).execute(&mut *tx).await?;
     if !days.is_empty() {
         let unknown: i64 = sqlx::query_scalar(concat!(
             include_str!("../sale_reads/seller_evidence.sql"),
