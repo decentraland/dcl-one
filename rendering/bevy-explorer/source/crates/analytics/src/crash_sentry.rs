@@ -1,8 +1,8 @@
 //! Desktop crash reports to Sentry, in a build with the `crash-reports` feature that names a DSN
 //! (`BEVY_SENTRY_DSN`), for a user who accepted the terms before this run started. A panic goes out
-//! from this process as an event with its stack trace. A build that also sets
-//! `BEVY_SENTRY_MINIDUMPS=1` sends a native crash (a fault in V8, ffmpeg, a driver) as a minidump
-//! from a reporter process, this binary run again, which [`init`] starts. Reports carry the
+//! from this process as an event with its stack trace. A build with the `crash-minidumps` feature
+//! also sends a native crash (a fault in V8, ffmpeg, a driver) as a minidump from a reporter
+//! process, this binary run again, which [`init`] starts. Reports carry the
 //! session's tags and wallet as they were when it crashed, the last log lines as breadcrumbs, and
 //! the tail of the session log. Sentry groups them by their symbolicated stack.
 //!
@@ -30,8 +30,9 @@ use bevy_console::ConsoleCommand;
 use common::{structs::AppConfig, sync::MutexExt};
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use perf_output::scrub::{is_credential_name, REDACTED};
+#[cfg(feature = "crash-minidumps")]
+use sentry::integrations::minidump::MinidumpIntegration;
 use sentry::{
-    integrations::minidump::MinidumpIntegration,
     protocol::{Attachment, Breadcrumb, DebugImage, Map, User, Value},
     ClientInitGuard, ClientOptions,
 };
@@ -45,15 +46,16 @@ use crate::{
 
 const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 
-/// `1` in a build that sends native crashes as minidumps. A minidump holds the process's stack
-/// memory unscrubbed, so a build sends them only when this is set (see the decision record).
-const MINIDUMPS: Option<&str> = option_env!("BEVY_SENTRY_MINIDUMPS");
+/// This build sends native crashes as minidumps. A minidump holds the process's stack memory
+/// unscrubbed, so only a build under the decision record's conditions has the feature.
+const MINIDUMPS: bool = cfg!(feature = "crash-minidumps");
 
 /// The session log's path, for this process's panics and for the reporter process, which inherits
 /// it.
 const SESSION_LOG_ENV: &str = "DCL_EXPLORER_CRASHED_SESSION_LOG";
 
 /// The most of the session log's tail a native crash's report attaches, from the reporter process.
+#[cfg(feature = "crash-minidumps")]
 const MINIDUMP_LOG_BYTES: u64 = 1024 * 1024;
 
 /// The most of the session log's tail a panic's report attaches: it is read and scrubbed on the
@@ -67,6 +69,7 @@ const MAX_BREADCRUMBS: usize = 100;
 const MAX_PANIC_REPORTS: u32 = 10;
 
 /// How often the reporter process is sent the new log lines and the session's changes.
+#[cfg(feature = "crash-minidumps")]
 const SCOPE_INTERVAL: Duration = Duration::from_millis(250);
 
 /// How long a report may hold up the panicking thread, or the exit, while it uploads.
@@ -111,25 +114,29 @@ pub fn init(
     consent: impl FnOnce() -> bool,
 ) -> Option<ClientInitGuard> {
     let dsn = DSN.filter(|dsn| !dsn.is_empty())?;
-    let minidumps = MINIDUMPS == Some("1");
-    let reporter = MinidumpIntegration::new()
-        .inherit_args(false)
-        .process_name("decentra-bevy crash reporter")
-        .before_capture(|scope, _minidump| {
-            if let Some(tail) = session_log_tail(MINIDUMP_LOG_BYTES) {
-                scope.add_attachment(tail);
-            }
-        });
-    if !(minidumps && reporter.is_crash_reporter_process()) {
+    let mut options = ClientOptions::default();
+    #[cfg(feature = "crash-minidumps")]
+    let in_reporter = {
+        let reporter = MinidumpIntegration::new()
+            .inherit_args(false)
+            .process_name("decentra-bevy crash reporter")
+            .before_capture(|scope, _minidump| {
+                if let Some(tail) = session_log_tail(MINIDUMP_LOG_BYTES) {
+                    scope.add_attachment(tail);
+                }
+            });
+        let in_reporter = reporter.is_crash_reporter_process();
+        options = options.add_integration(reporter);
+        in_reporter
+    };
+    #[cfg(not(feature = "crash-minidumps"))]
+    let in_reporter = false;
+    if !in_reporter {
         if !consent() {
             return None;
         }
         // before the reporter starts, so it inherits it
         std::env::set_var(SESSION_LOG_ENV, session_log);
-    }
-    let mut options = ClientOptions::default();
-    if minidumps {
-        options = options.add_integration(reporter);
     }
     options.release = Some(release.into());
     // the machine's host name otherwise
@@ -138,8 +145,9 @@ pub fn init(
     options.before_send = Some(std::sync::Arc::new(prepare));
     let guard = sentry::init((dsn, options));
     ACTIVE.store(guard.is_enabled(), Ordering::Relaxed);
-    attach_log_to_panics();
-    if minidumps && guard.is_enabled() {
+    if guard.is_enabled() {
+        attach_log_to_panics();
+        #[cfg(feature = "crash-minidumps")]
         start_reporter_updates();
     }
     Some(guard)
@@ -152,6 +160,7 @@ pub fn active() -> bool {
 
 /// The thread that sends the reporter process its scope, every [`SCOPE_INTERVAL`]: the log lines
 /// logged since, as breadcrumbs, and the session as it stands when it changed.
+#[cfg(feature = "crash-minidumps")]
 fn start_reporter_updates() {
     let spawned = std::thread::Builder::new()
         .name("crash reporter scope".to_owned())
@@ -187,6 +196,7 @@ fn start_reporter_updates() {
 }
 
 /// Sends the reporter process what differs between the session it has and `session`.
+#[cfg(feature = "crash-minidumps")]
 fn send_session_changes(reporter: &MinidumpIntegration, sent: &Session, session: &Session) {
     if session.user != sent.user {
         reporter.set_user(session.user.clone().map(|id| User {
@@ -455,7 +465,7 @@ fn crash_reporting_debug(mut cmd: ConsoleCommand<CrashReportingDebug>, config: R
     let state = serde_json::json!({
         "service": service,
         "active": active(),
-        "minidumps": active() && MINIDUMPS == Some("1"),
+        "minidumps": active() && MINIDUMPS,
         "termsAccepted": config.terms_accepted(),
     });
     cmd.reply_ok(state.to_string());

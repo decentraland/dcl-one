@@ -18,7 +18,7 @@ use common::sync::MutexExt;
 use uuid::Uuid;
 
 use crate::{
-    crash::{escaped_len, snapshot_since},
+    crash::{first_fitting, snapshot_since},
     data_definition::{SegmentEvent, SegmentEventCommonExplorerFields, SegmentEventExplorerError},
     private_text::log_tail,
     segment_system::{
@@ -73,18 +73,8 @@ fn crash_report(
         warn!("failed to read log for crash report");
         return None;
     };
-    // newest first, while their escaped text fits
-    let mut room = REPORT_LOG_BYTES;
     let lines: Vec<&str> = tail.lines().collect();
-    let mut first = lines.len();
-    while first > 0 {
-        let cost = escaped_len(lines[first - 1]) + escaped_len("\n");
-        if cost > room {
-            break;
-        }
-        room -= cost;
-        first -= 1;
-    }
+    let first = first_fitting(&lines, REPORT_LOG_BYTES);
     let mut error_message = String::new();
     for line in &lines[first..] {
         error_message.push_str(line);
@@ -269,6 +259,7 @@ fn write_stamp(stamp: u64, json: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crash::escaped_len;
 
     // Run A crashed, its marker still there with its session id; this run B has its own marker and
     // no crash: A's log is reported under A's session and A's marker consumed, while B's marker is

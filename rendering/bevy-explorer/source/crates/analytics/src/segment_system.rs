@@ -67,7 +67,7 @@ pub struct SegmentMetricTimer(Timer);
 
 impl SegmentMetricTimer {
     /// Sends the queued events on the next frame, through the usual consent and retry checks.
-    pub fn send_soon(&mut self) {
+    pub(crate) fn send_soon(&mut self) {
         let duration = self.0.duration();
         self.0.set_elapsed(duration);
     }

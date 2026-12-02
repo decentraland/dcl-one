@@ -80,6 +80,9 @@ react-hud-cef = ["dep:cef_offscreen"]
 # Desktop crash reports to Sentry (crates/analytics/src/crash_sentry.rs); the headless server
 # builds without it
 crash-reports = ["analytics/crash-reports"]
+# Native crashes also sent, as minidumps that hold unscrubbed process memory: built only under the
+# decision record's conditions (docs/adr/2026-12-02-explorer-crash-reports-to-sentry.md)
+crash-minidumps = ["crash-reports", "analytics/crash-minidumps"]
 
 # Debug features
 tween_debug = ["tween/tween_debug"]
@@ -335,14 +338,13 @@ sysinfo = { version = "0.34.2", default-features = false, features = [
 cap = "0.1.2"
 winreg = "0.50"
 uuid = { version = "1.23", features = ["v4"] }
-# desktop crash reports (crates/analytics/src/crash_sentry.rs): panics with their stack, native
-# crashes as minidumps from an out-of-process reporter; sent over ureq with native-tls, as the
-# workspace's other clients, trusting ureq's bundled Mozilla roots rather than the OS store
+# desktop crash reports (crates/analytics/src/crash_sentry.rs): panics with their stack, and with
+# `crash-minidumps` native crashes from an out-of-process reporter; sent over ureq with native-tls,
+# as the workspace's other clients, trusting ureq's bundled Mozilla roots rather than the OS store
 sentry = { version = "0.49.6", default-features = false, features = [
   "backtrace",
   "contexts",
   "debug-images",
-  "minidump",
   "native-tls",
   "panic",
   "ureq",

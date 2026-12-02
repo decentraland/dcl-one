@@ -124,13 +124,6 @@ pub struct EventText {
     pub fields: Vec<(&'static str, String)>,
 }
 
-impl EventText {
-    /// The message, then the other fields as ` name=value`.
-    pub fn line(&self) -> String {
-        message_line(&self.message, &self.fields)
-    }
-}
-
 pub fn event_text(event: &Event<'_>) -> EventText {
     let mut fields = Fields::default();
     event.record(&mut fields);

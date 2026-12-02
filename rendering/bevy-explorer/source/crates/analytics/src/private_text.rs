@@ -30,12 +30,16 @@ pub(crate) fn home_dir() -> Option<&'static str> {
     .as_deref()
 }
 
-/// `text` with `home` written `~`, as written and as `Debug` escapes a Windows path, in any case
-/// on Windows.
+/// `text` with `home` written `~`: as written, as `Debug` escapes a Windows path, and with forward
+/// slashes (a `file://` URL, a path Rust or CEF joined that way); in any case on Windows.
 pub(crate) fn without_home(text: &str, home: &str) -> String {
     let home = home.trim_end_matches(['/', '\\']);
     let mut text = text.to_owned();
-    for form in [home.to_owned(), home.replace('\\', "\\\\")] {
+    for form in [
+        home.to_owned(),
+        home.replace('\\', "\\\\"),
+        home.replace('\\', "/"),
+    ] {
         text = replace_path(&text, &form, cfg!(windows));
     }
     text
@@ -62,15 +66,18 @@ fn replace_path(text: &str, path: &str, any_case: bool) -> String {
     out
 }
 
-/// The whole lines in the last `bytes` of a log, each made [`private`]: a line cut at the start
-/// could hide a credential's name from the scrubber.
+/// The whole lines in the last `bytes` of a log as it stands when this opens it (other threads may
+/// still be writing), each made [`private`]: a line cut at the start could hide a credential's name
+/// from the scrubber.
 pub(crate) fn log_tail(log: &Path, bytes: u64) -> Option<String> {
     let mut file = std::fs::File::open(log).ok()?;
     let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(bytes);
+    // from the byte before the tail, so a tail that starts a line keeps it: the cut below then
+    // drops only that byte's line
+    let start = len.saturating_sub(bytes).saturating_sub(1);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buffer = Vec::new();
-    file.read_to_end(&mut buffer).ok()?;
+    file.take(len - start).read_to_end(&mut buffer).ok()?;
     if start > 0 {
         let first_line_end = buffer
             .iter()
@@ -113,6 +120,10 @@ mod tests {
             replace_path("C:\\USERS\\ADA\\x", "c:\\users\\ada", true),
             "~\\x"
         );
+        assert_eq!(
+            without_home("file:///C:/Users/Ada/x", r"C:\Users\Ada"),
+            "file:///~/x"
+        );
     }
 
     // The tail starts at a whole line, and every line loses its credentials.
@@ -130,6 +141,14 @@ mod tests {
         assert!(!tail.contains("first"));
         assert!(tail.starts_with("second signature=\"REDACTED\"\n"));
         assert!(tail.ends_with("third\n"));
+        // a tail that starts exactly at a line keeps it
+        let len = std::fs::metadata(&log).unwrap().len();
+        assert!(log_tail(
+            &log,
+            len - "first {\"privateKey\":\"0xkey\"}\n".len() as u64
+        )
+        .unwrap()
+        .starts_with("second "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

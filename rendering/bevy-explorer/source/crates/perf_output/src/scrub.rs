@@ -3,13 +3,15 @@
 //! whoever reads the artifact. [`credentials`] replaces the value of every credential the engine's
 //! strings are known to carry, in a message or a category, before the layer writes it:
 //!
-//! - the bare value after `=` of a credential name, such as an `access_token` query parameter,
-//!   the room credential of a comms adapter string (`livekit:wss://host/room?access_token=<token>`);
+//! - the bare value after `=` or `:` of a credential name, such as an `access_token` query
+//!   parameter, the room credential of a comms adapter string
+//!   (`livekit:wss://host/room?access_token=<token>`), or `password: hunter2`; after `:`, not
+//!   `null`, `None`, `true` or `false`, nor a path's next segment (`auth::token::Store`);
 //! - a string field whose name ends in `access_token`, `accessToken`, `privateKey`,
 //!   `private_key`, `signature`, `token`, `secret`, `password` or `jwt`, as JSON prints it
 //!   (`"privateKey":"…"`), as `Debug` prints it inside another string (`\"privateKey\":\"…\"`)
-//!   or a struct (`signature: "…"`), or as an event field (`signature="…"`): an auth chain's
-//!   signatures and an identity's ephemeral key;
+//!   or a struct (`signature: "…"`, `private_key: Some("…")`), or as an event field
+//!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
 //! - a base64 blob that decodes to text naming a private key, which is how an `AuthIdentity`
 //!   travels in the `/login_identity` command's arguments;
 //! - in a URL, its user info (`user:pass@`), the value of a query parameter named as a key, token,
@@ -290,7 +292,8 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 }
 
 /// The byte range of the value that follows the key found at `at..name_end`, if one does: an
-/// optional closing quote of the key, `:` or `=`, then a quoted string, or after `=` a bare value.
+/// optional closing quote of the key, `:` or `=`, then a quoted string (`Debug` may wrap it in
+/// `Some(…)` or `Ok(…)`), or a bare value of a credential name.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
     let quote = quote_before(&text[..at]);
     let mut rest = &text[name_end..];
@@ -298,10 +301,18 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
         rest = rest.strip_prefix(quote)?;
     }
     let rest = rest.trim_start();
+    // `::` goes on to a path's next segment
+    if rest.starts_with("::") {
+        return None;
+    }
     let (separator, rest) = match rest.chars().next()? {
         c @ (':' | '=') => (c, rest[1..].trim_start()),
         _ => return None,
     };
+    let rest = ["Some(", "Ok("]
+        .iter()
+        .find_map(|wrapper| rest.strip_prefix(wrapper))
+        .unwrap_or(rest);
     let value_start = text.len() - rest.len();
 
     if let Some(open) = opening_quote(rest) {
@@ -315,13 +326,18 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
         };
         return Some((start, end));
     }
-    if separator == '=' && is_credential_name(name) {
-        let end = rest
-            .find(ends_bare_value)
-            .map_or(text.len(), |end| value_start + end);
-        return Some((value_start, end));
+    if !is_credential_name(name) {
+        return None;
     }
-    None
+    let value = &rest[..rest.find(ends_bare_value).unwrap_or(rest.len())];
+    // after `:`, values that hold nothing: JSON's and `Debug`'s, and a path in a log line's
+    // category (`auth::token: message`), whose message is no value
+    if separator == ':'
+        && (matches!(value, "null" | "None" | "true" | "false") || text[..at].ends_with("::"))
+    {
+        return None;
+    }
+    Some((value_start, value_start + value.len()))
 }
 
 /// The quote that closes a name written in quotes: `"`, or the escaped `\"`, `\\\"` of a string
@@ -478,7 +494,7 @@ mod tests {
         );
         assert_eq!(
             scrubbed(r#"{"authToken":"a","tokens":3} refresh_token=b, id_token: c"#),
-            r#"{"authToken":"REDACTED","tokens":3} refresh_token=REDACTED, id_token: c"#
+            r#"{"authToken":"REDACTED","tokens":3} refresh_token=REDACTED, id_token: REDACTED"#
         );
         assert!(is_credential_name("client_secret"));
         assert!(is_credential_name("id_token"));
@@ -496,7 +512,10 @@ mod tests {
             "ws-room:wss://host.example/room",
             "access_token is mentioned, never given",
             "livekit:wss://h/r?room=one",
-            "the signature does not match; signature: bad length",
+            "the signature does not match",
+            "auth::token: refreshed",
+            "crate::token::Store loaded",
+            r#"{"signature":null} signature: None"#,
             "x?access_token=&y",
             r#"{"signature":"","privateKey":""}"#,
             "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
@@ -574,7 +593,7 @@ mod tests {
             scrubbed(r#"{"private_key":"secret"#),
             r#"{"private_key":"REDACTED"#
         );
-        // not a string: nothing to read the value from
+        // `null` holds nothing
         assert_eq!(scrubbed(r#"{"signature":null}"#), r#"{"signature":null}"#);
     }
 
@@ -601,6 +620,15 @@ mod tests {
         assert_eq!(
             scrubbed(r#"ready signature="0xsecret" tries=2"#),
             r#"ready signature="REDACTED" tries=2"#
+        );
+        // a bare value after `:`, and an `Option`'s or a `Result`'s string as `Debug` prints it
+        assert_eq!(
+            scrubbed("access_token: eyJsecret.x, password: hunter2"),
+            "access_token: REDACTED, password: REDACTED"
+        );
+        assert_eq!(
+            scrubbed(r#"Identity { private_key: Some("0xsecret"), signature: Ok("0xsig") }"#),
+            r#"Identity { private_key: Some("REDACTED"), signature: Ok("REDACTED") }"#
         );
         // a quoted value after `=` reads as a string
         assert_eq!(

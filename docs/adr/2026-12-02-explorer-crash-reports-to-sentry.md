@@ -19,14 +19,19 @@ out loses it. The web Explorer reported only the trapped worker's error message.
   starts without accepted terms reports nothing, including crashes after the user accepts them.
 - A panic is captured in the app process with its stack, its text scrubbed. At most 10 panics a run
   are sent: a panic the app survives (a scene's, a task's) can repeat.
-- Native crashes are sent as minidumps only by a build with `BEVY_SENTRY_MINIDUMPS=1`. A minidump
+- Native crashes are sent as minidumps only by a build with the `crash-minidumps` cargo feature;
+  a build without it links no minidump reporter. The desktop workflow builds it when the
+  `BEVY_SENTRY_MINIDUMPS` repository variable is `1`. A minidump
   holds unscrubbed process memory: the stack can hold the session's ephemeral signing key and comms
   and API tokens, and on Linux the dump also holds the environment and command line, which carry the
-  automation token when one is set. A build sets the variable only when all of these hold:
+  automation token when one is set. The variable is set only when all of these hold:
   - the notice the user accepts covers sending process memory, approved by the product and legal
     owners, with that approval recorded here;
   - the Sentry project stores native crash reports only as long as triage needs them, scrubs IP
-    addresses, and restricts access to the engine team.
+    addresses, and restricts access to the engine team;
+  - on Linux, the reporter accepts only its own user's processes: it listens on an abstract
+    socket, which any local user can connect to, so it checks the peer's uid (`SO_PEERCRED`) or
+    listens in a private directory instead.
 
   Until then, native crashes reach the next run's Segment report only.
 - With minidumps on, a reporter process (the same binary run again, marked by a variable) writes and
@@ -44,10 +49,12 @@ out loses it. The web Explorer reported only the trapped worker's error message.
   process, the last 256 KB from a panicking thread. The benchmark log's
   scrubber (`perf_output::scrub`) runs over every line, breadcrumb, event message and exception
   value. It removes the credentials it knows: comms access tokens, auth chain signatures, identity
-  keys, fields named as tokens, secrets or passwords, URL user info, credential query values,
-  `livekit-video` stream tokens, and `Bearer` and `Basic` authorization values. Percent-encoded
+  keys, fields named as tokens, secrets or passwords (quoted, bare, or in `Some(…)`), URL user
+  info, credential query values, `livekit-video` stream tokens, and `Bearer` and `Basic`
+  authorization values. Percent-encoded
   names and other secrets a log line might hold are not detected. The user's home folder is written
-  `~`, in report text and in the event's module paths.
+  `~`, with either slash, in report text and in the event's module paths; its Windows 8.3 short
+  form (`C:\Users\NAMEXX~1`) is not.
 - The wallet address is the Sentry user id; the log attachment can hold other players' addresses.
   The SDK sends no IP address (`send_default_pii` off).
 - Sentry groups reports by their symbolicated stack. The desktop workflow builds with line tables
@@ -65,10 +72,11 @@ out loses it. The web Explorer reported only the trapped worker's error message.
 
 - With minidumps on, the reporter process doubles the process count of a desktop run.
 - On Linux, linking `crash-handler` interposes `pthread_create` so that every thread gets a 16 KB
-  alternate signal stack. This applies to every binary built with `crash-reports`, the CEF helper
-  included, as it shares the client's package.
+  alternate signal stack. This applies to every binary built with `crash-minidumps`, the CEF
+  helper included, as it shares the client's package.
 - Every log line at info and above is copied into the ring while Sentry runs, and on the web in
-  every run. That cost is not yet measured.
+  every run; on desktop a logging thread waits for the ring while another pushes a line or a
+  report clones it. That cost is not yet measured.
 - The web Explorer has no Sentry reports: its crash reports remain Segment events.
 - Native crash capture relies on the reporter's signal and exception handlers, installed before V8 and
   CEF start. A later handler that does not chain to them hides those crashes.

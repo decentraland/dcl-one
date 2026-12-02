@@ -3,7 +3,7 @@
 //! and [`crash_batch`] builds the request from them, scrubbing the lines as it does. On the web the page thread holds a wasm
 //! instance on the shared memory, so `src/web.rs` exposes it to boot.js's crash watchdog there.
 //! The trapped engine worker may hold any lock, and a blocking wait traps on the page thread, so
-//! both are only ever `try_lock`ed.
+//! the readers only ever `try_lock` them.
 
 use common::sync::MutexExt;
 use std::{
@@ -170,8 +170,9 @@ static RECENT_LOG: Mutex<Ring> = Mutex::new(Ring {
 });
 
 /// Keeps the last log lines at info and above for crash reports: the web build's watchdog report
-/// and, on desktop, the breadcrumbs of Sentry's. A line logged while another thread holds them is
-/// dropped rather than waited for.
+/// and, on desktop, the breadcrumbs of Sentry's. On desktop a writer waits for the ring, which is
+/// held only to push a line or clone the kept ones. On the web a blocking wait traps on the page
+/// thread, so a line logged while another thread holds the ring is dropped.
 pub struct RecentLogLayer;
 
 impl<S: Subscriber> Layer<S> for RecentLogLayer {
@@ -199,6 +200,9 @@ impl<S: Subscriber> Layer<S> for RecentLogLayer {
             fields,
             at: Utc::now(),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        keep_line(&mut RECENT_LOG.lock_ignore_poison(), line);
+        #[cfg(target_arch = "wasm32")]
         if let Some(mut ring) = RECENT_LOG.try_lock_ignore_poison() {
             keep_line(&mut ring, line);
         }
@@ -238,25 +242,17 @@ pub(crate) fn recent_lines(after: Option<u64>) -> Vec<LoggedLine> {
 pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
     let guard = SNAPSHOT.try_lock_ignore_poison()?;
     let snapshot = guard.as_ref().filter(|s| s.consent)?;
-    let mut message = format!("[{source}] {message}");
+    let mut message = credentials(&format!("[{source}] {message}")).into_owned();
     truncate(&mut message, MAX_MESSAGE_BYTES);
     // what the item has room for once it carries the message alone: the newest lines whose
     // escaped text fits there; an item over the limit is refused whole
     let bare = crash_item(snapshot, &message)?;
-    let mut room = SEGMENT_EVENT_SIZE_LIMIT_BYTES.saturating_sub(bare.len() + escaped_len("\n\n"));
+    let room = SEGMENT_EVENT_SIZE_LIMIT_BYTES.saturating_sub(bare.len() + escaped_len("\n\n"));
     let lines: Vec<String> = recent_lines(None)
         .iter()
         .map(|line| credentials(&line.text()).into_owned())
         .collect();
-    let mut first = lines.len();
-    while first > 0 {
-        let cost = escaped_len(&lines[first - 1]) + escaped_len("\n");
-        if cost > room {
-            break;
-        }
-        room -= cost;
-        first -= 1;
-    }
+    let first = first_fitting(&lines, room);
     let item = if first < lines.len() {
         crash_item(snapshot, &with_log(&message, &lines[first..]))
             .filter(|item| item.len() <= SEGMENT_EVENT_SIZE_LIMIT_BYTES)
@@ -287,6 +283,21 @@ fn truncate(text: &mut String, max: usize) {
 /// The length of `text` inside a JSON string.
 pub(crate) fn escaped_len(text: &str) -> usize {
     serde_json::to_string(text).map_or(text.len(), |json| json.len() - 2)
+}
+
+/// The first of the newest `lines` whose text, each with its newline, fits `room` bytes inside a
+/// JSON string; `lines.len()` when not even the newest does.
+pub(crate) fn first_fitting(lines: &[impl AsRef<str>], mut room: usize) -> usize {
+    let mut first = lines.len();
+    while first > 0 {
+        let cost = escaped_len(lines[first - 1].as_ref()) + escaped_len("\n");
+        if cost > room {
+            break;
+        }
+        room -= cost;
+        first -= 1;
+    }
+    first
 }
 
 /// The message, then the log lines after a blank line when there are any.
