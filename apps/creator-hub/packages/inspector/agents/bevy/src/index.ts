@@ -229,11 +229,11 @@ async function reportSceneErrors(): Promise<void> {
 
 /** A scene error in a `/scene_logs` line, keyed on its seq. An engine without the log
  * cursor writes `[<ts>] SceneError|SystemError: <message>` with no seq; that entry is
- * keyed on the whole line. */
+ * keyed on the whole line. `s`: a message may carry a `\r`, which `.` alone does not match. */
 function sceneError(line: string): { key: string; message: string } | undefined {
-  const entry = line.match(/^(\d+) \[[\d.]+\] \[scene\] error (.*)$/);
+  const entry = line.match(/^(\d+) \[[\d.]+\] \[scene\] error (.*)$/s);
   if (entry) return { key: entry[1], message: entry[2] };
-  const older = line.match(/^\[[\d.]+\]\s+(?:SceneError|SystemError):\s*(.*)$/);
+  const older = line.match(/^\[[\d.]+\]\s+(?:SceneError|SystemError):\s*(.*)$/s);
   return older ? { key: line, message: older[1] } : undefined;
 }
 
