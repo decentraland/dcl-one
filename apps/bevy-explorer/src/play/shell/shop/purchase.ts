@@ -118,7 +118,7 @@ export type ShellPurchaseView = WithItems<ShopPurchaseStep>
   | { step: 'nameMana'; name: string; buyer: string; balance: bigint; result?: undefined }
   | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
   | { step: 'pending'; message: string; nameTransaction: { step: NameStep; hash: string } }
-  | { step: 'nameApproved'; name: string; buyer: string }
+  | { step: 'nameApproved'; name: string; buyer: string; message?: string }
 
 export interface ShellPurchaseHandlers {
   onClose: () => void
@@ -2518,7 +2518,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const who = signedIn()
     if (who) await restore(who.buyer)
     // Legacy status is best-effort. Only nameStatus attests that the durable journal was read.
-    const live = who ? await liveStatus().then(r => r.operations).catch(() => []) : []
+    let live: ReturnType<typeof nameSnapshot>[] = []
+    if (who) {
+      try { live = liveNames.peek(who.buyer).map(nameSnapshot) } catch { /* Item status remains available. */ }
+    }
     const after = signedIn()
     if (who && (!after || loginKey(after.login) !== loginKey(who.login))) throw new Error('Your sign-in changed.')
     const empty = params == null || (typeof params === 'object' && Object.keys(params as object).length === 0)

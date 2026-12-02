@@ -113,6 +113,7 @@ function setup(
     watch?: (deps: CheckoutDeps, progress: GroupProgress) => Promise<GroupResult>
     listing?: CatalogItem | null
     /** Shared between two shells for a reload; a fresh one in memory by default; null for none at all. */
+    locks?: ShellShopServices['locks']
     storage?: Storage | null
     manager?: typeof TRUSTED | null
     /** How far the clock moves per watcher wait (the wait itself, by default). */
@@ -191,6 +192,7 @@ function setup(
     manager: () => (opts.manager === undefined ? TRUSTED : opts.manager),
     guard,
     storage: () => storage,
+    ...(opts.locks ? { locks: opts.locks } : {}),
     // The clock moves with each wait, and the wait yields, so a test can change what the watcher sees.
     sleep: async (ms) => {
       if (closed) throw new Error('the page is gone')
@@ -474,6 +476,22 @@ describe('the shell purchase', () => {
     expect(await t.shop.request('shop.status', { operation: first.operation })).toMatchObject({ state: 'succeeded' })
     const list = (await t.shop.request('shop.status', {})) as ShopOperation[]
     expect(list.map((o) => o.operation)).toEqual([second.operation, first.operation])
+  })
+
+  it('returns item status while another tab holds the NAME lock and refuses affirmative NAME status', async () => {
+    const request = vi.fn(async (_key: string, opts: LockOptions, run: LockGrantedCallback<void>) => {
+      expect(opts.ifAvailable).toBe(true)
+      return run(null)
+    })
+    const t = setup({ locks: () => ({ request }) as unknown as LockManager })
+    const item = await t.buy()
+    ;(await t.until('confirm')).handlers.onConfirm?.()
+    ;(await t.until('success')).handlers.onClose()
+    request.mockClear()
+    await expect(t.shop.request('shop.status', {})).resolves.toEqual([expect.objectContaining({ operation: item.operation, state: 'succeeded' })])
+    expect(request).not.toHaveBeenCalled()
+    await expect(t.shop.request('shop.nameStatus', {})).rejects.toThrow()
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('restores an unsettled purchase after a reload and watches it to its end', async () => {

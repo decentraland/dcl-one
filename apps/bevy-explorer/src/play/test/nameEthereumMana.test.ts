@@ -80,6 +80,40 @@ describe('mainnet NAME registration', () => {
     expect(await second.read(other)).toEqual([])
   })
 
+  it('lets another tab read and finish a checkout during slow terms and refuses the stale handoff', async () => {
+    const db = storage(), locks = lockManager()
+    const first = nameManaJournal(() => db, () => locks), second = nameManaJournal(() => db, () => locks)
+    let finish!: (step: 'register') => void
+    const terms = new Promise<'register'>(resolve => { finish = resolve })
+    const decide = vi.fn(() => terms)
+    const slow = first.handoff(input(), decide)
+    await vi.waitFor(() => expect(decide).toHaveBeenCalledOnce())
+    expect(await second.read(buyer)).toEqual([])
+    const attempt = input('Another')
+    await second.handoff(attempt, async () => 'approve')
+    await second.update(buyer, attempt.id, attempt.attempt, { hash: null, outcome: 'rejected' })
+    finish('register')
+    await expect(slow).rejects.toThrow()
+    expect(await second.read(buyer)).toHaveLength(1)
+  })
+
+  it('preserves invalid records and blocks a new handoff when a previously valid journal is damaged', async () => {
+    const db = storage(), locks = lockManager(), op = input()
+    const journal = nameManaJournal(() => db, () => locks)
+    await journal.handoff(op, async () => 'approve')
+    const key = db.key(0)!
+    const previous = JSON.parse(db.getItem(key)!) as NameRecord
+    const terminal = { ...previous, id: crypto.randomUUID(), handoffs: [{ ...previous.handoffs[0], outcome: 'rejected' }] }
+    db.setItem(key.replace(previous.id, terminal.id), JSON.stringify(terminal))
+    db.setItem(key, '{')
+    expect(journal.peek(buyer)).toEqual([terminal])
+    await expect(journal.read(buyer)).rejects.toMatchObject({ code: 'shop.nameJournalDamaged' })
+    const decide = vi.fn(async () => 'register' as const)
+    await expect(journal.handoff(input('Another'), decide)).rejects.toMatchObject({ code: 'shop.nameJournalDamaged' })
+    expect(decide).not.toHaveBeenCalled()
+    expect(db.getItem(key)).toBe('{')
+  })
+
   it('refuses changes to the beneficiary, calldata, approval target, or native value before calling the provider', async () => {
     const db = storage(), locks = lockManager()
     const journal = nameManaJournal(() => db, () => locks)
@@ -91,6 +125,27 @@ describe('mainnet NAME registration', () => {
       await expect(sendNameHandoff(altered, provider, () => true)).rejects.toThrow()
     }
     expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it('pins Ethereum in the wallet request even when the network changes after the preflight', async () => {
+    const db = storage(), locks = lockManager()
+    const journal = nameManaJournal(() => db, () => locks)
+    const op = await journal.handoff(input(), async () => 'approve')
+    const sent: unknown[] = []
+    let chain = '0x1'
+    const provider = { request: async ({ method, params }: { method: string; params?: unknown }) => {
+      if (method === 'eth_chainId') return chain
+      if (method === 'eth_accounts') { chain = '0x89'; return [buyer] }
+      if (method === 'eth_sendTransaction') {
+        const [tx] = params as { chainId: string }[]
+        if (tx.chainId !== chain) throw new Error('Chain mismatch')
+        sent.push(tx)
+        return hash
+      }
+      throw Error(method)
+    } }
+    await expect(sendNameHandoff(op, provider, () => true)).rejects.toThrow('Chain mismatch')
+    expect(sent).toEqual([])
   })
 
   it('proves mint from the finalized transaction despite a later transfer in the block', async () => {
@@ -171,7 +226,7 @@ describe('mainnet NAME registration', () => {
       await act(async () => { expect((await rail.buy({ ...request, name: 'Another' })).operation).toBe(approved.id) })
       expect(screen.getByText('Register MiXed.dcl.eth')).toBeVisible()
       await act(async () => { slot.shown()!.handlers.onConfirm!() })
-      await waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, ...nameManaCalls(1, request.name, buyer).register }] }))
+      await waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, chainId: '0x1', ...nameManaCalls(1, request.name, buyer).register }] }))
       expect((await journal.read(buyer))[0].handoffs.map(h => h.step)).toEqual(['approve', 'register'])
       expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
     } finally { await act(async () => ui.hide()) }
@@ -217,6 +272,39 @@ describe('mainnet NAME registration', () => {
     } finally { await act(async () => ui.hide()) }
   })
 
+  it('answers NAME status from durable storage during a slow receipt check', async () => {
+    const { ctx, terms, slot } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    await journal.update(buyer, op.id, op.attempt, { hash })
+    let finish!: () => void
+    const receipt = new Promise<null>(resolve => { finish = () => resolve(null) })
+    const rpc = vi.fn(() => receipt)
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.buy(request)
+    expect(rpc).not.toHaveBeenCalled()
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledOnce())
+    expect(await rail.status(session)).toEqual([expect.objectContaining({ id: op.id })])
+    expect(rpc).toHaveBeenCalledOnce()
+    finish()
+  })
+
+  it('offers End checkout when the confirmed approval no longer covers registration', async () => {
+    const { rail, ctx, slot, provider } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'approve')
+    await journal.update(buyer, op.id, op.attempt, { hash })
+    await journal.update(buyer, op.id, op.attempt, { hash, outcome: 'confirmed' })
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'nameApproved', message: expect.stringContaining('End this checkout') }))
+    expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(false)
+    expect((await journal.read(buyer))[0].ended).toBe(false)
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect((await journal.read(buyer))[0].ended).toBe(true))
+  })
+
   it('keeps the original approval handler alive after close, a change of buyer, and a flag rollback', async () => {
     const { rail, ctx, slot, provider } = setup('direct')
     let answer!: (value: string) => void
@@ -258,7 +346,8 @@ describe('mainnet NAME registration', () => {
     expect(slot.shown()?.view.step).toBe('pending')
     expect((await rail.status(session))[0].handoffs[0].hash).toBeNull()
     set.mockImplementation(write)
-    expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash)
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect((await rail.status(session))[0].handoffs[0].hash).toBe(hash))
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
   })
 
@@ -286,7 +375,7 @@ describe('mainnet NAME registration', () => {
     slot.shown()?.handlers.onConfirm?.()
     slot.shown()?.handlers.onConfirm?.()
     const expected = nameManaCalls(1, request.name, buyer)[allowance === 0n ? 'approve' : 'register']
-    await vi.waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, ...expected }] }))
+    await vi.waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, chainId: '0x1', ...expected }] }))
     ctx.enabled = () => false
     const records = await rail.status(session)
     expect(records[0].handoffs).toHaveLength(1)

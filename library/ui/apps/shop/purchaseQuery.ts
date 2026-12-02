@@ -24,6 +24,7 @@ import {
   SHOP_BUSY,
   SHOP_EVENT,
   SHOP_METHODS,
+  SHOP_NAME_JOURNAL_DAMAGED,
   SHOP_PROTOCOL,
   UINT,
   type ShopBuyNameRequest,
@@ -63,7 +64,7 @@ export class ObservedNamePurchases {
  * A fresh, buyer-scoped receipt of a durable journal read. A v1 shop.status list from a shell
  * predating the journal cannot answer whether another tab handed a NAME to the wallet.
  */
-export async function nameFallbackStatus(buyer: string | null, label: string, known: ObservedNamePurchases): Promise<'clear' | 'held' | 'unreadable' | 'registered'> {
+export async function nameFallbackStatus(buyer: string | null, label: string, known: ObservedNamePurchases): Promise<'clear' | 'held' | 'unreadable' | 'registered' | 'damaged'> {
   try {
     const reply = await shellRequest<{ v: number; buyer: string | null; operations: unknown[] }>(SHOP_METHODS.nameStatus, {})
     if (reply?.v !== SHOP_PROTOCOL || reply.buyer !== buyer || !Array.isArray(reply.operations)) return 'unreadable'
@@ -89,8 +90,8 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
     }
     if (active) return 'held'
     return registered ? 'registered' : 'clear'
-  } catch {
-    return 'unreadable'
+  } catch (e) {
+    return isShellError(e, SHOP_NAME_JOURNAL_DAMAGED) ? 'damaged' : 'unreadable'
   }
 }
 

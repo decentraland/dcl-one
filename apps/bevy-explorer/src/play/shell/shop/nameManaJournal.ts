@@ -4,7 +4,8 @@ import { nameManaCalls } from '@shop/names/mana'
 import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_IN_WEI, nameTokenIdOf } from '@shop/names/name'
 import { CHAIN } from '@shop/model/chain'
-import { ADDRESS, NAME, shopBusy, type ShopNameOperation } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { ShellError } from '@explorer-core/lib/shellReply'
+import { ADDRESS, NAME, SHOP_NAME_JOURNAL_DAMAGED, shopBusy, type ShopNameOperation } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { webLock } from '../webLock'
 
 const network = landNetwork(CHAIN.ETHEREUM)
@@ -54,18 +55,22 @@ export function nameSnapshot(op: NameRecord): ShopNameOperation & { createdAt: n
 }
 
 const holds = (op: NameRecord) => ['reviewing', 'pending'].includes(nameState(op))
+export class InsufficientNameApproval extends Error {
+  constructor() { super('Your previous approval is no longer sufficient. End this checkout and review again.') }
+}
 export class NameJournalError extends Error {}
 const storageError = () => new NameJournalError('This browser couldn’t read or save your Ethereum NAME purchase.')
+const damaged = () => new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'An Ethereum NAME checkout record is damaged.')
 function prefix(buyer: string): string {
   if (!ADDRESS.test(buyer) || buyer !== buyer.toLowerCase()) throw storageError()
   return `dcl:shop:name-mana:v1:1:${buyer}:${network.mana}:${network.nameController}:`
 }
 function validate(op: NameRecord, buyer: string, id: string): void {
-  if (op?.v !== 1 || op.method !== 'mana' || op.chain !== 1 || op.buyer !== buyer || !UUID.test(id) || op.id !== id ||
+  if (op?.v !== 1 || op.method !== 'mana' || op.chain !== CHAIN.ETHEREUM || op.buyer !== buyer || !UUID.test(id) || op.id !== id ||
       typeof op.name !== 'string' || !NAME.test(op.name) || op.label !== op.name.toLowerCase() || op.tokenId !== nameTokenIdOf(op.name) ||
       op.token !== network.mana || op.spender !== network.nameController || op.registrar !== network.nameRegistrar || op.price !== NAME_PRICE_IN_WEI ||
-      !Number.isSafeInteger(op.createdAt) || typeof op.ended !== 'boolean' || !Array.isArray(op.handoffs) || op.handoffs.length > 2) throw storageError()
-  const calls = nameManaCalls(1, op.name, buyer)
+      !Number.isSafeInteger(op.createdAt) || typeof op.ended !== 'boolean' || !Array.isArray(op.handoffs) || op.handoffs.length === 0 || op.handoffs.length > 2) throw storageError()
+  const calls = nameManaCalls(CHAIN.ETHEREUM, op.name, buyer)
   for (const [i, h] of op.handoffs.entries()) {
     if (!h || typeof h.id !== 'string' || !UUID.test(h.id) || (h.step !== 'approve' && h.step !== 'register') ||
         h.to !== calls[h.step].to || h.data !== calls[h.step].data || h.value !== '0x0' ||
@@ -79,7 +84,7 @@ function validate(op: NameRecord, buyer: string, id: string): void {
 }
 
 export function nameManaJournal(storage: () => Storage | null, locks: () => LockManager | null) {
-  function list(buyer: string): NameRecord[] {
+  function list(buyer: string, bestEffort = false): NameRecord[] {
     const s = storage()
     if (!s) throw storageError()
     const base = prefix(buyer)
@@ -87,11 +92,16 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     for (let i = 0; i < s.length; i++) {
       const key = s.key(i)
       if (!key?.startsWith(base)) continue
-      const record = JSON.parse(s.getItem(key) ?? 'null') as NameRecord
-      validate(record, buyer, key.slice(base.length))
-      result.push(record)
+      const raw = s.getItem(key)
+      try {
+        const record = JSON.parse(raw ?? 'null') as NameRecord
+        validate(record, buyer, key.slice(base.length))
+        result.push(record)
+      } catch {
+        if (!bestEffort) throw damaged()
+      }
     }
-    if (result.filter(holds).length > 1) throw storageError()
+    if (!bestEffort && result.filter(holds).length > 1) throw damaged()
     return result
   }
   function save(op: NameRecord) {
@@ -104,26 +114,39 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       if (s?.getItem(key) !== raw) throw storageError()
     } catch { throw storageError() }
   }
-  async function locked<T>(buyer: string, use: (rows: NameRecord[]) => T | Promise<T>): Promise<T> {
-    const release = await webLock(locks() ?? undefined, prefix(buyer), true)
+  async function locked<T>(buyer: string, use: (rows: NameRecord[]) => T, wait = true): Promise<T> {
+    const release = await webLock(locks() ?? undefined, prefix(buyer), wait)
     if (!release) throw storageError()
-    try { return await use(list(buyer)) } finally { release() }
+    try { return use(list(buyer)) } finally { release() }
   }
   return {
-    read: (buyer: string) => locked(buyer, rows => rows),
+    // Ordinary shop.status is best-effort. Only a locked read can authorize a fallback.
+    peek: (buyer: string) => list(buyer, true),
+    read: (buyer: string, wait = true) => locked(buyer, rows => rows, wait),
     async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>) {
-      return locked(input.buyer, async rows => {
-        const { buyer, name, id, attempt, now } = input
+      const { buyer, name, id, attempt, now } = input
+      function available(rows: NameRecord[]) {
         const held = rows.find(holds)
         if (held && (held.id !== id || held.name !== name || nameState(held) === 'pending')) throw shopBusy()
         const previous = rows.find(row => row.id === id)
         if (previous && previous !== held) throw shopBusy()
-        const step = await decide()
-        if (held?.handoffs.length && step !== 'register') throw new Error('The previous approval is no longer sufficient. End this checkout and review again.')
-        const record: NameRecord = held ?? { v: 1, chain: 1, method: 'mana', id, buyer, name, label: name.toLowerCase(),
+        return held
+      }
+      const count = await locked(buyer, rows => {
+        available(rows)
+        return rows.length
+      })
+      const step = await decide()
+      return locked(buyer, rows => {
+        const held = available(rows)
+        // Records are append-only. A checkout that opened and finished during the terms read
+        // could have consumed the allowance even if there is no longer an active hold.
+        if (rows.length !== count) throw shopBusy()
+        if (held?.handoffs.length && step !== 'register') throw new InsufficientNameApproval()
+        const record: NameRecord = held ?? { v: 1, chain: CHAIN.ETHEREUM, method: 'mana', id, buyer, name, label: name.toLowerCase(),
           tokenId: nameTokenIdOf(name), token: network.mana, spender: network.nameController, registrar: network.nameRegistrar,
           price: NAME_PRICE_IN_WEI, createdAt: now, handoffs: [], ended: false }
-        record.handoffs.push({ id: attempt, step, ...nameManaCalls(1, name, buyer)[step], value: '0x0', hash: null, outcome: 'pending' })
+        record.handoffs.push({ id: attempt, step, ...nameManaCalls(CHAIN.ETHEREUM, name, buyer)[step], value: '0x0', hash: null, outcome: 'pending' })
         save(record)
         return record
       })

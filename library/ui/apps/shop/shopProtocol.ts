@@ -17,6 +17,7 @@ import { ShellError } from '@explorer-core/lib/shellReply'
 export { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine }
 
 export const SHOP_PROTOCOL = 1
+export const SHOP_NAME_JOURNAL_DAMAGED = 'shop.nameJournalDamaged'
 
 /** The methods the shell answers (`shellRequest`). */
 export const SHOP_METHODS = {

@@ -1,4 +1,5 @@
 import { decodeEventLog, parseAbiItem, toHex, type Hex } from 'viem'
+import { CHAIN } from '@shop/model/chain'
 import { landNetwork } from '@shop/land/contracts'
 import { nameManaCalls } from '@shop/names/mana'
 import { nameTokenIdOf } from '@shop/names/name'
@@ -7,7 +8,7 @@ import { RefusedBeforeWallet } from './walletGuard'
 import { requireChain } from '@ui/shop/wallet/chain'
 import { type NameRecord, TX_HASH } from './nameManaJournal'
 
-const network = landNetwork(1)
+const network = landNetwork(CHAIN.ETHEREUM)
 const registered = parseAbiItem('event NameRegistered(address indexed caller,address indexed beneficiary,bytes32 indexed labelHash,string subdomain,uint256 createdDate)')
 const refuse = () => new RefusedBeforeWallet('Your Ethereum NAME purchase changed before it reached the wallet.')
 
@@ -15,14 +16,14 @@ const refuse = () => new RefusedBeforeWallet('Your Ethereum NAME purchase change
 export async function sendNameHandoff(op: NameRecord, provider: Eip1193Provider, current: () => boolean) {
   const h = op.handoffs.at(-1)
   if (!h || h.hash || h.outcome !== 'pending') throw refuse()
-  const call = nameManaCalls(1, op.name, op.buyer)[h.step]
+  const call = nameManaCalls(CHAIN.ETHEREUM, op.name, op.buyer)[h.step]
   if (h.to !== call.to || h.data !== call.data || h.value !== '0x0') throw refuse()
   try {
-    await requireChain(provider, 1)
+    await requireChain(provider, CHAIN.ETHEREUM)
     const accounts = await provider.request({ method: 'eth_accounts' })
     if (!Array.isArray(accounts) || accounts[0]?.toLowerCase() !== op.buyer || !current()) throw refuse()
   } catch { throw refuse() }
-  const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: op.buyer, ...call }] })
+  const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: op.buyer, chainId: '0x1', ...call }] })
   if (typeof hash !== 'string' || !TX_HASH.test(hash)) throw new Error('The wallet returned no Ethereum transaction hash.')
   return hash.toLowerCase()
 }

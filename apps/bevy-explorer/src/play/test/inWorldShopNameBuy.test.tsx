@@ -25,7 +25,9 @@ vi.mock('@explorer-core/lib/shell', () => ({
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { webNameUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
-import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { ShellError } from '@explorer-core/lib/shellReply'
+import { nameFallbackStatus, ObservedNamePurchases } from '@dcl/one-ui/apps/shop/purchaseQuery'
+import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_NAME_JOURNAL_DAMAGED, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import type { Profile } from '@explorer-core/engine/protocol'
 import * as hudDesign from '@hud/design'
 import { PopupHost, resetPopups, ToastHost } from '@hud/design'
@@ -240,6 +242,17 @@ describe('CLAIM NAME in the web shell', () => {
       expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
       expect(open).not.toHaveBeenCalled()
     }
+  })
+
+  it('keeps damaged journals distinct from an empty read or missing pending operation', async () => {
+    const known = new ObservedNamePurchases()
+    answerShell(undefined, { readJournal: async () => { throw new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'damaged') } })
+    await expect(nameFallbackStatus(BUYER, 'Carolo', known)).resolves.toBe('damaged')
+    answerShell()
+    known.observe({ v: 1, buyer: BUYER, name: 'Carolo', mode: 'live', items: [], state: 'pending', operation: 'own' })
+    await expect(nameFallbackStatus(BUYER, 'Carolo', known)).resolves.toBe('unreadable')
+    known.observe({ v: 1, buyer: BUYER, name: 'Carolo', mode: 'live', items: [], state: 'cancelled', operation: 'own' })
+    await expect(nameFallbackStatus(BUYER, 'Carolo', known)).resolves.toBe('clear')
   })
 
   it('discards the preceding buyer’s journal response if they switch accounts during Claim', async () => {

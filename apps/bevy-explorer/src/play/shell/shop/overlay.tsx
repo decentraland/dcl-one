@@ -7,6 +7,8 @@ import { ShopModal, ShopModalHeader, ShopPurchaseDialog, type ShopPurchaseItem, 
 import { createShellDialogHost, ShellDialog } from '../dialogOverlay'
 import type { ShellPurchaseItem, ShellPurchaseView, ShellShopUi } from './purchase'
 import { ArmedButton } from '@hud/design'
+import { explorerTxUrl } from '@ui/shop/checkout/chain/config'
+import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { formatMana, type ManaWei } from '@shop/model/money'
 import { Button, MaskIcon } from '@dcl/one-ui'
@@ -38,7 +40,7 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
                 {handlers.onSwitchNetwork && <Button appearance="hud" size="dialog" onClick={handlers.onSwitchNetwork}>Switch to Ethereum Mainnet</Button>}
               </>}>
                 <ShopModalHeader><h2>MANA approval confirmed</h2></ShopModalHeader>
-                <p>{handlers.onSwitchNetwork ? 'Switch to Ethereum Mainnet to continue registering' : 'Registration is currently unavailable for'} {view.name}.dcl.eth.</p>
+                <p>{view.message ?? `${handlers.onSwitchNetwork ? 'Switch to Ethereum Mainnet to continue registering' : 'Registration is currently unavailable for'} ${view.name}.dcl.eth.`}</p>
                 {allowanceNotice}
               </ShopModal>
             ) : view.step === 'nameMana' ? (
@@ -48,7 +50,7 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
                 {!view.result && <ArmedButton size="dialog" disabled={view.balance == null || view.balance < NAME_PRICE_WEI} onClick={handlers.onConfirm}>Register with Ethereum MANA</ArmedButton>}
               </>}>
                 <ShopModalHeader><h2>{view.result ? 'You registered' : 'Register'} {view.name}.dcl.eth</h2></ShopModalHeader>
-                {view.result ? <>{view.balance != null && <p>Ethereum MANA balance: {formatMana(view.balance as ManaWei)}</p>}<a href={`https://etherscan.io/tx/${view.hash}`} target="_blank" rel="noopener noreferrer">Registration transaction</a></> : <>
+                {view.result ? <>{view.balance != null && <p>Ethereum MANA balance: {formatMana(view.balance as ManaWei)}</p>}<a href={explorerTxUrl(CHAIN.ETHEREUM, view.hash) ?? undefined} target="_blank" rel="noopener noreferrer">Registration transaction</a></> : <>
                   <p>Register to {view.buyer} for 100 MANA on Ethereum Mainnet. You pay network fees in ETH.</p>
                   <p>Your Ethereum MANA balance is {formatMana(view.balance as ManaWei)}. Your wallet may ask you to approve 100 MANA before registration.</p>
                   {allowanceNotice}
@@ -61,7 +63,7 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
                 <Button appearance="hud" size="dialog" onClick={handlers.onCheckAgain}>Check again</Button>
               </>}>
                 <ShopModalHeader><h2>{view.message}</h2></ShopModalHeader>
-                <a href={`https://etherscan.io/tx/${view.nameTransaction.hash}`} target="_blank" rel="noopener noreferrer">
+                <a href={explorerTxUrl(CHAIN.ETHEREUM, view.nameTransaction.hash) ?? undefined} target="_blank" rel="noopener noreferrer">
                   {view.nameTransaction.step === 'approve' ? 'Approval' : 'Registration'} transaction on Etherscan
                 </a>
               </ShopModal>

@@ -7,10 +7,11 @@ import { rpcReader } from '@ui/shop/land/evm'
 import { readBannedNames } from '@ui/shop/names/reads'
 import { readChainId, requestChainSwitch } from '@ui/shop/wallet/chain'
 import { checkNameController, readNameManaTerms, InsufficientManaError, NameTakenError } from '@shop/names/mana'
+import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { nameEvidence, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { InsufficientNameApproval, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
 import type { DialogSlot } from './purchase'
 
 type Session = { buyer: string; login: string }
@@ -32,19 +33,19 @@ type Context = {
 
 export function productionNameManaBuild() {
   return import.meta.env?.VITE_SHOP_NAME_ETHEREUM_MANA === 'true' && import.meta.env?.VITE_SHOP_CHAIN_ID === '137' &&
-    settlementChainId() === 137 && ethereumChainId() === 1
+    settlementChainId() === CHAIN.POLYGON && ethereumChainId() === CHAIN.ETHEREUM
 }
 
 class NameReviewError extends Error {}
 
 async function liveTerms(buyer: string, name: string) {
   const signal = AbortSignal.timeout(10_000)
-  const banned = await readBannedNames(signal, true)
+  const banned = await readBannedNames(signal, { strict: true })
   if (banned.includes(name.toLowerCase())) throw new NameReviewError('This NAME is unavailable. Choose another.')
-  const base = rpcReader(1)
-  const reader = { chainId: 1, call: (to: string, data: `0x${string}`) => base.call(to, data, signal) }
-  await checkNameController(1, reader)
-  return readNameManaTerms({ buyer, name, reader, chainId: 1 })
+  const base = rpcReader(CHAIN.ETHEREUM)
+  const reader = { chainId: CHAIN.ETHEREUM, call: (to: string, data: `0x${string}`) => base.call(to, data, signal) }
+  await checkNameController(CHAIN.ETHEREUM, reader)
+  return readNameManaTerms({ buyer, name, reader, chainId: CHAIN.ETHEREUM })
 }
 const readMainnet: NameReadRpc = (method, params) =>
   http(`${catalystBase()}/rpc/mainnet`, { timeout: 10_000, retryCount: 0 })({}).request({ method, params } as never)
@@ -108,7 +109,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash)) bindings.delete(answer.attempt)
     return saved
   }
-  async function status(session: Session) {
+  async function checkStatus(session: Session) {
     for (const answer of bindings.values()) {
       if (answer.buyer === session.buyer) await bind(answer).catch(() => undefined)
     }
@@ -119,7 +120,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     return result
   }
   return {
-    status,
+    peek: journal.peek,
+    async status(session: Session) {
+      const rows = await journal.read(session.buyer, false)
+      if (!current(session)) throw new Error('Your sign-in changed.')
+      rows.forEach(watch)
+      return rows
+    },
     async eligible() {
       const session = ctx.session()
       return session !== null && await eligible(session, ctx.sender(session.buyer)).catch(() => false)
@@ -158,7 +165,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         if (op.state === 'pending') {
           watch(saved)
           const check = () => {
-            void status(session).then(rows => {
+            void checkStatus(session).then(rows => {
               const latest = rows.find(row => row.id === id)
               if (latest) return display(latest)
             }).catch(() => say('Reopen the Shop to check your pending NAME purchase.'))
@@ -191,12 +198,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         if (!active()) return
         const approved = record && nameState(record) === 'reviewing'
         const handlers = { onClose: close, ...(approved ? { onEndCheckout: endCheckout } : {}) }
-        if (chain !== 1) {
+        if (chain !== CHAIN.ETHEREUM) {
           const view = approved ? { step: 'nameApproved' as const, name, buyer }
             : { step: 'failed' as const, message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }
           ctx.slot.show(op, view, {
             ...handlers, onSwitchNetwork: () => {
-              if (active() && ctx.sender(buyer) === provider) void requestChainSwitch(provider!, 1).then(review).catch(() => say('Switch to Ethereum Mainnet to continue.'))
+              if (active() && ctx.sender(buyer) === provider) void requestChainSwitch(provider!, CHAIN.ETHEREUM).then(review).catch(() => say('Switch to Ethereum Mainnet to continue.'))
             }
           })
           return
@@ -247,11 +254,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           }
         } catch (e) {
           if (handed) await display(handed)
-          else if (active()) say(e instanceof NameJournalError ? 'This browser couldn’t save the details. This step hasn’t been sent.' : reviewError(e))
+          else if (active() && e instanceof InsufficientNameApproval) {
+            ctx.slot.show(op, { step: 'nameApproved', name, buyer, message: e.message }, { onClose: close, onEndCheckout: endCheckout })
+          } else if (active()) say(e instanceof NameJournalError ? 'This browser couldn’t save the details. This step hasn’t been sent.' : reviewError(e))
         } finally { confirming = false }
       }
       try {
-        const rows = await status(session)
+        const rows = await journal.read(session.buyer)
         if (!active()) throw shopBusy()
         record = rows.find(row => ['pending', 'reviewing'].includes(nameState(row))) ??
           rows.find(row => row.label === name.toLowerCase() && nameState(row) === 'succeeded')

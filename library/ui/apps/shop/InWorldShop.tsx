@@ -566,6 +566,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         void purchase.buyName(name, 'live', input)
       }
       const message = status === 'held' ? 'Your Ethereum NAME purchase is still open. Check its status in the Shop.'
+        : status === 'damaged' ? 'An Ethereum NAME checkout record is damaged. Keep this browser’s data and contact support before starting another checkout.'
         : status === 'registered' ? 'This NAME was registered to your address.'
         : 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
       showToast(message)
