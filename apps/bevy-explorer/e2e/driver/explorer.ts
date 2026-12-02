@@ -45,17 +45,24 @@ export interface SceneLogPage {
   lines: string[]
 }
 
-/** Splits a `/scene_logs` reply into its header and lines. */
+/** Splits a `/scene_logs` reply into its header and lines; throws on a header that does not
+ *  read as the format's. */
 export function parseSceneLogs(reply: string): SceneLogPage {
   const [header = '', ...lines] = reply.split('\n')
   const field = (name: string): string | undefined => new RegExp(`(?:^| )${name}=(\\S+)`).exec(header)?.[1]
-  const latestSeq = field('latestSeq')
-  if (latestSeq === undefined) throw new Error(`unexpected /scene_logs header: ${header}`)
+  const unexpected = (): Error => new Error(`unexpected /scene_logs header: ${header}`)
+  const count = (name: string, fallback?: string): number => {
+    const value = field(name) ?? fallback
+    if (value === undefined || !/^\d+$/.test(value)) throw unexpected()
+    return Number(value)
+  }
+  const source = field('source')
+  if (source !== 'scene' && source !== 'scene+client') throw unexpected()
   return {
-    latestSeq: Number(latestSeq),
-    dropped: Number(field('dropped') ?? 0),
-    omitted: Number(field('omitted') ?? 0),
-    source: field('source') === 'scene+client' ? 'scene+client' : 'scene',
+    latestSeq: count('latestSeq'),
+    dropped: count('dropped'),
+    omitted: count('omitted', '0'),
+    source,
     lines
   }
 }

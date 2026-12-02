@@ -849,6 +849,9 @@ describe('smart wearables and live scenes', () => {
     await explorer.sceneLogRead({ count: 5 })
     assert.deepEqual(fake.sent('scene_logs'), ['/scene_logs --since 39 --severity warn --client', '/scene_logs 5'])
     assert.throws(() => parseSceneLogs('(no logs)'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=x dropped=0 source=scene'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=1 source=scene'), /unexpected \/scene_logs header/)
+    assert.throws(() => parseSceneLogs('latestSeq=1 dropped=0 source=client'), /unexpected \/scene_logs header/)
   })
 })
 
