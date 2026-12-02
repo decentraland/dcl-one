@@ -175,12 +175,15 @@ from CI when making those claims.
   IPC admission and cancellation before privileged side effects. If the reviewed host requires OS
   confinement, verify that it fails closed before V8 startup. Where it has a readiness handshake,
   verify that scene assignment waits for readiness.
-- **Build and evidence.** Verify that the V8 archive and Deno pins match each consuming workspace.
-  Trace Explorer's pins from its [Cargo lockfile](../../source/Cargo.lock) to the
-  [native Nix package](../../../../infra/packages/bevy-explorer-native.nix). Check the relevant web,
-  native and Headless Smoke jobs for the reviewed revision. When a change claims restricted-image
-  enforcement, look for a run that exercises the production launch with the required policy. Record
-  the platform, host mode, covered limits and gaps.
+- **Build and evidence.** Check each prebuilt `librusty_v8` archive against the consuming workspace
+  and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
+  derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that `v8Hashes`
+  matches the Linux archive. For Catalyst, compare the [Nix archive default](../../../../infra/packages/librusty-v8.nix)
+  with the [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the archive hashes
+  for the selected platforms. Review Deno version and source changes in the consuming Cargo lockfile.
+  Check the relevant web, native and Headless Smoke jobs for the reviewed revision. When a change
+  claims restricted-image enforcement, look for a run that exercises the production launch with the
+  required policy. Record the platform, host mode, covered limits and gaps.
 
 ## Reporting
 
