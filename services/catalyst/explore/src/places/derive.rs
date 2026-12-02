@@ -1285,7 +1285,7 @@ mod tests {
         meta["v"]["scene"]["parcels"] = json!([base]);
         let derived = || derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
         let id = derived().id.clone();
-        upsert_page(&pool, vec![derived()]).await.unwrap();
+        upsert_page(&pool, vec![derived()], None).await.unwrap();
         let image = |pool: PgPool, id: String| async move {
             sqlx::query_scalar::<_, Option<String>>(
                 "SELECT raw->>'highlighted_image' FROM explore.place WHERE id = $1",
@@ -1314,14 +1314,14 @@ mod tests {
             }
         };
         assert!(decide(Some("/images/places/banner.jpg")).await.written);
-        upsert_page(&pool, vec![derived()]).await.unwrap();
+        upsert_page(&pool, vec![derived()], None).await.unwrap();
         assert_eq!(
             image(pool.clone(), id.clone()).await.as_deref(),
             Some("/images/places/banner.jpg"),
             "a pass rebuilds raw and keeps the operator's image"
         );
         decide(None).await;
-        upsert_page(&pool, vec![derived()]).await.unwrap();
+        upsert_page(&pool, vec![derived()], None).await.unwrap();
         assert_eq!(
             image(pool.clone(), id.clone()).await,
             None,
