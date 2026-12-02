@@ -45,6 +45,7 @@ pub(super) async fn record_change(
         .bind(prior_epoch)
         .bind(through)
         .bind(hash)
+        .bind(&INPUTS[..])
         .execute(conn)
         .await?;
     Ok(())
@@ -58,9 +59,11 @@ pub struct RepairAttempt {
 }
 
 pub const VERSION: i32 = 1;
+// Positions in the persisted sales publication's epoch and revision arrays.
+pub(super) const INPUTS: [&str; 3] = [INDEXER_NFT, INDEXER_SALES, INDEXER_TRADE_EVENTS];
 
 pub fn required(indexer: &str) -> bool {
-    matches!(indexer, INDEXER_NFT | INDEXER_SALES | INDEXER_TRADE_EVENTS)
+    INPUTS.contains(&indexer)
 }
 
 /// Reject an incomplete economic event before its block can extend verified coverage.
@@ -300,19 +303,37 @@ pub async fn repair(
     )
     .await
     {
-        let failed_requests = match error.downcast_ref::<RpcError>() {
-            Some(RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. }) => {
-                *requests
-            }
-            Some(_) => 1, // A single header request.
-            None => 0,
-        };
+        let failed_requests = error.downcast_ref::<RpcError>().map_or(0, error_requests);
         return Err(error.context(RepairAttempt {
             from,
             requests: used.requests + failed_requests,
         }));
     }
     Ok(used)
+}
+
+fn error_requests(error: &RpcError) -> usize {
+    match error {
+        RpcError::Counted { requests, .. } | RpcError::Budget { requests, .. } => *requests,
+        _ => 1,
+    }
+}
+
+/// A provider may retain current chain history but lack the header before
+/// the first changed block. The ordinary replay path needs no such witness.
+pub(super) async fn read_predecessor(
+    source: &dyn LogSource,
+    owner: &Owner,
+    height: u64,
+) -> (Option<String>, usize) {
+    match source.header(height).await {
+        Ok(header) => (Some(header.value.hash), header.requests),
+        Err(error) => {
+            tracing::debug!(network = owner.net.db_name(), indexer = owner.indexer, block = height,
+                %error, "sales input predecessor unavailable");
+            (None, error_requests(&error))
+        }
+    }
 }
 
 async fn repair_window(
@@ -340,15 +361,16 @@ async fn repair_window(
     let (upper, needs_anchor): (Option<i64>, bool) = sqlx::query_as(
         "SELECT sale_repair_upper, EXISTS (SELECT FROM shop.sale_publication m WHERE m.network=c.network)
             AND NOT EXISTS (SELECT FROM shop.sale_input_change p JOIN shop.sale_publication m USING(network)
-                WHERE p.network=c.network AND p.indexer=c.indexer AND p.through_block < $3
+                WHERE p.network=c.network AND p.indexer=c.indexer AND p.through_block <= $3
                 AND p.through_hash IS NOT NULL AND p.end_epoch=c.sale_input_epoch AND p.end_revision=c.sale_history_revision
-                AND p.base_epoch=m.input_epochs[array_position(ARRAY['nft','sales','trade_events'],c.indexer)]
-                AND p.base_revision=m.input_revisions[array_position(ARRAY['nft','sales','trade_events'],c.indexer)])
+                AND p.base_epoch=m.input_epochs[array_position($4::text[],c.indexer)]
+                AND p.base_revision=m.input_revisions[array_position($4::text[],c.indexer)])
          FROM shop.chain_cursor c WHERE indexer=$1 AND network=$2",
     )
     .bind(owner.indexer)
     .bind(owner.net.db_name())
-    .bind(next-1)
+    .bind(next - 1)
+    .bind(&INPUTS[..])
     .fetch_one(pool)
     .await?;
     let to = anchor.min(from.saturating_add(width as u64 - 1)).min(
@@ -472,9 +494,9 @@ async fn repair_window(
     // range is bracketed by the same anchor checks as the logs. On a tight
     // budget an earlier pending proof can still cover this later window.
     let predecessor = if needs_anchor && from > 0 && budget.saturating_sub(used.charge) > 1 {
-        let header = source.header(from - 1).await?;
-        used.read(header.requests);
-        Some(header.value.hash)
+        let (hash, requests) = read_predecessor(source, owner, from - 1).await;
+        used.read(requests);
+        hash
     } else {
         None
     };

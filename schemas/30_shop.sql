@@ -585,7 +585,7 @@ CREATE TABLE shop.sale_input_change (
     end_epoch uuid NOT NULL,
     end_revision bigint NOT NULL,
     through_block bigint NOT NULL,
-    through_hash text,
+    through_hash text CHECK (through_hash ~ '^0x[0-9a-f]{64}$'),
     PRIMARY KEY (network, indexer),
     FOREIGN KEY (indexer, network) REFERENCES shop.chain_cursor (indexer, network) ON DELETE CASCADE
 );

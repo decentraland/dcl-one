@@ -1774,10 +1774,17 @@ async fn rebuild(
         && owner.chain_id == owner.net.chain_id()
         && start
             > casts::to_i64(super::nft_index::deployments::Deployments::mainnet(owner.net).start)?
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM shop.sale_publication WHERE network=$1)",
+        )
+        .bind(owner.net.db_name())
+        .fetch_one(pool)
+        .await?
     {
-        let header = source.header(casts::to_u64(start - 1)?).await?;
-        out.requests += header.requests;
-        Some(header.value.hash)
+        let (hash, spent) =
+            super::sale_history::read_predecessor(source, owner, casts::to_u64(start - 1)?).await;
+        out.requests += spent;
+        hash
     } else {
         None
     };

@@ -170,6 +170,7 @@ struct FakeChain {
     chain_id: std::sync::atomic::AtomicU64,
     /// Refuse every header read by number (a backend that does not answer).
     fail_headers: std::sync::atomic::AtomicBool,
+    missing_headers: Mutex<Vec<u64>>,
     /// Refuse every `eth_getLogs` whose first topics include all of these
     /// (a union of two projections' topics), when there are any.
     refuse_topics: Mutex<Vec<String>>,
@@ -263,6 +264,7 @@ impl FakeChain {
             calls: Mutex::new(Vec::new()),
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
+            missing_headers: Mutex::new(Vec::new()),
             refuse_topics: Mutex::new(Vec::new()),
             refused: AtomicUsize::new(0),
             refuse_from: Mutex::new(None),
@@ -537,6 +539,9 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                 }
                 hex_u64(&body["params"][0])
             };
+            if chain.missing_headers.lock().contains(&n) {
+                return reply(Value::Null);
+            }
             let parent = chain
                 .by_number_parents
                 .lock()
@@ -1308,7 +1313,7 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
         1_000_000_000,
         10,
     );
-    let url = serve(chain).await;
+    let url = serve(chain.clone()).await;
     let st = state_over(
         db.pool.clone(),
         &url,
@@ -1389,6 +1394,45 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
         (Some(digest.clone()), "cancelled".to_string()),
         "the rebuild matches a clean walk"
     );
+    // A provider with no pre-deployment header still permits the reset.
+    chain.missing_headers.lock().push(start - 1);
+    for published in [true, false] {
+        if !published {
+            sqlx::query("DELETE FROM shop.sale_publication")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM shop.sale_input_change")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET rebuild_requested_at=timezone('UTC',now()),
+            folded_block=NULL, folded_at=NULL, owner_generation=owner_generation+1
+            WHERE network='matic' AND indexer='trade_events'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        chain.calls.lock().clear();
+        let result = pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic)).await;
+        assert!(result.rebuilt, "{result:?}");
+        assert_eq!(
+            chain
+                .calls
+                .lock()
+                .contains(&format!("header {}", start - 1)),
+            published
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.sale_input_change")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
     db.drop().await;
 }
 

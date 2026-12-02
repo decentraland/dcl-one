@@ -2892,17 +2892,21 @@ The primary key serves the producer upsert and the network lookup before a refol
 record links the epoch and revision at publication to the latest writer version and names
 the last unaffected block and its canonical hash. An operator rebuild of a later-deployed
 input can retain sales from before that input's start. Historical repairs spend spare
-RPC budget on the predecessor. An earlier unacknowledged boundary also covers subsequent
-changes at later heights. The accounting job validates the hashes, rechecks the versions
+RPC budget on the predecessor. Within one epoch, an existing dirty block still bounds
+replay if a writer could not extend the version-linked record. A matching or earlier
+unacknowledged boundary also covers subsequent changes at later heights. The accounting job validates the hashes, rechecks the versions
 and pending records under the publication cursor locks, and consumes the proof in the
 transaction that replaces the affected suffix. Readers continue to use the published marker.
 
-When the history cannot be linked, accounting replays from the network start. Its first
+If the provider lacks the optional predecessor, the operator rebuild and historical repair
+can still advance. If accounting cannot verify a required boundary witness, it replays
+from the network start. Publication still requires the ordinary canonical input and window
+headers. When the history cannot be linked, accounting also replays from the network start. Its first
 transaction removes the old executions and recomputes affected UTC days and wallet totals.
 The index process exports `catalyst_index_sales_full_replays_total` by network and reason
 after the first replacement transaction commits. The reasons are `epoch_change`,
 `revision_without_boundary`, `missing_publication`, `incompatible_publication`,
-`boundary_hash_mismatch` and `boundary_at_start`. Subsequent catch-up windows advance
+`boundary_hash_mismatch`, `boundary_hash_unavailable` and `no_surviving_prefix`. Subsequent catch-up windows advance
 the new publication.
 
 `shop.sale_publication` records the common block and hash and the three source identities and revisions. All three source tips must match the RPC branch. The accounting job locks and rechecks the input cursors before committing the facts and their marker together. Readers can obtain a read-only repeatable-read transaction for one network or both. Each requested network needs a recent whole-history publication, no newly owed history, matching source revisions and a recent accounting marker. The earliest of those freshness deadlines bounds use of the snapshot. A capped ordinary advance retains the previous freshness deadline until a near-head prefix earns a new one. Excluding an unlisted store issuer requires a complete Polygon factory cursor through the purchase. The fold saves the verified exclusion height on the factory cursor under the publication locks. A factory rewind clips that height to the surviving prefix. A rebuild clears it. A newly discovered issuer reopens repair even below a saved exclusion. The saved set in `shop.sale_covered_collection` bounds the next historical refold to additions, removals or changed backfill heights since that marker.

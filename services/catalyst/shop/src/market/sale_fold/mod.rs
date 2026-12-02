@@ -136,18 +136,16 @@ impl Inputs {
             } else {
                 "revision_without_boundary"
             };
-            if let Some(change) = changes.iter().find(|c| c.indexer == row.indexer) {
-                if (change.base_epoch, change.base_revision) != previous
-                    || (change.end_epoch, change.end_revision) != (row.epoch, row.revision)
-                {
-                    return Err(reason);
-                }
-                if let Some(hash) = &change.through_hash {
-                    anchors.push((change.through_block, hash));
-                    prefix = prefix.min(change.through_block);
-                } else {
-                    return Err(reason);
-                }
+            let linked = changes.iter().find(|c| {
+                c.indexer == row.indexer
+                    && (c.base_epoch, c.base_revision) == previous
+                    && (c.end_epoch, c.end_revision) == (row.epoch, row.revision)
+            });
+            if let Some(change) = linked {
+                // A contradictory witness cannot attest to either branch.
+                let hash = change.through_hash.as_deref().ok_or(reason)?;
+                anchors.push((change.through_block, hash));
+                prefix = prefix.min(change.through_block);
             } else if epoch_changed || row.dirty_from.is_none() {
                 return Err(reason);
             }
@@ -228,7 +226,7 @@ async fn inputs(
     if !rows
         .iter()
         .map(|r| r.indexer.as_str())
-        .eq(["nft", "sales", "trade_events"])
+        .eq(sale_history::INPUTS)
     {
         return Ok(None);
     }
@@ -583,30 +581,30 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     if prefix.is_ok() && !anchors.is_empty() {
         // A later input deployment may precede no rows in the saved book.
         // In that case the saved publication's own hash also pins the prefix.
-        let retained_marker = previous.as_ref().filter(|m| prefix == Ok(m.block_number));
+        if let Some(marker) = previous.as_ref().filter(|m| prefix == Ok(m.block_number)) {
+            anchors.push((marker.block_number, &marker.block_hash));
+        }
         let heights = anchors
             .iter()
             .map(|(h, _)| *h)
-            .chain(start.rows.iter().map(|r| r.last_block))
-            .chain(retained_marker.iter().map(|m| m.block_number))
             .map(casts::to_u64)
             .collect::<Result<BTreeSet<_>, _>>()?;
-        let (headers, _) = rpc
+        match rpc
             .block_headers(&heights.into_iter().collect::<Vec<_>>())
-            .await?;
-        for row in &start.rows {
-            ensure!(
-                headers[&casts::to_u64(row.last_block)?].hash == row.hash,
-                "sales input is on a different branch"
-            );
-        }
-        if anchors
-            .iter()
-            .any(|(h, hash)| headers[&(*h as u64)].hash != *hash)
-            || retained_marker
-                .is_some_and(|m| headers[&(m.block_number as u64)].hash != m.block_hash)
+            .await
         {
-            prefix = Err("boundary_hash_mismatch");
+            Ok((headers, _)) => {
+                for (height, hash) in anchors {
+                    if headers[&casts::to_u64(height)?].hash != hash {
+                        prefix = Err("boundary_hash_mismatch");
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(network = net.db_name(), %error, "sales refold predecessor unavailable");
+                prefix = Err("boundary_hash_unavailable");
+            }
         }
     }
     let from = prefix.unwrap_or(initial).max(initial);
@@ -909,7 +907,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     tx.commit().await?;
     let reason = prefix.err().or_else(|| {
         (from == initial && previous.as_ref().is_some_and(|m| m.block_number > initial))
-            .then_some("boundary_at_start")
+            .then_some("no_surviving_prefix")
     });
     if let Some(reason) = reason {
         sale_history::FULL_REPLAYS

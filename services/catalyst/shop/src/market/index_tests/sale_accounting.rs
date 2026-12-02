@@ -355,12 +355,18 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
         if change == "proof" {
             // A proof written after selection must survive the losing transaction.
             let mut tx = db.pool.begin().await.unwrap();
-            sqlx::query("SELECT indexer FROM shop.chain_cursor WHERE network='ethereum' AND indexer='nft' FOR UPDATE")
-                .fetch_one(&mut *tx).await.unwrap();
-            sqlx::query("INSERT INTO shop.sale_input_change SELECT network,indexer,sale_input_epoch,
-                 sale_history_revision,sale_input_epoch,sale_history_revision,last_block,last_block_hash
-                 FROM shop.chain_cursor WHERE network='ethereum' AND indexer='nft'")
-                .execute(&mut *tx).await.unwrap();
+            chain_walk::rewind(
+                &mut tx,
+                "nft",
+                net,
+                (block as i64 + 5, Some(&chain.hash_of(block + 5))),
+                block as i64,
+                Some((&chain.hash_of(block), 86400)),
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE shop.chain_cursor SET folded_block=last_block,folded_at=timezone('UTC',now())
+                WHERE network='ethereum' AND indexer='nft'").execute(&mut *tx).await.unwrap();
             tx.commit().await.unwrap();
         } else if rewind {
             sqlx::query("UPDATE shop.chain_cursor SET last_block=last_block-10,folded_block=NULL,folded_at=NULL,

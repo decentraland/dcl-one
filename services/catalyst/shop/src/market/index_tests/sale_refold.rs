@@ -80,6 +80,28 @@ async fn economic_rows(pool: &PgPool, table: &str) -> Vec<String> {
     .unwrap()
 }
 
+async fn assert_same_accounting(candidate: &PgPool, reference: &PgPool) {
+    for table in [
+        "sale_execution",
+        "sale_asset",
+        "sale_payment",
+        "sale_payout",
+        "sale_analytics_day",
+        "sale_item_day",
+        "sale_account_day",
+        "sale_account_total",
+        "sale_first_purchase",
+        "nft_last_sale",
+        "sale_covered_collection",
+    ] {
+        assert_eq!(
+            economic_rows(candidate, table).await,
+            economic_rows(reference, table).await,
+            "{table}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
     let Some(candidate) = ScratchDb::create().await else {
@@ -202,25 +224,7 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
         );
     }
     assert_eq!(xmin(candidate.pool.clone()).await, original);
-    for table in [
-        "sale_execution",
-        "sale_asset",
-        "sale_payment",
-        "sale_payout",
-        "sale_analytics_day",
-        "sale_item_day",
-        "sale_account_day",
-        "sale_account_total",
-        "sale_first_purchase",
-        "nft_last_sale",
-        "sale_covered_collection",
-    ] {
-        assert_eq!(
-            economic_rows(&candidate.pool, table).await,
-            economic_rows(&reference.pool, table).await,
-            "{table}"
-        );
-    }
+    assert_same_accounting(&candidate.pool, &reference.pool).await;
     let mut replies = Vec::new();
     for db in [&candidate, &reference] {
         assert!(
@@ -284,6 +288,46 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
         .await
         .unwrap();
     assert_ne!(xmin(candidate.pool.clone()).await, original);
+    assert_same_accounting(&candidate.pool, &reference.pool).await;
+    let before_missing = xmin(candidate.pool.clone()).await;
+    let mut tx = candidate.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
+        WHERE indexer='nft' AND network='matic'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sale_history::record_change(
+        &mut tx,
+        "nft",
+        ChainNet::Matic,
+        None,
+        first as i64 - 1,
+        Some(&chain.hash_of(first - 1)),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    *chain.missing_headers.lock() = vec![first - 1, tip];
+    assert!(
+        sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
+            .await
+            .is_err()
+    );
+    assert_eq!(xmin(candidate.pool.clone()).await, before_missing);
+    assert!(
+        sale_fold::snapshot(&candidate.pool, &[ChainNet::Matic], chrono::Utc::now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    *chain.missing_headers.lock() = vec![first - 1];
+    sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert_ne!(xmin(candidate.pool.clone()).await, before_missing);
+    assert_same_accounting(&candidate.pool, &reference.pool).await;
     candidate.drop().await;
     reference.drop().await;
 }
@@ -325,6 +369,17 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
             ),
             "revision_without_boundary",
         ),
+        (
+            Some("WITH changed AS (UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
+                 WHERE indexer='sales' RETURNING *) INSERT INTO shop.sale_input_change
+                 SELECT network,indexer,sale_input_epoch,sale_history_revision-1,sale_input_epoch,
+                 sale_history_revision,last_block-1,'0x'||repeat('f',64) FROM changed"),
+            "boundary_hash_mismatch",
+        ),
+        (
+            Some("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,sale_dirty_from=1 WHERE indexer='sales'"),
+            "no_surviving_prefix",
+        ),
     ] {
         if let Some(change) = change {
             sqlx::query(change).execute(&db.pool).await.unwrap();
@@ -340,5 +395,113 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
             handle.render()
         );
     }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn rewind_then_hashless_repair_keeps_the_prefix_with_a_legacy_writer() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = nft_index::deployments::Deployments::mainnet(net).start + 1000;
+    let tip = first + 4;
+    let through = tip - 2;
+    let chain = FakeChain::new(tip + 4, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let settings = index_settings(4, 100);
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 4).await;
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    let oldest = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM shop.sale_execution ORDER BY block_number LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+    };
+    let original = oldest().await.unwrap();
+    let ix = NftIndex::new(net);
+    let owner = chain_walk::test_owner(&db.pool, &ix, &settings).await;
+    let mut tx = db.pool.begin().await.unwrap();
+    chain_walk::rewind(
+        &mut tx,
+        "nft",
+        net,
+        (tip as i64, Some(&chain.hash_of(tip))),
+        through as i64,
+        Some((&chain.hash_of(through), 86400 * 2)),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,
+          folded_at=timezone('UTC',now()) WHERE indexer='nft' AND network='matic'",
+    )
+    .bind(tip as i64)
+    .bind(chain.hash_of(tip))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let spent = sale_history::repair(
+        &db.pool,
+        &chain_walk::RpcSource::new(rpc),
+        &ix,
+        &owner,
+        Some((tip, &chain.hash_of(tip))),
+        4,
+        &mut 100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(spent.requests, 3, "two tip headers and one archive window");
+    let proof: (i64,String,bool) = sqlx::query_as("SELECT p.through_block,p.through_hash,
+        p.end_revision=c.sale_history_revision FROM shop.sale_input_change p JOIN shop.chain_cursor c USING(network,indexer)
+        WHERE p.network='matic' AND p.indexer='nft'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(proof, (through as i64, chain.hash_of(through), true));
+    // An older same-epoch writer still accumulates the dirty block and leaves
+    // this proof's end revision behind. The independently bounded prefix survives.
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
+         sale_dirty_from=least(sale_dirty_from,$1) WHERE network='matic' AND indexer='nft'",
+    )
+    .bind(tip as i64)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(oldest().await.unwrap(), original);
+    assert!(
+        sale_fold::snapshot(&db.pool, &[net], chrono::Utc::now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // This window has spare budget but the predecessor is pruned. The
+    // ordinary tip brackets and versioned dirty block still cover the repair.
+    chain.missing_headers.lock().push(through);
+    sqlx::query("UPDATE shop.chain_cursor SET sale_verified_through=$1 WHERE network='matic' AND indexer='nft'")
+        .bind(through as i64).execute(&db.pool).await.unwrap();
+    let spent = sale_history::repair(
+        &db.pool,
+        &chain_walk::RpcSource::new(rpc),
+        &ix,
+        &owner,
+        Some((tip, &chain.hash_of(tip))),
+        10,
+        &mut 100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(spent.requests, 4);
+    assert!(
+        sale_history::pending(&db.pool, &ix)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(oldest().await.unwrap(), original);
     db.drop().await;
 }
