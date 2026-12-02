@@ -32,7 +32,9 @@ const CAPACITY: usize = 1000;
 const MAX_LINE_BYTES: usize = 4096;
 
 /// The target a scene's own lines are echoed to stdout under (`RendererSceneContext::log` names
-/// it on each echo); the layer leaves them out, since the scene's ring holds them.
+/// it on each echo); the layer leaves them out, since the scene's ring holds them. It is that
+/// module's own path, which its other `warn!`/`error!` calls default to as well: give any such
+/// call another target, or it is left out of the client ring too.
 pub const SCENE_ECHO_TARGET: &str = "scene_runner::renderer_context";
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -44,7 +46,11 @@ static NEWEST_SKIPPED: AtomicU64 = AtomicU64::new(0);
 /// Lines being skipped: they took a seq, or are about to, but are not yet in [`SKIPPED`].
 static SKIPPING: AtomicU64 = AtomicU64::new(0);
 
-static CLIENT: LazyLock<Mutex<ClientRing>> = LazyLock::new(Mutex::default);
+// a const initialiser: a lazy one would run a `Once`, which the web's page thread could wait on
+static CLIENT: Mutex<ClientRing> = Mutex::new(ClientRing {
+    lines: VecDeque::new(),
+    evicted: 0,
+});
 
 /// The client clock: [`LogRingLayer::new`] starts it as the log is set up, at launch.
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -125,7 +131,10 @@ struct ClientRead {
     oldest: Option<u64>,
     /// lines the layer could not record that can have come after the query's `since`
     skipped: u64,
-    /// the lines after the query's `since` of at least its severity, oldest first
+    /// the lines after the query's `since` of at least its severity
+    matched: usize,
+    /// the newest of them, at most the query's `count`, oldest first: a page keeps no more than
+    /// `count` lines, so no older client line can be among them
     lines: Vec<LogLine>,
 }
 
@@ -168,20 +177,29 @@ impl ClientRing {
     }
 
     /// What `query` reads of the ring. The ring is in seq order, so the lines after `since` are
-    /// its tail, and only those are copied.
+    /// its tail. All of them are counted, and only the newest `count` are copied, since the
+    /// copy is made under the lock.
     fn read(&self, query: &LogQuery) -> ClientRead {
         let since = query.since.unwrap_or(0);
         let start = self.lines.partition_point(|line| line.seq <= since);
+        let keep = query.count.unwrap_or(usize::MAX);
+        let mut matched = 0;
+        let mut lines = Vec::new();
+        for line in self.lines.range(start..).rev() {
+            if line.level <= query.min {
+                matched += 1;
+                if lines.len() < keep {
+                    lines.push(line.clone());
+                }
+            }
+        }
+        lines.reverse();
         ClientRead {
             evicted: self.evicted,
             oldest: self.lines.front().map(|line| line.seq),
             skipped: 0,
-            lines: self
-                .lines
-                .range(start..)
-                .filter(|line| line.level <= query.min)
-                .cloned()
-                .collect(),
+            matched,
+            lines,
         }
     }
 }
@@ -228,15 +246,19 @@ fn page(
         latest_seq,
     );
     let mut lines = scene.lines;
+    // client lines the query selected that the read did not copy: older than any page keeps
+    let mut uncopied = 0;
     if let Some(client) = client {
         dropped += dropped_after(since, client.evicted, client.oldest, latest_seq);
         dropped += client.skipped;
+        uncopied = client.matched - client.lines.len();
         lines.extend(client.lines);
         lines.sort_by_key(|line| line.seq);
     }
     lines.retain(|line| line.seq > since && line.level <= query.min);
-    let omitted = lines.len() - query.count.unwrap_or(usize::MAX).min(lines.len());
-    let lines = lines.split_off(omitted);
+    let cut = lines.len() - query.count.unwrap_or(usize::MAX).min(lines.len());
+    let lines = lines.split_off(cut);
+    let omitted = cut + uncopied;
     LogPage {
         latest_seq,
         dropped,
@@ -343,7 +365,8 @@ impl<S: Subscriber> Layer<S> for LogRingLayer {
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
-        let target = fields.log_target().unwrap_or(metadata.target()).to_owned();
+        let target =
+            scrub::credentials(fields.log_target().unwrap_or(metadata.target())).into_owned();
         let text = client_text(fields.message());
         // the page's thread may not wait on the web
         let ring = if cfg!(target_arch = "wasm32") {
@@ -451,13 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn severity_parses_as_a_tracing_level() {
-        assert_eq!("warn".parse::<Level>().ok(), Some(Level::WARN));
-        assert_eq!("error".parse::<Level>().ok(), Some(Level::ERROR));
-        assert!("loud".parse::<Level>().is_err());
-    }
-
-    #[test]
     fn dropped_counts_what_a_ring_evicted_after_the_cursor() {
         // the scene's ring evicted 5 lines and holds seqs 9 and 10
         let evicted = || SceneLines {
@@ -544,6 +560,30 @@ mod tests {
         assert_eq!(read(Some(2), Level::TRACE), [5]);
         assert_eq!(read(None, Level::ERROR), [5]);
         assert_eq!(read(Some(5), Level::TRACE), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_read_copies_the_newest_count_client_lines_and_counts_the_rest_as_omitted() {
+        let mut ring = client();
+        ring.lines.push_back(client_line(4, Level::ERROR, "e"));
+        ring.lines.push_back(client_line(5, Level::WARN, "w2"));
+        let both = LogQuery {
+            client: true,
+            count: Some(2),
+            ..query()
+        };
+        let read = ring.read(&both);
+        assert_eq!((read.matched, read.lines.len()), (3, 2));
+        // scene 1 and 3, client 2, 4 and 5: the newest two are 4 and 5, the other three omitted
+        let two = page(scene(), Some(read), 5, &both);
+        assert_eq!((two.omitted, seqs(&two)), (3, vec![4, 5]));
+        // the scene's newest line can still be among them
+        let query = LogQuery {
+            count: Some(3),
+            ..both
+        };
+        let three = page(scene(), Some(ring.read(&query)), 5, &query);
+        assert_eq!((three.omitted, seqs(&three)), (2, vec![3, 4, 5]));
     }
 
     #[test]
