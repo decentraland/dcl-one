@@ -71,6 +71,8 @@ struct Ledger {
     /// Accepted sends per caller path.
     accepted_from: HashMap<String, u32>,
     hold_mining: bool,
+    /// Lookups by hash that found nothing while mining was held.
+    unknown_while_held: u32,
     finality_lag: u64,
     /// The `pending` counts [`FakeChain::lag_pending`] answers, and how many
     /// reads still get them.
@@ -235,6 +237,18 @@ impl FakeChain {
         }
     }
 
+    /// How many accepted transactions are not mined yet.
+    pub(crate) fn unmined(&self) -> usize {
+        let ledger = self.ledger.lock().unwrap();
+        ledger.txs.values().filter(|tx| tx.block.is_none()).count()
+    }
+
+    /// How many `eth_getTransactionByHash` lookups found nothing while mining
+    /// was held.
+    pub(crate) fn unknown_while_held(&self) -> u32 {
+        self.ledger.lock().unwrap().unknown_while_held
+    }
+
     /// The last `blocks` blocks are not final: `finalized` counts only the
     /// transactions mined below them.
     pub(crate) fn lag_finality(&self, blocks: u64) {
@@ -365,6 +379,18 @@ impl FakeChain {
         self.ledger.lock().unwrap().txs.get(&hash).cloned()
     }
 
+    /// [`Self::lookup`] for `eth_getTransactionByHash`, counting the misses
+    /// while mining is held.
+    fn lookup_by_hash(&self, params: &Value) -> Option<ChainTx> {
+        let hash: B256 = params[0].as_str()?.parse().ok()?;
+        let mut ledger = self.ledger.lock().unwrap();
+        let found = ledger.txs.get(&hash).cloned();
+        if found.is_none() && ledger.hold_mining {
+            ledger.unknown_while_held += 1;
+        }
+        found
+    }
+
     fn receipt(&self, params: &Value) -> Value {
         match self.lookup(params) {
             Some(tx) if tx.block.is_some() => json!({
@@ -432,7 +458,7 @@ async fn answer(chain: &FakeChain, caller: &str, req: Value) -> Json<Value> {
             Some(raw) => chain.send(raw, caller).await.map_err(|e| (-32000, e)),
             None => Err((-32602, "missing raw transaction".into())),
         },
-        "eth_getTransactionByHash" => Ok(match chain.lookup(&params) {
+        "eth_getTransactionByHash" => Ok(match chain.lookup_by_hash(&params) {
             Some(tx) => json!({
                 "hash": format!("{:#x}", tx.hash),
                 "from": format!("{:#x}", tx.from),

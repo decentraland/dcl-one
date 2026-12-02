@@ -42,10 +42,8 @@ const REVOCATIONS: u64 = 4;
 const SETTLE_ROUNDS: usize = 12;
 
 /// The first settle rounds run while no block is final, so nothing that
-/// waits for finality may be released; the round [`HELD_ROUND`] also mines
-/// nothing until its passes are done.
+/// waits for finality may be released.
 const UNFINAL_ROUNDS: usize = 3;
-const HELD_ROUND: usize = 1;
 
 /// More blocks than the run mines: no block is final while it applies.
 const NO_FINALITY: u64 = 1_000;
@@ -517,6 +515,9 @@ async fn two_instances_send_every_money_operation_once() {
     // goes to Ethereum, whose client could not tell a lost answer from a
     // lost send).
     ethereum.lose_next_answers(2);
+    for chain in [&polygon, &ethereum] {
+        chain.hold_mining(true);
+    }
     let mut tasks = JoinSet::new();
     for op in &ops {
         for on in [&a, &b] {
@@ -531,6 +532,25 @@ async fn two_instances_send_every_money_operation_once() {
     passes(&mut tasks, &a, &b);
     passes(&mut tasks, &a, &b);
     join(tasks).await;
+
+    // Mining has been held since the storm began, so the storm's sends are
+    // pending: they hold the nonces of the recorded sends, which the node
+    // does not know. Re-sending those beside them would reuse the nonces,
+    // so the passes must leave them alone.
+    let mut tasks = JoinSet::new();
+    passes(&mut tasks, &a, &b);
+    join(tasks).await;
+    assert!(
+        polygon.unmined() + ethereum.unmined() > 0,
+        "mining was held but nothing waited for it"
+    );
+    assert!(
+        polygon.unknown_while_held() + ethereum.unknown_while_held() > 0,
+        "no pass looked up a recorded send while another held its nonce"
+    );
+    for chain in [&polygon, &ethereum] {
+        chain.hold_mining(false);
+    }
 
     // Retries and passes until every row is final; a dead send's second
     // look comes an hour later each round.
@@ -560,10 +580,6 @@ async fn two_instances_send_every_money_operation_once() {
             break;
         }
         age_dead_looks(&db.pool).await;
-        let held = round == HELD_ROUND;
-        for chain in [&polygon, &ethereum] {
-            chain.hold_mining(held);
-        }
         let on = if round % 2 == 0 { &a } else { &b };
         let mut tasks = JoinSet::new();
         for op in &ops {
@@ -580,15 +596,6 @@ async fn two_instances_send_every_money_operation_once() {
         }
         passes(&mut tasks, &a, &b);
         join(tasks).await;
-        if held {
-            // The passes now find transactions the node knows but has not mined.
-            let mut tasks = JoinSet::new();
-            passes(&mut tasks, &a, &b);
-            join(tasks).await;
-            for chain in [&polygon, &ethereum] {
-                chain.hold_mining(false);
-            }
-        }
     }
     assert!(
         finality_checked,
