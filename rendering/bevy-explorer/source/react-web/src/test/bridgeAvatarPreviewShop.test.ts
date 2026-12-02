@@ -108,7 +108,7 @@ async function openShop(framing: 'names' | 'catalog' | null) {
 }
 
 // The Backpack's framings (avatarPreview's FRAMING): the whole body, and the upper body.
-const BODY = 6.25
+const BODY = 5.6
 const TOP = 3.96
 const HEAD = 2.5
 const STEP = Math.pow(6, 0.7)
@@ -239,7 +239,7 @@ describe("the Backpack's camera", () => {
     zoomIn.backpack.frame(1 / 60)
     expect(Math.abs(zoomIn.backpack.camera() - mid)).toBeLessThan(zoomIn.eased * 1.5)
     settle(zoomIn.backpack)
-    expect(zoomIn.backpack.camera()).toBeCloseTo(TIGHTEST, 6)
+    expect(zoomIn.backpack.camera()).toBeCloseTo(rangeForFov(Math.max(BACKPACK_FOV.tightest, fovForRange(HEAD, BODY) - STEP), BODY), 6)
     expect(zoomIn.backpack.height()).toBeCloseTo(head, 6)
     zoomIn.backpack.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
     zoomIn.backpack.frame(0.6)

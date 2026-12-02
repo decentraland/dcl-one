@@ -1,19 +1,18 @@
 // AvatarDragSurface — the page's own hold on the engine's preview avatar: a transparent layer over it that
-// turns the avatar while it is dragged and passes the wheel on to its camera. The scene's drag-lock (the bridge
-// scene's onMouseDragLocked) doesn't reach the preview in every host, so the page drives these and the scene
-// applies them. It sends at most once a frame.
+// turns the avatar while it is dragged, coasting after it (avatarTurner), and passes the wheel on to its
+// camera. The scene's drag-lock (the bridge scene's onMouseDragLocked) doesn't reach the preview in every host,
+// so the page drives these and the scene applies them. It sends at most once a frame.
 //
 // The scene owns the Backpack's camera (onScroll / onPan) and gives it back itself. The Shop's zoom is the
 // page's own (onZoom): unmounting gives back the zoom last sent, even with a change still waiting for its frame.
-// Either way the turn is given back on unmount, so the next page starts at its own facing and framing.
+// Either way the turn is given back on unmount, coasting stopped, so the next page starts at its own facing
+// and framing.
 
 import { useLayoutEffect, useRef } from 'react'
 import { PREVIEW_MAX_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
+import { createAvatarTurner, type AvatarTurner } from './avatarTurner'
 import styles from './AvatarDragSurface.module.css'
 
-/** Degrees the avatar turns per CSS pixel dragged; negative turns it the way the pointer goes, as the
- *  scene's own drag did (the SDK7 AvatarPreviewElement's factor). */
-export const DEGREES_PER_PX = -0.5
 /** How fast the wheel zooms: the zoom scales by e^(−deltaY × this) per wheel event. */
 const ZOOM_PER_DELTA = 0.0015
 /** A notch of the wheel, as the browser reports it: in pixels, and in lines. */
@@ -55,25 +54,20 @@ export function AvatarDragSurface({
   // The zoom the wheel asks for, and the last one sent: unmounting resets what the scene has, the latter.
   const zoom = useRef(1)
   const sent = useRef(1)
-  // The degrees sent so far, given back on unmount.
-  const turned = useRef(0)
-  const pending = useRef({ dx: 0, dy: 0, wheel: 0, zoom: null as number | null, anchor: 0.5, frame: 0 })
+  // The turn, which counts the degrees it sent: given back on unmount.
+  const turner = useRef<AvatarTurner | null>(null)
+  turner.current ??= createAvatarTurner((degrees) => handlers.current.onRotate(degrees))
+  const pending = useRef({ dy: 0, wheel: 0, zoom: null as number | null, anchor: 0.5, frame: 0 })
 
   const flush = (): void => {
     const p = pending.current
     p.frame = 0
-    if (p.dx !== 0) {
-      const degrees = p.dx * DEGREES_PER_PX
-      handlers.current.onRotate(degrees)
-      turned.current += degrees
-    }
     if (p.zoom != null) {
       handlers.current.onZoom?.(p.zoom, p.anchor)
       sent.current = p.zoom
     }
     if (p.wheel !== 0) handlers.current.onScroll?.(p.wheel)
     if (p.dy !== 0) handlers.current.onPan?.(p.dy)
-    p.dx = 0
     p.dy = 0
     p.wheel = 0
     p.zoom = null
@@ -89,7 +83,10 @@ export function AvatarDragSurface({
       const p = pending.current
       if (p.frame !== 0) cancelFrame(p.frame)
       p.frame = 0
-      if (turned.current !== 0) handlers.current.onRotate(-turned.current)
+      const turn = turner.current
+      turn?.stop()
+      const turned = turn?.turned() ?? 0
+      if (turned !== 0) handlers.current.onRotate(-turned)
       if (sent.current !== 1) handlers.current.onZoom?.(1, 0.5)
     },
     []
@@ -121,10 +118,10 @@ export function AvatarDragSurface({
           const drawn = e.currentTarget.getBoundingClientRect().height
           const laid = e.currentTarget.offsetHeight
           pending.current.dy += (e.clientY - d.y) * (drawn > 0 && laid > 0 ? laid / drawn : 1)
-        } else pending.current.dx += e.clientX - d.x
+          schedule()
+        } else turner.current?.drag(e.clientX - d.x)
         d.x = e.clientX
         d.y = e.clientY
-        schedule()
       }}
       onPointerUp={(e) => release(e.pointerId)}
       onPointerCancel={(e) => release(e.pointerId)}
