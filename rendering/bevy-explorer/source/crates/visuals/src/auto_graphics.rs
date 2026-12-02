@@ -61,7 +61,7 @@ const LONGEST_HOLD_SECONDS: f64 = 600.0;
 const ANNOUNCE_AFTER_SECONDS: f64 = 10.0;
 /// A reading over the target on a rung a climb was just kept on, within this long of that climb,
 /// takes the climb for a quiet stretch and not for a rung that fits: when the descent that
-/// follows is kept with no headroom, the climb is undone and its hold doubles. Twice the first
+/// follows is kept, the climb is undone and its hold doubles. Twice the first
 /// hold, so the readings around a band of frame times between the two thresholds all fall inside.
 const UNDONE_CLIMB_WINDOW_SECONDS: f64 = 2.0 * FIRST_HOLD_SECONDS;
 /// How long the top rung must stay steady before a later descent is announced again. A rung
@@ -71,7 +71,8 @@ const ANNOUNCE_RESET_SECONDS: f64 = 60.0;
 const CLIMB_SECONDS: f64 = 5.0;
 /// A kept lower rung with the frame under this share of its target has headroom: the next hold
 /// before climbing back is at most [`CLIMB_SECONDS`], so a rung kept on a misleading reading is
-/// left again quickly.
+/// left again quickly. A descent that undoes a climb waits the doubled hold instead, with or
+/// without headroom; one that ends below a provisional climb does so only without it.
 const HEADROOM: f32 = 0.9;
 /// Where the display's refresh is not known (the web), frames pinned at one of these periods
 /// (60, 75, 90, 100, 120, 144, 165 and 240 Hz), within [`REFRESH_TOLERANCE`] and with a spread
@@ -369,8 +370,10 @@ impl Controller {
                     self.provisional_top = Some(self.provisional_top.unwrap_or(0).max(self.steps));
                     self.kept_climb = None;
                 } else {
-                    self.kept_climb = None;
-                    self.set_steps(self.steps - 1, now);
+                    // a failed trial above a kept climb says nothing against that climb
+                    let fallback = self.steps - 1;
+                    self.kept_climb = self.kept_climb.filter(|climb| climb.rung == fallback);
+                    self.set_steps(fallback, now);
                     self.higher_hold_until = now + self.higher_hold_seconds;
                     self.higher_hold_seconds =
                         (self.higher_hold_seconds * 2.0).min(LONGEST_HOLD_SECONDS);
@@ -1046,6 +1049,9 @@ mod tests {
 
     #[test]
     fn a_pause_keeps_the_climb_a_descent_was_undoing() {
+        // rung 6 and up read 30 ms, the rungs below 14 ms; a climb to 6 was just kept, and its
+        // hold was 60 s before the climb reset it
+        let cost = |steps: i32| (if steps >= 6 { 30.0 } else { 14.0 }, 8.0);
         let mut controller = Controller::new(10);
         controller.steps = 6;
         controller.kept_climb = Some(KeptClimb {
@@ -1054,16 +1060,32 @@ mod tests {
             prior_hold_seconds: 60.0,
         });
         let mut now = 0.0;
-        // slow frames on the climbed rung start a descent that undoes the climb
+        // the descent that would undo the climb starts, and a pause interrupts it
         while !matches!(controller.phase(), Phase::TryingLower { .. }) {
             let until = now + 0.1;
-            run(&mut controller, &mut now, until, |_| (30.0, 8.0));
+            run(&mut controller, &mut now, until, cost);
             assert!(now < 20.0, "no descent");
         }
-        assert!(controller.kept_climb.is_none());
         controller.pause(now);
-        let climb = controller.kept_climb.expect("the climb is kept");
-        assert_eq!((climb.rung, climb.prior_hold_seconds), (6, 60.0));
+        assert_eq!((controller.steps(), controller.phase()), (6, Phase::Steady));
+        // the descent after the pause is kept, and still undoes the climb: the next climb waits
+        // the doubled hold and not the few seconds a rung with headroom would
+        while (controller.steps(), controller.phase()) != (5, Phase::Steady) {
+            let until = now + 0.1;
+            run(&mut controller, &mut now, until, cost);
+            assert!(now < 40.0, "the descent was not kept");
+        }
+        let kept_at = now;
+        while controller.steps() == 5 {
+            let until = now + 0.1;
+            run(&mut controller, &mut now, until, cost);
+            assert!(now < 300.0, "no climb");
+        }
+        assert!(
+            now - kept_at >= 60.0,
+            "climbed after {:.1} s",
+            now - kept_at
+        );
     }
 
     #[test]
