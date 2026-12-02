@@ -1153,14 +1153,12 @@ pub(crate) mod tests {
         }
 
         let late = t0 + MAX_EVENT_AGE + second;
-        metrics.add_event(
-            SegmentEvent::Page {
-                name: "Screen Viewed".into(),
-                properties: Default::default(),
-                timestamp: late.to_rfc3339(),
-            },
-            &common,
-        );
+        let page = SegmentEvent::Page {
+            name: "Screen Viewed".into(),
+            properties: Default::default(),
+            timestamp: late.to_rfc3339(),
+        };
+        metrics.push(QueuedEvent::new(&page, &common, "late".into(), late).unwrap());
         metrics.send_failed(late);
         let next = batch_items(&mut metrics, late);
         assert_eq!(next.len(), 1);
