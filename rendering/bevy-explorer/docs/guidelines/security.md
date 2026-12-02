@@ -179,10 +179,11 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **Browser storage.** Review the worker's
   [OPFS backing store](../../source/crates/dcl_wasm/src/inner/local_storage.rs). Verify that startup
   opens scoped handles before the worker removes origin storage APIs. For a signed-in player, the
-  runtime holds the player's file handle. Before sign-in it can retain the scene directory. The
-  first storage request after sign-in consumes that handle to open the player's file. Verify that
-  the origin root and shared files stay outside scene reach. Check that storage operations reject
-  access when the open file belongs to a different player.
+  runtime holds the player's file handle. A worker that starts before sign-in can retain the scene
+  directory, which spans that scene's player files. The first storage request after sign-in consumes
+  the directory handle to open the player's file. Verify that the origin root and shared files stay
+  outside scene reach. Check that storage operations enforce the shared player checks during startup
+  and reject access when the open file belongs to a different player.
 - **Browser transports and APIs.** Check policy-controlled scene Fetch on direct and routed paths,
   including omitted ambient credentials and no use of shared caches. Review the browser WebSocket
   handshake separately, including destination cookies. Retain supported worker APIs and message
