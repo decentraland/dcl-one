@@ -1,0 +1,344 @@
+use super::*;
+use crate::market::{sale_fold, sale_history};
+
+async fn seed(pool: &PgPool, chain: &FakeChain, first: u64, count: u64) {
+    let tip = first + count;
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+        full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+        SELECT name,'matic',137,1,$1,$2,true,$1,timezone('UTC',now()),1,$1,0
+        FROM unnest(ARRAY['nft','sales','trade_events']) name")
+        .bind(tip as i64).bind(chain.hash_of(tip)).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block) VALUES('matic',$1,1)")
+        .bind(CARL).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,
+         contract_address,token_id,from_address,to_address,amount,tx_hash)
+         SELECT 'matic',$1::bigint+i,1,86400*i,'order_successful',$3,$4,i,$5,$6,75,'0x'||lpad(to_hex(i),64,'0')
+         FROM generate_series(1::bigint,$2) i")
+        .bind(first as i64).bind(count as i64).bind(nft_index::deployments::Deployments::mainnet(ChainNet::Matic).markets[0].0)
+        .bind(CARL).bind(DAVE).bind(BOB).execute(pool).await.unwrap();
+    for i in 1..=count {
+        order_receipt(chain, first + i, i, DAVE);
+    }
+}
+
+fn order_receipt(chain: &FakeChain, block: u64, token: u64, seller: &str) {
+    let hash = format!("0x{token:064x}");
+    let venue = nft_index::deployments::Deployments::mainnet(ChainNet::Matic).markets[0].0;
+    let transfer = log_at(
+        listings::mana_token(137).unwrap(),
+        vec![
+            nft_index::TOPIC_TRANSFER.into(),
+            topic_addr(BOB),
+            topic_addr(seller),
+        ],
+        (U256::from(75),).abi_encode_params(),
+        block,
+        0,
+    );
+    let order = log_at(
+        venue,
+        vec![
+            nft_index::TOPIC_ORDER_SUCCESSFUL.into(),
+            topic_word(U256::from(token)),
+            topic_addr(seller),
+            topic_addr(BOB),
+        ],
+        (
+            FixedBytes::<32>::repeat_byte(1),
+            Address::from_str(CARL).unwrap(),
+            U256::from(75),
+        )
+            .abi_encode_params(),
+        block,
+        1,
+    );
+    let logs = [transfer, order]
+        .iter()
+        .map(|l| {
+            let mut v = log_json(l);
+            v["transactionHash"] = json!(hash);
+            v["blockHash"] = json!(chain.hash_of(block));
+            v
+        })
+        .collect::<Vec<_>>();
+    chain.receipts.lock().insert(
+        hash.clone(),
+        json!({"status":"0x1","transactionHash":hash,
+        "blockNumber":format!("0x{block:x}"),"blockHash":chain.hash_of(block),"logs":logs}),
+    );
+}
+
+// A row-by-row economic comparison preserves duplicates. Retry timestamps
+// vary independently between the two databases.
+async fn economic_rows(pool: &PgPool, table: &str) -> Vec<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (to_jsonb(r)-'receipt_attempted_at'-'creator_attempted_at')::text
+         FROM shop.{table} r WHERE network='matic' ORDER BY 1"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
+    let Some(candidate) = ScratchDb::create().await else {
+        return;
+    };
+    let reference = ScratchDb::create().await.unwrap();
+    let first = nft_index::deployments::Deployments::mainnet(ChainNet::Matic).start + 1000;
+    let tip = first + 4;
+    let chain = FakeChain::new(tip + 4, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(
+        candidate.pool.clone(),
+        &url,
+        index_settings(100, 100),
+        false,
+    );
+    let rpc = Rpc::at(&st.http, &url);
+    for db in [&candidate, &reference] {
+        seed(&db.pool, &chain, first, 4).await;
+        sale_fold::pass(&db.pool, &rpc, ChainNet::Matic)
+            .await
+            .unwrap();
+        assert_eq!(economic_rows(&db.pool, "sale_payment").await.len(), 4);
+    }
+    let xmin = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM shop.sale_execution ORDER BY block_number LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let original = xmin(candidate.pool.clone()).await;
+    let old_tip = chain.hash_of(tip);
+    let old_predecessor = chain.hash_of(tip - 1);
+    chain.fork(tip - 1, 0xee, vec![]);
+    order_receipt(&chain, tip - 1, 3, ALICE);
+    order_receipt(&chain, tip, 4, DAVE);
+    for db in [&candidate, &reference] {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE shop.nft_event SET block_time=86400*4,from_address=$1 WHERE block_number=$2",
+        )
+        .bind(ALICE)
+        .bind(tip as i64 - 1)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let old: uuid::Uuid = sqlx::query_scalar(
+            "SELECT sale_input_epoch FROM shop.chain_cursor WHERE indexer='nft'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET sale_input_epoch=gen_random_uuid(),sale_history_revision=sale_history_revision+1 WHERE indexer='nft'")
+            .execute(&mut *tx).await.unwrap();
+        sale_history::record_change(
+            &mut tx,
+            "nft",
+            ChainNet::Matic,
+            Some(old),
+            tip as i64 - 1,
+            Some(&old_predecessor),
+        )
+        .await
+        .unwrap();
+        // A rewind to an earlier common block supersedes the first boundary.
+        crate::market::chain_walk::rewind(
+            &mut tx,
+            "nft",
+            ChainNet::Matic,
+            (tip as i64, Some(&old_tip)),
+            tip as i64 - 2,
+            Some((&chain.hash_of(tip - 2), 86400 * 2)),
+        )
+        .await
+        .unwrap();
+        let boundary: (i64, String) = sqlx::query_as(
+            "SELECT through_block,through_hash FROM shop.sale_input_change WHERE network='matic' AND indexer='nft'",
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(boundary, (tip as i64 - 2, chain.hash_of(tip - 2)));
+        // All three producers finish the replacement branch before accounting resumes.
+        sqlx::query(
+            "UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,
+              folded_at=timezone('UTC',now()),sale_verified_through=$1 WHERE network='matic'",
+        )
+        .bind(tip as i64)
+        .bind(chain.hash_of(tip))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            sale_fold::snapshot(&db.pool, &[ChainNet::Matic], chrono::Utc::now())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    sqlx::query("DELETE FROM shop.sale_input_change")
+        .execute(&reference.pool)
+        .await
+        .unwrap();
+    for db in [&candidate, &reference] {
+        sale_fold::pass(&db.pool, &rpc, ChainNet::Matic)
+            .await
+            .unwrap();
+        assert!(
+            sale_fold::snapshot(&db.pool, &[ChainNet::Matic], chrono::Utc::now())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.sale_input_change")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(xmin(candidate.pool.clone()).await, original);
+    for table in [
+        "sale_execution",
+        "sale_asset",
+        "sale_payment",
+        "sale_payout",
+        "sale_analytics_day",
+        "sale_item_day",
+        "sale_account_day",
+        "sale_account_total",
+        "sale_first_purchase",
+        "nft_last_sale",
+        "sale_covered_collection",
+    ] {
+        assert_eq!(
+            economic_rows(&candidate.pool, table).await,
+            economic_rows(&reference.pool, table).await,
+            "{table}"
+        );
+    }
+    let mut replies = Vec::new();
+    for db in [&candidate, &reference] {
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM shop.sale_analytics_day WHERE day=3*86400)"
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        );
+        sale_fold::test_support::publish(&db.pool, ChainNet::Ethereum, tip as i64).await;
+        sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+             full_history,folded_block,folded_at)
+             SELECT name,'matic',137,1,$1,$2,true,$1,timezone('UTC',now())
+             FROM unnest(ARRAY['collections','committee']) name")
+            .bind(tip as i64).bind(chain.hash_of(tip)).execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
+            SELECT 'items',net,'fixture',timezone('UTC',now()) FROM unnest(ARRAY['ethereum','matic']) net")
+            .execute(&db.pool).await.unwrap();
+        let state = state_over(
+            db.pool.clone(),
+            &url,
+            IndexSettings {
+                sales_enabled: true,
+                collections_enabled: true,
+                committee_enabled: true,
+                ..index_settings(100, 100)
+            },
+            false,
+        );
+        let app = crate::market::market_router(state);
+        let mut results = Vec::new();
+        for path in [
+            "/v1/sales?network=matic".into(),
+            format!("/v1/sales/summary?network=matic&seller={ALICE}"),
+            format!("/v1/accounts?address={BOB}"),
+            "/v1/rankings/collectors/all".into(),
+        ] {
+            let (status, result) = get_json(&app, &path).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {result}");
+            results.push(result);
+        }
+        replies.push(results);
+    }
+    assert_eq!(replies[0], replies[1]);
+    // A linked but noncanonical predecessor must force a full replay.
+    let mut tx = candidate.pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1 WHERE network='matic' AND indexer='nft'").execute(&mut *tx).await.unwrap();
+    sale_history::record_change(
+        &mut tx,
+        "nft",
+        ChainNet::Matic,
+        None,
+        tip as i64 - 1,
+        Some(&format!("0x{:064x}", 0xbad)),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert_ne!(xmin(candidate.pool.clone()).await, original);
+    candidate.drop().await;
+    reference.drop().await;
+}
+
+#[tokio::test]
+async fn full_replay_reasons_count_each_committed_restart_once() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let recorder = dcl_metrics::Registry::new(&[sale_history::FAMILIES])
+        .unwrap()
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let handle = recorder.handle();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let net = ChainNet::Matic;
+    let first = nft_index::deployments::Deployments::mainnet(net).start + 1000;
+    let chain = FakeChain::new(first + 5, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&st.http, &url);
+    seed(&db.pool, &chain, first, 1).await;
+
+    for (change, reason) in [
+        (None, "missing_publication"),
+        (
+            Some("UPDATE shop.sale_publication SET input_version=999"),
+            "incompatible_publication",
+        ),
+        (
+            Some(
+                "UPDATE shop.chain_cursor SET sale_input_epoch=gen_random_uuid() WHERE indexer='sales'",
+            ),
+            "epoch_change",
+        ),
+        (
+            Some(
+                "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1 WHERE indexer='sales'",
+            ),
+            "revision_without_boundary",
+        ),
+    ] {
+        if let Some(change) = change {
+            sqlx::query(change).execute(&db.pool).await.unwrap();
+        }
+        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+        let series = format!(
+            "catalyst_index_sales_full_replays_total{{network=\"matic\",reason=\"{reason}\"}} 1"
+        );
+        assert!(
+            handle.render().lines().any(|line| line == series),
+            "{}",
+            handle.render()
+        );
+    }
+    db.drop().await;
+}

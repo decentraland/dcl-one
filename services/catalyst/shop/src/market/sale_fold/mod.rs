@@ -61,6 +61,24 @@ struct Input {
     dirty_from: Option<i64>,
 }
 
+#[derive(FromRow, PartialEq, Eq)]
+struct InputChange {
+    indexer: String,
+    base_epoch: Uuid,
+    base_revision: i64,
+    end_epoch: Uuid,
+    end_revision: i64,
+    through_block: i64,
+    through_hash: Option<String>,
+}
+
+async fn changes(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<Vec<InputChange>> {
+    sqlx::query_as("SELECT * FROM shop.sale_input_change WHERE network=$1 ORDER BY indexer")
+        .bind(net.db_name())
+        .fetch_all(conn)
+        .await
+}
+
 #[derive(FromRow)]
 struct FactoryProof {
     last_block: i64,
@@ -90,23 +108,56 @@ impl Inputs {
         self.rows.iter().map(|r| r.revision).collect()
     }
 
-    fn reusable_prefix(&self, marker: &Marker) -> Option<i64> {
+    fn reusable_prefix<'a>(
+        &self,
+        marker: Option<&Marker>,
+        changes: &'a [InputChange],
+        anchors: &mut Vec<(i64, &'a str)>,
+    ) -> Result<i64, &'static str> {
+        let marker = marker.ok_or("missing_publication")?;
         if !matches!(marker.input_version, 1 | 2 | 3 | PUBLICATION_VERSION)
-            || marker.input_epochs.get(..self.rows.len()) != self.epochs().get(..self.rows.len())
+            || marker.input_epochs.len() < self.rows.len()
             || marker.input_revisions.len() < self.rows.len()
         {
-            return None;
+            return Err("incompatible_publication");
         }
         let mut prefix = marker.block_number.min(self.common);
         if let Some(from) = self.first_backfill {
-            prefix = prefix.min(from.checked_sub(1)?);
+            prefix = prefix.min(from.checked_sub(1).ok_or("incompatible_publication")?);
         }
-        for (row, previous) in self.rows.iter().zip(&marker.input_revisions) {
-            if row.revision != *previous {
-                prefix = prefix.min(row.dirty_from?.checked_sub(1)?);
+        for (i, row) in self.rows.iter().enumerate() {
+            let previous = (marker.input_epochs[i], marker.input_revisions[i]);
+            if previous == (row.epoch, row.revision) {
+                continue;
+            }
+            let epoch_changed = previous.0 != row.epoch;
+            let reason = if epoch_changed {
+                "epoch_change"
+            } else {
+                "revision_without_boundary"
+            };
+            if let Some(change) = changes.iter().find(|c| c.indexer == row.indexer) {
+                if (change.base_epoch, change.base_revision) != previous
+                    || (change.end_epoch, change.end_revision) != (row.epoch, row.revision)
+                {
+                    return Err(reason);
+                }
+                if let Some(hash) = &change.through_hash {
+                    anchors.push((change.through_block, hash));
+                    prefix = prefix.min(change.through_block);
+                } else {
+                    return Err(reason);
+                }
+            } else if epoch_changed || row.dirty_from.is_none() {
+                return Err(reason);
+            }
+            // Existing writers record the earliest dirty block for a
+            // same-epoch repair, including while upgrading binaries.
+            if let Some(from) = row.dirty_from {
+                prefix = prefix.min(from.checked_sub(1).ok_or(reason)?);
             }
         }
-        Some(prefix)
+        Ok(prefix)
     }
 
     fn covers(&self, marker: &Marker) -> bool {
@@ -523,14 +574,42 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         return Ok(());
     };
     let previous = marker(&mut c, net).await?;
+    let pending = changes(&mut c, net).await?;
     drop(c);
     let same_history = previous.as_ref().is_some_and(|m| start.covers(m));
     let initial = casts::to_i64(nft_index::deployments::Deployments::mainnet(net).start)? - 1;
-    let from = previous
-        .as_ref()
-        .and_then(|m| start.reusable_prefix(m))
-        .unwrap_or(initial)
-        .max(initial);
+    let mut anchors = Vec::new();
+    let mut prefix = start.reusable_prefix(previous.as_ref(), &pending, &mut anchors);
+    if prefix.is_ok() && !anchors.is_empty() {
+        // A later input deployment may precede no rows in the saved book.
+        // In that case the saved publication's own hash also pins the prefix.
+        let retained_marker = previous.as_ref().filter(|m| prefix == Ok(m.block_number));
+        let heights = anchors
+            .iter()
+            .map(|(h, _)| *h)
+            .chain(start.rows.iter().map(|r| r.last_block))
+            .chain(retained_marker.iter().map(|m| m.block_number))
+            .map(casts::to_u64)
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let (headers, _) = rpc
+            .block_headers(&heights.into_iter().collect::<Vec<_>>())
+            .await?;
+        for row in &start.rows {
+            ensure!(
+                headers[&casts::to_u64(row.last_block)?].hash == row.hash,
+                "sales input is on a different branch"
+            );
+        }
+        if anchors
+            .iter()
+            .any(|(h, hash)| headers[&(*h as u64)].hash != *hash)
+            || retained_marker
+                .is_some_and(|m| headers[&(m.block_number as u64)].hash != m.block_hash)
+        {
+            prefix = Err("boundary_hash_mismatch");
+        }
+    }
+    let from = prefix.unwrap_or(initial).max(initial);
     let preserved_marker = previous.as_ref().filter(|m| m.block_number == from);
     let limit = start.common.min(from + 250_000);
     // Limit RPC receipt work even in a dense block range. Never split a block.
@@ -725,6 +804,10 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     // A rewind or a repair committed during the fold changes this comparison.
     sqlx::query("SELECT indexer FROM shop.chain_cursor WHERE network=$1 AND indexer IN ('nft','sales','trade_events','collections') ORDER BY indexer FOR UPDATE")
         .bind(net.db_name()).fetch_all(&mut *tx).await?;
+    ensure!(
+        changes(&mut tx, net).await? == pending,
+        "sales input change proof moved during fold"
+    );
     let end = inputs(&mut tx, net, Utc::now(), Some(start.common))
         .await?
         .context("sales inputs withdrawn during fold")?;
@@ -771,6 +854,12 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     .bind(net.db_name())
     .execute(&mut *tx)
     .await?;
+    if !pending.is_empty() {
+        sqlx::query("DELETE FROM shop.sale_input_change WHERE network=$1")
+            .bind(net.db_name())
+            .execute(&mut *tx)
+            .await?;
+    }
     if !start.collection_changes.is_empty() {
         sqlx::query("DELETE FROM shop.sale_covered_collection s WHERE network=$1 AND NOT EXISTS
              (SELECT FROM shop.nft_contract c WHERE c.network=s.network AND c.contract_address=s.contract_address
@@ -818,6 +907,15 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         }
     }
     tx.commit().await?;
+    let reason = prefix.err().or_else(|| {
+        (from == initial && previous.as_ref().is_some_and(|m| m.block_number > initial))
+            .then_some("boundary_at_start")
+    });
+    if let Some(reason) = reason {
+        sale_history::FULL_REPLAYS
+            .handle([net.db_name(), reason])
+            .increment(1);
+    }
     Ok(())
 }
 

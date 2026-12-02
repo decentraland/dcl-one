@@ -1344,12 +1344,31 @@ async fn a_v3_cancellation_names_the_digest_the_fold_recomputes_from_the_stored_
         .execute(&db.pool)
         .await
         .unwrap();
+    super::sale_fold::test_support::publish(&db.pool, ChainNet::Matic, head as i64).await;
+    let base_epoch: uuid::Uuid = sqlx::query_scalar(
+        "SELECT sale_input_epoch FROM shop.chain_cursor WHERE indexer='trade_events'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE shop.chain_cursor SET rebuild_requested_at = timezone('UTC', now()), folded_block = NULL, folded_at = NULL, owner_generation = owner_generation + 1 WHERE indexer = 'trade_events' AND network = 'matic'")
         .execute(&db.pool)
         .await
         .unwrap();
     let rebuilt = pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic)).await;
     assert!(rebuilt.rebuilt, "{rebuilt:?}");
+    let proof:(uuid::Uuid,bool,i64,String)=sqlx::query_as("SELECT p.base_epoch,p.end_epoch=c.sale_input_epoch,
+        p.through_block,p.through_hash FROM shop.sale_input_change p JOIN shop.chain_cursor c USING(indexer,network)
+        WHERE p.indexer='trade_events' AND p.network='matic'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(
+        proof,
+        (
+            base_epoch,
+            true,
+            start as i64 - 1,
+            format!("0x{:064x}", start - 1)
+        )
+    );
     let mut last = PassOutcome::default();
     for _ in 0..10 {
         last = pass(&st, &url, &TradeEventsIndex::mainnet(ChainNet::Matic)).await;
@@ -15752,6 +15771,7 @@ mod compare_sources_tests {
 }
 
 mod sale_accounting;
+mod sale_refold;
 
 mod cancelled_trades;
 mod historical_routes;
