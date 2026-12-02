@@ -24,26 +24,29 @@ pub const DEFAULT_TIMEOUT_SECONDS: f32 = 60.0;
 const MAX_TIMEOUT_SECONDS: f32 = 300.0;
 
 /// The `--wait [--timeout-seconds S]` pair of a waiting command, checked: how long to wait, or
-/// `None` for a command that does not wait. Without `--timeout-seconds` the command's own
-/// `default_seconds` applies, which may run past the flag's cap: a default is not a value the
-/// caller gave.
+/// `None` for a command that does not wait. See [`timeout`].
 pub fn wait_timeout(
     wait: bool,
     timeout_seconds: Option<f32>,
     default_seconds: f32,
 ) -> Result<Option<f32>, String> {
-    if !wait {
-        return Ok(None);
-    }
+    wait.then(|| timeout(timeout_seconds, default_seconds))
+        .transpose()
+}
+
+/// How long a command that always waits waits: `--timeout-seconds`, checked, or else the
+/// command's own `default_seconds`. A default is not a value the caller gave, so it is never
+/// refused, but it is held to the flag's cap all the same.
+pub fn timeout(timeout_seconds: Option<f32>, default_seconds: f32) -> Result<f32, String> {
     let Some(timeout) = timeout_seconds else {
-        return Ok(Some(default_seconds));
+        return Ok(default_seconds.min(MAX_TIMEOUT_SECONDS));
     };
     if !timeout.is_finite() || timeout <= 0.0 || timeout > MAX_TIMEOUT_SECONDS {
         return Err(format!(
             "--timeout-seconds takes more than 0 and at most {MAX_TIMEOUT_SECONDS}; got {timeout}"
         ));
     }
-    Ok(Some(timeout))
+    Ok(timeout)
 }
 
 enum Target {
@@ -488,12 +491,13 @@ mod tests {
     }
 
     #[test]
-    fn a_given_timeout_is_checked_and_a_default_is_taken_as_it_is() {
+    fn a_given_timeout_is_checked_and_a_default_is_held_to_the_cap() {
         assert_eq!(wait_timeout(false, None, 60.0), Ok(None));
         assert_eq!(wait_timeout(true, None, 60.0), Ok(Some(60.0)));
         assert_eq!(wait_timeout(true, Some(2.5), 60.0), Ok(Some(2.5)));
-        // a command's default may run past the cap the flag has
-        assert_eq!(wait_timeout(true, None, 305.0), Ok(Some(305.0)));
+        // a command's default past the cap is not refused: it waits the cap
+        assert_eq!(wait_timeout(true, None, 305.0), Ok(Some(300.0)));
+        assert_eq!(timeout(None, 5.0), Ok(5.0));
         for refused in [0.0, -1.0, 301.0, f32::NAN, f32::INFINITY] {
             assert!(
                 wait_timeout(true, Some(refused), 60.0).is_err(),
