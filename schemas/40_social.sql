@@ -1623,6 +1623,7 @@ CREATE TABLE social.livekit_webhook_events (
     claim uuid,
     claimed_until timestamptz,
     retry_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     retain_until bigint NOT NULL,
     -- Initial JSON text bytes plus reserved space for every deferred checkpoint.

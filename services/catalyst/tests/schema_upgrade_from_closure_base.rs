@@ -116,6 +116,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0103_livekit_webhook_sessions",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
+            "0106_livekit_webhook_retry",
         ])
         .collect()
 }

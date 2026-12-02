@@ -539,6 +539,21 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
 }
 
 pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
+    let cleanup_state = state.clone();
+    jobs.spawn_periodic(
+        "comms-webhook-compaction",
+        crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5)),
+        move |_ctx| {
+            let state = cleanup_state.clone();
+            async move {
+                let compacted = durable::compact_pass(&state.pool).await;
+                let sampled = durable::sample_budget(&state.pool).await;
+                compacted?;
+                sampled?;
+                Ok(())
+            }
+        },
+    );
     let state = state.clone();
     jobs.spawn_periodic(
         "comms-webhook-recovery",
@@ -546,7 +561,6 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
         move |_ctx| {
             let state = state.clone();
             async move {
-                durable::compact(&state.pool).await?;
                 for id in durable::due(&state.pool).await? {
                     if let Err(error) = process_event(&state, &id).await {
                         tracing::warn!(event_id=id,%error,"webhook recovery remains pending");

@@ -2913,7 +2913,7 @@ The event ID primary key protects the immutable normalized payload while its
 receipt remains. Room and identity keys serialize participant authority.
 Webhook emission time, session connection milliseconds and room creation
 milliseconds are separate facts; none supplies a cross-host causal order.
-An unseen replacement SID requires a positively observed live participant,
+To become current, an unseen replacement SID requires a positively observed live participant,
 followed by an unchanged identity observation revision and room incarnation
 revision in the admission transaction. The live-read capability must be
 established for the configured endpoint and declared through
@@ -2923,16 +2923,30 @@ the remote server mode. The supported self-hosted reader uses
 ACTIVE exact participant. A store-backed inventory is insufficient.
 Its authenticated room SID supplies the incarnation binding; `ListRooms` does
 not. Legacy input can reuse only an established exact-session binding.
-An unknown capability, missing participant or ambiguous identity remains retryable.
+A complete live inventory that contains no matching identity admits the historical
+join as superseded. It retains independent delivery and the current-policy guard,
+without promoting voice or restoring presenters. Missing or non-ACTIVE state on a
+present identity, unknown capability, malformed input and ambiguous identity remain
+retryable; an ACTIVE-only filtered list cannot prove absence. Negative observations
+must pass the same saved room and identity revision checks as positive observations.
 A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
 The
 `retry_at,event_id` partial index selects eight unfinished receipts per recovery
-pass; the completed `retain_until,event_id` index selects at most 256 expired
-receipts for cleanup. Recovery runs every five seconds after its preceding work,
-independently of fleet leases. Claims last 60 seconds; an attempt runs for at most
-40 seconds. SQL uses a two-second statement bound, one-second lock bound and
+pass. A separate every-serve compactor uses the completed
+`retain_until,event_id` index for at most four batches of 256 expired receipts,
+stopping when a batch is partial. Each batch commits its deletion and budget
+release together. Both jobs run every five seconds after their own preceding work,
+independently of fleet leases. Slow effects cannot hold up the cleanup callback;
+continuous expiry cannot make one callback drain indefinitely. These are work
+bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
+for at most 40 seconds. `attempts` increments durably on an owned claim, including
+reclaimed work, and saturates at the integer limit. Failed attempts wait five
+seconds initially, then double to a five-minute maximum. Duplicate HTTP delivery
+respects the same due time; a completed duplicate still succeeds. Additive step
+`0106_livekit_webhook_retry` initializes the counter on existing receipts without
+changing their required or accepted receivers. SQL uses a two-second statement bound, one-second lock bound and
 three-second idle-transaction bound, with bounded pool acquisition. Duplicate
 HTTP delivery briefly waits for an existing attempt, otherwise remains retryable.
 Replacement observation has a two-second deadline outside SQL; overall intake
@@ -2942,10 +2956,12 @@ of already dispatched media work.
 The budget admits at most one million retained receipts and one GiB of accounted
 reserved serialized payloads and effect plans. Admission charges the exact
 PostgreSQL JSON text bytes of its payload, session proof and immutable initial
-snapshots, plus 20,544 bytes for deferred effects. The canonical fact is encoded
-as at most 4,096 protobuf bytes stored in a JSON byte array: each byte takes at
-most five JSON text bytes; 64 additional bytes cover the envelopes, boolean and
-seven fixed empty checkpoint payloads. Other effect names and later replacement
+snapshots, plus 64 bytes for fixed deferred checkpoint envelopes and, only for
+participant events, another 20,480 bytes for the deferred canonical fact. That fact
+is encoded as at most 4,096 protobuf bytes stored in a JSON byte array: each byte
+takes at most five JSON text bytes. The 64 bytes cover envelopes, the boolean and
+seven fixed empty checkpoint payloads. Room and ingress events retain this fixed
+allowance but do not reserve a participant fact. Other effect names and later replacement
 snapshots are refused. Each initial snapshot is limited to 512 KiB.
 
 This is a configured logical payload budget, not measured PostgreSQL disk or
@@ -2960,8 +2976,8 @@ deadline; pending work never does. The cleanup batch and workload must sustain
 terminal event arrival at deployment scale. For example, a five-minute receipt
 window at 20 events/second holds about 6,000 ordinary terminal receipts before
 cleanup lag and pending work (an estimate, not measured production traffic).
-Those receipts reserve approximately 123 MB for deferred payloads alone, plus
-their exact initial payloads; the event-count ceiling is not the effective limit
+If all are participant receipts, they reserve approximately 123 MB for deferred
+payloads alone, plus their exact initial payloads; the event-count ceiling is not the effective limit
 for every payload mix.
 Room/identity/ingress watermarks persist independently of that window: one row
 per observed room name, normalized identity-in-room key and ingress ID. Repeated
@@ -2973,6 +2989,16 @@ on the physical SID joining once and reconnection using a new SID, not on clocks
 Capacity planning counts those lifetime-distinct keys and their table/index bytes
 separately from receipt reservations. The receipt cap does not bound their disk
 space, WAL, indexes or PostgreSQL residency.
+
+Step `0103_livekit_webhook_sessions` adds the voice membership stamps with
+`NOT NULL DEFAULT gen_random_uuid()`. The default is volatile: PostgreSQL
+rewrites both existing voice membership tables under an ACCESS EXCLUSIVE lock,
+with additional disk and WAL work. This is not a metadata-only column addition.
+Before rollout, measure both tables and their indexes, allow capacity for the
+rewrite and WAL, and schedule the write drain and lock acquisition accordingly.
+A populated upgrade test establishes row preservation, not a production migration
+duration. A failed migration must be investigated and resumed through the schema
+runner; never reset membership or ordering data to make it fit.
 
 `community_voice_chat_users.webhook_version` and
 `private_voice_chat_participants.webhook_version` change on every SQL update,

@@ -70,6 +70,16 @@ async fn deliver(state: SharedState, event: &Value, secret: &str) -> Result<Resp
     livekit_webhook(State(state), headers, Bytes::from(body)).await
 }
 
+async fn retry_due(state: &CommsState, id: &str) {
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id=$1",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn initial_metadata_room_start_retries_when_current_authority_is_unavailable() {
     let state = closed_store_state().await;
@@ -333,6 +343,7 @@ async fn initial_metadata_failed_refresh_does_not_cache_or_consume_signed_retry(
         Some(503)
     );
     scenes.fail.store(false, Ordering::SeqCst);
+    retry_due(&state, "retry").await;
     deliver(state.clone(), &started, "secret").await.unwrap();
     deliver(state.clone(), &started, "secret").await.unwrap();
     assert_eq!(*scenes.calls.lock(), [room, room]);
@@ -430,6 +441,13 @@ async fn room_api() -> (Arc<RoomApi>, String, tokio::task::JoinHandle<()>) {
                         .filter_map(|name| rooms.get(name.as_str().unwrap()).cloned())
                         .collect();
                     return (StatusCode::OK, Json(serde_json::json!({"rooms":selected})));
+                }
+                if method == "CreateRoom" {
+                    let name = body["name"].as_str().unwrap();
+                    let room = api.rooms.lock().entry(name.into()).or_insert_with(|| {
+                        serde_json::json!({"name":name,"sid":format!("RM_{}",uuid::Uuid::new_v4()),"metadata":"{}"})
+                    }).clone();
+                    return (StatusCode::OK, Json(room));
                 }
                 assert_eq!(method, "UpdateRoomMetadata");
                 match api.failure.load(Ordering::SeqCst) {
@@ -861,6 +879,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         );
         assert_eq!(api.metadata(&room), stale);
         api.failure.store(0, Ordering::SeqCst);
+        retry_due(&state, retry["id"].as_str().unwrap()).await;
         deliver(state.clone(), &retry, "secret").await.unwrap();
         assert_eq!(api.metadata(&room), last_good);
         if case == "genesis" {
@@ -899,6 +918,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 "failed authority read must not install a success cooldown"
             );
             api.lease_failure.store(0, Ordering::SeqCst);
+            retry_due(&state, lease_retry["id"].as_str().unwrap()).await;
             deliver(state.clone(), &lease_retry, "secret")
                 .await
                 .unwrap();

@@ -429,7 +429,31 @@ changes. The checked source contract covers LiveKit 1.13.10 and the development
 package 1.13.11; the development launcher configures both sides. Default
 store-backed readers and managed endpoints without equivalent evidence remain
 unknown: dependent session replacements return retryable 503 responses.
-`ListRooms` cannot establish a room incarnation.
+`ListRooms` cannot establish a room incarnation. A returning participant with a
+new SID requires the live reader even when the previous session has left. Do not
+remove that check or treat a stored inventory as current to clear a 503. Confirm
+the server mode and application declaration on every receiving replica, then
+exercise a reconnect against that endpoint. An unknown managed-server capability
+remains a deployment blocker.
+
+Pending webhook receipts retain the receiver set selected when admitted. To
+recover a stuck handoff, inspect `required_receivers`, `accepted_receivers`,
+`retry_at` and incomplete rows in `social.livekit_webhook_effects` for that event.
+Restore the missing Social badge or Shop credit receiver's write switch and
+connectivity on a recovery replica; complementary replicas may finish different
+required receivers. Preserve the event ID and recorded acceptance. Confirm that
+the receipt becomes completed and let normal retention cleanup release its
+reservation. Disabling an owner after admission does not cancel its obligation.
+Do not delete a pending receipt, clear its receiver mask or mark it completed to
+recover space. Permanently retiring an owner requires a separately reviewed
+policy for its outstanding obligations.
+
+Before the webhook migration, inspect the sizes and estimated rows of
+`social.community_voice_chat_users` and
+`social.private_voice_chat_participants`. Step `0103` rewrites these tables for
+their volatile UUID stamp default while holding an exclusive table lock. Include
+the rewrite, WAL and lock wait in the maintenance plan; the schema runner must
+preserve existing membership and remain resumable after a failed attempt.
 
 Community place id upgrade: after the new binaries replace every old API replica, run
 `psql -v ON_ERROR_STOP=1 -f schemas/releases/community-place-ids-lowercase.sql`
