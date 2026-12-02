@@ -16,12 +16,13 @@ DOWNLOAD_TIMEOUT = 10 * 60
 UBUNTU_MIRROR = re.compile(
     r'https?://(?:archive\.ubuntu\.com|security\.ubuntu\.com|'
     r'[a-z0-9-]+\.ec2\.archive\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/')
+# Mirror sync errors such as unexpected sizes, hash mismatches and 404s remain fatal.
 TRANSFER_ERROR = re.compile(
     r'(?:Could not (?:connect|handshake|resolve|wait for server fd)\b'
     r'|Connection (?:failed|timed out|reset)\b|Error reading from server\b'
-    r'|Cannot initiate the connection\b|Network is unreachable\b'
+    r'|Cannot initiate the connection\b|Unable to connect to\b|Network is unreachable\b'
     r'|(?:Temporary failure|System error|Something wicked happened) resolving\b'
-    r'|(?:Operation |Read )?timed out\b|Timeout\b|5[0-9]{2}(?:\s|$))', re.IGNORECASE)
+    r'|(?:Operation |Read )?timed out\b|Timeout\b|(?:408|429|5[0-9]{2})(?:\s|$))', re.IGNORECASE)
 APT_FETCH_SUMMARIES = {
     'E: Some index files failed to download. They have been ignored, or old ones used instead.',
     'E: Some files failed to download',
@@ -127,8 +128,9 @@ def run_transfer(command, env, mirrors, timeout=None):
                 timer.join()
 
         if expired:
-            print(f'APT package download exceeded {timeout}s', file=sys.stderr, flush=True)
-            returncode = returncode or -signal.SIGKILL
+            message = (f'APT package download exceeded {timeout}s' if returncode else
+                       f'Cleaned up the APT download process group at the {timeout}s deadline')
+            print(message, file=sys.stderr, flush=True)
         if returncode:
             if not other_error and (transfer_error or expired):
                 raise RetryableAptError(returncode, command)

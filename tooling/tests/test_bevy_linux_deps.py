@@ -3,7 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import socket
 import subprocess
 import sys
@@ -215,6 +215,7 @@ class LinuxDependenciesTest(unittest.TestCase):
         self.assertTrue(install.call_args.kwargs['check'])
         self.assertNotIn('timeout', install.call_args.kwargs)
         for call in (*spawn.call_args_list, install.call_args):
+            self.assertEqual(call.kwargs['env']['LC_ALL'], 'C')
             self.assertEqual(call.kwargs['env']['DEBIAN_FRONTEND'], 'noninteractive')
             self.assertEqual(call.kwargs['env']['NEEDRESTART_SUSPEND'], '1')
 
@@ -242,11 +243,14 @@ class LinuxDependenciesTest(unittest.TestCase):
         self.assertIn('exceeded 600s', stderr.getvalue())
         install.assert_called_once()
 
-    def test_apt_network_errors_include_http_5xx_and_mirror_hostnames(self):
+    def test_apt_transient_errors_include_reported_mirror_hostnames(self):
         for url, reason in (
                 ('https://security.ubuntu.com/ubuntu/a.deb', 'Could not handshake: Error in the pull function.'),
                 ('https://archive.ubuntu.com/ubuntu/a.deb', 'Error reading from server. Remote end closed connection'),
                 ('http://us-east-2.ec2.archive.ubuntu.com/ubuntu/a.deb', '503  Service Unavailable'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb', '408  Request Timeout'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb', '429  Too Many Requests'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb', 'Unable to connect to archive.ubuntu.com:443:'),
                 ('https://archive.ubuntu.com/ubuntu/a.deb',
                  'Cannot initiate the connection to archive.ubuntu.com:443 - connect (101: Network is unreachable)'),
                 ('https://archive.ubuntu.com/ubuntu/a.deb', 'System error resolving archive.ubuntu.com:443'),
@@ -254,6 +258,11 @@ class LinuxDependenciesTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertTrue(deps.ubuntu_transfer_failed(
                     f'E: Failed to fetch {url}  {reason}', self.root / 'apt-mirrors.txt'))
+
+    def test_hosted_noble_mirror_503_diagnostic(self):
+        diagnostic = ('E: Failed to fetch mirror+file:/etc/apt/apt-mirrors.txt/dists/noble-updates/InRelease'
+                      '  503  Service Unavailable [IP: 52.15.158.54 80]')
+        self.assertTrue(deps.ubuntu_transfer_failed(diagnostic, PurePosixPath('/etc/apt/apt-mirrors.txt')))
 
     def test_configuration_leaves_runner_apt_settings_in_place(self):
         config = self.root / 'apt.conf.d'
@@ -281,14 +290,13 @@ class LinuxDependenciesTest(unittest.TestCase):
         install.assert_called_once()
 
     @unittest.skipUnless(os.name == 'posix', 'requires Unix process groups')
-    def test_download_deadline_kills_a_helper_that_keeps_stderr_open(self):
+    def test_download_deadline_cleans_up_a_lingering_helper_after_success(self):
         # The child inherits stderr and would otherwise keep the pipe open after APT exits.
         command = [sys.executable, '-c',
                    "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
                    "'import time; time.sleep(10)'])"]
         started = deps.time.monotonic()
-        with self.assertRaises(deps.RetryableAptError):
-            deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=0.5)
+        deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=0.5)
         self.assertLess(deps.time.monotonic() - started, 5)
 
 
