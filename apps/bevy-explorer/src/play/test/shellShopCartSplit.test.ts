@@ -129,7 +129,8 @@ function world(opts: { authorize?: (body: { items: { usdPriceCents: number; cred
     reportCreditSubmission: () => ({ recorded: 1 })
   })
   const wallet = createFakeWallet({ account: BUYER })
-  return { chain, relay, shop, wallet, storage: memoryStorage(), txs, onChain, evidence, clock: { now: 1_000_000 } }
+  // `price`: the store's live price, as the chain reads it at review; `cartSplit`: the rollout, as the page reads it now.
+  return { chain, relay, shop, wallet, storage: memoryStorage(), txs, onChain, evidence, clock: { now: 1_000_000 }, price: { wei: PRICE }, rollout: { cartSplit: true } }
 }
 
 function page(
@@ -160,7 +161,7 @@ function page(
       fetchItem: async (contract, itemId) => ({ id: `listing-${itemId}`, name: `Item ${itemId}`, creator: BOOK.creator, contractAddress: contract, itemId, chainId: 137, rarity: 'epic', category: 'wearable', wearableCategory: 'upper_body', available: 10 }) as unknown as CatalogItem,
       offers: () => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, offerFor(q.asset, session)])),
       balance: async () => ({ balanceCents: cents as UsdCents, credits: Math.floor(cents / 10) }),
-      resolvers: () => ({ trade: async () => null, store: async () => ({ priceWei: PRICE, available: 10 }) }),
+      resolvers: () => ({ trade: async () => null, store: async () => ({ priceWei: w.price.wei, available: 10 }) }),
       reader: () => w.chain,
       primeFlags: async () => {},
       claim: async () => () => {},
@@ -179,7 +180,7 @@ function page(
       manaEvidence: () => w.evidence,
       manaInWorld: () => true,
       creditsManaSplit: () => true,
-      creditsManaCartSplit: () => opts.cartSplit ?? true,
+      creditsManaCartSplit: () => opts.cartSplit ?? w.rollout.cartSplit,
       locks: () => locks,
       manaBalance: async () => opts.manaBalance ?? 40n * WEI,
       ...opts.services
@@ -320,9 +321,10 @@ describe('a cart paid with Credits and MANA together', () => {
       expect(held.view).toMatchObject({ retry: true, message: expect.stringContaining("didn't finish") })
       expect(authorizations(w)).toHaveLength(2)
       expect(w.relay.posts).toHaveLength(0)
-      // TRY AGAIN closes the old plan to spending, for good, and reads the terms anew; its unknown part stays unknown.
+      // TRY AGAIN closes the old plan to spending, for good; what is left is bought from a fresh look at the cart. Its unknown
+      // part stays unknown.
       held.handlers.onRetry?.()
-      await vi.waitFor(() => expect(again.shown.filter((s) => s.view.step === 'method')).toHaveLength(2))
+      await vi.waitFor(() => expect(again.shown.at(-1)?.view).toMatchObject({ step: 'failed', message: expect.stringContaining('Open your cart again') }))
       const old = ledgerOf(w).plan(BUYER, plan.planId)!
       expect(old.closed).toMatchObject({ reason: 'replaced' })
       expect(old.parts[0].state).toBe('authUnknown')
@@ -388,6 +390,133 @@ describe('a cart paid with Credits and MANA together', () => {
     })
   })
 
+  describe('what each confirmation stands for', () => {
+    it('names only the part’s own lines in the first part’s receipt, live and after a reload', async () => {
+      // The split part (item 8) runs as the operation the dialog opened with: its receipt names item 8 alone.
+      const w = world()
+      const p = page(w)
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      const first = plan.parts[0]
+      expect(first.items).toEqual([{ contract: CONTRACT, itemId: String(BOTH_B), quantity: 1 }])
+      const live = lastEvents(p.events).find((e) => e.operation === first.opId)!
+      expect(live.items).toEqual(first.items)
+      expect(live.cartReceipt?.items).toEqual(first.items)
+      const reloaded = (await page(w).shell.request('shop.status', { operation: first.opId })) as ShopItemOperation
+      expect(reloaded.items).toEqual(first.items)
+      expect(reloaded.cartReceipt?.items).toEqual(first.items)
+    })
+
+    it('refuses another tab’s confirmation of terms read before part of the cart was bought, and buys a fresh look at it', async () => {
+      const w = world()
+      const shared = createFakeLocks()
+      const a = page(w, { creditsCents: 120, services: { locks: () => shared } })
+      const b = page(w, { creditsCents: 120, services: { locks: () => shared } })
+      await a.open([BOTH_A, MANA_ONLY])
+      await b.open([BOTH_A, MANA_ONLY])
+      const [ma, mb] = [await a.until('method'), await b.until('method')]
+      w.clock.now += 1000
+      ma.handlers.onPay?.('split')
+      await a.until('success')
+      for (const e of lastEvents(a.events).filter((x) => x.state === 'succeeded')) await a.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: e.operation })
+      mb.handlers.onPay?.('split')
+      expect((await b.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart changed') })
+      expect(authorizations(w)).toHaveLength(1)
+      // The buyer adds them again: a fresh look at the cart buys them.
+      w.clock.now += 1000
+      const again = page(w, { creditsCents: 120, services: { locks: () => shared } })
+      await again.open([BOTH_A, MANA_ONLY])
+      ;(await again.until('method')).handlers.onPay?.('split')
+      await again.until('success')
+      expect(authorizations(w)).toHaveLength(2)
+    })
+
+    it('holds every way to pay for items the cart still owes an answer for, with the rollout off too, and says their receipts again', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const relayed = w.relay.posts.length
+      w.rollout.cartSplit = false
+      w.clock.now += 1000
+      // Item 7 (owed) beside item 8: Credits or MANA would each pay the whole cart.
+      for (const method of ['mana', 'credits'] as const) {
+        const other = page(w, { creditsCents: 5000 })
+        await other.open([BOTH_A, BOTH_B])
+        const m = await other.until('method')
+        const said = other.events.length
+        m.handlers.onPay?.(method)
+        expect((await other.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart still has to take out') })
+        // Both bought parts' receipts are said again, unacknowledged, for the HUD to take them out.
+        const again = other.events.slice(said).map((e) => e as ShopItemOperation).filter((e) => e.cartReceipt && !e.cartReceipt.acked)
+        expect(again).toHaveLength(2)
+      }
+      expect(w.relay.posts).toHaveLength(relayed)
+      expect(authorizations(w)).toHaveLength(1)
+    })
+
+    it('starts nothing when the rollout was turned off after the terms were shown', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      const m = await p.until('method')
+      w.rollout.cartSplit = false
+      m.handlers.onPay?.('split')
+      expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining('isn’t available right now') })
+      expect(authorizations(w)).toHaveLength(0)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+
+    it('refuses a split whose sale price moved by a wei, even where the gap rounds the same', async () => {
+      const w = world()
+      const p = page(w)
+      await p.open([BOTH_A, BOTH_B])
+      const m = await p.until('method')
+      w.price.wei = (BigInt(PRICE) - 1n).toString()
+      m.handlers.onPay?.('split')
+      expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining('The price changed') })
+      expect(authorizations(w)).toHaveLength(0)
+      expect(w.relay.posts).toHaveLength(0)
+    })
+  })
+
+  describe('when its record can’t be read', () => {
+    it('admits nothing while an earlier plan can’t be read', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      // The earlier plan's key now reads as garbage; storage itself still takes writes.
+      w.storage.setItem(`dcl-inworld-shop:record:cart-split-v1:${BUYER}:${plan.planId}`, '{not json')
+      const next = page(w, { creditsCents: 120 })
+      await next.open([BOTH_A, BOTH_B])
+      ;(await next.until('method')).handlers.onPay?.('split')
+      expect((await next.until('failed')).view).toMatchObject({ message: expect.stringContaining("couldn't read its record") })
+      expect(authorizations(w)).toHaveLength(1)
+    })
+
+    it('holds a new plan back on an earlier plan whose parts it says never started but whose receipts say were bought', async () => {
+      const w = world()
+      const ledger = ledgerOf(w)
+      const planId = '0f0e0d0c-3333-4000-8000-000000000001'
+      const opId = '0f0e0d0c-3333-4000-8000-000000000002'
+      const items = [{ contract: CONTRACT, itemId: '7', quantity: 1 }]
+      ledger.savePlan({ v: 1, planId, buyer: BUYER, credits: 12, manaWei: '0', parts: [{ kind: 'credits', opId, operationId: '0f0e0d0c-3333-4000-8000-000000000003', items, terms: 'credits', state: 'planned' }], createdAt: 1, updatedAt: 1 })
+      ledger.saveReceipt(BUYER, { v: 1, operation: opId, planId, part: 0, items, boughtAt: 2 })
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart still has to take out') })
+      expect(ledgerOf(w).plan(BUYER, planId)?.closed).toBeUndefined()
+      expect(authorizations(w)).toHaveLength(0)
+    })
+  })
+
   describe('when the cart answers', () => {
     it('keeps the cart’s acknowledgement of a bought part once, and says it again with its receipt acknowledged', async () => {
       const w = world()
@@ -422,6 +551,8 @@ describe('a cart paid with Credits and MANA together', () => {
       ;(await next.until('method')).handlers.onPay?.('split')
       expect((await next.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart still has to take out') })
       for (const e of bought) await next.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: e.operation })
+      // The buyer adds them again, later: a fresh look at the cart.
+      w.clock.now += 1000
       const third = page(w, { creditsCents: 120 })
       await third.open([BOTH_A, MANA_ONLY])
       ;(await third.until('method')).handlers.onPay?.('split')
@@ -452,12 +583,74 @@ describe('a cart paid with Credits and MANA together', () => {
       await p.until('success')
       const [plan] = plansOf(w)
       const ledger = ledgerOf(w)
-      // 25 other settled purchases, past what the ledger keeps (20).
+      // 25 other settled purchases after it, past what the ledger keeps (20).
       for (let i = 0; i < 25; i++) {
         const id = `0f0e0d0c-1111-4000-8000-${String(i).padStart(12, '0')}`
-        ledger.save({ id, buyer: BUYER, items: [{ contract: CONTRACT, itemId: '7', quantity: 1 }], state: 'succeeded', createdAt: i, updatedAt: i })
+        const at = w.clock.now + 1000 + i
+        ledger.save({ id, buyer: BUYER, items: [{ contract: CONTRACT, itemId: '7', quantity: 1 }], state: 'succeeded', createdAt: at, updatedAt: at })
       }
       for (const part of plan.parts) expect(ledger.saved(BUYER, part.opId)?.state).toBe('succeeded')
+    })
+
+    it('still says and answers an owed receipt after an older build dropped the part’s own record', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      // A build from before plans prunes by its own count: it drops the parts' records (every key it knows for them).
+      for (const part of plan.parts) for (const kind of ['v1', 'mana-v1', 'split-v1', 'kept-v1']) w.storage.removeItem(`dcl-inworld-shop:record:${kind}:${BUYER}:${part.opId}`)
+      const reopened = page(w, { creditsCents: 120 })
+      const listed = (await reopened.shell.request('shop.status', undefined)) as ShopItemOperation[]
+      const receipts = listed.filter((e) => e.cartReceipt)
+      expect(receipts.map((e) => e.operation).sort()).toEqual(plan.parts.map((part) => part.opId).sort())
+      for (const e of receipts) expect(e.cartReceipt).toMatchObject({ acked: false, items: plan.parts.find((part) => part.opId === e.operation)!.items })
+      for (const part of plan.parts) await reopened.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: part.opId })
+      expect(plan.parts.map((part) => ledgerOf(w).cartAck(BUYER, part.opId))).toEqual(['applied', 'applied'])
+    })
+
+    it('recovers a credit only the plan kept (the page went before the part’s own record held it) and gives it back', async () => {
+      const w = world()
+      const ledger = ledgerOf(w)
+      const planId = '0f0e0d0c-2222-4000-8000-000000000001'
+      const opId = '0f0e0d0c-2222-4000-8000-000000000002'
+      const salt = `0x${'7a'.repeat(32)}`
+      const at = w.clock.now
+      const items = [{ contract: CONTRACT, itemId: '7', quantity: 1 }]
+      expect(
+        ledger.savePlan({
+          v: 1,
+          planId,
+          buyer: BUYER,
+          credits: 12,
+          manaWei: PRICE,
+          parts: [
+            { kind: 'credits', opId, operationId: '0f0e0d0c-2222-4000-8000-000000000003', items, terms: 'credits', state: 'authorized', credit: { id: salt, expiresAt: Math.floor(Date.now() / 1000) + 900 } },
+            { kind: 'mana', opId: '0f0e0d0c-2222-4000-8000-000000000004', items: [{ contract: CONTRACT, itemId: '9', quantity: 1 }], terms: 'mana', state: 'planned' }
+          ],
+          createdAt: at,
+          updatedAt: at
+        })
+      ).toBe(true)
+      const key = { method: 'credits' as const, chainId: 137, contract: STORE, call: { kind: 'storeBuy' } }
+      expect(
+        ledger.save({
+          id: opId,
+          buyer: BUYER,
+          items,
+          state: 'processing',
+          cartSplit: { planId, part: 0 },
+          progress: { keyId: 'k', key, lineIds: ['l'], status: 'idle', creditIds: [], txHash: null, failure: null, updatedAt: at, attempts: 0 } as never,
+          createdAt: at,
+          updatedAt: at
+        })
+      ).toBe(true)
+      const reopened = page(w)
+      await reopened.shell.request('shop.status', undefined)
+      await vi.waitFor(() => expect(ledger.saved(BUYER, opId)?.state).toBe('cancelled'))
+      const released = w.shop.log.filter((q) => q.name === 'cancelCreditAuthorizations').map((q) => (q.body as { salts: string[] }).salts)
+      expect(released).toEqual([[salt]])
     })
   })
 })
