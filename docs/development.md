@@ -211,6 +211,25 @@ fallback to the world: if the imported build has no `movement-scene/`, that path
 the player cannot move. Import a current build again with either command above.
 `/play/app.html?mock=1` runs the HUD without the WebGPU engine.
 
+### Live files check
+
+`tooling/bevy-live-files.py` checks that a site serves the engine files of the build its
+`/play/sites-play.json` records. It downloads every `engine/` file the record lists twice: once
+with the `Accept-Encoding` Chrome sends (`gzip, deflate, br, zstd`), decoded, and once
+uncompressed, since a CDN keeps one copy per encoding. Each body's sha256 must equal the record's.
+In HTML files it first removes the Cloudflare Web Analytics beacon the edge adds. A file that
+differs, or one it cannot fetch or decode, exits 1; `--report <dir>` writes `results.json`
+(`differ`, `unchecked`) and `summary.md`. Decoding `br` needs the `brotli` package and `zstd`
+Python 3.14.
+
+```sh
+python3 tooling/bevy-live-files.py --base-url https://dcl.dev --report report
+```
+
+`.github/workflows/bevy-explorer-live-files.yml` runs it every hour, or by hand with another
+base URL, on a hosted runner with no secret. A file that differs opens one issue, or comments on
+the open one; a check that could not run does the same on an issue of its own.
+
 ### A scene as its owner
 
 Preview refuses the signed requests of the admin tools (Cast, Stream, admins and bans). To try them,
