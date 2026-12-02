@@ -1404,3 +1404,36 @@ async fn a_blob_removed_after_the_probe_is_written_again() {
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+#[tokio::test]
+async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("checked-read").await;
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"checked"))
+        .await
+        .unwrap();
+    let checked = storage.check(HASH).await.unwrap().unwrap();
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    assert_eq!(checked.hash(), HASH);
+    assert!(checked.open().await.unwrap().is_some());
+    assert_eq!(
+        checked.retrieve().await.unwrap().unwrap(),
+        Bytes::from_static(b"checked")
+    );
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    for invalid in ["invalid", "../secret", ""] {
+        assert!(storage.check(invalid).await.is_err());
+        assert!(storage.open(invalid).await.unwrap().is_none());
+    }
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    pool.close().await;
+    assert!(matches!(
+        storage.check(HASH).await,
+        Err(StorageError::Authority(_))
+    ));
+    tokio::fs::remove_dir_all(tmp).await.unwrap();
+}

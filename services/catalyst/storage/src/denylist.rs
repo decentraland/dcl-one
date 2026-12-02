@@ -29,6 +29,8 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct Denylist {
     authority: std::sync::OnceLock<sqlx::PgPool>,
+    #[cfg(any(test, feature = "test-support"))]
+    authority_statements: std::sync::atomic::AtomicUsize,
     pub operator_reload: tokio::sync::Mutex<()>,
     pub camera_reload: tokio::sync::Mutex<()>,
     ids: RwLock<HashSet<String>>,
@@ -44,6 +46,12 @@ struct OperatorIds {
 }
 
 impl Denylist {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn authority_statement_count(&self) -> usize {
+        self.authority_statements
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Bind the shared SQL authority before serving requests. Remote lists remain
     /// independently sourced; local snapshots still serve metadata projections.
     pub fn bind_authority(&self, pool: sqlx::PgPool) {
@@ -53,12 +61,25 @@ impl Denylist {
     /// The SQL statement is the moderation read boundary. A failed authority read
     /// must never be treated as permission to hand out bytes or redirect to them.
     pub async fn contains_authoritative(&self, id: &str) -> sqlx::Result<bool> {
+        self.contains_any_authoritative(&[id], &[]).await
+    }
+
+    pub(crate) async fn contains_any_authoritative(
+        &self,
+        ids: &[&str],
+        pointers: &[&str],
+    ) -> sqlx::Result<bool> {
         let Some(pool) = self.authority.get() else {
-            return Ok(self.contains(id));
+            return Ok(ids.iter().any(|id| self.contains(id))
+                || pointers
+                    .iter()
+                    .any(|pointer| self.denies_pointer(&pointer.to_lowercase())));
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             let mut tx = pool.begin().await?;
-            let denied = self.contains_in_transaction(&mut tx, id, false).await?;
+            let denied = self
+                .contains_in_transaction(&mut tx, ids, pointers, false)
+                .await?;
             tx.commit().await?;
             Ok(denied)
         })
@@ -78,10 +99,12 @@ impl Denylist {
         }
         tokio::time::timeout(Duration::from_secs(5), async {
             if conn.is_in_transaction() {
-                self.contains_in_transaction(conn, id, true).await
+                self.contains_in_transaction(conn, &[id], &[], true).await
             } else {
                 let mut tx = conn.begin().await?;
-                let denied = self.contains_in_transaction(&mut tx, id, false).await?;
+                let denied = self
+                    .contains_in_transaction(&mut tx, &[id], &[], false)
+                    .await?;
                 tx.commit().await?;
                 Ok(denied)
             }
@@ -93,7 +116,8 @@ impl Denylist {
     async fn contains_in_transaction(
         &self,
         conn: &mut sqlx::PgConnection,
-        id: &str,
+        ids: &[&str],
+        pointers: &[&str],
         restore: bool,
     ) -> sqlx::Result<bool> {
         // The server must finish even if a request drops its future. Keep any
@@ -105,20 +129,45 @@ impl Denylist {
                       ELSE LEAST(EXTRACT(EPOCH FROM value::interval) * 1000, 2000)::bigint::text || 'ms' END,
                  true) FROM prior",
         ).fetch_one(&mut *conn).await?;
-        let denied: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM content.denylist WHERE id = $1)
-                 OR EXISTS (SELECT 1 FROM camera_reel.withheld_blobs WHERE hash = $1)",
-        )
-        .bind(id)
-        .fetch_one(&mut *conn)
-        .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        self.authority_statements
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let denied: bool = if pointers.is_empty() {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM content.denylist WHERE id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM camera_reel.withheld_blobs WHERE hash = ANY($1))",
+            )
+            .bind(ids)
+            .fetch_one(&mut *conn)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM content.denylist WHERE id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM camera_reel.withheld_blobs WHERE hash = ANY($1))
+                     OR EXISTS (SELECT 1 FROM content.denylist WHERE lower(id) = ANY($2))",
+            )
+            .bind(ids)
+            .bind(
+                pointers
+                    .iter()
+                    .map(|pointer| pointer.to_lowercase())
+                    .collect::<Vec<_>>(),
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        };
         if restore {
             sqlx::query("SELECT set_config('statement_timeout', $1, true)")
                 .bind(previous)
                 .execute(conn)
                 .await?;
         }
-        Ok(denied || self.remote.read().values().any(|ids| ids.contains(id)))
+        Ok(denied
+            || self
+                .remote
+                .read()
+                .values()
+                .any(|remote| ids.iter().any(|id| remote.contains(*id))))
     }
 
     pub fn contains(&self, id: &str) -> bool {

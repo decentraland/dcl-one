@@ -570,10 +570,12 @@ impl ItemsComponent {
         if !self.uploaded_content_exists(hash).await? {
             return Ok(None);
         }
-        self.blobs
-            .open(hash)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))
+        self.blobs.open(hash).await.map_err(|error| match error {
+            crate::storage::StorageError::Authority(_) => {
+                ApiError::http(503, "content authority temporarily unavailable")
+            }
+            other => ApiError::internal(other.to_string()),
+        })
     }
 }
 

@@ -746,13 +746,27 @@ pub async fn update_image_visibility(
     Ok(StatusCode::OK.into_response())
 }
 
+fn authority_unavailable(error: sqlx::Error) -> ApiError {
+    tracing::warn!(%error, "photo authority unavailable");
+    ApiError::ServiceUnavailable("image temporarily unavailable".into())
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\'))
+}
+
 /// Filename aliases resolve a live photo before redirecting. Other object names
 /// preserve the bucket redirect contract. Both paths enforce blob authority.
 pub async fn get_image(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if image_id.is_empty() || image_id.bytes().any(|b| b.is_ascii_control()) {
+    if !valid_image_name(&image_id) {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     // A hash this node withholds (rejected, deleted or denied) is never sent
@@ -761,7 +775,7 @@ pub async fn get_image(
         .denylist
         .contains_authoritative(&image_id)
         .await
-        .unwrap_or(true)
+        .map_err(authority_unavailable)?
     {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
@@ -774,13 +788,13 @@ pub async fn get_image(
             .db
             .image_blob_for_name(&image_id)
             .await
-            .map_err(|e| ApiError::Internal(format!("photo authority: {e}")))?
+            .map_err(authority_unavailable)?
             .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
         if state
             .denylist
             .contains_authoritative(&blob.hash)
             .await
-            .unwrap_or(true)
+            .map_err(authority_unavailable)?
         {
             return Err(ApiError::NotFound("image not found".to_string()));
         }
@@ -799,13 +813,16 @@ pub async fn get_image(
                 && url.fragment().is_none()
         })
         .map(|url| url.to_string().trim_end_matches('/').to_owned());
-    let location = match bucket_url {
-        Some(bucket_url) => format!("{bucket_url}/{image_id}"),
-        None => format!(
-            "{}/api/files/{image_id}",
-            state.settings.api_url.trim_end_matches('/')
-        ),
-    };
+    let base = bucket_url
+        .unwrap_or_else(|| format!("{}/api/files", state.settings.api_url.trim_end_matches('/')));
+    let mut location =
+        url::Url::parse(&base).map_err(|_| ApiError::Internal("invalid image origin".into()))?;
+    location
+        .path_segments_mut()
+        .map_err(|_| ApiError::Internal("invalid image origin".into()))?
+        .pop_if_empty()
+        .push(&image_id);
+    let location = location.to_string();
     Ok((
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -820,31 +837,23 @@ pub async fn get_image_bytes(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
+    if !valid_image_name(&image_id) {
+        return Err(ApiError::NotFound("image not found".to_string()));
+    }
     let image_blob = state
         .db
         .image_blob_for_name(&image_id)
         .await
-        .map_err(|e| {
-            tracing::error!("failed to resolve image bytes: {e}");
-            ApiError::NotFound("image not found".to_string())
-        })?
+        .map_err(authority_unavailable)?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    if state
-        .denylist
-        .contains_authoritative(&image_blob.hash)
-        .await
-        .unwrap_or(true)
-    {
-        return Err(ApiError::NotFound("image not found".to_string()));
-    }
-
     let bytes = state
         .storage
         .retrieve(&image_blob.hash)
         .await
-        .map_err(|e| match e {
-            StorageError::InvalidId(_) | StorageError::PathTraversal(_) => {
-                ApiError::BadRequest(format!("invalid image id: {e}"))
+        .map_err(|error| match error {
+            StorageError::Authority(error) => authority_unavailable(error),
+            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+                ApiError::BadRequest(format!("invalid image id: {error}"))
             }
             other => ApiError::Internal(format!("failed to read image: {other}")),
         })?
@@ -926,11 +935,14 @@ pub async fn get_metadata(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
+    if !valid_image_name(&image_id) {
+        return Err(ApiError::NotFound("image not found".into()));
+    }
     if state
         .denylist
         .contains_authoritative(&image_id)
         .await
-        .unwrap_or(true)
+        .map_err(authority_unavailable)?
     {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
@@ -940,10 +952,10 @@ pub async fn get_metadata(
             tracing::debug!("couldn't decode image metadata: {source:?}");
             return Err(ApiError::Internal("couldn't decode image".to_string()));
         }
-        Err(e) => {
-            tracing::debug!("image not found: {e:?}");
+        Err(sqlx::Error::RowNotFound) => {
             return Err(ApiError::NotFound("image not found".to_string()));
         }
+        Err(error) => return Err(authority_unavailable(error)),
     };
 
     if db_image.review_status == "rejected" {

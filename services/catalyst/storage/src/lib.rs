@@ -49,7 +49,7 @@ pub mod gc;
 pub mod upload_spool;
 
 use content::set_times_to_now;
-pub use content::{FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
+pub use content::{CheckedContent, FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
 pub use denylist::Denylist;
 pub use file_ids::FileIds;
 

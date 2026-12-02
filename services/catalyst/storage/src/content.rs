@@ -50,6 +50,32 @@ pub struct Storage {
     hard_link: fn(&Path, &Path) -> std::io::Result<()>,
 }
 
+/// A successful moderation read for one response's blob and owning entity.
+/// Fields are private: only Storage can grant this read, bound to its own hash.
+pub struct CheckedContent<'a> {
+    storage: &'a Storage,
+    hash: &'a str,
+}
+
+impl CheckedContent<'_> {
+    pub fn hash(&self) -> &str {
+        self.hash
+    }
+
+    /// A read-through must use the same store that granted the read.
+    pub fn belongs_to(&self, storage: &Storage) -> bool {
+        std::ptr::eq(self.storage, storage)
+    }
+
+    pub async fn open(&self) -> Result<Option<OpenedContent>, StorageError> {
+        self.storage.open_checked(self.hash).await
+    }
+
+    pub async fn retrieve(&self) -> Result<Option<Bytes>, StorageError> {
+        self.storage.retrieve_checked(self.hash).await
+    }
+}
+
 impl Storage {
     /// `root` is `STORAGE_ROOT_FOLDER`; blobs live under `<root>/contents/<shard>/<cid>`, the tree
     /// the nginx `X-Accel-Redirect` alias serves from. Creates the tree; opening it sweeps nothing
@@ -188,11 +214,47 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn retrieve(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
-        if self.denylist.contains_authoritative(hash).await? {
+    /// Validate before SQL, then establish one authority boundary for this response.
+    pub async fn check<'a>(
+        &'a self,
+        hash: &'a str,
+    ) -> Result<Option<CheckedContent<'a>>, StorageError> {
+        self.check_of(hash, &[], &[]).await
+    }
+
+    /// Check the blob, its owning entity ids and pointers in one authority statement.
+    pub async fn check_of<'a>(
+        &'a self,
+        hash: &'a str,
+        entities: &[&str],
+        pointers: &[&str],
+    ) -> Result<Option<CheckedContent<'a>>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
+        let mut ids = Vec::with_capacity(entities.len() + 1);
+        ids.push(hash);
+        for entity in entities {
+            if !ids.contains(entity) {
+                ids.push(entity);
+            }
+        }
+        if self
+            .denylist
+            .contains_any_authoritative(&ids, pointers)
+            .await?
+        {
             return Ok(None);
         }
-        self.retrieve_checked(hash).await
+        Ok(Some(CheckedContent {
+            storage: self,
+            hash,
+        }))
+    }
+
+    pub async fn retrieve(&self, hash: &str) -> Result<Option<Bytes>, StorageError> {
+        match self.check(hash).await? {
+            Some(checked) => checked.retrieve().await,
+            None => Ok(None),
+        }
     }
 
     /// Read with the caller's held database session, without another pool checkout.
@@ -201,6 +263,7 @@ impl Storage {
         conn: &mut sqlx::PgConnection,
         hash: &str,
     ) -> Result<Option<Bytes>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative_on(conn, hash).await? {
             return Ok(None);
         }
@@ -225,10 +288,10 @@ impl Storage {
         entity_id: &str,
         hash: &str,
     ) -> Result<Option<Bytes>, StorageError> {
-        if self.denylist.contains_authoritative(entity_id).await? {
-            return Ok(None);
+        match self.check_of(hash, &[entity_id], &[]).await? {
+            Some(checked) => checked.retrieve().await,
+            None => Ok(None),
         }
-        self.retrieve(hash).await
     }
 
     pub async fn exist(&self, hash: &str) -> Result<bool, StorageError> {
@@ -323,9 +386,14 @@ impl Storage {
     /// A non-canonical id is a miss here (the HTTP layer answers 404 for it), where the point
     /// methods above reject it as [`StorageError::InvalidId`].
     pub async fn open(&self, hash: &str) -> Result<Option<OpenedContent>, StorageError> {
-        if self.denylist.contains_authoritative(hash).await? {
-            return Ok(None);
+        match self.check(hash).await {
+            Ok(Some(checked)) => checked.open().await,
+            Ok(None) | Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => Ok(None),
+            Err(error) => Err(error),
         }
+    }
+
+    async fn open_checked(&self, hash: &str) -> Result<Option<OpenedContent>, StorageError> {
         let path = match resolve_file_path(&self.root, hash) {
             Ok(path) => path,
             Err(StorageError::InvalidId(_)) | Err(StorageError::PathTraversal(_)) => {
@@ -352,6 +420,7 @@ impl Storage {
         start: u64,
         end: u64,
     ) -> Result<Option<Bytes>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
@@ -366,6 +435,7 @@ impl Storage {
         start: u64,
         end: u64,
     ) -> Result<Option<Bytes>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative_on(conn, hash).await? {
             return Ok(None);
         }
@@ -393,6 +463,7 @@ impl Storage {
     }
 
     pub async fn file_info(&self, hash: &str) -> Result<Option<FileInfo>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
@@ -405,6 +476,7 @@ impl Storage {
         conn: &mut sqlx::PgConnection,
         hash: &str,
     ) -> Result<Option<FileInfo>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative_on(conn, hash).await? {
             return Ok(None);
         }
@@ -421,6 +493,7 @@ impl Storage {
 
     /// The on-disk path of a present id, under the same miss-vs-fault rules as [`exist`](Self::exist).
     pub async fn file_path(&self, hash: &str) -> Result<Option<PathBuf>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
@@ -433,6 +506,7 @@ impl Storage {
         conn: &mut sqlx::PgConnection,
         hash: &str,
     ) -> Result<Option<PathBuf>, StorageError> {
+        resolve_file_path(&self.root, hash)?;
         if self.denylist.contains_authoritative_on(conn, hash).await? {
             return Ok(None);
         }

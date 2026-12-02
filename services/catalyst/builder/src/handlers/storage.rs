@@ -33,13 +33,19 @@ pub async fn get_storage_content(
     Path(hash): Path<String>,
     Query(params): Query<ContentParams>,
 ) -> Response {
-    if state
-        .denylist
-        .contains_authoritative(&hash)
-        .await
-        .unwrap_or(true)
-    {
+    if !is_valid_content_hash(&hash) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    match state.denylist.contains_authoritative(&hash).await {
+        Ok(true) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response();
+        }
+        Ok(false) => {}
     }
     if is_canonical_cid(&hash) {
         match state.items.open_uploaded_content(&hash).await {
@@ -69,7 +75,13 @@ pub async fn get_storage_content(
                 return resp;
             }
             Ok(None) => {}
-            Err(error) => return error.into_response(),
+            Err(error) => {
+                let mut response = error.into_response();
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return response;
+            }
         }
     }
     let Some(bucket) = state.settings.content_bucket_url.as_deref() else {
@@ -112,14 +124,19 @@ pub async fn head_storage_content_exists(
     Path(hash): Path<String>,
     Query(params): Query<ContentParams>,
 ) -> Response {
-    if !is_valid_content_hash(&hash)
-        || state
-            .denylist
-            .contains_authoritative(&hash)
-            .await
-            .unwrap_or(true)
-    {
+    if !is_valid_content_hash(&hash) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    match state.denylist.contains_authoritative(&hash).await {
+        Ok(true) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response();
+        }
+        Ok(false) => {}
     }
 
     match state.items.uploaded_content_exists(&hash).await {

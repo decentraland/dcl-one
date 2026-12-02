@@ -60,13 +60,23 @@ fn upstream_failure(hash: &str, e: &UpstreamError) -> Response {
 /// bucket, by hash; a hash the node withholds (a rejected or deleted
 /// camera-reel photo, `content::Denylist`) is a 404 like a miss.
 pub async fn get_content(State(state): State<SharedState>, Path(hash): Path<String>) -> Response {
-    if state
-        .denylist
-        .contains_authoritative(&hash)
-        .await
-        .unwrap_or(true)
-    {
-        return ApiError::not_found(format!("no builder item content for {hash}")).into_response();
+    if !dcl_auth::is_canonical_cid(&hash) {
+        return ApiError::bad_request("hash is not a canonical CID").into_response();
+    }
+    match state.denylist.contains_authoritative(&hash).await {
+        Ok(true) => {
+            return ApiError::not_found(format!("no builder item content for {hash}"))
+                .into_response();
+        }
+        Err(_) => {
+            let mut response =
+                ApiError::http(503, "content authority temporarily unavailable").into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
+        Ok(false) => {}
     }
     let content = match state.catalog.content(&hash).await {
         Ok(c) => c,
@@ -82,6 +92,17 @@ pub async fn get_content(State(state): State<SharedState>, Path(hash): Path<Stri
             return upstream_failure(&hash, &e);
         }
         Err(ContentError::Io(e)) => {
+            if matches!(
+                e.downcast_ref::<crate::storage::StorageError>(),
+                Some(crate::storage::StorageError::Authority(_))
+            ) {
+                let mut response = ApiError::http(503, "content authority temporarily unavailable")
+                    .into_response();
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return response;
+            }
             tracing::error!(error = %e, hash, "builder content store read failed");
             return ApiError::internal("builder content store read failed").into_response();
         }
