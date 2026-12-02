@@ -1514,6 +1514,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   where the store's per-entry records would need a schema and a migration for a queue that only
   ever holds what is still unsent (`crates/analytics/README.md`).
 
+- **A desktop quit waits up to 2 s for the analytics queue.** The queue's exit write
+  (`platform::write_state_file_at_exit`) blocks the `Last` system that sees `AppExit` until the
+  pending write and the final one finish, for 2 s at most; with `ffmpeg`, `join_av_threads` in
+  `main.rs` then waits up to 2 s more, so a quit can take 4 s. Without the wait, events from the
+  last second before a quit are lost on every quit, not only on a crash. The web has no such wait
+  (`crates/analytics/README.md`).
+
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

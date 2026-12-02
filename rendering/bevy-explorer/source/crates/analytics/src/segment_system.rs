@@ -128,7 +128,7 @@ impl QueuedEvent {
     ) -> Result<Self, serde_json::Error> {
         let happened_at = match event {
             SegmentEvent::Page { timestamp, .. } => DateTime::parse_from_rfc3339(timestamp)
-                .map(|at| at.to_utc())
+                .map(|at| at.to_utc().min(queued_at))
                 .unwrap_or(queued_at),
             _ => queued_at,
         };
@@ -217,6 +217,8 @@ const REJECTIONS_PER_LOG: u32 = 30;
 const QUEUE_FILE: &str = "analytics-queue.json";
 /// A changed queue is written at most this often: what a crash loses.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest wait between writes that keep failing (a full disk or quota).
+const SAVE_BACKOFF_LIMIT: Duration = Duration::from_secs(60);
 /// Reads of the queue file before giving up, and the pause between them: another instance can
 /// hold a file briefly (the web's sync access handles are exclusive in some browsers).
 const QUEUE_READ_ATTEMPTS: u32 = 3;
@@ -343,10 +345,10 @@ impl SegmentMetricsEvents {
         // the cap drops the oldest, restored ones first
         let over_cap = (saved.len() + queued_now.len()).saturating_sub(MAX_QUEUED_EVENTS);
         self.restored = Some(saved.len().saturating_sub(over_cap));
+        // `push` marks the queue unsaved; with nothing restored or queued there is nothing to write
         for queued in saved.into_iter().chain(queued_now) {
             self.push(queued);
         }
-        self.unsaved = true;
     }
 
     /// The queue file's contents: the batch in flight, then the queue.
@@ -509,7 +511,8 @@ fn restore_queue(
 
 /// Writes the changed queue to the queue file once the terms are accepted (before, the queue stays
 /// in memory, as nothing of a run that never accepts them is kept), one write at a time and at most
-/// once a [`SAVE_INTERVAL`]. A failed write is tried again. On exit it hands the pending write and
+/// once a [`SAVE_INTERVAL`]. A failed write is tried again, waiting twice as long after each
+/// consecutive failure, up to [`SAVE_BACKOFF_LIMIT`]. On exit it hands the pending write and
 /// what is left to `platform::write_state_file_at_exit`, which bounds the wait. In `Last`, to see
 /// an `AppExit` sent in any schedule before it.
 fn save_queue(
@@ -547,7 +550,7 @@ fn save_queue(
         || file.write.is_some()
         || file
             .last_write
-            .is_some_and(|at| time.elapsed() - at < SAVE_INTERVAL)
+            .is_some_and(|at| time.elapsed() - at < file.save_interval())
     {
         return;
     }
@@ -571,6 +574,8 @@ struct QueueFile {
     last_write: Option<Duration>,
     /// Failed writes, pacing the log: a full disk or quota fails every one.
     failures: u32,
+    /// Failed writes since the latest that succeeded, backing the next one off.
+    failures_in_a_row: u32,
 }
 
 impl QueueFile {
@@ -585,12 +590,24 @@ impl QueueFile {
         }
     }
 
+    /// The wait after the latest write: [`SAVE_INTERVAL`], doubled for each failure in a row, up
+    /// to [`SAVE_BACKOFF_LIMIT`].
+    fn save_interval(&self) -> Duration {
+        SAVE_INTERVAL
+            .saturating_mul(1 << self.failures_in_a_row.min(6))
+            .min(SAVE_BACKOFF_LIMIT)
+    }
+
     /// Records a write's outcome; `false` when it failed and the queue is still unsaved.
     fn finish_write(&mut self, result: std::io::Result<()>) -> bool {
         match result {
-            Ok(()) => true,
+            Ok(()) => {
+                self.failures_in_a_row = 0;
+                true
+            }
             Err(e) => {
                 self.failures += 1;
+                self.failures_in_a_row += 1;
                 if self.failures == 1 || self.failures.is_multiple_of(WRITE_FAILURES_PER_LOG) {
                     warn!(
                         "can't write the analytics queue ({} failed writes so far): {e}",
@@ -1270,14 +1287,44 @@ pub(crate) mod tests {
         assert!(metrics.events.is_empty());
     }
 
-    // A failed write leaves the queue unsaved, for the next write to retry; each failure counts.
+    // A page timestamp ahead of the clock counts as queued now, so the horizon still applies.
+    #[test]
+    fn a_page_timestamp_in_the_future_counts_from_when_it_was_queued() {
+        let queued_at = Utc::now();
+        let event = SegmentEvent::Page {
+            name: "Screen Viewed".into(),
+            properties: serde_json::Map::new(),
+            timestamp: (queued_at + chrono::Duration::days(30)).to_rfc3339(),
+        };
+        let queued = QueuedEvent::new(&event, &common(), "id".into(), queued_at).unwrap();
+        assert_eq!(queued.happened_at, queued_at);
+    }
+
+    // A failed write leaves the queue unsaved, for the next write to retry after a wait that
+    // doubles with each failure in a row, up to a limit; each failure counts.
     #[test]
     fn a_failed_write_leaves_the_queue_unsaved() {
         let mut file = QueueFile::default();
+        assert_eq!(file.save_interval(), SAVE_INTERVAL);
         assert!(!file.finish_write(Err(std::io::ErrorKind::Other.into())));
         assert_eq!(file.failures, 1);
+        assert_eq!(file.save_interval(), SAVE_INTERVAL * 2);
+        for _ in 0..10 {
+            file.finish_write(Err(std::io::ErrorKind::Other.into()));
+        }
+        assert_eq!(file.save_interval(), SAVE_BACKOFF_LIMIT);
         assert!(file.finish_write(Ok(())));
-        assert_eq!(file.failures, 1);
+        assert_eq!(file.failures, 11);
+        assert_eq!(file.save_interval(), SAVE_INTERVAL);
+    }
+
+    // A run with nothing restored and nothing queued has nothing to write.
+    #[test]
+    fn an_empty_restore_leaves_nothing_to_save() {
+        let mut metrics = SegmentMetricsEvents::default();
+        metrics.restore(Vec::new(), Utc::now());
+        assert_eq!(metrics.restored, Some(0));
+        assert!(!metrics.unsaved);
     }
 
     // Before the terms are accepted nothing is written: the queue stays unsaved in memory.

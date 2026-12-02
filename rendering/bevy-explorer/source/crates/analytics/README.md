@@ -43,13 +43,14 @@ natively in the config directory by an atomic rename; on the web in the origin's
 system, which has no atomic replace, as two framed slots written in turn, the newest whole one read
 back, so a write cut short by a closing tab leaves the previous one. Natively a quit waits for the
 pending write and writes what is left, for 2 s at most; the web has no last frame to rely on, so
-there the latest write is what the next run reads. A run reads the file, off the frame, before it
-sends or saves anything; its events go ahead of the run's own, under the same 2000 cap, without
+there the latest write is what the next run reads. A run reads the file in a task (on a background
+thread natively; between frames on the web's engine thread) before it sends or saves anything; its events go ahead of the run's own, under the same 2000 cap, without
 those already older than 36 h, and a batch that was in flight goes out again under its `messageId`s.
-A file left with nothing younger than 36 h is removed on that read, terms accepted or not, so
-nothing outlives the horizon on disk; before the terms are accepted nothing new is saved. A read
+A file left with nothing younger than 36 h is removed on that read, terms accepted or not, so an
+expired file stays on disk only until the client runs again; before the terms are accepted nothing new is saved. A read
 that fails three times, or has not answered in 5 s, turns saving off for that run rather than
-overwriting the file; a file cut short, damaged or not text is read as empty and overwritten. The
+overwriting the file; a write that fails is tried again after a wait that doubles with each failure
+in a row, up to a minute; a file cut short, damaged or not text is read as empty and overwritten. The
 debug panel's Analytics section shows the events restored, whether saving is `on`, `waiting` (for
 the read or the terms) or `off`, and the failed writes. Client events keep their
 `context.auth_chain` in the file: the public delegation, no key, so the node still accepts them on
