@@ -2,6 +2,7 @@
 // webapp/src/components/Modals/ClaimNameFatFingerModal/ClaimNameFatFingerModal.tsx (the re-entry gate),
 // catalyrst-v2 ui3/src/marketplace/workflows/MkClaimNameWizardView.tsx and pages/MkClaimNamePage.tsx (superseded)
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace sources). Licensed under the Apache License, Version 2.0.
+import { useReviewAttempts } from "../checkout/useReviewAttempts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -38,6 +39,7 @@ import {
 } from "./names";
 import { stashNameResume, clearNameResume } from "./resume";
 import { shopClient } from "../api/host";
+import styles from "@dcl/one-ui/apps/shop/ShopNameBuyModal.module.css";
 import "./names.css";
 
 type Rail = "credits" | "mana" | "mixed";
@@ -106,6 +108,8 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   const [txHash, setTxHash] = useState<string | null>(null);
   const [closedCredits, setClosedCredits] = useState(false);
   const started = useRef(false);
+  // The buyer's confirmation (`@shop/model/review`), begun on Buy and ended when the dialog goes.
+  const attempts = useReviewAttempts();
   const busy = phase === "completing";
 
   useEffect(() => {
@@ -130,6 +134,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   async function buy() {
     if (started.current || !matches || !chosenReady || !wallet.account) return;
     started.current = true;
+    const review = attempts.begin();
     setPhase("completing");
     setError(null);
     setStage("preparing");
@@ -138,6 +143,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         if (!wallet.provider || !wallet.signer) throw new Error("Connect your wallet to register with MANA.");
         const out = await registerNameWithEthereumMana({
           name,
+          review,
           buyer: wallet.signer,
           provider: wallet.provider,
           sessionKind: wallet.session.kind,
@@ -160,6 +166,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         if (quoted === null) throw new Error("The Credits price is unavailable right now.");
         const out = await registerNameWithUsdCredits({
           name,
+          review,
           buyer: wallet.account,
           creditsCents: rail === "mixed" && mixed ? mixed.creditsCents : quoted,
           quotedCents: quoted,
@@ -238,7 +245,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   );
 
   return (
-    <Modal onClose={busy ? undefined : onClose} closeOnBackdrop={!busy} closeOnEsc={!busy} showClose={!busy} width={500} portal={portal} ariaLabel={title}>
+    <Modal className={styles.card} onClose={busy ? undefined : onClose} closeOnBackdrop={!busy} closeOnEsc={!busy} showClose={!busy} width={500} portal={portal} ariaLabel={title}>
       <div className="shop-namebuy">
         <h2>{title}</h2>
         {wallet.account && phase !== "success" && phase !== "pending" ? (
@@ -253,7 +260,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
             <fieldset className="shop-namebuy__options">
               <legend>Pay with</legend>
               {creditsOpt ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "credits"} onChange={() => setRail("credits")} />
                   <span>Credits</span>
                   <span>{priceCredits !== null ? `${priceCredits.toLocaleString("en-US")} Credits` : "—"}</span>
@@ -263,7 +270,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 </label>
               ) : null}
               {manaOpt ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "mana"} onChange={() => setRail("mana")} />
                   <span>MANA on {chainLabel(ethChain)}</span>
                   <span>{manaQuote !== null ? `${formatMana(manaQuote, { group: true })} MANA` : "—"}</span>
@@ -272,7 +279,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
                 </label>
               ) : null}
               {manaOpt && mixed ? (
-                <label className="shop-namebuy__option">
+                <label className={styles.option}>
                   <input type="radio" name="shop-namebuy-rail" checked={rail === "mixed"} onChange={() => setRail("mixed")} />
                   <span>Credits and MANA</span>
                   <span>
@@ -523,13 +530,13 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
     }
   };
   return (
-    <div className="shop-land-note shop-land-note--warn" role="status">
+    <div className={styles.topUp} role="status">
       <p>
-        <b>Insufficient Credits.</b> You need <b>{shortBy.toLocaleString("en-US")} more Credits</b> to purchase this NAME.
+        <b className={styles.shortfall}>Insufficient Credits.</b> You need <b>{shortBy.toLocaleString("en-US")} more Credits</b> to purchase this NAME.
       </p>
       {iapMode ? null : packs.status === "ready" && packs.data.length ? (
         <>
-          <fieldset className="shop-namebuy__packs">
+          <fieldset className={styles.packs}>
             <legend>Buy Credits</legend>
             {packs.data.map((p) => (
               <label key={p.id}>
