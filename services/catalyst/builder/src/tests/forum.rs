@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, address, on_chain, own_pool, rarities_index};
+use super::support::{FakeCommittee, address, index_without_subgraphs, on_chain, own_pool};
 use crate::curation::forum::fake::{API_USERNAME, FakeForum};
 
 const OWNER_KEY: &str = super::support::OWNER_KEY;
@@ -43,7 +43,7 @@ async fn env_with(pool: PgPool, forum_on: bool) -> Env {
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(rarities_index(&committee).await),
+        Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
             forum: forum_on.then(|| FakeForum::forum(&origin)),

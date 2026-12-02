@@ -67,8 +67,6 @@ Every chain source the builder reads must serve that chain:
 - `BUILDER_POLYGON_RPC_URL`: the receipt check, the deployment check and the
   rarities read ask its `eth_chainId` and answer 503 when it names another
   chain.
-- The Polygon collections subgraph: the node can't check which chain a
-  subgraph indexes, so the rarities follow whatever chain it indexes.
 - The curation committee is the node's own committee index, read at the
   published block of the cursor bound to the builder's chain.
 - The curation queue is the node's own Polygon catalogue and the curations
@@ -77,22 +75,10 @@ Every chain source the builder reads must serve that chain:
 - The third-party registry is the node's own registry index, read at the
   published block of the cursor bound to the builder's chain.
 
-The builder reads that subgraph from Decentraland's subgraph worker for its
-chain unless a setting names another:
-
-| Subgraph | Setting that overrides it | Mainnet (Polygon) | Sepolia (Amoy) |
-| --- | --- | --- | --- |
-| Collections (rarities) | `MATIC_COLLECTIONS_SUBGRAPH_URL` | `https://subgraph.decentraland.org/collections-matic-mainnet` | `https://subgraph.decentraland.org/collections-matic-amoy` |
-
-`THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` is the shop's, not the builder's: no
-builder read uses it.
-
-A setting set to a URL wins; a setting set empty reads no subgraph, which
-is how the `island` and `journey` postures keep the builder off
-Decentraland's hosts. `NODE_POSTURE=mirror` sets it to the mainnet
-subgraph, so a mirror on `sepolia` must set it to Amoy's. The shop's
-collections mirror reads `MATIC_COLLECTIONS_SUBGRAPH_URL` only and gets no
-default.
+The builder reads no subgraph. `MATIC_COLLECTIONS_SUBGRAPH_URL` and
+`THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` are the shop's, which fills the
+Polygon catalogue the builder reads by SQL and serves the Lambda provider
+routes: no builder read uses either.
 
 Never change `ETH_NETWORK` on a database that holds builder rows. Saved
 collections keep the contract address computed for the old chain's factory,
@@ -424,7 +410,7 @@ A node needs these to serve it, beside what a purchase with credits needs
 | The external-call signer's key | `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE`, a file holding a 32-byte secp256k1 key; the plain variable is refused | 503 naming the setting |
 | `EXTERNAL_CALL_SIGNER_ROLE` for that key's address | On the node's CreditsManager, granted by its admin: `grantRole(keccak256("EXTERNAL_CALL_SIGNER_ROLE"), <signer address>)` | 503 naming the missing role |
 | `createCollection` allowed as a custom external call | On the node's CreditsManager, by its admin: `allowCustomExternalCall(<CollectionManager>, 0x35a629c2, true)` | 503 naming the missing allowance |
-| The rarities and the collections copy | `BUILDER_POLYGON_RPC_URL` and the Polygon collections subgraph, as the builder's own routes need them | 503 |
+| The rarities and the collections copy | `BUILDER_POLYGON_RPC_URL` and the Polygon catalogue, as the builder's own routes need them | 503 |
 
 The CollectionManager is `0x9d32aac179153a991e832550d9f96441ea27763a` on
 Polygon and `0x5309ae874fc4eb21adcd63f8b6c3f766cc3b1849` on Amoy. The node

@@ -12,15 +12,15 @@
 //! asset packs or scene files. Schema `builder` (`schemas/50_create.sql`).
 //!
 //! What it reuses: the ONE pool; the ONE `http::Outbound` client for the
-//! Polygon RPC, which verifies publication receipts, reads the rarities'
-//! MANA prices ([`rarities`]) and tells whether a collection's address holds
+//! Polygon RPC, which verifies publication receipts, reads the rarities and
+//! their prices ([`rarities`]) and tells whether a collection's address holds
 //! its contract ([`collections::deployment`]); the ONE blob store
 //! (`storage`) for uploaded item files, by hash (an item's video streams
 //! there, [`items::video`]), which it serves itself (who may read a file is
 //! [`access::read_file`]); signed fetch through `src/auth` and the shared
 //! verifier the explore and social routes use (`shared::signed_fetch`,
-//! [`auth`]); the shop's copy of the Polygon
-//! collections subgraph, read by shared SQL, for a collection's published
+//! [`auth`]); the shop's Polygon collections
+//! catalogue, read by shared SQL, for a collection's published
 //! and approved state ([`chain_state`]: 503 while the copy can't tell), the
 //! chain facts a collection's body and listings merge ([`collections`]) and
 //! the curation console's listing ([`onchain`], read at the collections
@@ -171,13 +171,10 @@ pub struct RawSettings {
     /// The address clients reach this node at (`PUBLIC_URL`, else its bind
     /// address).
     pub public_url: Option<String>,
-    /// `MATIC_COLLECTIONS_SUBGRAPH_URL` as set, empty included; unset reads
-    /// the network's collections subgraph.
-    pub matic_collections_subgraph_url: Option<String>,
     /// `CREATE_WRITES_ENABLED` (false).
     pub writes_enabled: bool,
     /// `BUILDER_POLYGON_RPC_URL`: the Polygon JSON-RPC that verifies
-    /// publication receipts and reads the rarities' MANA prices
+    /// publication receipts and reads the rarities and their prices
     /// ([`rarities`]); unset refuses begin/claim/verify and the rarities
     /// routes with 503.
     pub polygon_rpc_url: Option<String>,
@@ -237,9 +234,6 @@ pub struct Settings {
     /// This node's own address without a trailing slash, whose token
     /// metadata base a collection may name; empty names none.
     pub public_url: String,
-    /// The network's collections subgraph, read while
-    /// `MATIC_COLLECTIONS_SUBGRAPH_URL` is unset ([`State::collections_subgraph`]).
-    pub default_collections_subgraph: Option<String>,
     pub writes_enabled: bool,
     pub polygon_rpc_url: Option<String>,
     pub admin_addresses: Vec<String>,
@@ -269,10 +263,6 @@ impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
             .field("network", &self.network.chain_id)
-            .field(
-                "default_collections_subgraph",
-                &self.default_collections_subgraph,
-            )
             .field("writes_enabled", &self.writes_enabled)
             .field("polygon_rpc_url", &self.polygon_rpc_url.is_some())
             .field("admin_addresses", &self.admin_addresses)
@@ -471,16 +461,11 @@ impl Settings {
         {
             bail!("BUILDER_VIDEO_UPLOADS_MAX must be 1 to {MAX_VIDEO_UPLOADS_SETTING}");
         }
-        let default_of = |set: &Option<String>, url: &str| set.is_none().then(|| url.to_string());
         Ok(Self {
             network,
             public_url: non_empty(&raw.public_url)
                 .map(|url| url.trim_end_matches('/').to_string())
                 .unwrap_or_default(),
-            default_collections_subgraph: default_of(
-                &raw.matic_collections_subgraph_url,
-                network.collections_subgraph,
-            ),
             cors,
             unpublished_max_bytes: raw.unpublished_max_bytes,
             unpublished_max_files: raw.unpublished_max_files,
@@ -504,9 +489,8 @@ impl Settings {
 /// routes and jobs.
 pub struct State {
     pub items: ItemsComponent,
-    /// The marketplace reader behind the subgraph reads left: the rarities'
-    /// prices and, on Amoy, the third-party registry. `None` (or one
-    /// without the subgraph that read needs) answers 503 there.
+    /// The marketplace readers the on-chain routes read; `None` answers
+    /// 503 there.
     pub market: Option<Arc<ChainIndex>>,
     pub settings: Settings,
     pub http: Outbound,
@@ -663,15 +647,6 @@ impl State {
     /// The node's clock ([`ItemsComponent::clock`]).
     pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
         (self.items.clock.now)()
-    }
-
-    /// The Polygon collections subgraph the builder reads:
-    /// `MATIC_COLLECTIONS_SUBGRAPH_URL` when set, else its network's.
-    pub fn collections_subgraph(&self) -> Option<String> {
-        self.market
-            .as_ref()
-            .and_then(|m| m.settings.matic_collections_subgraph_url.clone())
-            .or_else(|| self.settings.default_collections_subgraph.clone())
     }
 
     /// What `serve` logs at startup.

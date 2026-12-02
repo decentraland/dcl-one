@@ -467,7 +467,7 @@ async fn a_listing_charges_its_rows(
                 let fake =
                     super::support::FakeCommittee::with(&[&super::support::address(OWNER_KEY)]);
                 fake.publish(&pool).await;
-                super::support::rarities_index(&fake).await
+                super::support::index_without_subgraphs().await
             }
             false => super::support::index_without_subgraphs().await,
         };
@@ -782,7 +782,7 @@ async fn every_item_answers_the_committee_member_at_most_its_cap() {
     .unwrap();
     let fake = super::support::FakeCommittee::with(&[&member]);
     fake.publish(&pool).await;
-    let registry = super::support::rarities_index(&fake).await;
+    let registry = super::support::index_without_subgraphs().await;
     let app = app_over(pool, |state| {
         state.market = Some(registry);
         state.limits = crate::limits::Limits::unbounded();

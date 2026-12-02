@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeRegistry, OWNER_KEY, rarities_index, temp_storage, wallet,
+    FakeCommittee, FakeRegistry, OWNER_KEY, index_without_subgraphs, temp_storage, wallet,
 };
 use crate::shared::signed_fetch::test_support::signed_headers_by;
 
@@ -42,7 +42,7 @@ async fn app() -> Option<App> {
             Arc::default(),
             dcl_http::Outbound::for_tests(),
             dcl_http::Outbound::for_tests(),
-            Some(rarities_index(&committee).await),
+            Some(index_without_subgraphs().await),
             None,
             Arc::default(),
             crate::Settings {
