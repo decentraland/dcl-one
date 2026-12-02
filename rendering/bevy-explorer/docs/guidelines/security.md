@@ -158,17 +158,13 @@ and the native checks for the Deno/V8 sidecar in desktop and headless builds. Ap
 change affects shared code or reaches both execution targets. For each target and mode, record
 which checks apply, which evidence is missing, and why any check is out of scope.
 
-### Shared contracts and evidence
+### Shared contracts
 
 - **Authority and storage.** Verify engine-assigned identity and Rust authorization at the receiver,
   including `SystemApi` access and the signing-key boundary. Verify `localStorage` stays scoped
   to the scene and signed-in player, with access denied when player identity is unavailable or
   the runtime is an authoritative scene server. For signed requests, follow the
   [signed Fetch contract](#scene-signed-fetch) through the destination and any service rewrite.
-- **Revision and coverage.** Record the PR base and head and identify protections inherited from
-  stacked changes. Use evidence from the reviewed revision and the relevant production path. Name
-  the platform, host mode, covered limits and gaps. Recheck the revisions before the verdict.
-  Verify review approval, merge and deployment status separately from CI when making those claims.
 
 ### Web scene workers
 
@@ -178,12 +174,14 @@ which checks apply, which evidence is missing, and why any check is out of scope
   Check per-scene WASM memory and relay ownership when the worker or relay changes.
 - **Browser storage.** Review the worker's
   [OPFS backing store](../../source/crates/dcl_wasm/src/inner/local_storage.rs). Verify that startup
-  opens scoped handles before the worker removes origin storage APIs. For a signed-in player, the
-  runtime holds the player's file handle. A worker that starts before sign-in can retain the scene
-  directory, which spans that scene's player files. The first storage request after sign-in consumes
-  the directory handle to open the player's file. Verify that the origin root and shared files stay
-  outside scene reach. Check that storage operations enforce the shared player checks during startup
-  and reject access when the open file belongs to a different player.
+  opens scoped handles before the worker removes origin storage APIs. A worker that starts signed
+  in retains only the player's file handle. The sole retained directory exception is for workers
+  that start before sign-in. That handle spans the scene's player files. The first storage request
+  after sign-in consumes it for a one-time asynchronous open. The request returns an error while
+  the file opens. A failed open leaves storage unavailable for that worker. Keep the origin root
+  and shared files out of scene reach. Verify that every operation uses `dcl_js::storage_address`
+  and checks the player bound to the open file. Operations deny missing identity, scene-server mode,
+  or a mismatch with the player whose file is open.
 - **Browser transports and APIs.** Check policy-controlled scene Fetch on direct and routed paths,
   including omitted ambient credentials and no use of shared caches. Review the browser WebSocket
   handshake separately, including destination cookies. Retain supported worker APIs and message
@@ -192,8 +190,12 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **Routed Fetch.** Follow the browser route into the Catalyst
   [node forwarder](../../../../services/catalyst/src/scene_proxy.rs) where used. Verify the host
   allowlist and guarded public DNS and dial policy. Verify that it returns the upstream 3xx status,
-  drops `Location`, and follows zero redirects. Check Catalyst's forwarder coverage as well as
-  browser coverage when both sides are affected.
+  drops `Location`, and follows zero redirects. Review both header allowlists. Forward request
+  `authorization` and `x-identity-*` headers only to approved destinations. Keep browser cookies
+  and node-internal headers out of upstream requests. Strip `Set-Cookie` and upstream CORS grants
+  from responses. Check the per-client-address forward budget and request and response body bounds.
+  Verify the concurrency permit lasts until the response ends or is dropped. Check both browser
+  and Catalyst forwarder coverage when the change affects both sides.
 
 ### Native scene runtime
 
@@ -210,23 +212,38 @@ which checks apply, which evidence is missing, and why any check is out of scope
 - **Native transports by mode.** Review Fetch and WebSocket policy for the dialled destinations,
   following applicable DNS, redirects and proxy paths. Check the parsed destination shown by any
   desktop permission prompt. Review authoritative headless policy without a player prompt, including
-  its disabled automatic Fetch redirects and the exclusion of desktop-only capabilities. Where a
-  preview exception applies, verify it separately from authoritative production policy.
+  its disabled automatic Fetch redirects and the exclusion of desktop-only capabilities. Verify
+  preview and desktop system-scene private-network exceptions separately from ordinary desktop
+  and authoritative production policy.
 - **Native host startup and isolation.** For host changes, check the production child environment,
-  IPC admission and cancellation before privileged side effects. Where the reviewed host introduces
-  or uses a readiness handshake, verify that scene assignment waits for it. Apply Landlock, seccomp
-  or restricted-image checks to the Linux headless configuration that introduces or uses those
-  controls. For required confinement, verify fail-closed startup before V8 and require evidence
-  from the production launch and image path when the change claims restricted-image enforcement.
+  IPC admission and cancellation before privileged side effects. The [shared sidecar](#the-model)
+  relies on V8 isolation and starts without an in-host OS policy or readiness handshake. The
+  [image smoke](../../../../apps/bevy-explorer/image-smoke.py) exercises container restrictions.
+  Review newly introduced startup controls as changes to that baseline. Check Landlock or seccomp
+  where the reviewed Linux headless configuration uses them. For required in-host confinement,
+  verify that startup fails closed before V8. When a readiness handshake is present, verify scene
+  assignment waits for it. For image enforcement, require evidence from the production image launch
+  with the claimed controls enabled.
 - **Native build and CI.** Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
   derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
   `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
   [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
   [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the selected platform hashes.
-  Review Deno versions and sources in the consuming workspace's Cargo lockfile. Use native Test Suite
-  for the affected operating systems and Headless Smoke for changes that affect headless execution.
-  See [Native platform guidance](platforms.md#native).
+  For an archive change, use build evidence that consumes the revised archive on the affected
+  target. Examples are `nix build .#bevy-explorer` on x86_64-linux, `nix build .#catalyst`, and the
+  [Catalyst Rust tests](../../../../.github/workflows/development.yml) when they use the scoped
+  archive. Review Deno versions and sources in the consuming Cargo lockfile. For runtime changes,
+  use native Test Suite for affected operating systems and Headless Smoke when the headless path
+  changes. See the [native platform guidance](platforms.md#native).
+
+### Review evidence
+
+Record the PR base and head, any protections inherited from stacked changes, the affected
+platform and host mode, and the limits the reviewed production path exercises. Report missing
+or skipped evidence as coverage gaps. Apply the review bar's severity to observed defects.
+Recheck the revisions before the verdict and cite separate evidence for CI, review, merge, or
+rollout status when making those claims.
 
 ## Reporting
 
