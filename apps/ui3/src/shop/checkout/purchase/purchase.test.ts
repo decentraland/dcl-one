@@ -891,6 +891,36 @@ describe("a credits group whose authorization names its purchase (operationId)",
     expect(posts()).toHaveLength(0);
   });
 
+  it("stops on a first signing failure as nothing sent, and keeps a retry's signing failure unknown", async () => {
+    const expired = () => {
+      throw new Error("The sign-in has expired. Sign in again to continue.");
+    };
+    const first = await named([ok]);
+    let signs = 0;
+    const failing = createShopClient({
+      base: "https://node.test",
+      mode: "canonical",
+      transport: first.h.shop.transport,
+      signer: { address: BOOK.buyer, sign: async () => (signs++, expired()) },
+    });
+    const stopped = await runGroup({ ...first.deps, ctx: { ...first.deps.ctx, client: failing } }, first.h.group, first.h.resolved);
+    expect(stopped).toMatchObject({ status: "failed" });
+    expect(signs).toBe(1);
+    expect(first.posts()).toHaveLength(0);
+    // The first post went and its answer was lost; signing the retry fails: the first may still have reserved.
+    const retry = await named([lost, ok]);
+    let calls = 0;
+    const second = createShopClient({
+      base: "https://node.test",
+      mode: "canonical",
+      transport: retry.h.shop.transport,
+      signer: { address: BOOK.buyer, sign: async () => (++calls === 2 ? expired() : { "x-identity-auth-chain-0": "fake" }) },
+    });
+    const unknown = await runGroup({ ...retry.deps, ctx: { ...retry.deps.ctx, client: second } }, retry.h.group, retry.h.resolved);
+    expect(unknown).toEqual({ status: "authUnknown", operationId: OP });
+    expect(retry.posts()).toHaveLength(1);
+  });
+
   it("without an operationId, an unanswered post fails as it always did, posted once and never retried", async () => {
     const h = await harness({ handlers: { authorizeCreditBatch: answer(503, { error: "unavailable" }) } });
     const result = await runGroup(h.deps, h.group, h.resolved);

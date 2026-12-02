@@ -4,7 +4,7 @@
 import { reviewAttempt } from "../model/review";
 import { describe, expect, it } from "vitest";
 
-import type { ShopClient } from "../api/shop";
+import { createShopClient, type ShopClient } from "../api/shop";
 import { authorizeUsdCredit, authorizeUsdCreditGroup } from "./credits";
 
 const ITEM = { contractAddress: "0x00000000000000000000000000000000000000c1", itemId: "7" };
@@ -100,6 +100,29 @@ describe("naming the purchase a credit is for (operationId)", () => {
       [{ walletKind: "web3" }, "function"],
       [null, "function"],
     ]);
+  });
+
+  it("never sends a named authorization whose confirmation ended while it was signed, called directly, on both routes", async () => {
+    for (const route of ["group", "single"] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let sent = 0;
+      const client = createShopClient({
+        base: "https://node.test",
+        mode: "canonical",
+        transport: async () => (sent++, { status: 200, body: "{}" }),
+        signer: { address: "0x" + "b".repeat(40), sign: async () => (await gate, { "x-identity-auth-chain-0": "fake" }) },
+      });
+      const review = reviewAttempt();
+      const call =
+        route === "group"
+          ? authorizeUsdCreditGroup([{ usdPriceCents: 115, ...ITEM }], "website", client, review, undefined, { operationId: OP })
+          : authorizeUsdCredit(115, { item: ITEM, named: { operationId: OP } }, client, review);
+      review.revoke();
+      release();
+      await expect(call).rejects.toThrow();
+      expect(sent).toBe(0);
+    }
   });
 
   it("leaves both bodies exactly as before when no purchase is named", async () => {

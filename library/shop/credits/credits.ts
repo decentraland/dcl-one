@@ -148,10 +148,22 @@ export async function authorizeUsdCreditGroup(
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
   if (named) assertOperationId(named.operationId);
+  const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
     { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
-    session || named?.beforeSend ? { ...(session ? { metadata: session } : {}), ...(named?.beforeSend ? { beforeSend: named.beforeSend } : {}) } : undefined,
+    session || beforeSend ? { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}) } : undefined,
   );
+}
+
+/**
+ * A named authorization's check once it is signed, right before it is sent: the caller's own, then the confirmation it is
+ * for, still live (else it is never sent, whoever called the helper).
+ */
+function lastCheck(named: NamedAuthorization, review: ReviewToken): () => void {
+  return () => {
+    named.beforeSend?.();
+    assertReviewLive(review);
+  };
 }
 
 /** A credit authorization that names its purchase: the id, and the caller's last check before it is sent. */
@@ -188,8 +200,8 @@ export async function authorizeUsdCredit(
 ): Promise<CreditAuthorization> {
   assertReviewLive(review);
   if (opts.named) assertOperationId(opts.named.operationId);
-  const signed =
-    opts.session || opts.named?.beforeSend ? { ...(opts.session ? { metadata: opts.session } : {}), ...(opts.named?.beforeSend ? { beforeSend: opts.named.beforeSend } : {}) } : undefined;
+  const beforeSend = opts.named ? lastCheck(opts.named, review) : undefined;
+  const signed = opts.session || beforeSend ? { ...(opts.session ? { metadata: opts.session } : {}), ...(beforeSend ? { beforeSend } : {}) } : undefined;
   return client.authorizations.authorize({
     usdPriceCents,
     ...(opts.tradeId ? { tradeId: opts.tradeId } : {}),

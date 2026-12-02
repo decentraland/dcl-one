@@ -40,9 +40,13 @@ export type RequestInput = {
   beforeSend?: () => void;
 };
 
-/** Errors this client raised itself, before handing anything to the transport (raisedBeforeTransport). */
+/** Errors raised before anything was handed to the transport: this client's own, or its signer's (raisedBeforeTransport). */
 const local = new WeakSet<object>();
-const raisedLocally = (e: ShopApiError): ShopApiError => (local.add(e), e);
+function raisedLocally<E>(e: E): E | Error {
+  const error = e != null && typeof e === "object" ? e : new Error(String(e));
+  local.add(error);
+  return error;
+}
 
 /** Whether `e` is an error this client raised itself before anything was handed to the transport: nothing was sent. */
 export function raisedBeforeTransport(e: unknown): boolean {
@@ -121,14 +125,23 @@ export function createShopApi(opts: ShopApiOptions): ShopApi {
       const headers: Record<string, string> = { accept: "application/json", ...(input.headers ?? {}) };
       const hasBody = input.body !== undefined && input.body !== null;
       if (hasBody) headers["content-type"] = "application/json";
-      const signer = endpoint.auth === "public" ? null : await resolveSigner();
+      let signer: Awaited<ReturnType<typeof resolveSigner>> = null;
+      try {
+        signer = endpoint.auth === "public" ? null : await resolveSigner();
+      } catch (e) {
+        throw raisedLocally(e);
+      }
       if (endpoint.auth === "signed" && !signer) {
         throw raisedLocally(new ShopApiError("Sign in to continue.", 401, url, null, "signInRequired"));
       }
       const signPath = new URL(url, "http://shop.invalid").pathname;
-      if (signer) Object.assign(headers, await signer.sign(endpoint.method, signPath, input.metadata ?? {}));
-      // The caller's last word, signed and not yet sent: a throw keeps it from going.
-      input.beforeSend?.();
+      try {
+        if (signer) Object.assign(headers, await signer.sign(endpoint.method, signPath, input.metadata ?? {}));
+        // The caller's last word, signed and not yet sent: a throw keeps it from going.
+        input.beforeSend?.();
+      } catch (e) {
+        throw raisedLocally(e);
+      }
       const req: TransportRequest = {
         url,
         method: endpoint.method,
