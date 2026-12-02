@@ -1073,10 +1073,15 @@ async fn add_streamer_presenter(
     event: Option<(&WebhookSession, Uuid)>,
 ) -> Result<(), ApiError> {
     let rooms = state.room_service();
-    rooms
-        .ensure_room(room)
-        .await
-        .map_err(|e| room_service_failure(room, e))?;
+    let live_sid = if event.is_none() {
+        Some(
+            room_metadata::create_or_get(state, room)
+                .await
+                .map_err(|error| room_service_failure(room, error))?,
+        )
+    } else {
+        None
+    };
     let connected: std::collections::HashSet<String> = match rooms.list_participants(room).await {
         Ok(participants) => participants.into_iter().map(|p| p.identity).collect(),
         Err(crate::shared::livekit::RoomServiceError::NotFound) => Default::default(),
@@ -1084,10 +1089,11 @@ async fn add_streamer_presenter(
     };
     let prefix = format!("stream:{place_id}:");
     let now = now_ms();
-    room_metadata::rewrite(
+    room_metadata::rewrite_for_sid(
         state,
         room,
         event.map(|(proof, attempt)| (proof, identity, attempt)),
+        live_sid.as_deref(),
         |current| prune_streamers(current, &prefix, &connected, now, identity),
     )
     .await
@@ -1992,11 +1998,6 @@ pub async fn add_admin_presenter_on_join(
     let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(false);
     };
-    state
-        .room_service()
-        .ensure_room(room)
-        .await
-        .map_err(|error| room_service_failure(room, error))?;
     let revision;
     let captured = match captured {
         Some(captured) => captured,
@@ -2027,6 +2028,7 @@ pub async fn add_admin_presenter_on_join(
 /// lookup (a missed promotion, never a refused join).
 const ADMIN_LOOKUP_PERMITS: usize = 8;
 /// One admin lookup's bound: the DB reads plus the LAND or world owner lookup.
+const ADMIN_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 const ADMIN_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A (room, wallet) looked at recently is not looked at again for this long.
 const ADMIN_LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -2064,7 +2066,8 @@ fn admin_lookup_recent(room: &str, identity: &Address) -> bool {
     false
 }
 
-/// Runs `add_admin_presenter_on_join` off the join's response, bounded: a
+/// Captures the edit fence inline within 250 ms, then runs the authority lookup
+/// off the join response. A
 /// (room, wallet) seen in the last minute is skipped, at most
 /// `ADMIN_LOOKUP_PERMITS` run at once (a join past them skips the lookup)
 /// and each is cut at `ADMIN_LOOKUP_TIMEOUT`. Throwaway wallets joining a
@@ -2082,15 +2085,10 @@ pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, ide
     };
     // Capture before the task and its authority lookup can be delayed by a
     // manual presenter edit. Failure only skips this best-effort promotion.
-    let captured = match tokio::time::timeout(ADMIN_LOOKUP_TIMEOUT, async {
+    let captured = match tokio::time::timeout(ADMIN_CAPTURE_TIMEOUT, async {
         if access_by_room(&state.pool, &room).await?.is_none() {
             return Ok(None);
         }
-        state
-            .room_service()
-            .ensure_room(&room)
-            .await
-            .map_err(|error| room_service_failure(&room, error))?;
         room_metadata::admission_revision(&state, &room, identity.as_str()).await
     })
     .await

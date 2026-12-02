@@ -550,6 +550,12 @@ impl Settings {
     }
 }
 
+#[derive(Default)]
+struct AuthorityHints {
+    worlds: std::collections::BTreeMap<String, Option<(String, u64)>>,
+    after: Option<String>,
+}
+
 pub struct SceneHostState {
     pub(crate) secret_max_attempts: u32,
     pub pool: PgPool,
@@ -572,6 +578,7 @@ pub struct SceneHostState {
     shutdown: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
     authority_wake: tokio::sync::Notify,
     authority_cursor: parking_lot::Mutex<Option<(String, u64)>>,
+    authority_hints: parking_lot::Mutex<AuthorityHints>,
     /// What a V8 OOM parked since start: refused until restart.
     parked: parking_lot::Mutex<ParkedScenes>,
     /// When a join last reloaded each room key whose runtime had stopped
@@ -655,6 +662,7 @@ impl SceneHostState {
             shutdown: std::sync::OnceLock::new(),
             authority_wake: tokio::sync::Notify::new(),
             authority_cursor: parking_lot::Mutex::new(None),
+            authority_hints: parking_lot::Mutex::new(AuthorityHints::default()),
             parked: parking_lot::Mutex::new(ParkedScenes::default()),
             stopped_reloads: parking_lot::Mutex::new(std::collections::HashMap::new()),
         })
@@ -933,8 +941,30 @@ impl SceneHostState {
     }
 
     /// Coalesces PostgreSQL hints into a wake of the fair local authority pass.
-    /// No remote key is retained and a hint never directly removes a connection.
-    pub fn authority_changed(&self) {
+    /// Only currently hosted worlds enter the pending set; repeated hints keep
+    /// their cursor so neither other worlds nor a world's tail can starve.
+    pub fn authority_changed(&self, payload: &str) {
+        if let Some(name) = payload.strip_prefix("world:")
+            && let Ok(world) = WorldName::parse(name)
+        {
+            let hosted: std::collections::BTreeSet<String> = self
+                .scenes
+                .all()
+                .iter()
+                .filter_map(|scene| {
+                    scene
+                        .identity
+                        .key
+                        .world()
+                        .map(|world| world.key().to_owned())
+                })
+                .collect();
+            let mut hints = self.authority_hints.lock();
+            hints.worlds.retain(|world, _| hosted.contains(world));
+            if hosted.contains(world.key()) {
+                hints.worlds.entry(world.key().to_owned()).or_default();
+            }
+        }
         self.authority_wake.notify_one();
     }
 
@@ -1019,17 +1049,62 @@ impl SceneHostState {
         let first = after
             .as_ref()
             .map_or(0, |key| clients.partition_point(|item| item.0 <= *key));
-        let count = clients.len().min(64);
-        if count == 0 {
+        if clients.is_empty() {
             *self.authority_cursor.lock() = None;
+            self.authority_hints.lock().worlds.clear();
             return SweepSummary::default();
         }
-        let mut selected = Vec::with_capacity(count);
-        for offset in 0..count {
-            let index = (first + offset) % clients.len();
-            selected.push(clients[index].clone());
+        let mut by_world: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+        for (index, (_, scene, _)) in clients.iter().enumerate() {
+            if let Some(world) = scene.identity.key.world() {
+                by_world.entry(world.key()).or_default().push(index);
+            }
         }
-        *self.authority_cursor.lock() = selected.last().map(|item| item.0.clone());
+        let mut selected = Vec::with_capacity(64);
+        {
+            let mut hints = self.authority_hints.lock();
+            hints
+                .worlds
+                .retain(|world, _| by_world.contains_key(world.as_str()));
+            // One connection per pending world per turn, at most half the pass.
+            for _ in 0..32 {
+                let world = hints
+                    .worlds
+                    .keys()
+                    .find(|world| hints.after.as_ref().is_none_or(|after| *world > after))
+                    .or_else(|| hints.worlds.keys().next())
+                    .cloned();
+                let Some(world) = world else {
+                    break;
+                };
+                let cursor = hints.worlds.get(&world).cloned().flatten();
+                let indices = &by_world[world.as_str()];
+                let next_index = cursor.as_ref().map_or(0, |after| {
+                    indices.partition_point(|index| clients[*index].0 <= *after)
+                });
+                let next = indices.get(next_index).map(|index| &clients[*index]);
+                if let Some(item) = next {
+                    hints.worlds.insert(world.clone(), Some(item.0.clone()));
+                    selected.push(item.clone());
+                } else {
+                    hints.worlds.remove(&world);
+                }
+                hints.after = Some(world);
+            }
+        }
+        // Fill the remaining capacity from the rotating global population.
+        // At most 64 positions suffice: every duplicate is already selected.
+        for offset in 0..clients.len().min(64) {
+            let index = (first + offset) % clients.len();
+            let item = &clients[index];
+            if !selected.iter().any(|chosen| chosen.0 == item.0) {
+                selected.push(item.clone());
+            }
+            *self.authority_cursor.lock() = Some(item.0.clone());
+            if selected.len() == 64 {
+                break;
+            }
+        }
         let results =
             futures::stream::iter(selected.into_iter().map(|(_, scene, client)| async move {
                 self.recheck_client(&scene, client).await

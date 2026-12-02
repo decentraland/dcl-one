@@ -1075,7 +1075,8 @@ impl Session {
     async fn authorize(&self, identity: &str, payload: &[u8]) -> Option<Command> {
         let incoming = wire::decode_packet(payload)?;
         let kind = incoming.message.get("type").and_then(|t| t.as_str())?;
-        if !kind.starts_with(wire::COMMAND_PREFIX) {
+        let command = wire::parse_command(&incoming.message)?;
+        if matches!(command, Command::Unsupported(_)) {
             return None;
         }
         let authority = self.authority.as_ref()?;
@@ -1093,7 +1094,7 @@ impl Session {
             state.scene_id = scene_id;
         }
         drop(state);
-        wire::parse_command(&incoming.message)
+        Some(command)
     }
 
     /// Handles a command; `false` when the session must stop (its own render

@@ -82,6 +82,79 @@ async fn adopt(
     Ok(sid.to_owned())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct CreateGuard {
+    projection: Option<(String, i64)>,
+    lifecycle: Option<(Option<String>, i64, i64, i64, bool)>,
+}
+
+async fn create_guard(conn: &mut PgConnection, room: &str) -> Result<CreateGuard, sqlx::Error> {
+    let projection = sqlx::query_as(
+        "SELECT room_sid,revision FROM social.room_metadata_projection WHERE room_name=$1",
+    )
+    .bind(room)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let lifecycle = sqlx::query_as("SELECT sid,revision,incarnation_revision,observation_revision,finished FROM social.livekit_webhook_rooms WHERE room=$1")
+        .bind(room).fetch_optional(conn).await?;
+    Ok(CreateGuard {
+        projection,
+        lifecycle,
+    })
+}
+
+/// Explicit create-or-get observes the live RTC room even when it is empty.
+/// Both SQL authorities must remain unchanged across the provider call.
+pub(super) async fn create_or_get(state: &CommsState, room: &str) -> Result<String, ApiError> {
+    let mut tx = durable::begin(&state.pool).await?;
+    durable::lock_room(&mut tx, room).await?;
+    let before = create_guard(&mut tx, room).await?;
+    tx.commit().await?;
+    let info = state
+        .room_service()
+        .create_or_get_room_info(room)
+        .await
+        .map_err(|_| unavailable())?;
+    if info.get("name").and_then(Value::as_str) != Some(room) {
+        return Err(unavailable());
+    }
+    let sid = incarnation(&info)?.to_owned();
+    let mut tx = durable::begin(&state.pool).await?;
+    durable::lock_room(&mut tx, room).await?;
+    if create_guard(&mut tx, room).await? != before {
+        return Err(unavailable());
+    }
+    match before.projection {
+        Some((old, _)) if old != sid => {
+            sqlx::query("UPDATE social.room_metadata_projection SET room_sid=$2,revision=revision+1,applied_revision=-1,next_attempt_at=now(),claim_id=NULL,claim_until=NULL,verified_at=NULL WHERE room_name=$1")
+                .bind(room).bind(&sid).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM social.room_presenters WHERE room_name=$1")
+                .bind(room)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {
+            let mut seeds = observed_presenters(&info)?;
+            let allowed =
+                super::streaming::cast::presenter_grants_on(&mut tx, room, &seeds).await?;
+            seeds.retain(|identity| allowed.contains(identity));
+            sqlx::query(
+                "INSERT INTO social.room_metadata_projection(room_name,room_sid) VALUES($1,$2)",
+            )
+            .bind(room)
+            .bind(&sid)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT $1,$2,value,true FROM unnest($3::text[]) WITH ORDINALITY AS seeds(value,n) ORDER BY n ON CONFLICT DO NOTHING")
+                .bind(room).bind(&sid).bind(&seeds).execute(&mut *tx).await?;
+            super::moderation::lobby::seed_on(&mut tx, room, &observed_metadata(&info)?).await?;
+        }
+        Some(_) => {}
+    }
+    tx.commit().await?;
+    Ok(sid)
+}
+
 pub(super) async fn observe(
     state: &CommsState,
     room: &str,
@@ -259,15 +332,13 @@ pub(super) async fn edit(
     identity: &str,
     enabled: bool,
 ) -> Result<(), ApiError> {
-    if enabled {
-        state
-            .room_service()
-            .ensure_room(room)
-            .await
-            .map_err(|_| unavailable())?;
-    }
-    let Some(sid) = observe(state, room, None, true).await? else {
-        return if enabled { Err(unavailable()) } else { Ok(()) };
+    let sid = if enabled {
+        create_or_get(state, room).await?
+    } else {
+        let Some(sid) = observe(state, room, None, true).await? else {
+            return Ok(());
+        };
+        sid
     };
     let physical = if enabled {
         None
@@ -312,9 +383,7 @@ pub(super) async fn admission_revision(
     room: &str,
     identity: &str,
 ) -> Result<Option<(String, i64)>, ApiError> {
-    let Some(sid) = observe(state, room, None, true).await? else {
-        return Ok(None);
-    };
+    let sid = create_or_get(state, room).await?;
     let mut tx = durable::begin(&state.pool).await?;
     durable::lock_room(&mut tx, room).await?;
     let current: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid=$2)")
@@ -363,6 +432,19 @@ pub(super) async fn rewrite<F>(
 where
     F: FnOnce(Vec<String>) -> Vec<String>,
 {
+    rewrite_for_sid(state, room, event, None, update).await
+}
+
+pub(super) async fn rewrite_for_sid<F>(
+    state: &CommsState,
+    room: &str,
+    event: Option<(&WebhookSession, &str, Uuid)>,
+    live_sid: Option<&str>,
+    update: F,
+) -> Result<(), ApiError>
+where
+    F: FnOnce(Vec<String>) -> Vec<String>,
+{
     let proof = event.map(|(proof, _, _)| proof);
     if let Some((proof, _, attempt)) = event {
         let mut tx = durable::begin(&state.pool).await?;
@@ -373,12 +455,19 @@ where
         }
         tx.commit().await?;
     }
-    let Some(sid) = observe(state, room, proof.and_then(|p| p.room_sid.as_deref()), true).await?
-    else {
-        if event.is_some() {
-            return Err(unavailable());
-        }
-        return Ok(());
+    let sid = if let Some(sid) = live_sid {
+        sid.to_owned()
+    } else {
+        let Some(sid) =
+            observe(state, room, proof.and_then(|p| p.room_sid.as_deref()), true).await?
+        else {
+            return if event.is_some() {
+                Err(unavailable())
+            } else {
+                Ok(())
+            };
+        };
+        sid
     };
     let mut tx = durable::begin(&state.pool).await?;
     durable::lock_room(&mut tx, room).await?;
@@ -608,6 +697,19 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.livekit.configured {
         return;
     }
+    let inventory = state.clone();
+    jobs.spawn_periodic(
+        "comms-room-inventory",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
+        move |_ctx| {
+            let state = inventory.clone();
+            async move {
+                super::moderation::maintenance::refresh(&state)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}", error.message))
+            }
+        },
+    );
     let state = state.clone();
     jobs.spawn_periodic(
         "comms-room-metadata",
@@ -631,18 +733,150 @@ async fn recover(state: &CommsState) -> Result<(), ApiError> {
         .fetch_all(&mut *tx).await?;
     tx.commit().await?;
     use futures::StreamExt;
-    futures::stream::iter(due).for_each_concurrent(4, |room| async move {
-        if let Err(error)=project(state,&room,None).await { tracing::warn!(room,%error,"room metadata remains pending"); }
-        // Advance absent and failed rooms too, so they cannot starve the queue.
-        if let Err(error)=sqlx::query("UPDATE social.room_metadata_projection SET next_attempt_at=GREATEST(next_attempt_at,now()+interval '30 seconds') WHERE room_name=$1")
-            .bind(&room).execute(&state.pool).await {
-            tracing::warn!(room,%error,"room metadata retry scheduling failed");
+    futures::stream::iter(due)
+        .for_each_concurrent(4, |room| async move {
+            if let Err(error) = recover_room(state, &room).await {
+                tracing::warn!(room, %error, "room metadata remains pending");
+            }
+        })
+        .await;
+    Ok(())
+}
+
+#[derive(PartialEq)]
+struct ScheduleGuard {
+    projection: Option<Value>,
+    lobby: Option<Value>,
+}
+
+async fn schedule_guard(conn: &mut PgConnection, room: &str) -> Result<ScheduleGuard, sqlx::Error> {
+    let projection = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM social.room_metadata_projection p WHERE room_name=$1",
+    )
+    .bind(room)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let lobby = sqlx::query_scalar(
+        "SELECT to_jsonb(l) FROM social.world_lobby_metadata l WHERE room_name=$1",
+    )
+    .bind(room)
+    .fetch_optional(conn)
+    .await?;
+    Ok(ScheduleGuard { projection, lobby })
+}
+
+async fn schedule_unchanged(
+    pool: &PgPool,
+    room: &str,
+    before: &ScheduleGuard,
+    absent: bool,
+) -> Result<(), ApiError> {
+    let mut tx = durable::begin(pool).await?;
+    durable::lock_room(&mut tx, room).await?;
+    if schedule_guard(&mut tx, room).await? == *before {
+        // Inventory absence parks attempts, never physical or logical authority.
+        // Exact snapshots also protect a concurrent claim, acknowledgement or wake.
+        sqlx::query("UPDATE social.room_metadata_projection SET next_attempt_at=CASE WHEN $2 THEN 'infinity'::timestamptz ELSE now()+interval '30 seconds' END WHERE room_name=$1 AND (claim_id IS NULL OR claim_until<now())")
+            .bind(room).bind(absent).execute(&mut *tx).await?;
+        sqlx::query("UPDATE social.world_lobby_metadata SET next_attempt_at=CASE WHEN $2 THEN 'infinity'::timestamptz ELSE now()+interval '30 seconds' END WHERE room_name=$1 AND NOT EXISTS(SELECT 1 FROM social.room_metadata_projection p WHERE p.room_name=$1 AND p.claim_id IS NOT NULL AND p.claim_until>=now())")
+            .bind(room).bind(absent).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn recover_room(state: &CommsState, room: &str) -> Result<(), ApiError> {
+    let mut tx = durable::begin(&state.pool).await?;
+    durable::lock_room(&mut tx, room).await?;
+    let before = schedule_guard(&mut tx, room).await?;
+    tx.commit().await?;
+    let inventory = state.room_service().get_room_info(room).await;
+    match inventory {
+        Ok(None) => schedule_unchanged(&state.pool, room, &before, true).await,
+        Ok(Some(_)) => {
+            let result = project(state, room, None).await;
+            if !matches!(result, Ok(Some(_))) {
+                schedule_unchanged(&state.pool, room, &before, false).await?;
+            }
+            result.map(|_| ())
         }
-        if let Err(error)=sqlx::query("UPDATE social.world_lobby_metadata SET next_attempt_at=GREATEST(next_attempt_at,now()+interval '30 seconds') WHERE room_name=$1")
-            .bind(&room).execute(&state.pool).await {
-            tracing::warn!(room,%error,"World lobby metadata retry scheduling failed");
+        Err(_) => {
+            schedule_unchanged(&state.pool, room, &before, false).await?;
+            Err(unavailable())
         }
-    }).await;
-    // Inventory discovery is independent of the leased destructive place job.
-    super::moderation::maintenance::refresh(state).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parking_absent_scopes_preserves_authority_and_concurrent_wakes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO social.room_metadata_projection(room_name,room_sid) SELECT 'absent-'||n,'RM_old' FROM generate_series(1,300) n").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT room_name,room_sid,'retained',true FROM social.room_metadata_projection").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO social.world_lobby_metadata(room_name,initialized) VALUES('logical-only',true)").execute(&pool).await.unwrap();
+        let began = std::time::Instant::now();
+        for room in (1..=300)
+            .map(|n| format!("absent-{n}"))
+            .chain(["logical-only".to_owned()])
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            let before = schedule_guard(&mut conn, &room).await.unwrap();
+            drop(conn);
+            schedule_unchanged(&pool, &room, &before, true)
+                .await
+                .unwrap();
+        }
+        let due: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.room_metadata_projection WHERE next_attempt_at<=now()",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(due, 0);
+        let retained: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM social.room_presenters WHERE enabled")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(retained, 300);
+        let logical_parked: bool = sqlx::query_scalar("SELECT initialized AND next_attempt_at='infinity'::timestamptz FROM social.world_lobby_metadata WHERE room_name='logical-only'").fetch_one(&pool).await.unwrap();
+        assert!(logical_parked);
+        for room in ["absent-1", "logical-only"] {
+            let mut conn = pool.acquire().await.unwrap();
+            let before = schedule_guard(&mut conn, room).await.unwrap();
+            drop(conn);
+            let mut tx = durable::begin(&pool).await.unwrap();
+            durable::lock_room(&mut tx, room).await.unwrap();
+            if room == "logical-only" {
+                sqlx::query("UPDATE social.world_lobby_metadata SET revision=revision+1,next_attempt_at=now() WHERE room_name=$1").bind(room).execute(&mut *tx).await.unwrap();
+            } else {
+                dirty(&mut tx, room, "RM_old").await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            schedule_unchanged(&pool, room, &before, true)
+                .await
+                .unwrap();
+            schedule_unchanged(&pool, room, &before, false)
+                .await
+                .unwrap();
+        }
+        let due: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social.room_metadata_projection WHERE next_attempt_at<=now()",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(due, 1);
+        let logical_due: bool = sqlx::query_scalar("SELECT next_attempt_at<=now() FROM social.world_lobby_metadata WHERE room_name='logical-only'").fetch_one(&pool).await.unwrap();
+        assert!(logical_due);
+        eprintln!(
+            "absent_scope_parking scopes=301 elapsed_ms={}",
+            began.elapsed().as_millis()
+        );
+    }
 }

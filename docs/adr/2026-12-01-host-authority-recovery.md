@@ -27,9 +27,13 @@ captured connection revision, rather than unconditionally voiding a fresh grant.
 Root owns one per-serve subscription to the existing `new_deployment` and
 `world_authority` channels. Its callbacks only coalesce bounded local work:
 Comms retains its lease for stream-key effects and Worlds wakes its host loop.
-Subscription and lease acquisition request complete reconciliation. A pool with
-only one slot uses mandatory polling instead of dedicating its only connection to
-LISTEN. No new pool, service, room name or public route is introduced.
+Recognized world hints retain their world name. The host coalesces pending work
+only for currently hosted worlds, retaining per-world cursors across repeated
+hints. At most 32 of a pass's 64 clients come from this targeted work; the global
+cursor still visits at least 32 positions, deduplicating overlapping selections.
+Both cursors advance on errors. Subscription and lease acquisition request
+complete reconciliation. A pool with only one slot uses mandatory polling instead
+of dedicating its only connection to LISTEN. No new pool, service, room name or public route is introduced.
 
 Recognized room join/leave events invalidate local occupancy before the optional
 topology update. Existing generation checks prevent an earlier read from restoring

@@ -28,7 +28,7 @@ pub(super) fn spawn(
         let wake = |payload: String| {
             comms.authority_changed(&payload);
             if let Some(host) = &host {
-                host.authority_changed();
+                host.authority_changed(&payload);
             }
             std::future::ready(())
         };

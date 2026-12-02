@@ -1194,6 +1194,7 @@ struct TestRooms {
     revoked: Mutex<Vec<String>>,
     presenters: Mutex<Vec<String>>,
     authority_unavailable: AtomicBool,
+    authority_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl TestRooms {
@@ -1204,6 +1205,7 @@ impl TestRooms {
             revoked: Mutex::default(),
             presenters: Mutex::new(vec![PRESENTER.to_owned()]),
             authority_unavailable: AtomicBool::new(false),
+            authority_calls: std::sync::atomic::AtomicUsize::new(0),
         })
     }
     /// No LiveKit answers: an eviction fails at once.
@@ -1227,6 +1229,7 @@ impl super::bot::Rooms for TestRooms {
         RoomServiceClient::new(&self.http, &own.connect_url, &own.api_key, &own.api_secret)
     }
     async fn is_presenter(&self, _room: &str, sid: &str, identity: &str) -> anyhow::Result<bool> {
+        self.authority_calls.fetch_add(1, Ordering::SeqCst);
         anyhow::ensure!(
             !self.authority_unavailable.load(Ordering::SeqCst),
             "authority unavailable"
@@ -2718,4 +2721,72 @@ async fn stale_metadata_and_unknown_sql_cannot_authorize_cast_commands() {
         .state
         .send_modify(|room| room.sid = "RM_other".to_owned());
     settle_until(|| presenter.active_sessions() == 0).await;
+}
+
+#[tokio::test]
+async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutation() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let before = authority.authority_calls.load(Ordering::SeqCst);
+    for message in [
+        json!({"type":"presentation:unknown"}),
+        json!({"type":"presentation:navigate","action":"broken"}),
+        json!({"type":"presentation:overlay:update"}),
+        json!({"type":"presentation:video:pause"}),
+    ] {
+        events
+            .data(PRESENTER, command_packet(message, "invalid-scene"))
+            .await;
+    }
+    settle().await;
+    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before);
+    events
+        .data(
+            PRESENTER,
+            command_packet(json!({"type":"presentation:get-state"}), "valid-scene"),
+        )
+        .await;
+    settle_until(|| authority.authority_calls.load(Ordering::SeqCst) == before + 1).await;
+    settle().await;
+    assert_eq!(data_messages(&bot).last().unwrap().1, "valid-scene");
+    assert!(
+        data_messages(&bot)
+            .iter()
+            .all(|message| message.1 != "invalid-scene")
+    );
+}
+
+#[tokio::test]
+async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    let authority = TestRooms::offline();
+    presenter.set_room_service(authority.clone());
+    presenter
+        .create(test_pdf(3), &GOOD, "Deck.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let before = authority.authority_calls.load(Ordering::SeqCst);
+    events
+        .data(
+            PRESENTER,
+            command_packet(json!({"type":"presentation:video:play"}), "video-scene"),
+        )
+        .await;
+    settle_until(|| {
+        data_messages(&bot).last().is_some_and(|message| {
+            message.0 == serde_json::from_str::<Value>(&video_unavailable_message(None)).unwrap()
+        })
+    })
+    .await;
+    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(data_messages(&bot).last().unwrap().1, "video-scene");
 }

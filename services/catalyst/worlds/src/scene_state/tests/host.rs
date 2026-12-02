@@ -1882,3 +1882,136 @@ async fn host_authority_cursor_advances_past_failed_checks_and_reports_full_pass
     );
     drop(receivers);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn world_hints_reach_late_clients_and_keep_global_progress_under_repeated_hints() {
+    let Some(h) = host_with_names_down().await else {
+        return;
+    };
+    let owner = Address::parse(&Wallet::from_hex(VISITOR_KEY).unwrap().address()).unwrap();
+    let stranger = Address::parse(&Wallet::from_hex(STRANGER_KEY).unwrap().address()).unwrap();
+    let early = WorldName::parse(&format!("a-{}.dcl.eth", uuid::Uuid::new_v4().simple())).unwrap();
+    let late = WorldName::parse(&format!("z-{}.dcl.eth", uuid::Uuid::new_v4().simple())).unwrap();
+    for (world, entity) in [(&early, "bafyHintEarly"), (&late, "bafyHintLate")] {
+        seed_world(&h.state.pool, world, Some(&owner), AccessType::AllowList).await;
+        seed_scene(&h.state, world, entity, "", None, "0,0", &["0,0"], false).await;
+        h.state.load(&SceneKey::World(world.clone())).await.unwrap();
+    }
+    let mut receivers = Vec::new();
+    let early_scene = h.state.scenes.get(early.key()).unwrap();
+    let late_scene = h.state.scenes.get(late.key()).unwrap();
+    for _ in 0..1536 {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        receivers.push(rx);
+        early_scene.add_client_admitted(
+            owner.to_string(),
+            tx,
+            Some(crate::policy::AccessGrant::Owner),
+            None,
+        );
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    receivers.push(rx);
+    let (global_tail, _) = early_scene.add_client_admitted(stranger.to_string(), tx, None, None);
+    let mut targeted = Vec::new();
+    for index in 0..97 {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        receivers.push(rx);
+        let (client, _) = if index == 0 || index == 96 {
+            late_scene.add_client_admitted(stranger.to_string(), tx, None, None)
+        } else {
+            late_scene.add_client_admitted(
+                owner.to_string(),
+                tx,
+                Some(crate::policy::AccessGrant::Owner),
+                None,
+            )
+        };
+        targeted.push(client);
+    }
+    for index in 0..1000 {
+        h.state
+            .authority_changed(&format!("world:missing-{index}.dcl.eth"));
+    }
+    assert!(h.state.authority_hints.lock().worlds.is_empty());
+    let began = std::time::Instant::now();
+    for pass in 0..52 {
+        h.state.authority_changed(&format!("world:{}", late.key()));
+        h.state.recheck_authority().await;
+        if pass == 0 {
+            assert!(
+                targeted[0].cancel.is_cancelled(),
+                "late world is prioritized"
+            );
+        }
+        if pass == 3 {
+            assert!(
+                targeted[96].cancel.is_cancelled(),
+                "repeated hints preserve the world's cursor"
+            );
+        }
+        if global_tail.cancel.is_cancelled() {
+            break;
+        }
+    }
+    assert!(
+        global_tail.cancel.is_cancelled(),
+        "global cursor retains half of every pass"
+    );
+    assert!(h.state.authority_hints.lock().worlds.len() <= 1);
+    eprintln!(
+        "host_hint_fairness clients=1634 elapsed_ms={}",
+        began.elapsed().as_millis()
+    );
+    drop(receivers);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aligned_world_hints_fill_sixty_four_distinct_client_decisions() {
+    let Some(h) = host_with_names_down().await else {
+        return;
+    };
+    let owner = Address::parse(&Wallet::from_hex(VISITOR_KEY).unwrap().address()).unwrap();
+    let stranger = Address::parse(&Wallet::from_hex(STRANGER_KEY).unwrap().address()).unwrap();
+    let world = world_name();
+    seed_world(&h.state.pool, &world, Some(&owner), AccessType::AllowList).await;
+    seed_scene(
+        &h.state,
+        &world,
+        "bafyHintCapacity",
+        "",
+        None,
+        "0,0",
+        &["0,0"],
+        false,
+    )
+    .await;
+    h.state.load(&SceneKey::World(world.clone())).await.unwrap();
+    let scene = h.state.scenes.get(world.key()).unwrap();
+    let mut receivers = Vec::new();
+    let mut clients = Vec::new();
+    for _ in 0..80 {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        receivers.push(rx);
+        clients.push(
+            scene
+                .add_client_admitted(stranger.to_string(), tx, None, None)
+                .0,
+        );
+    }
+    h.state.authority_changed(&format!("world:{}", world.key()));
+    let first = h.state.recheck_authority().await;
+    assert_eq!((first.kicked, first.errors), (64, 0));
+    assert_eq!(
+        clients
+            .iter()
+            .filter(|client| client.cancel.is_cancelled())
+            .count(),
+        64
+    );
+    assert_eq!(scene.client_count(), 16);
+    h.state.authority_changed(&format!("world:{}", world.key()));
+    assert_eq!(h.state.recheck_authority().await.kicked, 16);
+    assert_eq!(scene.client_count(), 0);
+    drop(receivers);
+}

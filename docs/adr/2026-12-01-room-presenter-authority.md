@@ -18,7 +18,14 @@ repair work durable. Repeating the edit is safe. SQL and provider failures do no
 supply an empty authority set.
 
 Every serve runs metadata recovery independently of fleet job leases. Due work
-and rotating room inventory checks include apparently successful projections:
+runs every five seconds after its prior pass; a separate rotating inventory job
+runs every sixty seconds after its own pass. Their four-projection limits are
+independent, allowing up to eight overlapping projections per serve across these
+jobs. A successful complete absence may
+park only unchanged captured schedules, preserving the incarnation, grants and
+initialization. Explicit edits and inventory rediscovery wake them again;
+absence never becomes authority to delete or reseed facts. Errors remain retryable.
+Due work and rotating room inventory checks include apparently successful projections:
 a delayed older provider request can overwrite an acknowledged newer request.
 The worker claims a room in a short SQL transaction, releases that transaction
 before provider I/O, and checkpoints only its own claim and observed incarnation.
@@ -102,6 +109,20 @@ can predate the webhook authority tables. This check runs before webhook metadat
 initialization. It does not require retaining every historical participant or
 room SID.
 
+Explicit operations that already create rooms have another positive live source:
+an unconditional `CreateRoom` response from the RTC room owner, verified in the
+self-hosted LiveKit 1.13.10 implementation. Before this call,
+Comms captures the projection's SID and revision and the webhook room lifecycle
+state; afterward it compares both under the common room lock. It validates the
+returned room name and SID. A different SID starts without predecessor presenter
+grants or imported presenter metadata, preserves logical lobby moderation and
+invalidates prior projection claims. Same-SID authority survives. No SQL
+transaction spans the provider call. Passive inventory never creates a missing
+room to obtain this evidence, and an authenticated `room_finished` alone does not
+prove the provider deleted its room. This path supports an empty recreated room
+without waiting for a participant join or requiring a participant-reader flag.
+It does not establish broader managed-provider deployment readiness.
+
 Manual edits remember the admitted participant session and event under the same
 SQL room lock used by webhook admission. Demotion also retains a positively
 observed current provider participant SID, including a JOINED participant that
@@ -112,8 +133,10 @@ not yet arrived; the observation is not atomic with autonomous later provider
 joins. An unfinished original join cannot undo
 a later demotion. A different physical participant SID may regain an eligible
 grant. Admin promotion initiated by token admission captures the identity's edit
-revision before its deferred authority lookup; a later manual edit wins. Failed
-or unprivileged lookups create no presenter grant.
+revision before its deferred authority lookup; a later manual edit wins. The
+optional inline capture has a 250 ms budget and skips promotion on uncertainty;
+the background lookup retains its independent five-second budget. Failed or
+unprivileged lookups create no presenter grant.
 
 A legacy webhook without room SID does not acquire incarnation authority from
 whichever room happens to exist now. It may reuse an already established exact

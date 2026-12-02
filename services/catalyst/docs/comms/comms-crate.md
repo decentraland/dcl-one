@@ -719,6 +719,17 @@ connections and refuses fresh admission. Every serve also invalidates occupancy
 when it receives a recognized room join/leave, before any optional topology
 lookup. Complete presence reads remain the lost-event recovery path.
 
+## Room recovery observations
+
+Explicit room-creating presenter operations use the live `CreateRoom` response
+and conditional SQL adoption, including the captured webhook lifecycle state.
+Passive inventory cannot replace a SID or discard its grants. Every serve drains
+due metadata work independently of its sixty-second inventory job; a successful
+complete absence parks only unchanged schedules while preserving authority.
+Root forwards recognized world hints to the host, which prioritizes hosted worlds
+without starving its global authority pass. Cast parses supported command packets
+before its SQL authority check and never substitutes a positive permission cache.
+
 ## Acceptance evidence
 
 Read the architecture decisions, divergence findings and readiness evidence supplied for the task before planning or claiming deployment. Record missing implementation, measured capacity, live-client verification and required private security review there. Public ownership guidance does not itself establish readiness.
