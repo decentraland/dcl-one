@@ -227,6 +227,12 @@ fn stamp_owner_check(mut response: Response) -> Response {
 /// `$1` is now, `$2` the trades floor; `extra` binds from `$3`. A read whose
 /// only filter is its network (`network`, the parameter naming it) is read
 /// as an unfiltered one, from that network's candidates.
+///
+/// Both shapes order the rows the same way, ties broken before the cap: a
+/// trade's verified payment legs (one row each) by their price, then their
+/// payee, as a token's latest order is picked ([`latest_trade_order_sql`]).
+/// Rows still tied after that are the same order on the wire, so the cap
+/// returns the same rows whatever plan reads them.
 fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
     let trades = unified_trades_cte("$1", "$2");
     let columns = TRADE_ORDER_COLUMNS.replace("SHIFT", ITEM_ID_SHIFT);
@@ -248,12 +254,24 @@ fn trades_leg_sql(extra: &str, network: Option<&str>) -> String {
              CROSS JOIN LATERAL (
                  SELECT {columns} {TRADE_ORDER_FROM} AND u.id = candidate.id OFFSET 0
              ) verified
-             ORDER BY candidate.created_at DESC, candidate.id::text ASC LIMIT {TRADE_ORDER_CAP}"
+             ORDER BY {order} LIMIT {TRADE_ORDER_CAP}",
+            order = latest_trade_order_sql(
+                "candidate.created_at",
+                "candidate.id::text",
+                "verified.price::numeric",
+                "verified.payee",
+            ),
         )
     } else {
         format!(
             "WITH {trades} SELECT {columns} {TRADE_ORDER_FROM} {extra}
-             ORDER BY u.created_at DESC, u.id::text ASC LIMIT {TRADE_ORDER_CAP}"
+             ORDER BY {order} LIMIT {TRADE_ORDER_CAP}",
+            order = latest_trade_order_sql(
+                "u.created_at",
+                "u.id::text",
+                "u.amount_received",
+                "u.beneficiary",
+            ),
         )
     }
 }
@@ -1598,6 +1616,92 @@ mod tests {
         list.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// The cap can fall between two verified payment legs of one trade: both
+    /// shapes break that tie the same way before the cap (price, then payee),
+    /// so a network page returns the same full rows, price and payee included,
+    /// whichever shape reads it.
+    #[tokio::test]
+    async fn the_cap_cuts_a_trades_payment_legs_the_same_way_in_both_shapes() {
+        use crate::market::chain_walk::ChainNet;
+        let Some(own) = crate::market::tests::support::OwnDb::create("orders_cap").await else {
+            return;
+        };
+        let pool = own.pool.clone();
+        crate::market::trade_events::tests::publish_cursors(&pool).await;
+        crate::market::owned_items::test_support::publish(
+            &pool,
+            &[ChainNet::Matic],
+            false,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let c = "0x00000000000000000000000000000000000000c1";
+        let a = "0x00000000000000000000000000000000000000aa";
+        let b = "0x00000000000000000000000000000000000000bb";
+        let marketplace = crate::market::trade_events::marketplaces(ChainNet::Matic)[0].0;
+        // 1,000 backed resales, the oldest (g = 1) with a second payment leg:
+        // 1,001 rows, so the cap falls between the oldest trade's two legs.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract, created_at) \
+             SELECT md5('t' || g)::uuid, 'MATIC', 137, 's' || g, 'h' || g, '{{}}', '{a}', 'public_nft_order', '2100-01-01', '2000-01-01', '{marketplace}', \
+                    timestamp '2023-01-01' + make_interval(secs => g) \
+             FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra) \
+             SELECT md5('sent' || g)::uuid, md5('t' || g)::uuid, 'sent', 3, '{c}', NULL, '0x' FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra) \
+             SELECT md5('received' || g)::uuid, md5('t' || g)::uuid, 'received', 1, '0xmana', '{a}', '0x' FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, beneficiary, extra) \
+             VALUES (md5('second')::uuid, md5('t1')::uuid, 'received', 2, '0xmana', '{b}', '0x'); \
+             INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) SELECT md5('sent' || g)::uuid, g::text FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.trade_assets_erc20 (asset_id, amount) \
+             SELECT md5('received' || g)::uuid, CASE WHEN g = 1 THEN 99 ELSE 5 END FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.trade_assets_erc20 (asset_id, amount) VALUES (md5('second')::uuid, 1); \
+             INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) \
+             SELECT md5('t' || g)::uuid, 'matic', 'open', 0 FROM generate_series(1, 1000) g; \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             SELECT 'matic', '{c}', g, '{a}', 1, 1, 1, 0, 1 FROM generate_series(1, 1000) g"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = Utc::now().naive_utc();
+        let rows = async |sql: String, binds: &[String]| -> Vec<serde_json::Value> {
+            let mut q = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT to_jsonb(r) FROM ({sql}) r"
+            )))
+            .bind(now)
+            .bind(None::<chrono::NaiveDateTime>);
+            for b in binds {
+                q = q.bind(b);
+            }
+            q.fetch_all(&pool).await.unwrap()
+        };
+        let oldest: String = sqlx::query_scalar("SELECT md5('t1')::uuid::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        for q in [vec![("network", "MATIC")], vec![]] {
+            let f = parse_filters(&pairs(&q)).unwrap();
+            let (extra, binds, param) = trades_filters(&f).unwrap();
+            let read = rows(trades_leg_sql(&extra, param.as_deref()), &binds).await;
+            // The other shape: the same filter applied after verifying every listing.
+            let whole = rows(trades_leg_sql(&format!("{extra} AND TRUE"), None), &binds).await;
+            assert_eq!(read.len(), 1000, "{q:?}");
+            assert_eq!(read, whole, "{q:?}");
+            let last = &read[999];
+            assert_eq!(
+                (
+                    last["id"].as_str(),
+                    last["price"].as_str(),
+                    last["payee"].as_str()
+                ),
+                (Some(oldest.as_str()), Some("1"), Some(b)),
+                "{q:?}: the cheaper leg first"
+            );
+        }
+        own.drop().await;
     }
 
     /// A read filtered only by its network verifies its candidates newest first
