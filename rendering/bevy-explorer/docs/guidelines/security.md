@@ -110,13 +110,12 @@ WebSocket handshakes use the browser's WebSocket transport.
 
 ## Network capabilities
 
-Use the existing engine-assigned scene identity and the transport's Rust address policy when
-granting scene network access. Verify that the dialled addresses are checked, including
-addresses selected after a redirect where the transport follows redirects. Keep link-local
-and metadata addresses blocked. State the scope for each transport and platform in the
-[running guide](running.md).
+For native Fetch and WebSocket, use engine-assigned scene identity and the Rust transport's address
+policy. Verify that dialled addresses are checked, including addresses selected after a redirect
+where the transport follows redirects. Keep link-local and metadata addresses blocked. State the
+scope for each transport and platform in the [running guide](running.md).
 
-The service worker adds a `Content-Security-Policy` to the
+On the web, the service worker adds a `Content-Security-Policy` to the
 sandbox script's response that allows `eval` and wasm while blocking script, module, worker and
 font loads. Before taking a scene, the sandbox checks that a `data:` module import fails
 (`deploy/web/engine/sandbox_policy.js`). If the check fails, the host waits briefly for the
@@ -151,41 +150,62 @@ with the SHA-256 of the bytes it receives before it processes the request.
 
 ## Reviewing the scene sandbox
 
-Apply the [security rules](#rules) before tracing the change.
-Review the changed path from scene code to its effect, including the production loader or launcher and
-the receiving side of each boundary. Start with the PR base and head. For stacked changes, identify
-which protections are inherited. Check the affected browser, native desktop and headless modes, and
-distinguish the V8 sandbox, isolate and realm, host process, and OS or container policy. Recheck the
-base and head before the verdict. Verify review approval, merge and deployment status separately
-from CI when making those claims.
+Apply the [security rules](#rules) and trace the changed path from scene code to its effect.
+Always use the shared checks below. Use the web checks for browser workers and their WASM relay,
+and the native checks for the Deno/V8 sidecar in desktop and headless builds. Apply both when a
+change affects shared code or reaches both execution targets. For each target and mode, record
+which checks apply, which evidence is missing, and why any check is out of scope.
 
-- **Web worker.** Check the scene, worker and navigator capabilities and the effective policy for
-  modules, network and storage. Verify service-worker control and CSP before scene startup where used,
-  including redirected bundles. Keep scene code from running when required policy is unavailable.
-  Verify scene Fetch omits ambient credentials and leaves shared caches untouched. For WebSocket,
-  check the browser transport's cookie behavior. Use browser worker regressions for affected SDK
-  behavior such as `MessageChannel`.
-- **Native runtime.** Check Deno op registration, Rust argument validation and V8/Wasm callback lifetime,
-  including termination. Review upstream bindings and local overrides when pins or vendored files change.
-  Check timer and scheduler compatibility. Identify the limits for V8 heap, off-heap and Wasm allocations,
-  host memory, scheduler work and pending IPC. Document gaps and verify how failures are contained and
-  when capacity is released in each affected host mode.
-- **Authority and lifecycle.** Check engine-assigned scene and peer ownership at the receiver. Verify
-  effective Fetch and WebSocket destinations, including applicable redirects and proxies, and keep storage
-  scoped to a signed-in player and scene. For host changes, check the production child environment,
-  IPC admission and cancellation before privileged side effects. If the reviewed host requires OS
-  confinement, verify that it fails closed before V8 startup. Where it has a readiness handshake,
-  verify that scene assignment waits for readiness.
-- **Build and evidence.** Check each prebuilt `librusty_v8` archive against the consuming workspace
+### Shared contracts and evidence
+
+- **Authority and storage.** Verify engine-assigned identity and Rust authorization at the receiver,
+  including `SystemApi` access and the signing-key boundary. Review scene storage as an engine
+  capability scoped to the signed-in player and scene. For signed requests, follow the
+  [signed Fetch contract](#scene-signed-fetch) through the destination and any service rewrite.
+- **Revision and coverage.** Record the PR base and head and identify protections inherited from
+  stacked changes. Use evidence from the reviewed revision and the relevant production path. Name
+  the platform, host mode, covered limits and gaps. Recheck the revisions before the verdict.
+  Verify review approval, merge and deployment status separately from CI when making those claims.
+
+### Web scene workers
+
+- **Worker startup and memory.** Follow the service-worker-controlled bundle and effective CSP
+  through loading, redirects and startup failure. Keep scene code from running without required
+  policy. Inspect scene, worker and navigator capabilities for modules, network and origin storage.
+  Check per-scene WASM memory and relay ownership when the worker or relay changes.
+- **Browser transports and APIs.** Check policy-controlled scene Fetch on direct and routed paths,
+  including omitted ambient credentials and no use of shared caches. Review the browser WebSocket
+  handshake separately, including destination cookies. Retain supported worker APIs and message
+  scheduling such as `MessageChannel`. Use Chromium regressions for the affected worker and loader
+  paths. See [Web platform guidance](platforms.md#web).
+
+### Native scene runtime
+
+- **Desktop and headless sidecar.** Review Deno op registration, Rust argument validation, and
+  V8 and Wasm callbacks through isolate termination. Review upstream bindings and local overrides
+  when pins or vendored files change. Check timers, scheduler fairness, V8 heap, off-heap and Wasm
+  allocations, host memory, IPC and pending work. Trace receiver ownership, capacity release and
+  failure containment for the applicable host placement and process boundaries.
+- **Native transports by mode.** Review Fetch and WebSocket policy for the dialled destinations,
+  following applicable DNS, redirects and proxy paths. Check the parsed destination shown by any
+  desktop permission prompt. Review authoritative headless policy without a player prompt, including
+  its disabled automatic Fetch redirects and the exclusion of desktop-only capabilities. Where a
+  preview exception applies, verify it separately from authoritative production policy.
+- **Native host startup and isolation.** For host changes, check the production child environment,
+  IPC admission and cancellation before privileged side effects. Where the reviewed host introduces
+  or uses a readiness handshake, verify that scene assignment waits for it. Apply Landlock, seccomp
+  or restricted-image checks to the Linux headless configuration that introduces or uses those
+  controls. For required confinement, verify fail-closed startup before V8 and require evidence
+  from the production launch and image path when the change claims restricted-image enforcement.
+- **Native build and CI.** Check each prebuilt `librusty_v8` archive against the consuming workspace
   and target. Explorer's [native Nix package](../../../../infra/packages/bevy-explorer-native.nix)
   derives the version from the [Explorer lockfile](../../source/Cargo.lock). Verify that
   `v8Hashes.x86_64-linux` matches the archive for that target. For Catalyst, compare the
   [Nix archive default](../../../../infra/packages/librusty-v8.nix) with the
   [Catalyst lockfile](../../../../services/catalyst/Cargo.lock) and check the selected platform hashes.
-  Review Deno versions and sources in the consuming workspace's Cargo lockfile.
-  Check the relevant web, native and Headless Smoke jobs for the reviewed revision. When a change
-  claims restricted-image enforcement, look for a run that exercises the production launch with the
-  required policy. Record the platform, host mode, covered limits and gaps.
+  Review Deno versions and sources in the consuming workspace's Cargo lockfile. Use native Test Suite
+  for the affected operating systems and Headless Smoke for changes that affect headless execution.
+  See [Native platform guidance](platforms.md#native).
 
 ## Reporting
 
