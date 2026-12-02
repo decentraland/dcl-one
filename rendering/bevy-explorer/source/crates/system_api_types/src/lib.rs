@@ -931,6 +931,17 @@ pub enum WorldAccessVerdict {
     Failed,
 }
 
+/// The loading screen's tips as the `alfa-audience-loading-screen-tips` flag lists them, by tip
+/// key: the ones new players see and the ones returning players see. An audience the flag leaves
+/// out is empty.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LoadingTipAudiences {
+    pub new_users: Vec<String>,
+    pub returning_users: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, ts_rs::TS)]
 pub enum PermissionValue {
     Allow,

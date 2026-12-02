@@ -15,12 +15,12 @@ use system_bridge::{
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
     FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneLoadingUi,
-    SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest, TextureOptimizationStatus,
-    VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent,
-    WorldAccessVerdict,
+    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LoadingTipAudiences, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest,
+    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
+    WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -56,6 +56,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_set_lobby_stage(),
             op_get_service_urls(),
             op_get_official_wallets(),
+            op_get_loading_tips(),
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
@@ -357,6 +358,14 @@ pub async fn op_get_service_urls(
 #[serde]
 pub async fn op_get_official_wallets(state: Rc<RefCell<OpState>>) -> Result<Vec<String>, OpError> {
     Ok(dcl_js::system_api::op_get_official_wallets(state).await?)
+}
+
+#[op2]
+#[serde]
+pub async fn op_get_loading_tips(
+    state: Rc<RefCell<OpState>>,
+) -> Result<Option<LoadingTipAudiences>, OpError> {
+    Ok(dcl_js::system_api::op_get_loading_tips(state).await?)
 }
 
 #[op2]

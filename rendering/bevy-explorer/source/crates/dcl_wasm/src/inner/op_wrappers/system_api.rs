@@ -205,6 +205,11 @@ pub async fn op_get_official_wallets(state: &WorkerContext) -> Result<JsValue, W
 }
 
 #[wasm_bindgen]
+pub async fn op_get_loading_tips(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_get_loading_tips(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_welcome(state: &WorkerContext) -> Result<JsValue, WasmError> {
     serde_result!(dcl_js::system_api::op_get_welcome(state.rc()).await)
 }

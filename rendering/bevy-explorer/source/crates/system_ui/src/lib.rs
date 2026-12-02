@@ -3,6 +3,7 @@
 pub mod change_realm;
 pub mod chat;
 pub mod crash_report;
+pub mod loading_tips;
 pub mod lobby_stage;
 pub mod login;
 pub mod oow;
@@ -57,6 +58,7 @@ impl Plugin for SystemUiPlugin {
             ChangeRealmPlugin,
             OowUiPlugin,
             lobby_stage::LobbyStagePlugin,
+            loading_tips::LoadingTipsPlugin,
         ));
 
         app.add_systems(PostUpdate, handle_scene_permissions);

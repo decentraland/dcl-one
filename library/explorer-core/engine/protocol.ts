@@ -26,6 +26,7 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  LoadingTipAudiences,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -320,6 +321,7 @@ export type PageToScene =
   | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | GetLoadingTipsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -2084,6 +2086,21 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
+export type { LoadingTipAudiences } from './generated'
+
+/** The loading screen's tips the feature flags list (page → scene). */
+export interface GetLoadingTipsRequest {
+  kind: 'getLoadingTips'
+  requestId: number
+}
+
+/** `tips` is null when the flags list none, or the engine could not say. */
+export interface LoadingTipsMessage {
+  kind: 'loadingTips'
+  requestId: number
+  tips: LoadingTipAudiences | null
+}
+
 /** Native only: the web page has nothing to close. */
 export interface QuitRequest {
   kind: 'quit'
@@ -2800,6 +2817,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | LoadingTipsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }

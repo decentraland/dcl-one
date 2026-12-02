@@ -1,6 +1,8 @@
 // Loading-screen tips: which ones new and returning players see, and each tip's text, art and
-// action pill.
+// action pill. The `alfa-audience-loading-screen-tips` rollout flag can choose the tips for each
+// audience; these lists are what shows when it lists none this client has.
 
+import type { LoadingTipAudiences } from '@explorer-core/engine/protocol'
 import type { IconName } from '../../design'
 import addFriends from '../../assets/loading-tips/add-friends.webp'
 import earnBadges from '../../assets/loading-tips/earn-badges.webp'
@@ -88,8 +90,20 @@ const AUDIENCES: Audiences = {
   returningUsers: { displayed: ['take_shot', 'hang_out', 'your_people', 'earn_badges', 'live_now'] }
 }
 
-/** The tips for new or returning players. */
-export function tipsFor(launches: number): LoadingTip[] {
-  const keys = (launches >= RETURNING_AFTER_LAUNCHES ? AUDIENCES.returningUsers : AUDIENCES.newUsers)?.displayed ?? []
-  return keys.map((k) => CATALOG[k]).filter((t): t is LoadingTip => t != null)
+/** The tips a list of keys names, in its order, leaving out the keys this client has no tip for.
+ *  Keys match in any case. */
+function known(keys: string[] | undefined): LoadingTip[] {
+  return (keys ?? [])
+    .map((k) => k.toLowerCase())
+    .filter((k) => Object.hasOwn(CATALOG, k))
+    .map((k) => CATALOG[k])
+}
+
+/** The tips for new or returning players: the flag's list for that audience, else the built-in
+ *  one when the flag lists none this client has. */
+export function tipsFor(launches: number, flagged: LoadingTipAudiences | null = null): LoadingTip[] {
+  const returning = launches >= RETURNING_AFTER_LAUNCHES
+  const fromFlag = known(returning ? flagged?.returningUsers : flagged?.newUsers)
+  if (fromFlag.length > 0) return fromFlag
+  return known((returning ? AUDIENCES.returningUsers : AUDIENCES.newUsers)?.displayed)
 }

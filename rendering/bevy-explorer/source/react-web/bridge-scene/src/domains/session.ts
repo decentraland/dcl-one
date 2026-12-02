@@ -106,6 +106,15 @@ export function registerSession(ctx: Ctx): void {
     ctx.send({ kind: 'externalUrlOpened', requestId: msg.requestId, ok })
   })
 
+  ctx.on('getLoadingTips', async (msg) => {
+    try {
+      ctx.send({ kind: 'loadingTips', requestId: msg.requestId, tips: (await BevyApi.getLoadingTips?.()) ?? null })
+    } catch (e) {
+      console.error('[session] loading tips read failed', e)
+      ctx.send({ kind: 'loadingTips', requestId: msg.requestId, tips: null })
+    }
+  })
+
   // Scene-asset loading stream → React loading screen.
   relay('sceneLoading', async () => await BevyApi.getSceneLoadingUIStream(), (s) => {
     ctx.send({

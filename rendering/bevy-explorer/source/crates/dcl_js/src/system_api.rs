@@ -19,13 +19,13 @@ use system_bridge::{
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
     FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneLoadingUi,
-    SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
-    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LoadingTipAudiences, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState,
+    SetPermanentPermission, SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest,
+    SystemApi, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
+    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -430,6 +430,20 @@ pub async fn op_get_official_wallets(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetOfficialWallets(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_loading_tips(
+    state: Rc<RefCell<impl State>>,
+) -> Result<Option<LoadingTipAudiences>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetLoadingTips(sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

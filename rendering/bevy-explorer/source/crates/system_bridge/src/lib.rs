@@ -178,6 +178,9 @@ pub enum SystemApi {
     GetServiceUrls(RpcResultSender<Vec<(String, String)>>),
     /// The official wallets the nametags mark, lowercase `0x` addresses.
     GetOfficialWallets(RpcResultSender<Vec<String>>),
+    /// The loading screen's tips the feature flags list, or None when they list none. Answered
+    /// once the feature flags have settled.
+    GetLoadingTips(RpcResultSender<Option<LoadingTipAudiences>>),
     GetWelcome(RpcResultSender<WelcomeState>),
     AcceptTerms(RpcResultSender<()>),
     GetSatelliteView(RpcResultSender<Option<SatelliteView>>),

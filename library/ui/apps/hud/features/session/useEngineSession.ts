@@ -107,6 +107,8 @@ import type {
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
+  LoadingTipsMessage,
+  LoadingTipAudiences,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -1082,7 +1084,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | LoadingTipsMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1259,6 +1261,9 @@ export interface EngineSession {
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
+  /** The loading screen's tips the feature flags list; null until the engine answers, and when
+   *  the flags list none (the built-in tips show). */
+  loadingTips: LoadingTipAudiences | null
   /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
    *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
@@ -2886,7 +2891,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
-        case 'giftingPage': {
+        case 'giftingPage':
+        case 'loadingTips': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
           resolve?.(msg)
@@ -3721,6 +3727,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [bridgeCall]
   )
+  // The tips the feature flags list, asked once the bridge scene can answer. The engine answers once
+  // its flags are read, so the first loading screen may show the built-in tips.
+  const [loadingTips, setLoadingTips] = useState<LoadingTipAudiences | null>(null)
+  useEffect(() => {
+    if (!bridgeAnswered) return
+    let live = true
+    void bridgeCall('loadingTips', (requestId) => ({ kind: 'getLoadingTips', requestId })).then((msg) => {
+      if (live && msg?.tips != null) setLoadingTips(msg.tips)
+    })
+    return () => {
+      live = false
+    }
+  }, [bridgeAnswered, bridgeCall])
   const loadGalleryWearables = useCallback(
     async (urns: string[]): Promise<Wearable[] | null> => {
       const msg = await bridgeCall('galleryWearables', (requestId) => ({ kind: 'getGalleryWearables', requestId, urns }))
@@ -5685,6 +5704,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     dismissTravelError,
     platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel },
     travellingTo,
+    loadingTips,
     fatalError,
     reload: () => location.reload(),
     dismissFatal: () => {

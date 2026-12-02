@@ -304,6 +304,12 @@ module.exports.getOfficialWallets = async function() {
     return await Deno.core.ops.op_get_official_wallets()
 }
 
+// { newUsers: string[], returningUsers: string[] } | null: the loading screen's tips the feature
+// flags list, by tip key. Resolves once the engine has read its feature flags.
+module.exports.getLoadingTips = async function() {
+    return await Deno.core.ops.op_get_loading_tips()
+}
+
 // {
 //   terms: boolean, // the terms aren't accepted on this install; the world is held until they are
 //   newProfile: boolean, // the account has no profile; its new one deploys with the next setAvatar
