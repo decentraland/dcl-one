@@ -743,7 +743,7 @@ mod tests {
         raw: &Value,
         pause: bool,
     ) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        let mut participant = raw["participant"].clone();
+        let mut participant = raw.get("participant").unwrap().clone();
         participant
             .as_object_mut()
             .unwrap()
@@ -1587,10 +1587,17 @@ mod tests {
                 at,
                 0,
             );
-            current["participant"]["identity"] = serde_json::json!(identity);
+            let participant = current
+                .get_mut("participant")
+                .unwrap()
+                .as_object_mut()
+                .unwrap();
+            participant.insert("identity".into(), serde_json::json!(identity));
             if !publisher {
-                current["participant"]["attributes"] =
-                    serde_json::json!({"dcl.castWatcher":wallet});
+                participant.insert(
+                    "attributes".into(),
+                    serde_json::json!({"dcl.castWatcher":wallet}),
+                );
             }
             admit(&worker, &ValidatedEvent::parse(&current).unwrap(), deadline)
                 .await
@@ -1599,8 +1606,16 @@ mod tests {
                 sqlx::query("INSERT INTO social.user_bans(banned_address,banned_by,reason) VALUES($1,$1,'test')").bind(wallet).execute(&pool).await.unwrap();
             }
             let mut historical = current.clone();
-            historical["id"] = serde_json::json!(format!("denied-{publisher}"));
-            historical["participant"]["sid"] = serde_json::json!("PA_history");
+            historical.as_object_mut().unwrap().insert(
+                "id".into(),
+                serde_json::json!(format!("denied-{publisher}")),
+            );
+            historical
+                .get_mut("participant")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("sid".into(), serde_json::json!("PA_history"));
             assert_eq!(
                 post(worker.clone(), &historical).await,
                 axum::http::StatusCode::OK
@@ -1616,7 +1631,10 @@ mod tests {
                 sqlx::query("UPDATE social.user_bans SET lifted_at=timezone('UTC',now()),lifted_by=$1 WHERE banned_address=$1").bind(wallet).execute(&pool).await.unwrap();
             }
             let count = requests.lock().len();
-            historical["id"] = serde_json::json!(format!("allowed-{publisher}"));
+            historical.as_object_mut().unwrap().insert(
+                "id".into(),
+                serde_json::json!(format!("allowed-{publisher}")),
+            );
             assert_eq!(
                 post(worker.clone(), &historical).await,
                 axum::http::StatusCode::OK
@@ -1707,13 +1725,20 @@ mod tests {
         .unwrap();
         let raw = raw_event("candidate", &room, "PA_candidate", true, at, 0);
         let candidate = ValidatedEvent::parse(&raw).unwrap();
-        let participant = raw["participant"].clone();
+        let participant = raw.get("participant").unwrap().clone();
         let mut joined = participant.clone();
-        joined["state"] = serde_json::json!("JOINED");
+        joined
+            .as_object_mut()
+            .unwrap()
+            .insert("state".into(), serde_json::json!("JOINED"));
         let mut uppercase = participant.clone();
-        uppercase["identity"] = serde_json::json!("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
-        uppercase["sid"] = serde_json::json!("PA_other");
-        uppercase["state"] = serde_json::json!("ACTIVE");
+        let uppercase_fields = uppercase.as_object_mut().unwrap();
+        uppercase_fields.insert(
+            "identity".into(),
+            serde_json::json!("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        );
+        uppercase_fields.insert("sid".into(), serde_json::json!("PA_other"));
+        uppercase_fields.insert("state".into(), serde_json::json!("ACTIVE"));
         for inventory in [
             serde_json::json!({"participants":[participant.clone()]}),
             serde_json::json!({"participants":[joined]}),
@@ -2632,7 +2657,7 @@ mod tests {
                 [new.clone(), old.clone()]
             } {
                 assert_eq!(post(s.clone(), &raw).await, axum::http::StatusCode::OK);
-                if !older_first && raw["id"] == "old-room-join" {
+                if !older_first && raw.get("id").and_then(Value::as_str) == Some("old-room-join") {
                     assert!(sqlx::query_scalar::<_,bool>("SELECT superseded AND session IS NULL FROM social.livekit_webhook_events WHERE event_id='old-room-join'").fetch_one(&pool).await.unwrap());
                 }
             }
