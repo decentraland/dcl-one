@@ -1346,6 +1346,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the player camera's default field of view, since Unity scales its bias so that zooming does
     not move the switches). The quality bias is fixed at 1, that of Unity's middle preset (its
     three set 0.75, 1 and 1.25).
+  - No impostor draws under a hundredth of the view's height (about 11 pixels of a view 1080
+    high), so a bush leaves 240 to 400 m out. Unity's groups keep a bush's impostor down to
+    under three pixels, one to three kilometres out. Here each impostor is an entity, and at
+    those heights most of the entities in range on open land would be bushes: about 49,000 at
+    parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
+    off. The trees' own heights are above the floor, so they switch where Unity's do.
   - A model dithers out over the last tenth of its range while its impostor dithers in, and the
     impostor dithers out the same way at the end of its own; a stone dithers out into nothing.
     The fade follows the distance, so a camera that stops inside it sees it held. Unity's

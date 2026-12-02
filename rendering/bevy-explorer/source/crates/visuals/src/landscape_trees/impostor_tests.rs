@@ -31,7 +31,7 @@ use super::{
     lod::{
         impostor_box, impostor_range, impostor_transform, lod_for, model_range, range_ends,
         screen_height, spawned_at, switch_distance, ImpostorDraw, ImpostorsEnabled, Lod,
-        ModelRange, Spawned, FADE,
+        ModelRange, Spawned, FADE, IMPOSTOR_FLOOR,
     },
     material::{StoneMaterial, TreeMaterial},
     prototypes::PROTOTYPES,
@@ -62,15 +62,32 @@ fn lod_thresholds_match_unity() {
     assert_eq!(lod_for(6, 0.0202), Lod::Culled);
     assert_eq!(lod_for(7, 0.037), Lod::Impostor);
     assert_eq!(lod_for(7, 0.036), Lod::Culled);
-    // the bushes' own groups
+    // the bushes' own groups, for their models
     assert_eq!(lod_for(0, 0.078), Lod::Mesh);
     assert_eq!(lod_for(0, 0.077), Lod::Impostor);
-    assert_eq!(lod_for(0, 0.0013), Lod::Impostor);
-    assert_eq!(lod_for(0, 0.0012), Lod::Culled);
     assert_eq!(lod_for(1, 0.087), Lod::Mesh);
     assert_eq!(lod_for(1, 0.086), Lod::Impostor);
-    assert_eq!(lod_for(1, 0.0026), Lod::Impostor);
-    assert_eq!(lod_for(1, 0.0025), Lod::Culled);
+}
+
+/// No impostor draws under a hundredth of the view's height. The bushes' groups would keep
+/// theirs down to about 0.0013 and 0.0025 of it, one to three kilometres out; under the floor a
+/// bush at scale 2.5 leaves about 300 m out. The trees' own heights are above the floor.
+#[test]
+fn small_impostors_stop_at_the_floor() {
+    for bush in [0, 1] {
+        assert!(PROTOTYPES[bush].lod.impostor.unwrap() < IMPOSTOR_FLOOR);
+        assert_eq!(lod_for(bush, 0.0101), Lod::Impostor, "{bush}");
+        assert_eq!(lod_for(bush, 0.0099), Lod::Culled, "{bush}");
+        let (mesh, far) = range_ends(bush, 2.5, true);
+        assert_eq!(far, switch_distance(bush, IMPOSTOR_FLOOR) * 2.5);
+        assert!(far > mesh * 5.0 && far < 400.0, "{bush}: {mesh} to {far}");
+    }
+    for tree in TREES {
+        let own = PROTOTYPES[tree].lod.impostor.unwrap();
+        assert!(own > IMPOSTOR_FLOOR);
+        let (_, far) = range_ends(tree, 1.0, true);
+        assert_eq!(far, switch_distance(tree, own));
+    }
 }
 
 #[test]

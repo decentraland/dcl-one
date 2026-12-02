@@ -1,5 +1,6 @@
 //! What each instance in range draws: its model near the camera, its baked impostor further out,
-//! nothing beyond, at the reference's screen heights.
+//! nothing beyond, at the reference's screen heights, with a floor under the impostors'
+//! ([`IMPOSTOR_FLOOR`]).
 //!
 //! An instance that draws something is one entity carrying its place and its colliders, with its
 //! model, its impostor or, around the distance where one takes over from the other, both as
@@ -58,16 +59,29 @@ const KEPT: f32 = 0.05;
 /// where the two fades round apart a pixel shows both rather than neither.
 const LEAD: f32 = 0.02;
 
+/// The lowest screen height an impostor draws at, whatever its group's own: a hundredth of the
+/// view's height, about 11 pixels of a view 1080 high. The reference draws a bush's impostor
+/// down to under three pixels, one to three kilometres out; here each impostor is an entity with a
+/// range of its own, and at those heights most of the entities in range on open land would be
+/// bushes too small to tell from the ground. Under the floor a bush leaves 240 to 400 m out. The
+/// trees' own heights are all above it, so they keep the reference's.
+pub(crate) const IMPOSTOR_FLOOR: f32 = 0.01;
+
+/// The screen height below which a prototype's impostor is culled: its group's, or the floor.
+/// None for a prototype without an impostor.
+pub(crate) fn impostor_height(prototype: usize) -> Option<f32> {
+    PROTOTYPES[prototype]
+        .lod
+        .impostor
+        .map(|height| height.max(IMPOSTOR_FLOOR))
+}
+
 /// What a prototype's instance shows when it covers `screen_height` of the view.
 #[cfg(test)]
 pub(crate) fn lod_for(prototype: usize, screen_height: f32) -> Lod {
-    let lod = &PROTOTYPES[prototype].lod;
-    if screen_height >= lod.mesh {
+    if screen_height >= PROTOTYPES[prototype].lod.mesh {
         Lod::Mesh
-    } else if lod
-        .impostor
-        .is_some_and(|impostor| screen_height >= impostor)
-    {
+    } else if impostor_height(prototype).is_some_and(|impostor| screen_height >= impostor) {
         Lod::Impostor
     } else {
         Lod::Culled
@@ -94,9 +108,8 @@ pub(crate) fn switch_distance(prototype: usize, height: f32) -> f32 {
 /// The distances at which an instance at `scale` leaves its model, and at which it draws nothing:
 /// the same when it has no impostor or `impostors` are off.
 pub(crate) fn range_ends(prototype: usize, scale: f32, impostors: bool) -> (f32, f32) {
-    let lod = &PROTOTYPES[prototype].lod;
-    let mesh = switch_distance(prototype, lod.mesh) * scale;
-    let far = match lod.impostor {
+    let mesh = switch_distance(prototype, PROTOTYPES[prototype].lod.mesh) * scale;
+    let far = match impostor_height(prototype) {
         Some(impostor) if impostors => switch_distance(prototype, impostor) * scale,
         _ => mesh,
     };

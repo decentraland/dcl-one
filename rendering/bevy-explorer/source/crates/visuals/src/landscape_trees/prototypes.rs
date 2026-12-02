@@ -35,8 +35,8 @@ pub(crate) struct LodGroup {
     pub size: f32,
     /// The full mesh draws at and above this screen height.
     pub mesh: f32,
-    /// The impostor draws at and above this screen height, below the mesh's. Without one the
-    /// prototype is culled below the mesh's.
+    /// The impostor draws at and above this screen height, below the mesh's, and no lower than
+    /// `lod::IMPOSTOR_FLOOR`. Without one the prototype is culled below the mesh's.
     pub impostor: Option<f32>,
 }
 
