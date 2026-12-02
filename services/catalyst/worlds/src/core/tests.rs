@@ -5168,6 +5168,106 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
     assert_eq!(perms["permissions"]["streaming"]["wallets"], json!([]));
 }
 
+/// A worlds upstream applies the last publish it receives, so a world's rows
+/// go one at a time: while one is being sent, no other row of that world is
+/// claimed. A worker whose lease another process took sends nothing.
+#[tokio::test]
+async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_nothing() {
+    use tokio_util::sync::CancellationToken;
+
+    let upstream = forward::test_support::FakeUpstream::start("").await;
+    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
+        return;
+    };
+    let forwarder = f.state.forwarder.clone().unwrap();
+    let world = world_name();
+    let owner = Wallet::random();
+    f.names.set(&owner.address, world.label());
+    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
+    post_entity(&f.app, &first, 200).await;
+    let second = deployment(&owner, &world, "Second", "1,0", &["1,0"]).await;
+    post_entity(&f.app, &second, 200).await;
+    let statuses = async || -> Vec<(String, i32)> {
+        sqlx::query_as(
+            "SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
+        )
+        .bind(vec![first.entity_id.clone(), second.entity_id.clone()])
+        .fetch_all(&f.pool)
+        .await
+        .unwrap()
+    };
+    let cancel = CancellationToken::new();
+
+    // Another worker is sending the first row.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET status = 'sending', attempts = 1, \
+             next_attempt_at = timezone('UTC', now()) + interval '5 minutes' WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(forwarder.run_pass(&cancel).await.unwrap().total(), 0);
+    assert!(upstream.posts().is_empty(), "the world's next row waits");
+    assert_eq!(
+        statuses().await,
+        vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
+    );
+
+    // That worker's lease ran out: the rows are due again, in order.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
+         WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    // A worker whose lease moved gives its claim back and sends nothing.
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        f.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases.try_acquire("worlds-forward").await.unwrap().unwrap();
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let stale = forwarder
+        .run_pass_fenced(&cancel, Some(held.fence()))
+        .await
+        .unwrap();
+    assert_eq!(stale.total(), 0);
+    assert!(upstream.posts().is_empty(), "nothing was sent");
+    assert_eq!(
+        statuses().await,
+        vec![("queued".to_string(), 1), ("queued".to_string(), 0)],
+        "the claim was given back"
+    );
+    held.release().await;
+
+    let report = forwarder.run_pass(&cancel).await.unwrap();
+    assert_eq!((report.accepted, report.total()), (2, 2));
+    let posts = upstream.posts();
+    let sent: Vec<String> = {
+        let mut ids = Vec::new();
+        for post in &posts {
+            ids.push(forward::test_support::parse(post).await.fields["entityId"].clone());
+        }
+        ids
+    };
+    assert_eq!(
+        sent,
+        vec![first.entity_id.clone(), second.entity_id.clone()]
+    );
+}
+
 /// A local publish is queued in its transaction and sent, unchanged, to the
 /// upstream's `POST /entities` with only the files it lacks; a scene
 /// replaced before its send is superseded, never sent (the upstream applies

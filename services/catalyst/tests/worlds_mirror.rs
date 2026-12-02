@@ -1122,6 +1122,92 @@ async fn a_mirror_pass_keeps_a_storage_identity_per_scene() {
     assert_eq!(identities(&node.pool, "keep.dcl.eth").await.len(), 1);
 }
 
+/// A pass still running after another process took the mirror's lease read
+/// an older listing: it replaces no scene, retires no storage identity, and
+/// leaves the world's and the pass's records to its successor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mirror_pass_that_lost_its_lease_changes_no_world() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &fake.base, "fenced").await;
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M1", "0,0", &[("m1.txt", b"m1")])],
+    );
+    let ctx = node.ctx().await;
+    node.pass(&ctx).await;
+    let stored = node.scene_rows("m.dcl.eth").await;
+    let identity = identities(&node.pool, "m.dcl.eth").await;
+    assert_eq!((stored.len(), identity.len()), (1, 1));
+    let pass_record = async || -> (Option<String>, Option<String>) {
+        sqlx::query_as(
+            "SELECT cursor, last_error FROM worlds.mirror_passes WHERE mirror = 'scenes'",
+        )
+        .fetch_one(&node.pool)
+        .await
+        .unwrap()
+    };
+    let recorded = pass_record().await;
+
+    // The upstream moved on; the stale pass would replace M1 and retire it.
+    set_scenes(
+        &mut fake.state.lock(),
+        "m.dcl.eth",
+        &[("M2", "5,5", &[("m2.txt", b"m2")])],
+    );
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leased = Jobs::with_leases(
+        node.pool.clone(),
+        catalyst::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    leased.spawn_leased("worlds-content-mirror", move |ctx: JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let stale = rx.recv().await.unwrap();
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    let refused = run_pass(
+        &node.client,
+        &node.pool,
+        &node.storage,
+        &node.settings,
+        None,
+        &stale,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("lost its lease"),
+        "{refused:#}"
+    );
+    assert_eq!(node.scene_rows("m.dcl.eth").await, stored);
+    assert_eq!(identities(&node.pool, "m.dcl.eth").await, identity);
+    assert_eq!(pass_record().await.1, recorded.1, "no error recorded");
+
+    // The holder's pass takes the new listing.
+    node.pass(&ctx).await;
+    let now = node.scene_rows("m.dcl.eth").await;
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, stored);
+    leased.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_catalogue_that_would_unlist_most_of_the_mirror_is_refused() {
     let Some(scratch) = db::scratch_database().await else {

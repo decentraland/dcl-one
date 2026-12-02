@@ -313,7 +313,7 @@ impl Forwarder {
                         }
                     }
                     use futures::FutureExt;
-                    match std::panic::AssertUnwindSafe(this.run_pass(&ctx.cancel))
+                    match std::panic::AssertUnwindSafe(this.run_pass_fenced(&ctx.cancel, ctx.fence()))
                         .catch_unwind()
                         .await
                     {
@@ -338,6 +338,19 @@ impl Forwarder {
     /// its claim given back ([`Forwarder::release`]): waiting out the lease
     /// would leave the next worker an entity past the upstream's window.
     pub async fn run_pass(&self, cancel: &CancellationToken) -> sqlx::Result<PassReport> {
+        self.run_pass_fenced(cancel, None).await
+    }
+
+    /// [`Forwarder::run_pass`] under the job's lease: `fence` is checked just
+    /// before each deploy POST, and a worker whose lease another process took
+    /// gives its claim back and ends the pass. The send cannot be made atomic
+    /// with the check: a POST already on its way when the lease moves still
+    /// arrives.
+    pub async fn run_pass_fenced(
+        &self,
+        cancel: &CancellationToken,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> sqlx::Result<PassReport> {
         let mut report = PassReport::default();
         for _ in 0..PASS_LIMIT {
             if cancel.is_cancelled() {
@@ -356,12 +369,17 @@ impl Forwarder {
             } else {
                 let sent = tokio::select! {
                     biased;
-                    outcome = self.send(&row) => Some(outcome),
+                    outcome = self.send(&row, fence) => Some(outcome),
                     _ = cancel.cancelled() => None,
+                };
+                let Some(sent) = sent else {
+                    self.release(&row).await?;
+                    tracing::info!(job = self.lane.job, entity_id = %row.entity_id, "forwarding cut short by shutdown; queued again");
+                    break;
                 };
                 let Some(outcome) = sent else {
                     self.release(&row).await?;
-                    tracing::info!(job = self.lane.job, entity_id = %row.entity_id, "forwarding cut short by shutdown; queued again");
+                    tracing::warn!(job = self.lane.job, entity_id = %row.entity_id, "another process took the forwarding lease; nothing sent, queued again");
                     break;
                 };
                 outcome
@@ -381,11 +399,26 @@ impl Forwarder {
 
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
         let now = now();
+        // A worlds upstream applies the last publish it receives. While a
+        // send of one world is in flight (its claim's lease not yet over), no
+        // other row of that world is claimed: a worker left running by a lost
+        // lease would otherwise deliver the older scene after the newer one.
+        let one_per_world = self
+            .lane
+            .world_column
+            .map(|world| {
+                format!(
+                    " AND NOT EXISTS (SELECT 1 FROM {t} s WHERE s.{world} = o.{world} AND s.id <> o.id \
+                       AND s.target = o.target AND s.status = 'sending' AND s.next_attempt_at > $1)",
+                    t = self.lane.table
+                )
+            })
+            .unwrap_or_default();
         let sql = format!(
             "UPDATE {t} SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
-             WHERE id = (SELECT id FROM {t} \
-                         WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1 AND target = $3 \
-                         ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) \
+             WHERE id = (SELECT o.id FROM {t} o \
+                         WHERE o.status IN ('queued', 'sending') AND o.next_attempt_at <= $1 AND o.target = $3{one_per_world} \
+                         ORDER BY o.next_attempt_at, o.id LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING id, entity_id, attempts",
             t = self.lane.table
         );
@@ -402,7 +435,20 @@ impl Forwarder {
         }))
     }
 
-    async fn send(&self, row: &Claimed) -> Outcome {
+    /// `None`: the lease moved before the deploy POST, and nothing was sent.
+    async fn send(&self, row: &Claimed, fence: Option<&crate::jobs::Fence>) -> Option<Outcome> {
+        let mut fenced = false;
+        let outcome = self.send_unless_fenced(row, fence, &mut fenced).await;
+        (!fenced).then_some(outcome)
+    }
+
+    /// The send; sets `fenced` and sends nothing when the lease moved.
+    async fn send_unless_fenced(
+        &self,
+        row: &Claimed,
+        fence: Option<&crate::jobs::Fence>,
+        fenced: &mut bool,
+    ) -> Outcome {
         let chain: Option<Value> =
             match sqlx::query_scalar(sqlx::AssertSqlSafe(self.lane.source_sql))
                 .bind(row.id)
@@ -466,6 +512,28 @@ impl Forwarder {
             Err(outcome) => return outcome,
         };
         stored.retain(|(hash, _)| !held.contains(hash));
+
+        // Last before the POST: the reads and probes above can take long
+        // enough for another process to take the lease and send a newer row.
+        if let Some(fence) = fence {
+            let checked = match self.pool.acquire().await {
+                Ok(mut conn) => fence.check(&mut conn).await,
+                Err(e) => Err(crate::jobs::FenceError::Database(e)),
+            };
+            match checked {
+                Ok(()) => {}
+                Err(e) if e.is_fenced() => {
+                    *fenced = true;
+                    return Outcome::Superseded;
+                }
+                Err(e) => {
+                    return Outcome::Retry {
+                        status: None,
+                        error: format!("checking the forwarding lease: {e}"),
+                    };
+                }
+            }
+        }
 
         let form = Form::new(boundary(), &row.entity_id, &links, entity, &stored);
         let length = form.content_length();

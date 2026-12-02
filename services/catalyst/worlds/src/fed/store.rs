@@ -255,6 +255,96 @@ impl RemoteWorldsComponent {
         tx.commit().await
     }
 
+    /// Starts a poll of `peer_id` and returns its attempt: the status row's
+    /// `last_attempt_at`, on the database clock and strictly later than the
+    /// attempt before it. Several processes can poll one peer at once (the
+    /// leased poller and the admin refresh of any replica); the attempt that
+    /// began last is the one whose listing is newest, and only it writes
+    /// ([`Self::apply_poll`], [`Self::record_failure_of`]).
+    pub async fn begin_attempt(&self, peer_id: &PeerId) -> Result<NaiveDateTime, sqlx::Error> {
+        sqlx::query_scalar(
+            "INSERT INTO worlds.federation_peer_status AS s (peer_id, last_attempt_at) \
+             VALUES ($1, timezone('UTC', clock_timestamp())) \
+             ON CONFLICT (peer_id) DO UPDATE SET last_attempt_at = greatest( \
+                 timezone('UTC', clock_timestamp()), \
+                 s.last_attempt_at + interval '1 microsecond') \
+             RETURNING last_attempt_at",
+        )
+        .bind(peer_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// [`Self::replace_peer_worlds`] and the success record in one
+    /// transaction, only while `attempt` is still the peer's latest: it locks
+    /// the status row and compares. `false` when a later attempt began, whose
+    /// listing is newer than this one; nothing is written then.
+    pub async fn apply_poll(
+        &self,
+        peer_id: &PeerId,
+        attempt: NaiveDateTime,
+        worlds: &[RemoteWorld],
+        entries_skipped: i64,
+        truncated: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let latest: Option<Option<NaiveDateTime>> = sqlx::query_scalar(
+            "SELECT last_attempt_at FROM worlds.federation_peer_status WHERE peer_id = $1 FOR UPDATE",
+        )
+        .bind(peer_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if latest.flatten() != Some(attempt) {
+            return Ok(false);
+        }
+        sqlx::query(
+            "DELETE FROM worlds.federation_worlds WHERE peer_id = $1 AND hidden_since IS NULL",
+        )
+        .bind(peer_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        for chunk in worlds.chunks(UPSERT_CHUNK) {
+            let mut qb = build_upsert_chunk_query(chunk);
+            qb.build().execute(&mut *tx).await?;
+        }
+        sqlx::query(
+            "UPDATE worlds.federation_peer_status SET last_success_at = $2, last_error = NULL, \
+                 worlds_observed = $3, entries_skipped = $4, truncated = $5 \
+             WHERE peer_id = $1",
+        )
+        .bind(peer_id.as_str())
+        .bind(attempt)
+        .bind(i64::try_from(worlds.len()).unwrap_or(i64::MAX))
+        .bind(entries_skipped)
+        .bind(truncated)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// [`Self::record_failure`] for the poll that began at `attempt`, only
+    /// while it is still the peer's latest: a poll overtaken by a later one
+    /// leaves that one's record alone. `false` when it was overtaken.
+    pub async fn record_failure_of(
+        &self,
+        peer_id: &PeerId,
+        attempt: NaiveDateTime,
+        error: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let clipped: String = error.chars().take(500).collect();
+        let recorded = sqlx::query(
+            "UPDATE worlds.federation_peer_status SET last_error = $3 \
+             WHERE peer_id = $1 AND last_attempt_at = $2",
+        )
+        .bind(peer_id.as_str())
+        .bind(attempt)
+        .bind(&clipped)
+        .execute(&self.pool)
+        .await?;
+        Ok(recorded.rows_affected() == 1)
+    }
+
     /// Stop publishing every peer no longer in the allowlist. **Boot only**; this is
     /// what makes "remove the entry, restart" revoke anything.
     ///

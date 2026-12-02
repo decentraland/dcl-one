@@ -205,6 +205,30 @@ a read. The `catalyst-jobs` crate is its only writer.
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
 
+Worlds jobs and the fence:
+
+- `worlds-content-mirror` checks it in each world's commit. A pass that lost
+  its lease read an older listing; committing it would delete the scenes its
+  successor stored and retire their storage identities. A refused pass
+  records nothing more: no world's error and no cursor. The scenes cursor
+  (`worlds.mirror_passes.cursor`) moves only from the value the batch was read
+  after.
+- `worlds-forward` checks it just before each deploy POST, gives its claim
+  back and ends the pass when refused. The POST is outside any transaction, so
+  one already on its way when the lease moves still arrives. Independently of
+  the lease, a row of `worlds.forward_outbox` is not claimed while another row
+  of the same world and target is `sending` with its claim's lease unexpired:
+  the upstream applies the last publish it receives, so a world's rows go one
+  at a time (one keyed probe per claim over the open rows of the world).
+- The federation poll does not use it: the admin refresh runs in any process,
+  without the lease. A poll starts by raising
+  `worlds.federation_peer_status.last_attempt_at` on the database clock,
+  strictly past the previous one, and that value is its attempt. The
+  replacement of the peer's rows and the success record are one transaction
+  that locks the status row and writes only while the attempt is still the
+  latest, as does a failure record. Of two polls of one peer, the one that
+  began last holds the newer listing and is the only one that writes.
+
 ## Fleet operator controls and job observations
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer

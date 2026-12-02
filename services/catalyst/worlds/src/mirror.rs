@@ -185,12 +185,24 @@ pub async fn run_pass(
     }
     let scenes = match scenes_pass(client, pool, storage, settings, owners, ctx).await {
         Ok(out) => out,
+        // A pass that lost its lease leaves the pass record to its successor.
+        Err(e) if lost_lease(&e) => return Err(e),
         Err(e) => {
             record_error(pool, "scenes", &settings.source, &format!("{e:#}")).await?;
             return Err(e);
         }
     };
     Ok(PassSummary { catalogue, scenes })
+}
+
+/// Whether `error` is the lease's fence refusing a commit: another process
+/// took the job's lease, and this pass is stale.
+fn lost_lease(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced)
+    })
 }
 
 async fn record_error(pool: &PgPool, mirror: &str, source: &str, error: &str) -> Result<()> {
@@ -298,6 +310,7 @@ async fn scenes_pass(
                 owners.clone(),
             );
             let (name, scene_ids) = (name.clone(), scene_ids.clone());
+            let fence = ctx.fence().cloned();
             set.spawn(async move {
                 let result = mirror_world(
                     &client,
@@ -308,6 +321,7 @@ async fn scenes_pass(
                     &name,
                     &scene_ids,
                     None,
+                    fence.as_ref(),
                 )
                 .await;
                 (name, result)
@@ -353,6 +367,11 @@ async fn scenes_pass(
                     tracing::info!(world = %name, why, "skipped");
                     mark_world(pool, &name, Some(why)).await?;
                 }
+                // Another process took the lease: this pass is stale. It
+                // records nothing more, on the world or on the cursor.
+                Err(e) if lost_lease(&e) => {
+                    return Err(e.context("the worlds scenes pass lost its lease"));
+                }
                 Err(e) => {
                     out.failed += 1;
                     let error = format!("{e:#}");
@@ -372,17 +391,27 @@ async fn scenes_pass(
                 }
             }
         }
+        let previous = cursor.clone();
         cursor = batch.last().map(|(n, _)| n.clone()).unwrap_or(cursor);
-        sqlx::query(
+        // Only from the cursor this batch was read after: another pass that
+        // moved it (one left running by a lost lease, or its successor) owns
+        // the walk from there.
+        let moved = sqlx::query(
             r#"UPDATE worlds.mirror_passes
                SET cursor = $1, stats = $2, last_attempt_at = timezone('UTC', now())
-               WHERE mirror = 'scenes'"#,
+               WHERE mirror = 'scenes' AND cursor IS NOT DISTINCT FROM $3"#,
         )
         .bind(&cursor)
         .bind(serde_json::to_value(&out)?)
+        .bind(&previous)
         .execute(pool)
         .await
         .context("persisting the scenes cursor")?;
+        if moved.rows_affected() != 1 {
+            bail!(
+                "the scenes cursor moved under this pass (it stood at {previous:?}); another pass is walking"
+            );
+        }
     }
 
     if !out.interrupted {
@@ -442,7 +471,8 @@ pub async fn mirror_one(
             Some(verify.policy),
             name,
             &[],
-            Some(verify)
+            Some(verify),
+            None,
         )
         .await?,
         Outcome::Synced { .. }
