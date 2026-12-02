@@ -7412,34 +7412,47 @@ builds it from its own indexes.
 The `places-derive` job gives each derived Genesis row its id
 (`explore::places::derive::assign_ids`,
 [decision](docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md)).
-Workload: one read of `explore.place` per pass, the id and `raw.entity_id` of
-every content-derived row (a filter over the catalogue with no index: 28 ms
-for 26 000 derived rows among 52 000 of 1 kB on a development machine), held
-in memory for the pass, tens of thousands of short strings. A lookup by entity
-for each page instead filtered the whole catalogue a page at a time, 540 ms
-per page of 1000 on the same table. In steady state every scene is bound to a
-row and nothing else is read. Only a scene new to the catalogue goes further:
-one read of `content.deployments` per step for the scenes it replaced
-(`deleter_deployment = ANY(...)`), at most 64 steps.
+Workload: one read of `explore.place` per pass: the id, `raw.entity_id`, base
+parcel, footprint and `fetched_at` of every content-derived row (a filter over
+the catalogue with no index, sorted: 110 ms for 26 000 derived rows among
+52 000 of 1 kB on a development machine), held in memory for the pass, tens of
+thousands of short strings. A lookup by entity for each page instead filtered
+the whole catalogue a page at a time, 540 ms per page of 1000 on the same
+table. In steady state every scene is bound to a row and nothing else is read.
+Only a scene new to the catalogue goes further, per step and for at most 64
+steps: one read of `content.deployments` for the scenes it replaced
+(`deleter_deployment = ANY(...)`), and, for a scene with none on record, one
+read by `entity_id` of the rows its base parcel or footprint could continue.
 
 Invariants:
 
 - A scene bound to a row (`raw.entity_id`) keeps that row's id.
 - A scene new to the catalogue is followed back through the scenes it
   replaced while each step is the same place (the replaced scene on its base
-  parcel, else the one with its exact footprint). It takes the id of the first
-  row found on the way: a row bound to that scene, or a row without
-  `raw.entity_id` under the base-parcel id of that scene. Such a row was written
-  before rows named their entity and keeps its id.
-- A chain that ends with no row is a new place: UUIDv5 (URL namespace) of the
-  entity id of the deployment at the end of the chain.
+  parcel, else the one with its exact footprint; a scene this node unpublished
+  continues nothing). It takes the id of the first row found on the way: a row
+  bound to that scene, or a row without `raw.entity_id` under the base-parcel
+  id of that scene and last written after this node stored it
+  (`local_timestamp <= fetched_at`). Such a row was written before rows named
+  their entity; it is the place of the scene that stood there then, and keeps
+  its id.
+- A chain that ends at a scene which replaced recorded scenes, none the same
+  place, is a new place: UUIDv5 (URL namespace) of that scene's entity id.
+- The history prune (`content-history-prune`) deletes replaced deployments
+  after its grace period, so a chain can end at a scene with no replaced scene
+  on record while its place has a row. That scene continues the bound row on
+  its base parcel, else the one with its exact footprint, when content no
+  longer accounts for the row's entity (the entity is gone, or the deployment
+  that replaced it is). With no such row it is a new place. A row whose entity
+  content still holds, replaced by a deployment it also holds, is never taken
+  over this way: that place went elsewhere.
 - A pass gives an id to one scene only; a second claimant gets the id of its
   own deployment.
 - The row a place leaves behind (a scene replaced by a different place) is
   removed by the pass's prune, as before. A mirrored row is never overwritten:
   a derived scene whose id a mirrored row holds writes nothing.
-- The chain is read from `content.deployments`, so a node that does not hold a
-  place's replaced deployments derives the id of the oldest one it holds.
+- A node that never held a place's replaced deployments and has no row for it
+  derives the id of the oldest deployment it holds.
 
 ## Place ingestion notices
 
