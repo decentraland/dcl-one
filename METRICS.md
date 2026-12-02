@@ -319,6 +319,10 @@ creation reads. Deployment contention, provider catch-up and the job's
 pass and retry intervals can extend the cutover. The historical RPC
 walk is measured separately in [Ethereum collections-v1 first walk](#ethereum-collections-v1-first-walk).
 
+## Marketplace v1 items before listing enrichment
+
+On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
+
 ## Marketplace catalogue mirror proof
 
 `catalyst_catalogue_mirror_proof_outcomes_total` counts mainnet proof
@@ -334,6 +338,10 @@ collections and 1,000 items. The tables and indexes occupied 32 KiB and
 168 KiB. Publishing an unchanged full sweep took 0.56 ms for collections
 and 1.89 ms for items on the measured run. The publication leaves unchanged
 attribution rows in place and replaces the rows a completed sweep changes.
+
+## Marketplace trades page and exact count
+
+A PostgreSQL 17.6 fixture had 157,686 served trades. With 16 MiB of work memory, a 24-row page carrying the exact count in a window took 2.92 s, hit 412,492 shared blocks, read 8,623 and wrote 4,332 temporary blocks. Reading the 24 ordered rows separately took 0.10 ms (34 shared hits, 3 reads). The exact count took 1.67 s (268,411 shared hits, 5,631 reads). Neither statement wrote temporary blocks. The two statements share a repeatable-read snapshot. A short page with a known end gives the exact total directly.
 
 ## Unfiltered Marketplace order browse (2026-11-27)
 
