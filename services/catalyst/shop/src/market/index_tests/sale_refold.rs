@@ -909,17 +909,26 @@ async fn conflicting_inputs_at_a_pruned_height_and_at_the_tip_match_full_replay(
             // Also cover an output below every cursor tip, where only
             // the mandatory window read can expose the contradiction.
             chain.first_header_hash.lock().insert(tip, old_hash);
-            assert!(sale_fold::pass(&candidate.pool, &rpc, net).await.is_err());
-            assert!(
-                sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM shop.sale_input_change)")
-                    .fetch_one(&candidate.pool)
-                    .await
-                    .unwrap()
-            );
         } else {
             // Two stored predecessors already disagree before the RPC read.
             chain.missing_headers.lock().push(changed);
         }
+        // A full replay needs the changed sale's receipt header. Until it
+        // is available, both the proof and the closed read gate survive.
+        assert!(sale_fold::pass(&candidate.pool, &rpc, net).await.is_err());
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM shop.sale_input_change)")
+                .fetch_one(&candidate.pool)
+                .await
+                .unwrap()
+        );
+        assert!(
+            sale_fold::snapshot(&candidate.pool, &[net], chrono::Utc::now())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        chain.missing_headers.lock().clear();
         sale_fold::pass(&candidate.pool, &rpc, net).await.unwrap();
         assert_same_accounting(&candidate.pool, &reference.pool).await;
         assert!(
