@@ -910,8 +910,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   prompt, which shows what is being done (the URL to open, the realm to change to). So
   `requiredPermissions` is ignored, and nothing is asked before the scene starts. On native,
   `fetch` and WebSocket are asked per use like the rest (`dcl_deno`); on web they are not
-  permission-gated for any scene (scene code can reach the page's raw `fetch`), so a
-  declared-permission check on them would be bypassable.
+  permission-gated for any scene. WebSocket handshakes use the browser's WebSocket transport.
+  The sandbox's Content Security Policy blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)
@@ -1072,9 +1072,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   make the HUD request a host of its choosing. unity-explorer loads the scene's own icon only
   under `alfa-map-pins-custom-icons`, and otherwise always shows its default pin. The title is cut
   to 100 characters. The pin doesn't pulse.
-  This explorer loads no global portable experience at startup: unity-explorer loads the quests'
-  one (`globalpx.dcl.eth`) from `alfa-global-portable-experiences`; here it is loaded with the
-  launch option (`--portables` or `?portables=`, e.g. `movecontroller.dcl.eth;globalpx.dcl.eth`).
+  The global portable experiences run as unity-explorer's do: once the session's flags are read,
+  the worlds `alfa-global-portable-experiences` lists (its `csv-variant` payload's first row; today
+  the quests' `globalpx.dcl.eth`) join the startup portables beside the movement controller. Only
+  world names are taken from the payload, never a url. They join a session that names no portables
+  of its own (`--portables` / `?portables=` keep to their list), and not the scene editor or a
+  preview, so no quest runs or pins the map while building a scene, nor tests or the autopilot.
+  Unlike the other startup portables they load beside the world rather than ahead of it, as
+  unity-explorer starts them without waiting, and they are left out of the page's `?portables=`,
+  so a reload follows the flag again. A flag that is off or unreadable runs none;
+  `?ff=-alfa-global-portable-experiences` turns them off for one session.
 - **Arrival is checked on every position report.** unity-explorer checks the route only after
   the player's squared distance from the map's origin has changed by 300 map units, which can
   skip the arrival spot when the player stops on it or reaches it sideways, so the route never
@@ -1293,16 +1300,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   reads the depth buffer and, where the view has depth of field's transparent focus texture, the
   transparent coverage in it. A view without that texture (every MSAA view) is hidden only by
   opaque geometry, not by imposters. The flare is off while a scene hides the sun and moon discs.
-- **Graphics presets set fewer settings than Unity's, and four differently.** Low, Medium and High
+- **Graphics presets set fewer settings than Unity's, and some differently.** Low, Medium and High
   carry Unity's values for the frame rate, VSync, render scale, avatar outline, jiggle bones, sun
   shadow quality, the Low and High shadow distances and scene lights; Medium is the default and
   the one every saved config migrates to, except jiggle bones, which stay off by default (see the
-  spring bones ADR). Anti-aliasing and depth of field differ (next entry). Every preset keeps
+  spring bones ADR), and the scene loading rings, which generation 7 keeps and may raise: an old
+  load distance becomes the widest live ring whose reach along the axes fits inside it, at most
+  3, so that config reads as Custom. Anti-aliasing and depth of field differ (next entry). Every preset keeps
   bloom on, as Unity's Medium and High do; Unity turns bloom off on
   Low. Medium's sun shadow distance is 20 m, not 60 m: Medium
   has one cascade (above), which stops at 40 m, and at 20 m its texels are half as large as at
-  40 m. The presets leave out Unity's scene distance (in parcels, where far scenes load as
-  LODs; here imposters draw them and the load distance stays the player's), the landscape
+  40 m. Each preset also sets the four scene loading rings and Distant Scene Rendering (the
+  scene streaming ADR has the table) in place of Unity's single scene distance. The presets
+  leave out the landscape
   distance (read only at startup; its default is Medium's 1000 m), current-scene streams and
   HDR (always on). The preset is not stored: the HUD reads it off the settings, and any
   difference shows as Custom.
@@ -1461,6 +1471,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
+  `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
+  entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
+  previous realm. Here the 2 minutes restart whenever the loading moves forward (a scene model
+  loaded, or the next stage began), so a slow connection that keeps loading never sees the
+  dialog, and any loading screen that stops, in-world teleports included, shows it. The loading
+  carries on behind it: a loading that moves again, or finishes, closes the dialog. Continue (the
+  web only) drops the place from the address and loads the page again, still signed in, so it
+  opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
+  has only Exit Application: once a world is entered the engine can't return to the lobby without
+  a restart.
+- **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
+  `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
+  and then fails it with Connection Error. Here the player enters at once, and each service the
+  realm uses that is still connecting after 30 s shows in the Multiplayer status as "not
+  connected": the avatar connection (Pulse, "Avatars"), and the realm, scene and island rooms.
+  Avatars travel over Pulse alone, and chat, voice and scene messages over the rooms, so a player
+  can be missing either one, and a hold on either-or would let the other fail silently; with
+  everything down it would block entry, where the player can still play alone. Nothing is named
+  where there is no multiplayer by design (a preview, a local realm, an offline adapter, disabled
+  comms), after Pulse stopped on purpose or for good (a ban, another device), or while the world
+  is held. unity-explorer's status check before sign-in (archipelago and gatekeeper, three tries)
+  is not ported.
+- **Session Ended follows `alfa-stop-on-duplicate-identity`.** With the flag on, another sign-in
+  of the account (Pulse's `DuplicateSession`, or LiveKit's `DuplicateIdentity`) shows Session
+  Ended with Exit Application only, and nothing closes it. With it off, the multiplayer status
+  line says the identity is connected elsewhere, as before. Either way the rooms stop reconnecting
+  until the next realm change, where unity-explorer stops them only under the flag. LiveKit's
+  `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
+  here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
+  unity-explorer's error popup with its connection-lost icon.
 
 ## Deliberate choices that look like mistakes
 
