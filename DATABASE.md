@@ -3576,13 +3576,16 @@ windows of at most 10,000. Completion:
 SELECT position, ceiling FROM shop.worker_progress
 WHERE worker = 'ethereum_bid_history' AND scope = 1;
 
-The completing window holds the Ethereum sales cursor row lock through the
-full bid refold and commit. A forward window ready to commit can wait there.
-At 24,875 Ethereum bid keys on PostgreSQL 17.6, the added forward commit
-time was 3.401 s on the first cold run and 5.444 s at the median of five
-warm runs on a shared host. The longest added wait was 8.376 s. See the
-[bid history completion measurement](METRICS.md#ethereum-bid-history-completion)
-for the mainnet block, workload and uncontended baselines.
+The completing refold runs inline after publication and holds the Ethereum
+sales cursor through commit. The supervisor runs one task per projection
+at a time. Completion therefore extends this close once and delays the
+start of the next pass. At 24,875 Ethereum bid keys on PostgreSQL 17.6,
+the refold took 3.405 s cold and a median 5.454 s warm (maximum 8.271 s).
+A process taking over the lease needs the same cursor lock to claim its
+generation and can hit the claim's 1.5 s lock timeout. Resumable bid-key
+batches could bound both the close extension and the lock hold, at the
+cost of keeping the bid book gated across more passes.
+See the [completion measurement](METRICS.md#ethereum-bid-history-completion).
 
 With `INDEX_METRICS_BIND` set, each index process reads these bounded cursor
 tables once per minute. It samples the height, stored history mode, fold
