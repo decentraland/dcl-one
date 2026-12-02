@@ -453,6 +453,19 @@ pub async fn holds(
     .await?)
 }
 
+/// The published fold of the collections index when it serves the
+/// catalogue of the builder's Polygon `chain`, for a listing read from the
+/// index's own log beside the catalogue's rows; `None` while the
+/// collections mirror serves it or the index cannot answer, as the
+/// listing's own snapshot sees it.
+pub async fn index_fold(conn: &mut PgConnection, clock: &Clock, chain: i64) -> Option<i64> {
+    let now = (clock.now)();
+    match serving(conn, clock, chain, now, Purpose::Describe).await {
+        Ok(Source::Index(published)) => Some(published.folded_block),
+        Ok(Source::Mirror(_)) | Err(_) => None,
+    }
+}
+
 /// A view for a decision; 503 also while the mirror's last pass is stale or
 /// the index has walked catalogue events past the fold it published.
 pub async fn for_decision(

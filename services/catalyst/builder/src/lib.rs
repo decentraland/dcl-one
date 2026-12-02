@@ -19,11 +19,12 @@
 //! there, [`items::video`]), which it serves itself (who may read a file is
 //! [`access::read_file`]); signed fetch through `src/auth` and the shared
 //! verifier the explore and social routes use (`shared::signed_fetch`,
-//! [`auth`]); the marketplace subgraph readers (`marketplace::graph`) for the
-//! curation console's listing ([`onchain`]); the shop's copy of the Polygon
+//! [`auth`]); the shop's copy of the Polygon
 //! collections subgraph, read by shared SQL, for a collection's published
-//! and approved state ([`chain_state`]: 503 while the copy can't tell) and
-//! the chain facts a collection's body and listings merge ([`collections`]).
+//! and approved state ([`chain_state`]: 503 while the copy can't tell), the
+//! chain facts a collection's body and listings merge ([`collections`]) and
+//! the curation console's listing ([`onchain`], read at the collections
+//! index's published fold).
 //! The one client it does not share is [`guarded_client`]: guarded as the
 //! shared one, but it follows no redirect, so a credential it carries never
 //! reaches another host; the terms-of-service forward to the warehouse
@@ -708,10 +709,9 @@ impl State {
     /// What `serve` logs at startup.
     pub fn sources_label(&self) -> String {
         format!(
-            "polygon_chain={} polygon_rpc={} collections_reader={} registry_reader={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
+            "polygon_chain={} polygon_rpc={} registry_reader={} admins={} newsletter={} warehouse={} slack={} forum={} validator={}",
             self.settings.network.chain_id,
             self.settings.polygon_rpc_url.is_some(),
-            onchain::configured(self.market.as_deref()),
             if self.registry_indexed() {
                 "index"
             } else {
