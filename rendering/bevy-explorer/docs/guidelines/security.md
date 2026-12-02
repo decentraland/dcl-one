@@ -161,8 +161,9 @@ which checks apply, which evidence is missing, and why any check is out of scope
 ### Shared contracts and evidence
 
 - **Authority and storage.** Verify engine-assigned identity and Rust authorization at the receiver,
-  including `SystemApi` access and the signing-key boundary. Review scene storage as an engine
-  capability scoped to the signed-in player and scene. For signed requests, follow the
+  including `SystemApi` access and the signing-key boundary. Verify `localStorage` stays scoped
+  to the scene and signed-in player, with access denied when player identity is unavailable or
+  the runtime is an authoritative scene server. For signed requests, follow the
   [signed Fetch contract](#scene-signed-fetch) through the destination and any service rewrite.
 - **Revision and coverage.** Record the PR base and head and identify protections inherited from
   stacked changes. Use evidence from the reviewed revision and the relevant production path. Name
@@ -175,6 +176,13 @@ which checks apply, which evidence is missing, and why any check is out of scope
   through loading, redirects and startup failure. Keep scene code from running without required
   policy. Inspect scene, worker and navigator capabilities for modules, network and origin storage.
   Check per-scene WASM memory and relay ownership when the worker or relay changes.
+- **Browser storage.** Review the worker's
+  [OPFS backing store](../../source/crates/dcl_wasm/src/inner/local_storage.rs). Verify that startup
+  opens scoped handles before the worker removes origin storage APIs. For a signed-in player, the
+  runtime holds the player's file handle. Before sign-in it can retain the scene directory. The
+  first storage request after sign-in consumes that handle to open the player's file. Verify that
+  the origin root and shared files stay outside scene reach. Check that storage operations reject
+  access when the open file belongs to a different player.
 - **Browser transports and APIs.** Check policy-controlled scene Fetch on direct and routed paths,
   including omitted ambient credentials and no use of shared caches. Review the browser WebSocket
   handshake separately, including destination cookies. Retain supported worker APIs and message
@@ -182,8 +190,9 @@ which checks apply, which evidence is missing, and why any check is out of scope
   paths. See [Web platform guidance](platforms.md#web).
 - **Routed Fetch.** Follow the browser route into the Catalyst
   [node forwarder](../../../../services/catalyst/src/scene_proxy.rs) where used. Verify the host
-  allowlist and guarded public DNS and dial policy. The forwarder returns redirects without following
-  them. Check Catalyst's forwarder coverage as well as browser coverage when both sides are affected.
+  allowlist and guarded public DNS and dial policy. Verify that it returns the upstream 3xx status,
+  drops `Location`, and follows zero redirects. Check Catalyst's forwarder coverage as well as
+  browser coverage when both sides are affected.
 
 ### Native scene runtime
 
@@ -192,6 +201,11 @@ which checks apply, which evidence is missing, and why any check is out of scope
   when pins or vendored files change. Check timers, scheduler fairness, V8 heap, off-heap and Wasm
   allocations, host memory, IPC and pending work. Trace receiver ownership, capacity release and
   failure containment for the applicable host placement and process boundaries.
+- **Native storage.** Review the sidecar's
+  [SQLite store](../../source/crates/dcl_deno/src/js/local_storage.rs). Verify the database directory
+  comes from the engine's scene storage identity and each operation scopes keys by player address,
+  including listing and clearing. Check the directory and database access under the native host
+  policy when host placement or OS confinement changes.
 - **Native transports by mode.** Review Fetch and WebSocket policy for the dialled destinations,
   following applicable DNS, redirects and proxy paths. Check the parsed destination shown by any
   desktop permission prompt. Review authoritative headless policy without a player prompt, including
