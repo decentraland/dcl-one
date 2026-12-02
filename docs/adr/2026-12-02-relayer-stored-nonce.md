@@ -85,7 +85,9 @@ nothing: the node answers null for it, and the next send past the window fills
 it. While lookups keep failing, the remedy is a working RPC endpoint; nothing is
 filled until one answers. Deleting a `shop.relayer_sent_nonces` row does not
 make the nonce fillable, because a nonce with no stored transaction is never
-filled.
+filled. A gap at such a nonce (left by a send from outside this signer, or by a
+process still on an older binary during a rollout) is cleared by sending a
+transaction at that nonce from the relayer key.
 
 `last_nonce` advances (`GREATEST`, never back) once `eth_sendRawTransaction`
 was attempted, whatever it answered, including an indeterminate failure. It does

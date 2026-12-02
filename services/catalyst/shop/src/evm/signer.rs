@@ -910,7 +910,7 @@ impl DirectSigner {
             }
         }
         if candidate <= last && stalled {
-            tracing::error!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, pending, last_nonce = last, "the pending count keeps staying at or below the stored relayer nonce, and no send is stored at this nonce or more held sends sit below it than are looked up; nothing is filled and later sends may wait behind it");
+            tracing::error!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, pending, last_nonce = last, "the pending count keeps staying at or below the stored relayer nonce, and no send is stored at this nonce or more held sends sit below it than are looked up; nothing is filled and later sends may wait behind it. If no node holds a transaction at this nonce, send one at it from the relayer key");
         } else if candidate <= last {
             tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, pending, last_nonce = last, "no relayer send is stored at this nonce, or more held sends sit below the stored nonce than are looked up; nothing is filled, signing past the stored nonce");
         }

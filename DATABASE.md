@@ -2285,7 +2285,8 @@ transaction, so they commit when the lock is released, and a session that ends
 early loses them with it. The send, the write and the commit run in a task of
 their own, so a dropped caller cannot roll back a nonce already sent. An
 operator clears a nonce held by a transaction that never mines by sending a
-replacement at that nonce with a higher fee. See the
+replacement at that nonce with a higher fee, and a gap at a nonce with no row
+by sending a transaction at it. See the
 [stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
