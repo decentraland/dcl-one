@@ -203,8 +203,9 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.BEVY_SENTRY_PROJECT }}
-          # set here, so nothing the build wrote to $GITHUB_ENV or a .sentryclirc points the token
-          # elsewhere
+          # set here, so a .sentryclirc or a variable the build wrote does not move the token by
+          # accident; a build script can still write $GITHUB_ENV or $GITHUB_PATH, as for the
+          # job's other secrets
           SENTRY_URL: https://sentry.io/
         run: |-
           if [ -z "$SENTRY_AUTH_TOKEN" ]; then exit 0; fi

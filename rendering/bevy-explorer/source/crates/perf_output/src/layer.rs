@@ -154,7 +154,7 @@ impl Fields {
 }
 
 /// A message, then the other fields as ` name=value`, as the console layer prints them.
-fn message_line(message: &str, named: &[(&'static str, String)]) -> String {
+pub fn message_line(message: &str, named: &[(&'static str, String)]) -> String {
     let mut line = message.to_owned();
     for (name, value) in named {
         let _ = write!(line, " {name}={value}");

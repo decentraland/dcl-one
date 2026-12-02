@@ -6,28 +6,24 @@
 //! session's tags and wallet as they were when it crashed, the last log lines as breadcrumbs, and
 //! the tail of the session log. Sentry groups them by their symbolicated stack.
 //!
-//! Sentry keeps a scope per thread, so the session is kept here for every thread, and the last log
-//! lines in the crash ring (`crate::crash`); both are put on each event as it is sent, and nothing
-//! is scrubbed until then. The reporter process is sent them by one background thread, so no
+//! Sentry keeps a scope per thread, so each event is given the session from the crash snapshot
+//! and the last log lines from the crash ring (`crate::crash`) as it is sent, and nothing is
+//! scrubbed until then. The reporter process is sent them by one background thread, so no
 //! logging thread waits on its socket or pays for its scrubbing.
-//!
-//! The session is read from the crash snapshot (`crate::crash`) by its generation, so these
-//! systems need no order with the one that refreshes it: a change reaches them a frame later at
-//! most.
 
 use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Mutex,
+        OnceLock,
     },
     time::{Duration, SystemTime},
 };
 
 use bevy::{log::tracing::Level, prelude::*, render::renderer::RenderAdapterInfo};
 use bevy_console::ConsoleCommand;
-use common::{structs::AppConfig, sync::MutexExt};
+use common::structs::AppConfig;
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use perf_output::scrub::{is_credential_name, REDACTED};
 #[cfg(feature = "crash-minidumps")]
@@ -37,8 +33,10 @@ use sentry::{
     ClientInitGuard, ClientOptions,
 };
 
+#[cfg(feature = "crash-minidumps")]
+use crate::crash::snapshot_since;
 use crate::{
-    crash::{recent_lines, snapshot_since, LoggedLine},
+    crash::{recent_lines, session_now, LoggedLine, SessionSnapshot},
     data_definition::UNAUTHENTICATED,
     private_text::{home_dir, log_tail, private, without_home},
     segment_system::environment,
@@ -47,8 +45,10 @@ use crate::{
 const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 
 /// This build sends native crashes as minidumps. A minidump holds the process's stack memory
-/// unscrubbed, so only a build under the decision record's conditions has the feature.
-const MINIDUMPS: bool = cfg!(feature = "crash-minidumps");
+/// unscrubbed, so only a build under the decision record's conditions has the feature. Not on
+/// Linux: its reporter listens on an abstract socket any local user can reach, and does not check
+/// the peer.
+const MINIDUMPS: bool = cfg!(all(feature = "crash-minidumps", not(target_os = "linux")));
 
 /// The session log's path, for this process's panics and for the reporter process, which inherits
 /// it.
@@ -75,8 +75,8 @@ const SCOPE_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a report may hold up the panicking thread, or the exit, while it uploads.
 const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The tag that holds the environment the session resolved (`segment_system::environment`); the
-/// event's own environment is set from it, in the reporter process too.
+/// The tag that holds the session's environment; the event's own environment is set from it, in
+/// the reporter process too.
 const ENVIRONMENT_TAG: &str = "environment";
 
 /// Sentry runs in this process: [`init`] started it.
@@ -85,21 +85,50 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The panics reported so far.
 static PANIC_REPORTS: AtomicU32 = AtomicU32::new(0);
 
-/// The session as the reports carry it, for every thread's events.
-static SESSION: Mutex<Session> = Mutex::new(Session {
-    user: None,
-    tags: BTreeMap::new(),
-    extras: BTreeMap::new(),
-});
+/// The GPU the session renders with, as tags, once the renderer knows it.
+static GPU: OnceLock<[(&'static str, String); 3]> = OnceLock::new();
 
-/// The session changed since the reporter process was last sent it.
-static SESSION_CHANGED: AtomicBool = AtomicBool::new(false);
-
-#[derive(Clone, Default)]
-struct Session {
+/// The session as a report carries it.
+#[derive(Default)]
+struct Scope {
     user: Option<String>,
     tags: BTreeMap<&'static str, String>,
     extras: BTreeMap<&'static str, Value>,
+}
+
+/// The session's scope: the wallet (none before a sign-in), realm, parcel, session id and
+/// environment, the feature flags and changed settings, and the GPU.
+fn scope(session: Option<&SessionSnapshot>) -> Scope {
+    let mut scope = Scope::default();
+    if let Some(session) = session {
+        let common = &session.common;
+        scope.user =
+            (common.dcl_eth_address != UNAUTHENTICATED).then(|| common.dcl_eth_address.clone());
+        scope.tags.extend([
+            ("session_id", common.session_id.clone()),
+            ("realm", common.realm.clone()),
+            ("position", common.position.clone()),
+            ("is_guest", common.dcl_is_guest.to_string()),
+            ("renderer_type", common.dcl_renderer_type.clone()),
+            ("local_scene", common.is_local_scene.to_string()),
+            (ENVIRONMENT_TAG, common.environment.clone()),
+        ]);
+        scope
+            .extras
+            .insert("settings_changed", Value::Object(session.settings.clone()));
+        if let Some((flags, overridden)) = &session.feature_flags {
+            scope
+                .extras
+                .insert("feature_flags", Value::String(flags.clone()));
+            scope
+                .extras
+                .insert("feature_flags_override", Value::String(overridden.clone()));
+        }
+    }
+    if let Some(gpu) = GPU.get() {
+        scope.tags.extend(gpu.iter().cloned());
+    }
+    scope
 }
 
 /// Starts Sentry, unless the build names no DSN or `consent` is false. Call it before anything
@@ -116,7 +145,7 @@ pub fn init(
     let dsn = DSN.filter(|dsn| !dsn.is_empty())?;
     let mut options = ClientOptions::default();
     #[cfg(feature = "crash-minidumps")]
-    let in_reporter = {
+    let in_reporter = MINIDUMPS && {
         let reporter = MinidumpIntegration::new()
             .inherit_args(false)
             .process_name("decentra-bevy crash reporter")
@@ -148,7 +177,9 @@ pub fn init(
     if guard.is_enabled() {
         attach_log_to_panics();
         #[cfg(feature = "crash-minidumps")]
-        start_reporter_updates();
+        if MINIDUMPS {
+            start_reporter_updates();
+        }
     }
     Some(guard)
 }
@@ -159,33 +190,44 @@ pub fn active() -> bool {
 }
 
 /// The thread that sends the reporter process its scope, every [`SCOPE_INTERVAL`]: the log lines
-/// logged since, as breadcrumbs, and the session as it stands when it changed.
+/// logged since, as breadcrumbs, and the session when the crash snapshot or the GPU changed.
 #[cfg(feature = "crash-minidumps")]
 fn start_reporter_updates() {
     let spawned = std::thread::Builder::new()
         .name("crash reporter scope".to_owned())
         .spawn(|| {
-            let mut sent = Session::default();
+            let mut sent = Scope::default();
+            let mut session = None;
+            let mut seen = 0;
+            let mut gpu_sent = false;
             let mut last_line = None;
             loop {
                 std::thread::sleep(SCOPE_INTERVAL);
-                let lines = recent_lines(last_line);
+                let lines = recent_lines(last_line, usize::MAX);
                 if let Some(line) = lines.last() {
                     last_line = Some(line.seq);
                 }
-                let session = SESSION_CHANGED
-                    .swap(false, Ordering::Relaxed)
-                    .then(|| SESSION.lock_ignore_poison().clone());
+                let mut changed = false;
+                if let Some((generation, snapshot)) = snapshot_since(seen) {
+                    seen = generation;
+                    session = Some(snapshot);
+                    changed = true;
+                }
+                if !gpu_sent && GPU.get().is_some() {
+                    gpu_sent = true;
+                    changed = true;
+                }
+                let current = changed.then(|| scope(session.as_ref()));
                 sentry::with_integration(|reporter: &MinidumpIntegration, _| {
                     for line in &lines {
                         reporter.add_breadcrumb(breadcrumb(line));
                     }
-                    if let Some(session) = &session {
-                        send_session_changes(reporter, &sent, session);
+                    if let Some(current) = &current {
+                        send_scope_changes(reporter, &sent, current);
                     }
                 });
-                if let Some(session) = session {
-                    sent = session;
+                if let Some(current) = current {
+                    sent = current;
                 }
             }
         });
@@ -195,9 +237,9 @@ fn start_reporter_updates() {
     }
 }
 
-/// Sends the reporter process what differs between the session it has and `session`.
+/// Sends the reporter process what differs between the scope it has and `session`.
 #[cfg(feature = "crash-minidumps")]
-fn send_session_changes(reporter: &MinidumpIntegration, sent: &Session, session: &Session) {
+fn send_scope_changes(reporter: &MinidumpIntegration, sent: &Scope, session: &Scope) {
     if session.user != sent.user {
         reporter.set_user(session.user.clone().map(|id| User {
             id: Some(id),
@@ -218,9 +260,9 @@ fn send_session_changes(reporter: &MinidumpIntegration, sent: &Session, session:
 
 /// An event as it is sent: with the session and the last log lines, its environment from the
 /// session's tag (or as it resolves now), and its text made [`private`]. A panic past
-/// [`MAX_PANIC_REPORTS`] is not sent. The reporter process keeps no session, so its events keep
-/// what its scope was sent. The locks are only tried: a panic can start while its thread holds
-/// one, and then the event goes without what it guards.
+/// [`MAX_PANIC_REPORTS`] is not sent. The reporter process has no crash snapshot, so its events
+/// keep what its scope was sent. The locks are only tried: a panic can start while its thread
+/// holds one, and then the event goes without what it guards.
 fn prepare(
     mut event: sentry::protocol::Event<'static>,
 ) -> Option<sentry::protocol::Event<'static>> {
@@ -233,24 +275,22 @@ fn prepare(
     if panic && PANIC_REPORTS.fetch_add(1, Ordering::Relaxed) >= MAX_PANIC_REPORTS {
         return None;
     }
-    if let Some(session) = SESSION.try_lock_ignore_poison() {
-        if let Some(user) = &session.user {
-            event.user = Some(User {
-                id: Some(user.clone()),
-                ..Default::default()
-            });
-        }
-        for (key, value) in &session.tags {
-            event.tags.insert((*key).to_owned(), value.clone());
-        }
-        for (key, value) in &session.extras {
-            event.extra.insert((*key).to_owned(), value.clone());
-        }
+    let scope = scope(session_now().as_ref());
+    if let Some(user) = scope.user {
+        event.user = Some(User {
+            id: Some(user),
+            ..Default::default()
+        });
     }
-    let lines = recent_lines(None);
+    for (key, value) in scope.tags {
+        event.tags.insert(key.to_owned(), value);
+    }
+    for (key, value) in scope.extras {
+        event.extra.insert(key.to_owned(), value);
+    }
+    let lines = recent_lines(None, MAX_BREADCRUMBS);
     if !lines.is_empty() {
-        let skip = lines.len().saturating_sub(MAX_BREADCRUMBS);
-        event.breadcrumbs.values = lines[skip..].iter().map(breadcrumb).collect();
+        event.breadcrumbs.values = lines.iter().map(breadcrumb).collect();
     }
     let environment = event
         .tags
@@ -354,66 +394,16 @@ fn breadcrumb(line: &LoggedLine) -> Breadcrumb {
     }
 }
 
-/// Sets the session's tags (and the user, `None` to keep it) for every thread's reports and the
-/// reporter's.
-fn stamp(
-    user: Option<Option<String>>,
-    tags: Vec<(&'static str, String)>,
-    extras: Vec<(&'static str, Value)>,
-) {
-    let mut session = SESSION.lock_ignore_poison();
-    if let Some(user) = user {
-        session.user = user;
-    }
-    session.tags.extend(tags);
-    session.extras.extend(extras);
-    SESSION_CHANGED.store(true, Ordering::Relaxed);
-}
-
-/// Stamps the reports with the session from the crash snapshot when it changes: the wallet (none
-/// before a sign-in), realm, parcel, session id and environment, the feature flags and changed
-/// settings.
-fn stamp_session(mut seen: Local<u64>) {
-    let Some((generation, snapshot)) = snapshot_since(*seen) else {
-        return;
-    };
-    *seen = generation;
-    let common = &snapshot.common;
-    let user = (common.dcl_eth_address != UNAUTHENTICATED).then(|| common.dcl_eth_address.clone());
-    let mut extras = vec![("settings_changed", Value::Object(snapshot.settings))];
-    if let Some((flags, overridden)) = snapshot.feature_flags {
-        extras.push(("feature_flags", Value::String(flags)));
-        extras.push(("feature_flags_override", Value::String(overridden)));
-    }
-    stamp(
-        Some(user),
-        vec![
-            ("session_id", common.session_id.clone()),
-            ("realm", common.realm.clone()),
-            ("position", common.position.clone()),
-            ("is_guest", common.dcl_is_guest.to_string()),
-            ("renderer_type", common.dcl_renderer_type.clone()),
-            ("local_scene", common.is_local_scene.to_string()),
-            (ENVIRONMENT_TAG, environment().to_owned()),
-        ],
-        extras,
-    );
-}
-
 /// The GPU the session renders with, once the renderer knows it.
 fn stamp_gpu(adapter: Res<RenderAdapterInfo>) {
-    stamp(
-        None,
-        vec![
-            ("gpu", adapter.name.clone()),
-            ("gpu_backend", format!("{:?}", adapter.backend)),
-            (
-                "gpu_driver",
-                format!("{} {}", adapter.driver, adapter.driver_info),
-            ),
-        ],
-        Vec::new(),
-    );
+    let _ = GPU.set([
+        ("gpu", adapter.name.clone()),
+        ("gpu_backend", format!("{:?}", adapter.backend)),
+        (
+            "gpu_driver",
+            format!("{} {}", adapter.driver, adapter.driver_info),
+        ),
+    ]);
 }
 
 /// The session on Sentry's reports while Sentry runs, and the commands to check them.
@@ -423,12 +413,9 @@ impl Plugin for CrashReportingPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (
-                stamp_session.run_if(active),
-                stamp_gpu
-                    .run_if(active)
-                    .run_if(resource_added::<RenderAdapterInfo>),
-            ),
+            stamp_gpu
+                .run_if(active)
+                .run_if(resource_added::<RenderAdapterInfo>),
         )
         .add_console_command::<CrashReportingDebug, _>(crash_reporting_debug)
         .add_preview_console_command::<DebugCrash, _>(debug_crash)
@@ -499,6 +486,8 @@ fn overflow_stack(depth: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use common::sync::MutexExt;
+
     use super::*;
 
     // A field named as a credential is redacted whole, whatever its value looks like; other text
@@ -524,18 +513,20 @@ mod tests {
         assert_eq!(crumb.level, sentry::Level::Warning);
     }
 
-    // An event is sent with the session every thread shares and its environment tag, and its
-    // panic text and tags lose their credentials; panics past the cap are not sent.
+    // An event is sent with the crash snapshot's session and its environment tag, and its panic
+    // text and tags lose their credentials; panics past the cap are not sent.
     #[test]
     fn an_event_carries_the_shared_session_and_loses_its_credentials() {
-        stamp(
-            Some(Some("0xwallet".to_owned())),
-            vec![
-                ("realm", "https://user:pass@realm.example/".to_owned()),
-                (ENVIRONMENT_TAG, "dev".to_owned()),
-            ],
-            Vec::new(),
+        let _statics = crate::crash::test_statics::STATICS.lock_ignore_poison();
+        let mut common = crate::data_definition::SegmentEventCommonExplorerFields::new(
+            "s".into(),
+            "1.0".into(),
+            None,
         );
+        common.dcl_eth_address = "0xwallet".to_owned();
+        common.realm = "https://user:pass@realm.example/".to_owned();
+        common.environment = "dev".to_owned();
+        crate::crash::test_statics::set_session(common);
         let panic = || sentry::protocol::Event {
             exception: vec![sentry::protocol::Exception {
                 value: Some(r#"panicked at {"signature":"0xsig"}"#.to_owned()),

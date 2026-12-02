@@ -8,10 +8,12 @@
 //!   (`livekit:wss://host/room?access_token=<token>`), or `password: hunter2`; after `:`, not
 //!   `null`, `None`, `true` or `false`, nor a path's next segment (`auth::token::Store`);
 //! - a string field whose name ends in `access_token`, `accessToken`, `privateKey`,
-//!   `private_key`, `signature`, `token`, `secret`, `password` or `jwt`, as JSON prints it
-//!   (`"privateKey":"…"`), as `Debug` prints it inside another string (`\"privateKey\":\"…\"`)
-//!   or a struct (`signature: "…"`, `private_key: Some("…")`), or as an event field
-//!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
+//!   `private_key`, `signature`, `token`, `secret`, `password`, `jwt`, `authorization` or
+//!   `cookie`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another string
+//!   (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`, `private_key: Some("…")`), as an
+//!   event field (`signature="…"`), or in single quotes or backticks: an auth chain's signatures
+//!   and an identity's ephemeral key;
+//! - the rest of the line after a bare `Authorization:` or `Cookie:` (`Set-Cookie:`) header;
 //! - a base64 blob that decodes to text naming a private key, which is how an `AuthIdentity`
 //!   travels in the `/login_identity` command's arguments;
 //! - in a URL, its user info (`user:pass@`), the value of a query parameter named as a key, token,
@@ -35,7 +37,7 @@ pub const REDACTED: &str = "REDACTED";
 
 /// The names whose string value is a credential, in lower case: names are matched in any case,
 /// and a name that ends in one of them (`refresh_token`) is one too.
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 11] = [
     "access_token",
     "accesstoken",
     "privatekey",
@@ -45,7 +47,13 @@ const FIELDS: [&str; 9] = [
     "secret",
     "password",
     "jwt",
+    "authorization",
+    "cookie",
 ];
+
+/// The names of [`FIELDS`] whose bare value runs to the end of the line: a header's, which can
+/// hold a scheme, spaces and `;`.
+const WHOLE_LINE_FIELDS: [&str; 2] = ["authorization", "cookie"];
 
 /// The query parameters of a URL whose value is a credential, in lower case.
 const URL_QUERY_FIELDS: [&str; 15] = [
@@ -190,11 +198,9 @@ fn redact_bearer(text: &str) -> Option<String> {
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
-    while let Some((at, scheme)) = ["bearer", "basic"]
-        .iter()
-        .filter_map(|scheme| lowered[from..].find(scheme).map(|at| (from + at, *scheme)))
-        .min_by_key(|(at, _)| *at)
-    {
+    let schemes = ["bearer", "basic"];
+    let mut found = schemes.map(|scheme| lowered.find(scheme));
+    while let Some((at, scheme)) = next_of(&lowered, from, &schemes, &mut found) {
         let after = at + scheme.len();
         from = after;
         // a word of its own: `cupbearer` names no scheme
@@ -250,7 +256,8 @@ fn redact_fields(text: &str) -> Option<String> {
     // `text[..copied]` is already in `out`
     let mut copied = 0;
     let mut from = 0;
-    while let Some((at, name)) = next_name(&lowered, from) {
+    let mut found = FIELDS.map(|name| lowered.find(name));
+    while let Some((at, name)) = next_of(&lowered, from, &FIELDS, &mut found) {
         let name_end = at + name.len();
         from = name_end;
         // a credential name ends the key it is in (`refresh_token`, `authToken`), never sits
@@ -283,12 +290,27 @@ fn is_key_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// The first of [`FIELDS`] at or after `from`.
-fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
-    FIELDS
-        .iter()
-        .filter_map(|name| lowered[from..].find(name).map(|at| (from + at, *name)))
-        .min_by_key(|(at, _)| *at)
+/// The first of `names` at or after `from`. `found` holds each name's next position at or after
+/// an earlier `from` (None: no more), and only a position before `from` is searched again, so a
+/// long line is read once for each name it holds rather than once for each match.
+fn next_of<const N: usize>(
+    lowered: &str,
+    from: usize,
+    names: &[&'static str; N],
+    found: &mut [Option<usize>; N],
+) -> Option<(usize, &'static str)> {
+    let mut first: Option<(usize, &'static str)> = None;
+    for (name, at) in names.iter().zip(found.iter_mut()) {
+        if at.is_some_and(|at| at < from) {
+            *at = lowered[from..].find(name).map(|found| from + found);
+        }
+        if let Some(at) = *at {
+            if first.is_none_or(|(first, _)| at < first) {
+                first = Some((at, *name));
+            }
+        }
+    }
+    first
 }
 
 /// The byte range of the value that follows the key found at `at..name_end`, if one does: an
@@ -329,7 +351,12 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
     if !is_credential_name(name) {
         return None;
     }
-    let value = &rest[..rest.find(ends_bare_value).unwrap_or(rest.len())];
+    let value_end = if WHOLE_LINE_FIELDS.iter().any(|field| name.ends_with(field)) {
+        rest.find(['\n', '\r'])
+    } else {
+        rest.find(ends_bare_value)
+    };
+    let value = &rest[..value_end.unwrap_or(rest.len())];
     // after `:`, values that hold nothing: JSON's and `Debug`'s, and a path in a log line's
     // category (`auth::token: message`), whose message is no value
     if separator == ':'
@@ -350,8 +377,12 @@ fn quote_before(before: &str) -> &str {
     &before[before.len() - 1 - backslashes..]
 }
 
-/// The quote that opens the string `rest` starts with, written as [`quote_before`] reads one.
+/// The quote that opens the string `rest` starts with: `'` or `` ` ``, or `"` written as
+/// [`quote_before`] reads one.
 fn opening_quote(rest: &str) -> Option<&str> {
+    if rest.starts_with(['\'', '`']) {
+        return Some(&rest[..1]);
+    }
     let backslashes = rest.len() - rest.trim_start_matches('\\').len();
     rest[backslashes..]
         .starts_with('"')
@@ -480,12 +511,21 @@ mod tests {
         );
         assert_eq!(
             scrubbed("header Authorization: Bearer eyJhbGci.x-y"),
-            "header Authorization: Bearer REDACTED"
+            "header Authorization: REDACTED"
         );
         assert_eq!(scrubbed("Bearer\tabc"), "Bearer\tREDACTED");
         assert_eq!(
             scrubbed("Authorization: Basic dXNlcjpwYXNz"),
-            "Authorization: Basic REDACTED"
+            "Authorization: REDACTED"
+        );
+        assert_eq!(scrubbed("sent Bearer abc"), "sent Bearer REDACTED");
+        assert_eq!(
+            scrubbed("Cookie: sid=abc; theme=dark\nAuthorization: eyJhbGci.x"),
+            "Cookie: REDACTED\nAuthorization: REDACTED"
+        );
+        assert_eq!(
+            scrubbed(r#"{"set-cookie":"sid=abc; Path=/"}"#),
+            r#"{"set-cookie":"REDACTED"}"#
         );
         assert_eq!(scrubbed("a basic setup"), "a basic setup");
         assert_eq!(
@@ -495,6 +535,10 @@ mod tests {
         assert_eq!(
             scrubbed(r#"{"authToken":"a","tokens":3} refresh_token=b, id_token: c"#),
             r#"{"authToken":"REDACTED","tokens":3} refresh_token=REDACTED, id_token: REDACTED"#
+        );
+        assert_eq!(
+            scrubbed("token='abc 1' { secret: `s` } password: 'p'"),
+            "token='REDACTED' { secret: `REDACTED` } password: 'REDACTED'"
         );
         assert!(is_credential_name("client_secret"));
         assert!(is_credential_name("id_token"));

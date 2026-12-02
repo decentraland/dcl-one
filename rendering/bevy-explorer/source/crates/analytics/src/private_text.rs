@@ -9,6 +9,8 @@ use std::{
 
 use perf_output::scrub::credentials;
 
+use crate::crash::truncate;
+
 /// `text` with its credentials replaced and the home folder written `~`.
 pub(crate) fn private(text: &str) -> String {
     let text = credentials(text);
@@ -66,9 +68,13 @@ fn replace_path(text: &str, path: &str, any_case: bool) -> String {
     out
 }
 
+/// The longest line of a log tail: the scrubber's work grows with a line's length, and a panic's
+/// report scrubs its tail on the panicking thread.
+const MAX_LINE_BYTES: usize = 8 * 1024;
+
 /// The whole lines in the last `bytes` of a log as it stands when this opens it (other threads may
-/// still be writing), each made [`private`]: a line cut at the start could hide a credential's name
-/// from the scrubber.
+/// still be writing), each cut to [`MAX_LINE_BYTES`] and made [`private`]: a line cut at the start
+/// could hide a credential's name from the scrubber, one cut at the end only drops text.
 pub(crate) fn log_tail(log: &Path, bytes: u64) -> Option<String> {
     let mut file = std::fs::File::open(log).ok()?;
     let len = file.metadata().ok()?.len();
@@ -87,7 +93,9 @@ pub(crate) fn log_tail(log: &Path, bytes: u64) -> Option<String> {
     }
     let mut text = String::with_capacity(buffer.len());
     for line in String::from_utf8_lossy(&buffer).lines() {
-        text.push_str(&private(line));
+        let mut line = line.to_owned();
+        truncate(&mut line, MAX_LINE_BYTES);
+        text.push_str(&private(&line));
         text.push('\n');
     }
     Some(text)
@@ -126,7 +134,7 @@ mod tests {
         );
     }
 
-    // The tail starts at a whole line, and every line loses its credentials.
+    // The tail starts at a whole line, and every line is cut to its bound and loses its credentials.
     #[test]
     fn a_log_tail_starts_at_a_whole_line() {
         let dir = std::env::temp_dir().join(format!("private_text_test_{}", std::process::id()));
@@ -149,6 +157,9 @@ mod tests {
         )
         .unwrap()
         .starts_with("second "));
+        // a long line is cut before it is scrubbed
+        std::fs::write(&log, format!("{}\n", "x".repeat(3 * MAX_LINE_BYTES))).unwrap();
+        assert_eq!(log_tail(&log, 1 << 20).unwrap().len(), MAX_LINE_BYTES + 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

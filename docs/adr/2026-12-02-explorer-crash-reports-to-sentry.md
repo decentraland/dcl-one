@@ -31,27 +31,29 @@ out loses it. The web Explorer reported only the trapped worker's error message.
     addresses, and restricts access to the engine team;
   - on Linux, the reporter accepts only its own user's processes: it listens on an abstract
     socket, which any local user can connect to, so it checks the peer's uid (`SO_PEERCRED`) or
-    listens in a private directory instead.
+    listens in a private directory instead. Until it does, a Linux build with the feature starts
+    no reporter.
 
   Until then, native crashes reach the next run's Segment report only.
 - With minidumps on, a reporter process (the same binary run again, marked by a variable) writes and
   sends them. `main` starts Sentry before any app-only work, so the reporter process never reaches
   it.
 - Sentry keeps a scope per thread, so the app keeps the session (wallet, realm, parcel, session id,
-  environment, GPU, feature flags, changed settings) and the last 100 log lines at info and above in
-  process-wide state, and puts them on each event in `before_send`. The session comes from the
-  analytics crash snapshot (`analytics::crash`), which the crash marker also reads. The log lines
-  come from one ring of raw lines (`analytics::crash::RecentLogLayer`) that the web watchdog's report
-  reads too; a line is scrubbed only when a report is built from it. With minidumps on, one
+  environment, GPU, feature flags, changed settings) and the last 64 KB of log lines at info and
+  above in process-wide state, and puts them on each event in `before_send`, the newest 100 lines
+  as breadcrumbs. The session is the analytics crash snapshot (`analytics::crash`), which the crash
+  marker also reads, and the GPU once the renderer knows it. The log lines come from one ring of raw
+  lines (`analytics::crash::RecentLogLayer`) that the web watchdog's report reads too; a line is
+  scrubbed only when a report is built from it. With minidumps on, one
   background thread sends the reporter process the new lines and the session's changes every
   250 ms; a logging thread never waits on it.
-- Reports attach the whole lines in the session log's tail: the last megabyte from the reporter
-  process, the last 256 KB from a panicking thread. The benchmark log's
+- Reports attach the whole lines in the session log's tail, each cut to 8 KB: the last megabyte
+  from the reporter process, the last 256 KB from a panicking thread. The benchmark log's
   scrubber (`perf_output::scrub`) runs over every line, breadcrumb, event message and exception
   value. It removes the credentials it knows: comms access tokens, auth chain signatures, identity
-  keys, fields named as tokens, secrets or passwords (quoted, bare, or in `Some(…)`), URL user
-  info, credential query values, `livekit-video` stream tokens, and `Bearer` and `Basic`
-  authorization values. Percent-encoded
+  keys, fields named as tokens, secrets or passwords (quoted, bare, or in `Some(…)`), the rest of
+  an `Authorization` or `Cookie` header, URL user info, credential query values, `livekit-video`
+  stream tokens, and `Bearer` and `Basic` authorization values. Percent-encoded
   names and other secrets a log line might hold are not detected. The user's home folder is written
   `~`, with either slash, in report text and in the event's module paths; its Windows 8.3 short
   form (`C:\Users\NAMEXX~1`) is not.

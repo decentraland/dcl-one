@@ -92,8 +92,8 @@ of the compiled engine's cache key, so that build recompiles the WASM.
 Crash reports: a desktop build with the `crash-reports` feature (a default one) names its Sentry
 project with `BEVY_SENTRY_DSN` (a repository variable; unset, the build sends no crash reports) and reports only for a user who accepted the
 terms before the run started. A panic goes out from the app with its stack. A native crash goes out
-as a minidump only from a build with the `crash-minidumps` feature, which the desktop workflow
-builds when the `BEVY_SENTRY_MINIDUMPS` variable is `1`, under the conditions in
+as a minidump only from a Windows or macOS build with the `crash-minidumps` feature, which the
+desktop workflow builds when the `BEVY_SENTRY_MINIDUMPS` variable is `1`, under the conditions in
 [the decision record](../../docs/adr/2026-12-02-explorer-crash-reports-to-sentry.md). Reports carry
 the wallet as the Sentry user, the session's tags (realm, parcel, session id, GPU), its last log
 lines as breadcrumbs and the session log's tail, scrubbed. With the `SENTRY_AUTH_TOKEN` secret and

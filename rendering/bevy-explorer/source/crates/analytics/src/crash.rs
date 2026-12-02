@@ -18,7 +18,10 @@ use bevy::log::{
     tracing::{Event, Level, Subscriber},
     tracing_subscriber::{layer::Context, Layer},
 };
-use perf_output::{layer::event_text, scrub::credentials};
+use perf_output::{
+    layer::{event_text, message_line},
+    scrub::credentials,
+};
 
 use bevy::prelude::*;
 use chrono::Utc;
@@ -77,17 +80,25 @@ pub(crate) fn snapshot_since(seen: u64) -> Option<(u64, SessionSnapshot)> {
         return None;
     }
     let guard = SNAPSHOT.lock_ignore_poison();
-    let snapshot = guard.as_ref()?;
-    Some((
-        generation,
-        SessionSnapshot {
-            common: snapshot.common.clone(),
-            #[cfg(feature = "crash-reports")]
-            feature_flags: snapshot.feature_flags.clone(),
-            #[cfg(feature = "crash-reports")]
-            settings: snapshot.settings.clone(),
-        },
-    ))
+    Some((generation, session_of(guard.as_ref()?)))
+}
+
+/// The session as it stands; None before the first refresh, or while a thread holds it.
+#[cfg(all(not(target_arch = "wasm32"), feature = "crash-reports"))]
+pub(crate) fn session_now() -> Option<SessionSnapshot> {
+    let guard = SNAPSHOT.try_lock_ignore_poison()?;
+    Some(session_of(guard.as_ref()?))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_of(snapshot: &Snapshot) -> SessionSnapshot {
+    SessionSnapshot {
+        common: snapshot.common.clone(),
+        #[cfg(feature = "crash-reports")]
+        feature_flags: snapshot.feature_flags.clone(),
+        #[cfg(feature = "crash-reports")]
+        settings: snapshot.settings.clone(),
+    }
 }
 
 pub fn refresh_crash_snapshot(
@@ -147,17 +158,13 @@ impl LoggedLine {
 
     /// The line as the log prints it, credentials not yet removed.
     fn text(&self) -> String {
-        let mut line = format!(
+        format!(
             "{} {} {}: {}",
             self.at.format("%H:%M:%S%.3f"),
             self.level,
             self.category,
-            self.message
-        );
-        for (name, value) in &self.fields {
-            line.push_str(&format!(" {name}={value}"));
-        }
-        line
+            message_line(&self.message, &self.fields)
+        )
     }
 }
 
@@ -227,17 +234,22 @@ fn keep_line(ring: &mut Ring, mut line: LoggedLine) {
     }
 }
 
-/// The kept lines after line `after` (all of them for `None`), oldest first; none while a thread
-/// holds them.
-pub(crate) fn recent_lines(after: Option<u64>) -> Vec<LoggedLine> {
+/// The newest `max` of the kept lines after line `after` (all of them for `None`), oldest first;
+/// none while a thread holds them.
+pub(crate) fn recent_lines(after: Option<u64>, max: usize) -> Vec<LoggedLine> {
     let Some(ring) = RECENT_LOG.try_lock_ignore_poison() else {
         return Vec::new();
     };
-    ring.lines
+    let mut lines: Vec<LoggedLine> = ring
+        .lines
         .iter()
-        .filter(|line| after.is_none_or(|after| line.seq > after))
+        .rev()
+        .take_while(|line| after.is_none_or(|after| line.seq > after))
+        .take(max)
         .cloned()
-        .collect()
+        .collect();
+    lines.reverse();
+    lines
 }
 
 /// The Segment request for an Explorer Error, `(url, body)`, with the common fields as the engine
@@ -253,7 +265,7 @@ pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
     // escaped text fits there; an item over the limit is refused whole
     let bare = crash_item(snapshot, &message)?;
     let room = SEGMENT_EVENT_SIZE_LIMIT_BYTES.saturating_sub(bare.len() + escaped_len("\n\n"));
-    let lines: Vec<String> = recent_lines(None)
+    let lines: Vec<String> = recent_lines(None, usize::MAX)
         .iter()
         .map(|line| credentials(&line.text()).into_owned())
         .collect();
@@ -275,7 +287,7 @@ pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
 const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 
 /// `text` cut to at most `max` bytes, at a character boundary.
-fn truncate(text: &mut String, max: usize) {
+pub(crate) fn truncate(text: &mut String, max: usize) {
     if text.len() > max {
         let end = (0..=max)
             .rev()
@@ -352,13 +364,36 @@ fn crash_item(snapshot: &Snapshot, error_message: &str) -> Option<String> {
     Some(item.to_string())
 }
 
+/// The snapshot and the log ring are one for the whole test binary: a test that sets or reads them
+/// holds [`STATICS`](test_statics::STATICS).
+#[cfg(test)]
+pub(crate) mod test_statics {
+    use super::*;
+
+    pub(crate) static STATICS: Mutex<()> = Mutex::new(());
+
+    /// Sets the snapshot to a session with consent and these common fields.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "crash-reports"))]
+    pub(crate) fn set_session(common: SegmentEventCommonExplorerFields) {
+        *SNAPSHOT.lock_ignore_poison() = Some(Snapshot {
+            user_id: "u".into(),
+            write_key: "k".into(),
+            consent: true,
+            common,
+            feature_flags: None,
+            settings: Default::default(),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // One static for the whole test binary: this is the only test that touches it, or the log's.
     #[test]
     fn crash_batch_needs_consent_and_carries_the_snapshot() {
+        let _statics = test_statics::STATICS.lock_ignore_poison();
+        *SNAPSHOT.lock_ignore_poison() = None;
         let common = SegmentEventCommonExplorerFields::new("s".into(), "1.0".into(), None);
         let set = |consent, feature_flags, settings| {
             *SNAPSHOT.lock_ignore_poison() = Some(Snapshot {
