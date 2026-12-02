@@ -17,7 +17,7 @@ How this lands on each platform:
 
 | | Native | Web |
 |---|---|---|
-| Scene isolation | V8 isolates inside `dcl_deno_ipc` sidecar processes: one process for all scenes by default; one process per scene with the headless server's `--scene-hosts per-scene`. The launcher gives the sidecar an empty stdin and routes its stdout and stderr to the engine log. The engine's own standard streams carry the headless control channel | One sandbox worker per scene, each with its own wasm memory |
+| Scene isolation | V8 isolates inside `dcl_deno_ipc` sidecar processes: one process for all scenes by default; one process per scene with the headless server's `--scene-hosts per-scene`. The launcher gives the sidecar an empty stdin and routes its stdout and stderr to the engine log. The engine's own standard streams carry the headless control channel. On Linux the orchestrated server requires Landlock and seccomp restrictions on the sidecar | One sandbox worker per scene, each with its own wasm memory |
 | Engine boundary | Process boundary; the sidecar talks to the engine over a pipe | The `dcl_wasm` relay runs in the engine's memory and copies messages wasm to wasm |
 | Signing key | Engine process (`wallet`) | The shell page, a separate process from the app page; the engine asks it for each signature through `wallet::remote_signer` |
 | SystemApi sender | Given to the scene the engine marks `is_super`; the engine forwards `SystemApi` only from the sidecar running that scene, while it runs. On the desktop every scene shares the sidecar that runs the system scene, so this separates nothing there; it does where scenes get their own sidecar | Held by the engine-side relay for the one scene the engine marked super; any other scene that sends a `SystemApi` message is ended |
@@ -27,6 +27,8 @@ sidecar, and a sidecar speaks only for the scenes the engine gave it. Scenes tha
 rely on V8 isolation between them. With `--scene-hosts per-scene` no two scenes share one, and
 losing a sidecar ends only its scene (`crates/dcl_deno_ipc/src/pool.rs`). Both processes run
 under the same OS identity. Restricting arbitrary native code also requires OS sandbox policy.
+A sandboxed sidecar opens its own TCP connections for fetch and WebSocket and enforces the
+address rules for those connections.
 
 ## Rules
 
@@ -65,6 +67,19 @@ A per-scene host waits for space in the renderer's bounded response queue. Share
 a response when the queue is full. Desktop ends the shared connection. The engine also ends a
 host that takes more than 10 seconds to read a frame.
 `crates/dcl_deno_ipc/src/engine_ipc_tests.rs` checks the engine side of the connection.
+
+**The scene host applies its sandbox before it reads a scene.** `dcl_deno_ipc` connects to the
+engine, applies `scene_host_sandbox` while it has one thread, then starts V8, so every V8 and
+runtime thread is created under it. Its first frame, `SceneToEngine::HostReady`, reports what was
+applied, and the pool gives a host no scene before it has accepted that report: a host below the
+required mode is ended (a per-scene host's scene is reported lost with reason `sandbox`; a server
+whose shared host is refused does not start). Anything the host must
+open after that point has to be on the sandbox's list (`crates/scene_host_sandbox/src/linux.rs`);
+add it there with its reason. A sandboxed host disables the inspector. With Landlock enforced, a
+scene's file-backed `localStorage` is unavailable. `crates/dcl_deno_ipc/tests/sandboxed_scene.rs`
+runs fetch and
+WebSocket from a scene on a sandboxed host, and `dcl_deno_ipc --sandbox-self-test --require` checks
+a deployment.
 
 **On web, the HUD never touches `localStorage`.** The app page and the sandbox workers share an
 origin with the shell page that holds the key. The first `localStorage` read loads the origin's
