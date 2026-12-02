@@ -636,6 +636,11 @@ pub fn install_served_chains(indexes: &super::chain_walk::IndexSettings) {
     ));
 }
 
+/// Whether this process installed its served chains ([`install_served_chains`]).
+pub fn served_chains_installed() -> bool {
+    SERVED.get().is_some()
+}
+
 /// `(ethereum, matic)`.
 pub fn served_chains() -> (i64, i64) {
     SERVED.get().copied().unwrap_or((1, 137))

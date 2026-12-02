@@ -5644,13 +5644,17 @@ identities the writer knows itself:
 
 **`shop.trade_listing_state`** has one row per network: the predicate version
 and served chain its legs were built for, when (`built_at`), and the last
-pass of the drain that built them (`drained_at`).
+pass of the drain that built them (`drained_at`), each at the clock of its
+statement.
 
-The drain is the fleet-wide leased job `trade-listing-legs`, every second,
-backing off up to a minute after failures (`trade_listing::drain_all`). It
-runs where the index jobs run (`spawn_index_jobs`); a deployment without
-that role has no consumer, which the journal-depth metric below shows.
-Per network, each on its own:
+The drain is the fleet-wide leased job `trade-listing-legs`, every second
+(`trade_listing::drain_due`). A network whose drain fails waits a minute on
+its own while the other drains on time; the job backs off a minute only
+when every network it ran failed. It runs where the index jobs run
+(`spawn_index_jobs`), and that process installs the same served chains as
+the readers (`catalog::install_served_chains`), so the legs record the
+chain the readers require; a deployment without that role has no consumer,
+which the journal-depth metric below shows. Per network, each on its own:
 1. In a READ COMMITTED transaction (set first, whatever the pool's
    default), it takes the network's advisory lock and reads the state. While
    a newer predicate version's drain has passed in the last ten minutes, it
@@ -5662,20 +5666,24 @@ Per network, each on its own:
 3. That batch alone decides the mode. A `rebuild` entry, more than 10,000
    entries, or a state row of another version or chain rebuilds the network,
    which is also the first build; a rebuild owed again within five minutes
-   of the last one by the same version rolls back instead (the entries stay
-   and the network reads live), so a bulk write never rebuilds it back to
-   back. Otherwise it recomputes the trades the batch names, restricted to
+   of the last one by the same version is deferred instead: nothing is
+   consumed (the entries stay and the network reads live) and only the
+   pass's `drained_at` is recorded, so a bulk write never rebuilds it back
+   to back. Otherwise it recomputes the trades the batch names, restricted to
    the network: delete, then insert from the source. The readers map
    entries to trades with the same statement.
 4. Each later statement sees a snapshot no older than the batch's. An entry
    committed after it stays visible for readers and for the next drain.
-5. A failure rolls the drain back, the consumed entries included. A rebuild
-   is followed by `ANALYZE shop.trade_listing_legs`.
+5. A failure rolls the drain back, the consumed entries included. A
+   committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
+   failed `ANALYZE` is logged and leaves the rebuild counted.
 
 Metrics: `catalyst_trade_listing_owed_entries` (gauge, per network, up to
 10,001), `catalyst_trade_listing_drain_seconds` (histogram),
-`catalyst_trade_listing_rebuilds_total` and
-`catalyst_trade_listing_rebuilds_deferred_total` (counters).
+`catalyst_trade_listing_rebuilds_total`,
+`catalyst_trade_listing_rebuilds_deferred_total` and
+`catalyst_trade_listing_drain_failures_total` (counters, per network),
+declared in the index process's registry.
 
 A read is one statement with three disjoint parts:
 - **(A)** the legs of each network whose legs serve: built by this version
@@ -5709,8 +5717,8 @@ Upgrade and rollback:
   `catalyst_trade_listing_owed_entries` means no process runs the drain
   (no index role, or a binary without it); a value that stops changing
   while the journal grows means the drain is failing or stuck (its errors
-  are logged, and the job backs off up to a minute). Either way the direct
-  check above is the authority.
+  are logged and counted in `catalyst_trade_listing_drain_failures_total`).
+  Either way the direct check above is the authority.
 - A rollback past a predicate-version bump: the older drain stands down while
   the newer one passes, and takes the networks over ten minutes after its
   last pass.

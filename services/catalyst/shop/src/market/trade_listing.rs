@@ -165,6 +165,57 @@ pub enum Drained {
     Rebuilt { entries: i64, legs: u64 },
 }
 
+/// The journal entries owed per network, up to [`REBUILD_PAST`] + 1.
+const OWED_ENTRIES: dcl_metrics::GaugeFamily<1> = dcl_metrics::GaugeFamily::new(
+    "catalyst_trade_listing_owed_entries",
+    "Trade listing journal entries owed per network, counted up to 10,001.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
+
+/// The duration of a drain pass that committed or found nothing owed.
+const DRAIN_SECONDS: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFamily::new(
+    "catalyst_trade_listing_drain_seconds",
+    "Duration of a trade listing drain pass per network.",
+    Some(dcl_metrics::Unit::Seconds),
+    &["network"],
+    &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0],
+);
+
+const REBUILDS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_trade_listing_rebuilds_total",
+    "Committed rebuilds of a network's trade listing legs.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
+
+const REBUILDS_DEFERRED: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_trade_listing_rebuilds_deferred_total",
+    "Drain passes that deferred a rebuild owed within the rebuild interval.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
+
+const DRAIN_FAILURES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_trade_listing_drain_failures_total",
+    "Failed trade listing drain passes per network.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
+
+/// The drain's metric families, declared in the index process's registry.
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    OWED_ENTRIES.descriptor,
+    DRAIN_SECONDS.descriptor,
+    REBUILDS.descriptor,
+    REBUILDS_DEFERRED.descriptor,
+    DRAIN_FAILURES.descriptor,
+];
+
+/// How long a network whose drain failed waits before its next attempt; the
+/// other network keeps draining every [`DRAIN_EVERY`].
+const NETWORK_BACKOFF: Duration = Duration::from_secs(60);
+
 /// What a network's legs were last built and drained with.
 #[derive(sqlx::FromRow)]
 struct Built {
@@ -216,8 +267,8 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
     // while that drain runs.
     let built: Option<Built> = sqlx::query_as(
         "SELECT predicate_version, served_chain_id, \
-                extract(epoch FROM timezone('UTC', now()) - built_at)::float8 AS built_ago, \
-                extract(epoch FROM timezone('UTC', now()) - drained_at)::float8 AS drained_ago \
+                extract(epoch FROM timezone('UTC', clock_timestamp()) - built_at)::float8 AS built_ago, \
+                extract(epoch FROM timezone('UTC', clock_timestamp()) - drained_at)::float8 AS drained_ago \
          FROM shop.trade_listing_state WHERE network = $1",
     )
     .bind(network)
@@ -249,9 +300,10 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .fetch_one(&mut *tx)
         .await?;
         if owed {
-            tx.rollback().await?;
-            dcl_metrics::counter!("catalyst_trade_listing_rebuilds_deferred_total", "network" => network)
-                .increment(1);
+            // Nothing was changed: only the pass is recorded.
+            note_pass(&mut *tx, network).await?;
+            tx.commit().await?;
+            REBUILDS_DEFERRED.handle([network]).increment(1);
             return Ok(Drained::Deferred);
         }
     }
@@ -286,10 +338,11 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         });
     let outcome = if rebuild {
         if recently_built {
-            // A marker committed after the check above, consumed here.
+            // A marker committed after the check above, consumed here: the
+            // consumption rolls back, and the pass is recorded on its own.
             tx.rollback().await?;
-            dcl_metrics::counter!("catalyst_trade_listing_rebuilds_deferred_total", "network" => network)
-                .increment(1);
+            note_pass(pool, network).await?;
+            REBUILDS_DEFERRED.handle([network]).increment(1);
             return Ok(Drained::Deferred);
         }
         sqlx::query("DELETE FROM shop.trade_listing_legs WHERE network_key = $1")
@@ -306,7 +359,7 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .rows_affected();
         sqlx::query(
             "INSERT INTO shop.trade_listing_state (network, predicate_version, served_chain_id, built_at, drained_at) \
-             VALUES ($1, $2, $3, timezone('UTC', now()), timezone('UTC', now())) \
+             VALUES ($1, $2, $3, timezone('UTC', clock_timestamp()), timezone('UTC', clock_timestamp())) \
              ON CONFLICT (network) DO UPDATE SET predicate_version = EXCLUDED.predicate_version, \
                  served_chain_id = EXCLUDED.served_chain_id, built_at = EXCLUDED.built_at, \
                  drained_at = EXCLUDED.drained_at",
@@ -370,12 +423,7 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
             .await?;
             trades = affected.len();
         }
-        sqlx::query(
-            "UPDATE shop.trade_listing_state SET drained_at = timezone('UTC', now()) WHERE network = $1",
-        )
-        .bind(network)
-        .execute(&mut *tx)
-        .await?;
+        note_pass(&mut *tx, network).await?;
         if entries == 0 {
             Drained::Idle
         } else {
@@ -387,15 +435,36 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         // A rebuild replaces the network's legs wholesale: the readers plan
         // their per-token lookups and the part sizes on fresh statistics,
         // not on an empty or older table's.
-        sqlx::query("ANALYZE shop.trade_listing_legs")
+        // The rebuild is committed: a failed ANALYZE leaves older
+        // statistics, which the next rebuild or autovacuum renews.
+        if let Err(e) = sqlx::query("ANALYZE shop.trade_listing_legs")
             .execute(pool)
-            .await?;
-        dcl_metrics::counter!("catalyst_trade_listing_rebuilds_total", "network" => network)
-            .increment(1);
+            .await
+        {
+            tracing::warn!(network, error = %e, "trade listing legs: ANALYZE after a rebuild failed");
+        }
+        REBUILDS.handle([network]).increment(1);
     }
-    dcl_metrics::histogram!("catalyst_trade_listing_drain_seconds", "network" => network)
+    DRAIN_SECONDS
+        .handle([network])
         .record(started.elapsed().as_secs_f64());
     Ok(outcome)
+}
+
+/// Records a pass of this version's drain (`drained_at`, the clock at the
+/// statement), which an older version's drain reads before it takes the
+/// network over ([`NEWER_STALE_AFTER`]). Legs another version built are
+/// left to its drain.
+async fn note_pass<'e>(conn: impl sqlx::PgExecutor<'e>, network: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE shop.trade_listing_state SET drained_at = timezone('UTC', clock_timestamp()) \
+         WHERE network = $1 AND predicate_version = $2",
+    )
+    .bind(network)
+    .bind(PREDICATE_VERSION)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The journal entries owed on each network, up to [`REBUILD_PAST`] + 1 (a
@@ -410,56 +479,111 @@ async fn owed_depth(pool: &PgPool, net: ChainNet) -> anyhow::Result<i64> {
     .await?)
 }
 
-/// [`drain`] of every network, each on its own: one network's failure is
-/// logged and the others drain. Then each network's journal depth is exported
-/// (`catalyst_trade_listing_owed_entries`), and an error returned if any
-/// failed.
-pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
-    let mut failed = Vec::new();
+/// When each network may be drained again after a failed pass
+/// ([`NETWORK_BACKOFF`]).
+#[derive(Default)]
+pub(crate) struct Backoff(std::collections::HashMap<&'static str, std::time::Instant>);
+
+/// One pass over the networks.
+struct Pass {
+    /// The networks drained (not waiting out a failure).
+    ran: usize,
+    failed: Vec<&'static str>,
+}
+
+/// [`drain`] of each network `backoff` lets run, each on its own: a failure
+/// is logged, counted (`catalyst_trade_listing_drain_failures_total`) and
+/// makes that network wait [`NETWORK_BACKOFF`], while the others drain on
+/// time. Then each network's journal depth is exported
+/// (`catalyst_trade_listing_owed_entries`).
+async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
+    let mut pass = Pass {
+        ran: 0,
+        failed: Vec::new(),
+    };
     for net in ChainNet::ALL {
-        match drain(pool, net).await {
-            Ok(Drained::Rebuilt { entries, legs }) => tracing::info!(
-                network = net.db_name(),
-                entries,
-                legs,
-                "trade listing legs rebuilt"
-            ),
-            Ok(Drained::Deferred) => tracing::info!(
-                network = net.db_name(),
-                "trade listing legs: a rebuild is owed again within the rebuild interval; reading live meanwhile"
-            ),
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(network = net.db_name(), error = %format!("{e:#}"), "trade listing legs: the drain failed");
-                failed.push(net.db_name());
+        let network = net.db_name();
+        let waiting = backoff
+            .0
+            .get(network)
+            .is_some_and(|until| std::time::Instant::now() < *until);
+        if !waiting {
+            pass.ran += 1;
+            match drain(pool, net).await {
+                Ok(outcome) => {
+                    backoff.0.remove(network);
+                    match outcome {
+                        Drained::Rebuilt { entries, legs } => {
+                            tracing::info!(network, entries, legs, "trade listing legs rebuilt");
+                        }
+                        Drained::Deferred => tracing::info!(
+                            network,
+                            "trade listing legs: a rebuild is owed again within the rebuild interval; reading live meanwhile"
+                        ),
+                        _ => {}
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(network, error = %format!("{e:#}"), "trade listing legs: the drain failed");
+                    DRAIN_FAILURES.handle([network]).increment(1);
+                    backoff
+                        .0
+                        .insert(network, std::time::Instant::now() + NETWORK_BACKOFF);
+                    pass.failed.push(network);
+                }
             }
         }
         if let Ok(depth) = owed_depth(pool, net).await {
             #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
-            dcl_metrics::gauge!("catalyst_trade_listing_owed_entries", "network" => net.db_name())
-                .set(depth as f64);
+            OWED_ENTRIES.handle([network]).set(depth as f64);
         }
     }
-    if failed.is_empty() {
+    pass
+}
+
+/// [`drain`] of every network, each on its own; an error names the
+/// networks that failed.
+pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
+    let pass = drain_due(pool, &mut Backoff::default()).await;
+    if pass.failed.is_empty() {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
             "the trade listing legs drain failed on {}",
-            failed.join(", ")
+            pass.failed.join(", ")
         ))
     }
 }
 
 /// Spawns the drain as the fleet-wide job `trade-listing-legs`, every
-/// [`DRAIN_EVERY`]. The job runner logs a pass that fails or panics, and the
-/// next one runs on time; meanwhile the journaled trades are read live.
+/// [`DRAIN_EVERY`]. A network whose drain fails waits [`NETWORK_BACKOFF`]
+/// on its own ([`drain_due`]); the job backs off only when every network it
+/// ran failed. Meanwhile the journaled trades are read live. The process
+/// installs its served chains first (`catalog::install_served_chains`):
+/// without them the legs are built for mainnet's.
 pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
+    if !super::catalog::served_chains_installed() {
+        tracing::warn!(
+            "trade listing legs: this process installed no served chains; the legs are built for mainnet (1, 137)"
+        );
+    }
+    let backoff = std::sync::Arc::new(tokio::sync::Mutex::new(Backoff::default()));
     jobs.spawn_periodic_leased(
         "trade-listing-legs",
-        crate::jobs::PeriodicCfg::every(DRAIN_EVERY).with_error_backoff(Duration::from_secs(60)),
+        crate::jobs::PeriodicCfg::every(DRAIN_EVERY).with_error_backoff(NETWORK_BACKOFF),
         move |_| {
-            let pool = pool.clone();
-            async move { drain_all(&pool).await }
+            let (pool, backoff) = (pool.clone(), backoff.clone());
+            async move {
+                let pass = drain_due(&pool, &mut *backoff.lock().await).await;
+                if pass.ran > 0 && pass.failed.len() == pass.ran {
+                    Err(anyhow::anyhow!(
+                        "the trade listing legs drain failed on {}",
+                        pass.failed.join(", ")
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
         },
     );
 }
@@ -760,6 +884,13 @@ mod tests {
             let before = untouched().await;
             assert!(before.0 > 0 && before.1, "{case}: {before:?}");
             for pass in 1..=2 {
+                sqlx::query(
+                    "UPDATE shop.trade_listing_state SET drained_at = drained_at - interval '1 hour' \
+                     WHERE network = 'matic'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
                 assert_eq!(
                     drain(&pool, ChainNet::Matic).await.unwrap(),
                     Drained::Deferred,
@@ -770,6 +901,14 @@ mod tests {
                     before,
                     "{case}: pass {pass} deleted nothing"
                 );
+                let recorded: bool = sqlx::query_scalar(
+                    "SELECT drained_at > timezone('UTC', clock_timestamp()) - interval '1 minute' \
+                     FROM shop.trade_listing_state WHERE network = 'matic'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(recorded, "{case}: pass {pass} records the drain's pass");
             }
             sqlx::query(
                 "UPDATE shop.trade_listing_state SET built_at = built_at - interval '6 minutes' \
@@ -787,6 +926,78 @@ mod tests {
             );
             assert_eq!(untouched().await.0, 0, "{case}");
         }
+    }
+
+    /// A network whose drain fails waits out its own backoff while the other
+    /// drains on time, and the job's pass fails only when every network it
+    /// ran failed.
+    #[tokio::test]
+    async fn a_failing_network_backs_off_alone() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        drain_all(&pool).await.unwrap();
+        // Polygon's lock held elsewhere: its drain waits out the lock timeout
+        // and fails.
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let journal = |network: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM shop.trade_listing_dirty WHERE network = $1",
+                )
+                .bind(network)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let owe = |network: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO shop.trade_listing_dirty (network, kind, trade_id) VALUES ($1, 'trade', gen_random_uuid())",
+                )
+                .bind(network)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let mut backoff = Backoff::default();
+        owe("ethereum").await;
+        let pass = drain_due(&pool, &mut backoff).await;
+        assert_eq!((pass.ran, pass.failed), (2, vec!["matic"]));
+        assert!(backoff.0.contains_key("matic") && !backoff.0.contains_key("ethereum"));
+        assert_eq!(journal("ethereum").await, 0, "ethereum drained");
+        // Within Polygon's backoff it is not attempted, and Ethereum drains.
+        owe("ethereum").await;
+        owe("matic").await;
+        let started = std::time::Instant::now();
+        let pass = drain_due(&pool, &mut backoff).await;
+        assert_eq!((pass.ran, pass.failed.len()), (1, 0));
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "Polygon waited out no lock: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            (journal("ethereum").await, journal("matic").await),
+            (0, 1)
+        );
+        holder.rollback().await.unwrap();
+        // Past the backoff, Polygon drains again and leaves it.
+        backoff
+            .0
+            .insert("matic", std::time::Instant::now() - Duration::from_secs(1));
+        let pass = drain_due(&pool, &mut backoff).await;
+        assert_eq!((pass.ran, pass.failed.len()), (2, 0));
+        assert!(backoff.0.is_empty());
+        assert_eq!(journal("matic").await, 0);
     }
 
     /// A statement past 10,000 rows journals one `rebuild` per network it
