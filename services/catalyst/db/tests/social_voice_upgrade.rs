@@ -181,6 +181,83 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    catalyst_db::apply_schema(&db.pool).await.unwrap();
+    let pool = &db.pool;
+    // Model an installation that applied the identical retry SQL under its
+    // earlier name, retaining the original hash, origin and application time.
+    sqlx::query("UPDATE meta.schema_steps SET step='0106_livekit_webhook_retry',created_fresh=false,applied_at='2026-12-01 01:02:03' WHERE step='0107_livekit_webhook_retry'")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes,attempts) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345,17)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1,345)").execute(pool).await.unwrap();
+    let facts = "SELECT jsonb_build_array(to_jsonb(e),(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id),(SELECT to_jsonb(b) FROM social.livekit_webhook_budget b WHERE singleton))::text FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
+    let before: String = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
+    let ledger = "SELECT step,sha256,created_fresh,applied_at FROM meta.schema_steps ORDER BY step";
+    let before_ledger: Vec<(String, String, bool, chrono::NaiveDateTime)> =
+        sqlx::query_as(ledger).fetch_all(pool).await.unwrap();
+    assert!(
+        before_ledger
+            .iter()
+            .any(|row| row.0 == "0106_livekit_webhook_retry")
+    );
+    let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(migrated.steps, ["0107_livekit_webhook_retry"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    let after_ledger: Vec<(String, String, bool, chrono::NaiveDateTime)> =
+        sqlx::query_as(ledger).fetch_all(pool).await.unwrap();
+    assert_eq!(after_ledger.len(), before_ledger.len() + 1);
+    for row in &before_ledger {
+        assert!(
+            after_ledger.contains(row),
+            "historical receipt changed: {row:?}"
+        );
+    }
+    let recorded = after_ledger
+        .iter()
+        .find(|row| row.0 == "0107_livekit_webhook_retry")
+        .unwrap();
+    let earlier = before_ledger
+        .iter()
+        .find(|row| row.0 == "0106_livekit_webhook_retry")
+        .unwrap();
+    assert_eq!(recorded.1, earlier.1, "the SQL bytes are identical");
+    assert!(!recorded.2);
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, bool, chrono::NaiveDateTime)>(ledger)
+            .fetch_all(pool)
+            .await
+            .unwrap(),
+        after_ledger
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
     let Some(db) = Database::with_schema("").await else {
         return;
@@ -188,7 +265,7 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
     catalyst_db::apply_schema(&db.pool).await.unwrap();
     let pool = &db.pool;
     // This disposable fixture models the schema stamped before the retry column.
-    sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0106_livekit_webhook_retry';").execute(pool).await.unwrap();
+    sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0107_livekit_webhook_retry';").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345)").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1,345)").execute(pool).await.unwrap();
@@ -202,7 +279,7 @@ async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
         "populated webhook retry migration: one receipt, one effect, {:?}",
         started.elapsed()
     );
-    assert_eq!(migrated.steps, ["0106_livekit_webhook_retry"]);
+    assert_eq!(migrated.steps, ["0107_livekit_webhook_retry"]);
     assert_eq!(
         sqlx::query_scalar::<_, String>(facts)
             .fetch_one(pool)
@@ -362,7 +439,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0103_livekit_webhook_sessions",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
-            "0106_livekit_webhook_retry",
+            "0106_explore_place_ranking_highlighted_image",
+            "0107_livekit_webhook_retry",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
