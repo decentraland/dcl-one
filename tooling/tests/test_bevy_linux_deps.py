@@ -246,7 +246,11 @@ class LinuxDependenciesTest(unittest.TestCase):
         for url, reason in (
                 ('https://security.ubuntu.com/ubuntu/a.deb', 'Could not handshake: Error in the pull function.'),
                 ('https://archive.ubuntu.com/ubuntu/a.deb', 'Error reading from server. Remote end closed connection'),
-                ('http://us-east-2.ec2.archive.ubuntu.com/ubuntu/a.deb', '503  Service Unavailable')):
+                ('http://us-east-2.ec2.archive.ubuntu.com/ubuntu/a.deb', '503  Service Unavailable'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb',
+                 'Cannot initiate the connection to archive.ubuntu.com:443 - connect (101: Network is unreachable)'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb', 'System error resolving archive.ubuntu.com:443'),
+                ('https://archive.ubuntu.com/ubuntu/a.deb', 'Something wicked happened resolving archive.ubuntu.com:443')):
             with self.subTest(reason=reason):
                 self.assertTrue(deps.ubuntu_transfer_failed(
                     f'E: Failed to fetch {url}  {reason}', self.root / 'apt-mirrors.txt'))
@@ -286,6 +290,18 @@ class LinuxDependenciesTest(unittest.TestCase):
         with self.assertRaises(deps.RetryableAptError):
             deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=0.5)
         self.assertLess(deps.time.monotonic() - started, 5)
+
+
+    def test_interrupted_download_cleans_up_its_process_group(self):
+        apt = self.apt_process('APT progress\n')
+        with (patch.object(deps.subprocess, 'Popen', return_value=apt),
+              patch.object(deps, 'print', side_effect=KeyboardInterrupt, create=True),
+              patch.object(deps.os, 'killpg', create=True) as kill,
+              patch.object(deps.signal, 'SIGKILL', 9, create=True)):
+            with self.assertRaises(KeyboardInterrupt):
+                deps.run_transfer(['apt-get', 'install', '--download-only'], {},
+                                  self.root / 'apt-mirrors.txt', timeout=600)
+        kill.assert_called_once_with(apt.pid, 9)
 
 
 if __name__ == '__main__':

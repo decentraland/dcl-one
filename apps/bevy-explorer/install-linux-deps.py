@@ -19,7 +19,8 @@ UBUNTU_MIRROR = re.compile(
 TRANSFER_ERROR = re.compile(
     r'(?:Could not (?:connect|handshake|resolve|wait for server fd)\b'
     r'|Connection (?:failed|timed out|reset)\b|Error reading from server\b'
-    r'|Temporary failure resolving\b|Network is unreachable\b'
+    r'|Cannot initiate the connection\b|Network is unreachable\b'
+    r'|(?:Temporary failure|System error|Something wicked happened) resolving\b'
     r'|(?:Operation |Read )?timed out\b|Timeout\b|5[0-9]{2}(?:\s|$))', re.IGNORECASE)
 APT_FETCH_SUMMARIES = {
     'E: Some index files failed to download. They have been ignored, or old ones used instead.',
@@ -115,6 +116,11 @@ def run_transfer(command, env, mirrors, timeout=None):
                     elif line.rstrip() not in APT_FETCH_SUMMARIES:
                         other_error = True
             returncode = apt.wait()
+        except BaseException:
+            # Downloads in a separate session do not receive the installer's interrupt.
+            if timer is not None:
+                stop_download()
+            raise
         finally:
             if timer is not None:
                 timer.cancel()
