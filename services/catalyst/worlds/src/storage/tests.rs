@@ -1,5 +1,5 @@
 //! The storage contracts against the lib's scratch database
-//! (`CATALYST_TEST_DATABASE_URL`; skipped without it): the store's cache,
+//! (`CATALYST_TEST_DATABASE_URL`; skipped without it): the store's authoritative reads,
 //! listing, byte-identity and quota behaviour; the routes' authorization
 //! matrix (authoritative signer, scoped delegation, owner, covering and
 //! partial deployers, stranger, Genesis LAND authority); the DATABASE.md
@@ -349,7 +349,7 @@ async fn sneaky_player_update(
 }
 
 #[tokio::test]
-async fn world_single_key_cache_hit_miss_and_write_invalidation() {
+async fn world_single_key_reads_committed_external_writes() {
     let Some(pool) = scratch().await else { return };
     let scope = ns(world_name().key(), "0,0");
     let store = Store::new(pool.clone(), cache_cfg(true));
@@ -368,7 +368,10 @@ async fn world_single_key_cache_hit_miss_and_write_invalidation() {
 
     sneaky_world_update(&pool, &scope, "k", &json!({"sneaky": true})).await;
     let cached = store.world_get(&scope, "k").await.unwrap().unwrap();
-    assert_eq!(&*cached, &*first, "second read must be served by the cache");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cached).unwrap(),
+        json!({"sneaky": true})
+    );
 
     store
         .world_upsert_with_quota(&scope, "k", &ser(&json!({"a": 2})), LIMITS)
@@ -389,7 +392,7 @@ async fn world_single_key_cache_hit_miss_and_write_invalidation() {
 }
 
 #[tokio::test]
-async fn player_single_key_cache_hit_miss_and_write_invalidation() {
+async fn player_single_key_reads_committed_external_writes() {
     let Some(pool) = scratch().await else { return };
     let scope = ns(world_name().key(), "0,0");
     let player = address();
@@ -412,7 +415,10 @@ async fn player_single_key_cache_hit_miss_and_write_invalidation() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(&*cached, &*first, "second read must be served by the cache");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cached).unwrap(),
+        json!("sneaky")
+    );
 
     store
         .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v2")), LIMITS)
@@ -472,6 +478,16 @@ async fn delete_all_paths_invalidate_their_scope() {
         .await
         .unwrap();
     assert!(store.player_get(&scope, &a, "k").await.unwrap().is_none());
+    assert_eq!(
+        store
+            .player_get(&scope, &b, "k")
+            .await
+            .unwrap()
+            .unwrap()
+            .as_ref(),
+        ser(&json!(b.as_str())),
+        "clearing one player preserves the other player's value"
+    );
     sqlx::query("DELETE FROM worlds.player_storage WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3")
         .bind(scope.realm())
         .bind(scope.scene_namespace())
@@ -480,10 +496,14 @@ async fn delete_all_paths_invalidate_their_scope() {
         .await
         .unwrap();
     assert!(
-        store.player_get(&scope, &b, "k").await.unwrap().is_some(),
-        "per-player clear must not touch other players' cached values"
+        store.player_get(&scope, &b, "k").await.unwrap().is_none(),
+        "a direct SQL delete must be visible without local invalidation"
     );
 
+    store
+        .player_upsert_with_quota(&scope, &b, "k", "1", LIMITS)
+        .await
+        .unwrap();
     store.player_delete_all(&scope).await.unwrap();
     assert!(
         store.player_get(&scope, &b, "k").await.unwrap().is_none(),
@@ -5946,10 +5966,127 @@ async fn health_probes_answer_under_the_prefix() {
     }
 }
 
+#[tokio::test]
+async fn independent_storage_replicas_observe_writes_deletes_and_scope_clears() {
+    let Some(writer_pool) = scratch().await else {
+        return;
+    };
+    let reader_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer_pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let writer = Store::new(writer_pool, cache_cfg(true));
+    let reader = Store::new(reader_pool.clone(), cache_cfg(true));
+    let scope = ns(world_name().key(), "0,0");
+    let other = ns(world_name().key(), "0,0");
+    let (player, stranger) = (address(), address());
+    for value in ["1", "2"] {
+        writer
+            .world_upsert_with_quota(&scope, "k", value, LIMITS)
+            .await
+            .unwrap();
+        writer
+            .player_upsert_with_quota(&scope, &player, "k", value, LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(
+            reader.world_get(&scope, "k").await.unwrap().as_deref(),
+            Some(value)
+        );
+        assert_eq!(
+            reader
+                .player_get(&scope, &player, "k")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(value)
+        );
+        assert!(
+            reader
+                .player_get(&scope, &stranger, "k")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(reader.world_get(&other, "k").await.unwrap().is_none());
+    }
+    writer.world_delete(&scope, "k").await.unwrap();
+    writer.player_delete(&scope, &player, "k").await.unwrap();
+    assert!(reader.world_get(&scope, "k").await.unwrap().is_none());
+    assert!(
+        reader
+            .player_get(&scope, &player, "k")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for key in ["a", "b"] {
+        writer
+            .world_upsert_with_quota(&scope, key, "3", LIMITS)
+            .await
+            .unwrap();
+        for who in [&player, &stranger] {
+            writer
+                .player_upsert_with_quota(&scope, who, key, "3", LIMITS)
+                .await
+                .unwrap();
+            assert!(reader.player_get(&scope, who, key).await.unwrap().is_some());
+        }
+        assert!(reader.world_get(&scope, key).await.unwrap().is_some());
+    }
+    writer
+        .player_delete_all_for_player(&scope, &player)
+        .await
+        .unwrap();
+    assert!(
+        reader
+            .player_get(&scope, &player, "a")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reader
+            .player_get(&scope, &stranger, "a")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    writer.player_delete_all(&scope).await.unwrap();
+    writer.world_delete_all(&scope).await.unwrap();
+    for key in ["a", "b"] {
+        assert!(reader.world_get(&scope, key).await.unwrap().is_none());
+        assert!(
+            reader
+                .player_get(&scope, &stranger, key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    writer
+        .world_upsert_with_quota(&scope, "restart", "4", LIMITS)
+        .await
+        .unwrap();
+    let restarted = Store::new(reader_pool.clone(), cache_cfg(true));
+    assert_eq!(
+        restarted
+            .world_get(&scope, "restart")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("4")
+    );
+    reader_pool.close().await;
+    assert!(restarted.world_get(&scope, "restart").await.is_err());
+}
+
 /// A new world scene identity is the id Places derives for the same
-/// deployment; a redeployment over that one scene keeps it, and the same
-/// entity returning after its identity was retired gets a random one, since a
-/// retired identity is never bound to a deployment again.
+/// deployment; a redeployment over that one scene keeps it. An id already on
+/// record is not given out again: the creating entity published once more
+/// gets a random identity, whether the first one moved to other parcels and
+/// is still active or was retired.
 #[tokio::test]
 async fn a_new_scene_identity_is_derived_from_the_deployment_that_creates_it() {
     let Some(pool) = scratch().await else { return };
@@ -5981,6 +6118,16 @@ async fn a_new_scene_identity_is_derived_from_the_deployment_that_creates_it() {
     )
     .await;
     assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+
+    // The identity moved off 0,0. Its creating entity published again there
+    // overlaps nothing: the derived id is the active identity's, so this
+    // scene gets a random one and the moved identity is untouched.
+    seed_scene(&pool, &world, "bafkrei-first", &["0,0"], Some("0,0"), false).await;
+    let again = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_ne!(again, first);
+    assert_eq!(again.get_version_num(), 4);
+    assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+    delete_scene(&pool, &world, "bafkrei-first").await;
 
     delete_scene(&pool, &world, "bafkrei-second").await;
     assert_eq!(active_identity(&pool, &world, "0,1").await, None);
