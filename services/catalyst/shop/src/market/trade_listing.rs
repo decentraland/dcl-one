@@ -280,6 +280,14 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         }
     };
     tx.commit().await?;
+    if matches!(outcome, Drained::Rebuilt { .. }) {
+        // A rebuild replaces the network's legs wholesale: the readers plan
+        // their per-token lookups and the part sizes on fresh statistics,
+        // not on an empty or older table's.
+        sqlx::query("ANALYZE shop.trade_listing_legs")
+            .execute(pool)
+            .await?;
+    }
     Ok(outcome)
 }
 
