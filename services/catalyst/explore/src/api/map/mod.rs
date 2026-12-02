@@ -16,6 +16,21 @@
 //! a newer revision. A pass whose sources are not all published builds
 //! nothing and keeps the held grid; until a grid exists the map routes answer
 //! the unavailable envelope naming the source the build waits for.
+//!
+//! Not carried: the atlas's status checks (`/health/live`, `/health/ready`,
+//! `/health/startup`). A node has one health endpoint, its root `/health`,
+//! and that report requires a `map` check (the grid is held) wherever the
+//! map is configured.
+//!
+//! Not carried either: the atlas's S3 tile snapshots. It wrote `tiles/v1/latest.json`,
+//! `tiles/v2/latest.json` and `tiles/timestamp.json` to `AWS_S3_BUCKET`
+//! (served through assets-cdn.decentraland.org) and, behind the
+//! `atlas-redirect-to-s3` flag, redirected unfiltered `/v{1,2}/tiles` there
+//! with a 302. No other reader of those objects was found in the
+//! organization, and this node answers those routes directly with 200, so it
+//! writes none. At cutover, operations should expire `tiles/*` in the
+//! atlas's bucket, so a reader that was missed fails visibly instead of
+//! reading frozen tiles.
 
 pub mod build;
 pub mod http_cache;
