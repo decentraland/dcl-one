@@ -1537,6 +1537,91 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
 }
 
 #[tokio::test]
+async fn sales_category_pages_count_only_classified_rows() {
+    use sale_fold::test_support::{Sale, insert, publish};
+
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let app = market_router(state_over(
+        db.pool.clone(),
+        "http://127.0.0.1",
+        settings,
+        false,
+    ));
+    let net = ChainNet::Matic;
+    publish(&db.pool, net, 100).await;
+    for id in 1..=3 {
+        insert(
+            &db.pool,
+            &Sale {
+                net,
+                block: 100,
+                log: id,
+                ordinal: 0,
+                time: i64::from(id),
+                execution: "order",
+                kind: "order",
+                contract: DAVE.into(),
+                item_id: Some(id.to_string()),
+                token_id: Some(id.to_string()),
+                price: "10".into(),
+                currency: None,
+                buyer: ALICE.into(),
+                seller: Some(BOB.into()),
+            },
+        )
+        .await;
+    }
+    seed_item(
+        &db.pool,
+        "matic",
+        DAVE,
+        1,
+        "hat",
+        "Hat",
+        "wearable_v2",
+        "hat",
+    )
+    .await;
+    seed_item(
+        &db.pool, "matic", DAVE, 2, "dance", "Dance", "emote_v1", "dance",
+    )
+    .await;
+
+    let base = format!("/v1/sales?network=MATIC&contractAddress={DAVE}&first=1");
+    for (filter, total, item) in [
+        ("&category=wearable", 1, "1"),
+        ("&category=emote", 1, "2"),
+        ("", 3, "3"),
+    ] {
+        let (code, page) = get_json(&app, &format!("{base}{filter}")).await;
+        assert_eq!(code, StatusCode::OK, "{page}");
+        assert_eq!(page["total"], total);
+        assert_eq!(page["data"][0]["itemId"], item);
+    }
+    let (code, count) = get_json(&app, "/v1/sales?network=MATIC&category=emote&first=0").await;
+    assert_eq!(code, StatusCode::OK, "{count}");
+    assert_eq!(count, json!({"data": [], "total": 1}));
+    let path = format!("{base}&category=emote&skip=1");
+    let (code, empty) = get_json(&app, &path).await;
+    assert_eq!(code, StatusCode::OK, "{empty}");
+    assert_eq!(empty, json!({"data": [], "total": 1}));
+
+    seed_item(
+        &db.pool, "matic", DAVE, 3, "wave", "Wave", "emote_v1", "dance",
+    )
+    .await;
+    let (code, page) = get_json(&app, &path).await;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["data"][0]["itemId"], "2");
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn deep_sales_pages_keep_equal_timestamps_in_id_order_across_networks() {
     let Some(db) = ScratchDb::create().await else {
         return;

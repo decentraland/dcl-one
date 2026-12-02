@@ -644,7 +644,7 @@ async fn sale_page(
     if incomplete {
         return Err(unavailable(
             Source::SalesIndex,
-            "the requested sales are missing asset or seller evidence",
+            "the requested sales are missing seller evidence",
         ));
     }
     ensure_fresh(snap.expires_at)?;
