@@ -145,11 +145,15 @@ describe('the operations the HUD reads', () => {
   })
 
   describe('a mixed checkout part with its cart receipt', () => {
-    const receipt = { buyer: BUYER, operation: 'a', items: [line], boughtAt: 1_800_000_000_000, acked: false, auto: true }
-    const part = { ...item, cartReceipt: receipt }
+    const OP = '0f3a9c2e-0001'
+    const receipt = { buyer: BUYER, operation: OP, items: [line], boughtAt: 1_800_000_000_000, acked: false, auto: true }
+    const part = { ...item, operation: OP, cartReceipt: receipt }
 
     it('reads it bound to its succeeded operation: the same buyer and id, its lines, when it was bought and both flags', () => {
-      expect(parseOperationEvent(part)).toMatchObject({ operation: 'a', cartReceipt: { ...receipt, items: [{ ...line }] } })
+      expect(parseOperationEvent(part)).toMatchObject({ operation: OP, cartReceipt: { ...receipt, items: [{ ...line }] } })
+      // The same lines in another order are the same lines.
+      const two = [line, { ...line, itemId: '8', quantity: 2 }]
+      expect(parseOperationEvent({ ...part, items: two, cartReceipt: { ...receipt, items: [...two].reverse() } })).not.toBeNull()
       expect(parseOperationEvent({ ...part, cartReceipt: { ...receipt, buyer: BUYER.toUpperCase().replace('0X', '0x'), acked: true, auto: false } })).toMatchObject({ cartReceipt: { buyer: BUYER, acked: true, auto: false } })
     })
 
@@ -158,7 +162,11 @@ describe('the operations the HUD reads', () => {
       ['before it succeeded', { ...part, state: 'pending' }],
       ['for another buyer', { ...part, cartReceipt: { ...receipt, buyer: OTHER } }],
       ['for no buyer', { ...part, buyer: null }],
-      ['for another operation', { ...part, cartReceipt: { ...receipt, operation: 'b' } }],
+      ['for another operation', { ...part, cartReceipt: { ...receipt, operation: '0f3a9c2e-0002' } }],
+      ['on an operation no acknowledgement can name', { ...part, operation: 'a', cartReceipt: { ...receipt, operation: 'a' } }],
+      ['naming more units than the operation bought', { ...part, cartReceipt: { ...receipt, items: [{ ...line, quantity: 2 }] } }],
+      ['naming another item than the operation bought', { ...part, cartReceipt: { ...receipt, items: [{ ...line, itemId: '8' }] } }],
+      ['naming fewer lines than the operation bought', { ...part, items: [line, { ...line, itemId: '8' }], cartReceipt: receipt }],
       ['without lines', { ...part, cartReceipt: { ...receipt, items: [] } }],
       ['without the time it was bought', { ...part, cartReceipt: { ...receipt, boughtAt: undefined } }],
       ['bought at no time', { ...part, cartReceipt: { ...receipt, boughtAt: 0 } }],

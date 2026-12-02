@@ -2,7 +2,7 @@
 // the cart popover, CHECKOUT asking the shell to buy the cart (the shell, faked here, owns the dialog), and
 // what a purchase takes out of the cart.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -22,6 +22,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
+import { useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
@@ -413,11 +414,17 @@ describe('the in-world Shop’s cart', () => {
     const receipt = (op: string, over: Record<string, unknown> = {}) => ({ buyer: BUYER, operation: op, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], boughtAt: Date.now(), acked: false, auto: true, ...over })
     const acks = () => shell.request.mock.calls.filter(([method]) => method === 'shop.cartApplied' || method === 'shop.cartResolved')
 
+    // The origin's lock across tabs (Web Locks), which receipts are taken under alone; jsdom has none.
+    const locks = { request: <T,>(_name: string, fn: () => T): Promise<T> => Promise.resolve().then(fn) }
     beforeEach(() => {
+      Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
       serveCatalogue()
       answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true })
       const usual = shell.request.getMockImplementation()!
       shell.request.mockImplementation(async (method: string, params?: unknown) => (method === 'shop.cartApplied' || method === 'shop.cartResolved' ? { v: 1 } : usual(method, params)))
+    })
+    afterEach(() => {
+      delete (navigator as { locks?: unknown }).locks
     })
 
     it('takes it out once, however often it is heard, and tells the shell once it is kept', async () => {
@@ -443,12 +450,13 @@ describe('the in-world Shop’s cart', () => {
       expect(acks()).toHaveLength(0)
     })
 
-    it('takes nothing out of a part past its window, and tells the shell nothing', async () => {
+    it('takes nothing out of a part past its window, tells the shell nothing, and lists it for the buyer to settle', async () => {
       renderShop()
       await addFromPanel(2)
       await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      const rows = renderHook(() => useCartReconciliations(BUYER))
       emit({ operation: OP(7), state: 'succeeded', cartReceipt: receipt(OP(7), { auto: false }) })
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await waitFor(() => expect(rows.result.current.map((r) => r.operation)).toContain(OP(7)))
       expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
       expect(acks()).toHaveLength(0)
     })
@@ -460,6 +468,34 @@ describe('the in-world Shop’s cart', () => {
       await userEvent.click(cartButton())
       await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
       await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true })))
+    })
+
+    it('says nothing of receipts, and takes none, from a page without a lock across tabs', async () => {
+      delete (navigator as { locks?: unknown }).locks
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      emit({ operation: OP(8), state: 'succeeded', cartReceipt: receipt(OP(8)) })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+      expect(acks()).toHaveLength(0)
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true })))
+      expect(shell.request.mock.calls.find(([method]) => method === 'shop.buy')![1]).not.toHaveProperty('receipts')
+    })
+
+    it('never asks the buyer to settle by hand a part the shell acknowledged while an earlier delivery was being taken', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      const rows = renderHook(() => useCartReconciliations(BUYER))
+      emit({ operation: OP(9), state: 'succeeded', cartReceipt: receipt(OP(9), { auto: false }) })
+      emit({ operation: OP(9), state: 'succeeded', cartReceipt: receipt(OP(9), { acked: true }) })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      // The page's list is the page's (an earlier test's part past its window may still be on it): this part isn't.
+      expect(rows.result.current.map((r) => r.operation)).not.toContain(OP(9))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
     })
   })
 })

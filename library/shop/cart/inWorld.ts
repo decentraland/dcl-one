@@ -117,9 +117,19 @@ export interface CartReceipt {
  * What a receipt came to: `applied` (taken out now, and marked), `already` (marked taken out before), `resolved` (settled by
  * the buyer by hand): the shell is told each of these. `reconcile`: it can't be taken out on its own (past its window, or a
  * start whose outcome nothing proves), and the buyer checks the cart. `unread`: storage couldn't be read for real, and
- * nothing was done. `unkept`: a write didn't stick; nothing is told, and a later delivery tries again.
+ * nothing was done. `unkept`: a write didn't stick; nothing is told, and a later delivery tries again. `deferred`: this page
+ * has no lock across the origin's tabs (Web Locks), so nothing is done here; another page, or a later one, takes it.
+ * `changed` (settling by hand): the cart storage holds isn't what the buyer confirmed, or a change of theirs is still
+ * waiting for storage, so it stays open.
  */
-export type ReceiptOutcome = "applied" | "already" | "resolved" | "reconcile" | "unread" | "unkept";
+export type ReceiptOutcome = "applied" | "already" | "resolved" | "reconcile" | "unread" | "unkept" | "deferred" | "changed";
+
+/**
+ * Where settling a part by hand can start from: `ready` (marked started, or started already with nothing proving it was
+ * taken out: the buyer may change the cart), `applied` or `resolved` (it is settled already: the row is stale), or nothing
+ * done: `unread`, `unkept`, `deferred` (see ReceiptOutcome).
+ */
+export type ReconcileStart = "ready" | "applied" | "resolved" | "unread" | "unkept" | "deferred";
 
 const keyOf = (account: string | null): string => KEY_PREFIX + (account ?? GUEST);
 /** An address as this page keeps them: lowercase. */
@@ -254,11 +264,17 @@ export interface InWorldCart {
   applyReceipt(receipt: CartReceipt): Promise<ReceiptOutcome>;
   /**
    * Before the buyer changes the cart to settle a part by hand: `started` written (and read back) where there is no
-   * marker, so a delivery of the part meanwhile, however it is timed, takes nothing out. False when it couldn't be kept.
+   * marker, so a delivery of the part meanwhile, however it is timed, takes nothing out (ReconcileStart).
    */
-  beginReconcile(receipt: CartReceipt): Promise<boolean>;
-  /** The buyer settled a part by hand: `resolved` written, so nothing of it is ever taken out on its own (see ReceiptOutcome). */
-  resolveReceipt(receipt: CartReceipt): Promise<ReceiptOutcome>;
+  beginReconcile(receipt: CartReceipt): Promise<ReconcileStart>;
+  /**
+   * The buyer settled a part by hand, confirming the cart holds `confirmed` of its items: `resolved` written only once storage
+   * itself holds exactly those quantities, with no change of this page's still waiting (else `changed`), so nothing of it is
+   * ever taken out on its own afterwards (see ReceiptOutcome).
+   */
+  resolveReceipt(receipt: CartReceipt, confirmed: readonly ShopLine[]): Promise<ReceiptOutcome>;
+  /** Whether this page's cart lock holds across the origin's tabs: receipts are taken only then. */
+  crossTab(): boolean;
 }
 
 /** Calls back with the storage key another tab wrote (null: it cleared storage); returns the unsubscribe. */
@@ -290,6 +306,8 @@ export interface InWorldCartHost {
   lock: CartLock;
   newId: () => string;
   now?: () => number;
+  /** Whether `lock` holds across the origin's tabs right now (Web Locks). Absent: it doesn't, and receipts wait. */
+  crossTab?: () => boolean;
 }
 
 export function createInWorldCart(host: InWorldCartHost): InWorldCart {
@@ -297,6 +315,7 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
   const newId = host.newId;
   const now = host.now ?? Date.now;
   const lock = host.lock;
+  const crossTab = host.crossTab ?? (() => false);
   const listeners = new Set<() => void>();
   let account: string | null = null;
   /** The active account's record; its lines are the snapshot. */
@@ -604,16 +623,26 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return false;
     }
   };
-  /** Whether the cart's own record, read for real, holds `op` as taken out; null when it can't be read. */
-  const storedApplied = (buyer: string, op: string): boolean | null => {
+  /** `buyer`'s cart record as storage holds it now, read for real (no copy this page kept); null when it can't be read or isn't one. */
+  const storedRecord = (buyer: string): CartRecord | null => {
+    const key = keyOf(buyer);
     try {
-      const raw = readStored(keyOf(buyer));
+      const raw = readStored(key);
       const record = raw === null ? EMPTY : parseRecord(raw);
-      return record ? record.applied.includes(op) : null;
+      if (record) stored.set(key, { raw, record });
+      return record;
     } catch {
       return null;
     }
   };
+  /** What storage holds for `buyer` now, read for real, with this page's changes it didn't take yet replayed on it. */
+  const freshRecord = (buyer: string): CartRecord | null => {
+    const base = storedRecord(buyer);
+    const changes = base ? pending.get(keyOf(buyer)) : undefined;
+    return base && changes?.length ? changes.reduce((r, change) => change(r) ?? r, base) : base;
+  };
+  /** Whether the cart's own record, read for real, holds `op` as taken out; null when it can't be read. */
+  const storedApplied = (buyer: string, op: string): boolean | null => storedRecord(buyer)?.applied.includes(op) ?? null;
   /** `record` with what `op` bought taken out and `op` recorded, or null when it already is. */
   const takenOut = (record: CartRecord, op: string, items: readonly ShopLine[]): CartRecord | null =>
     record.applied.includes(op)
@@ -644,6 +673,7 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
 
   const applyReceipt = (receipt: CartReceipt): Promise<ReceiptOutcome> =>
     lock((): ReceiptOutcome => {
+      if (!crossTab()) return "deferred";
       const buyer = receipt.buyer.toLowerCase();
       const op = receipt.operation;
       if (!OPERATION_ID.test(op)) return "unread";
@@ -657,10 +687,14 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       // clock set back past a pruned marker, takes nothing out on its own.
       const t = now();
       if (!receipt.auto || receipt.boughtAt <= record.cutoff || t < receipt.boughtAt || t - receipt.boughtAt > RECEIPT_AUTO_MS) return "reconcile";
+      // The cart as storage holds it now (another tab's last write), read for real before anything is written: unreadable,
+      // nothing is written over it.
+      const base = freshRecord(buyer);
+      if (!base) return "unread";
       if (!writeReceipts(buyer, record, op, markerOf(receipt, "started"))) return "unkept";
       const started = receiptsOf(buyer);
       // Taken out of the cart with its id, in one write never kept to replay: refused, it is dropped, and so is the marker.
-      const next = takenOut(read(buyer), op, receipt.items);
+      const next = takenOut(base, op, receipt.items);
       if (next && !commitRecord(buyer, next)) {
         if (started) writeReceipts(buyer, started, op, null);
         return "unkept";
@@ -671,23 +705,42 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return started && writeReceipts(buyer, started, op, markerOf(receipt, "applied")) ? "applied" : "unkept";
     });
 
-  const beginReconcile = (receipt: CartReceipt): Promise<boolean> =>
-    lock((): boolean => {
+  const beginReconcile = (receipt: CartReceipt): Promise<ReconcileStart> =>
+    lock((): ReconcileStart => {
+      if (!crossTab()) return "deferred";
       const buyer = receipt.buyer.toLowerCase();
       const record = receiptsOf(buyer);
-      if (!record) return false;
-      if (record.markers[receipt.operation]) return true;
-      return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "started"));
+      if (!record) return "unread";
+      const marker = record.markers[receipt.operation];
+      if (marker?.state === "applied") return "applied";
+      if (marker?.state === "resolved") return "resolved";
+      if (marker?.state === "started") {
+        // A start already there: the cart's own record may prove it was taken out, and then the row is stale.
+        const applied = storedApplied(buyer, receipt.operation);
+        if (applied === null) return "unread";
+        if (!applied) return "ready";
+        return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "applied")) ? "applied" : "unkept";
+      }
+      return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "started")) ? "ready" : "unkept";
     });
 
-  const resolveReceipt = (receipt: CartReceipt): Promise<ReceiptOutcome> =>
+  const resolveReceipt = (receipt: CartReceipt, confirmed: readonly ShopLine[]): Promise<ReceiptOutcome> =>
     lock((): ReceiptOutcome => {
+      if (!crossTab()) return "deferred";
       const buyer = receipt.buyer.toLowerCase();
       const record = receiptsOf(buyer);
       if (!record) return "unread";
       const marker = record.markers[receipt.operation];
       if (marker?.state === "applied") return "already";
       if (marker?.state === "resolved") return "resolved";
+      // What the buyer confirmed must be what storage holds: no change of theirs still waiting for it, and each of the
+      // part's items at exactly the quantity they saw.
+      if (pending.get(keyOf(buyer))?.length) return "changed";
+      const held = storedRecord(buyer);
+      if (!held) return "unread";
+      const quantity = (lines: readonly { contract: string; itemId: string; quantity: number }[], item: ShopLine): number =>
+        lines.find((l) => sameItem(l, { contract: item.contract.toLowerCase(), itemId: item.itemId }))?.quantity ?? 0;
+      if (receipt.items.some((item) => quantity(held.lines, item) !== quantity(confirmed.map((c) => ({ ...c, contract: c.contract.toLowerCase() })), item))) return "changed";
       return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "resolved")) ? "resolved" : "unkept";
     });
 
@@ -695,6 +748,7 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     applyReceipt,
     beginReconcile,
     resolveReceipt,
+    crossTab,
     getSnapshot: () => current.lines,
     subscribe(listener) {
       listeners.add(listener);

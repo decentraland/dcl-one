@@ -281,17 +281,28 @@ export function parseCartAck(params: unknown): string {
   return parseOperationRef({ operation: p.operation })
 }
 
+/** An operation id as shop.status and the acknowledgements take one. */
+const OPERATION_REF = /^[0-9a-f-]{8,64}$/
+
+/** Whether two lists name the same items at the same quantities, in any order. */
+const sameLines = (a: readonly ShopLine[], b: readonly ShopLine[]): boolean =>
+  a.length === b.length && a.every((l) => b.some((m) => m.contract === l.contract && m.itemId === l.itemId && m.quantity === l.quantity))
+
 /**
- * A `cartReceipt` bound to its enclosing operation: a succeeded item operation's own buyer and id, its lines, a finite
- * time it was bought, and both flags; or null.
+ * A `cartReceipt` bound to its enclosing operation: a succeeded item operation's own buyer and id (one an acknowledgement
+ * can name), exactly its lines at their quantities, a finite time it was bought, and both flags; or null.
  */
-function parseCartReceipt(value: unknown, enclosing: { operation: string; buyer: string | null; state: string }): ShopCartReceipt | null {
+function parseCartReceipt(
+  value: unknown,
+  enclosing: { operation: string; buyer: string | null; state: string; items: readonly ShopLine[] }
+): ShopCartReceipt | null {
   const r = object(value)
   if (!r || Object.keys(r).some((k) => !['buyer', 'operation', 'items', 'boughtAt', 'acked', 'auto'].includes(k))) return null
-  if (enclosing.state !== 'succeeded' || enclosing.buyer === null) return null
+  if (enclosing.state !== 'succeeded' || enclosing.buyer === null || !OPERATION_REF.test(enclosing.operation)) return null
   if (typeof r.buyer !== 'string' || r.buyer.toLowerCase() !== enclosing.buyer || r.operation !== enclosing.operation) return null
   const items = parseLines(r.items)
-  if (!items || typeof r.boughtAt !== 'number' || !Number.isFinite(r.boughtAt) || r.boughtAt <= 0) return null
+  if (!items || !sameLines(items, enclosing.items)) return null
+  if (typeof r.boughtAt !== 'number' || !Number.isFinite(r.boughtAt) || r.boughtAt <= 0) return null
   if (typeof r.acked !== 'boolean' || typeof r.auto !== 'boolean') return null
   return { buyer: enclosing.buyer, operation: enclosing.operation, items, boughtAt: r.boughtAt, acked: r.acked, auto: r.auto }
 }
@@ -333,7 +344,7 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
     if (!lines) return null
     if (next !== undefined && !(next === 'backpack' && succeeded)) return null
     // A mixed checkout's part leaves the cart by its receipt alone, never as a cart purchase too.
-    const receipt = cartReceipt === undefined ? undefined : cart === undefined ? parseCartReceipt(cartReceipt, base) : null
+    const receipt = cartReceipt === undefined ? undefined : cart === undefined ? parseCartReceipt(cartReceipt, { ...base, items: lines }) : null
     if (receipt === null) return null
     return { ...base, items: lines, ...(cart ? { cart: true as const } : {}), ...(receipt ? { cartReceipt: receipt } : {}), ...(next ? { next: 'backpack' as const } : {}) }
   }

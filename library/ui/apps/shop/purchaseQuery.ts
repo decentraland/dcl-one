@@ -37,6 +37,7 @@ import {
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
 import { readBalance } from './balance'
 import { inWorldCart } from './cartStore'
+import type { ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
 
 /** The shell loads its purchase code on the first shop request; give BUY that long too. */
@@ -160,6 +161,8 @@ const reconciled = (operation: string): void => {
 }
 /** Parts being taken now: a second delivery of one meanwhile waits for the next. */
 const receiving = new Set<string>()
+/** Parts the shell said it acknowledged (`acked`): final for this page, whatever an earlier delivery still being taken says. */
+const acknowledged = new Set<string>()
 
 const acknowledge = (method: typeof SHOP_METHODS.cartApplied | typeof SHOP_METHODS.cartResolved, operation: string): Promise<void> =>
   shellRequest(method, { v: SHOP_PROTOCOL, operation }).then(
@@ -173,15 +176,19 @@ const acknowledge = (method: typeof SHOP_METHODS.cartApplied | typeof SHOP_METHO
  * Nothing is acknowledged that storage didn't keep: a part left `unread` or `unkept` is taken again at its next delivery.
  */
 function receive(receipt: ShopCartReceipt): void {
-  if (receipt.acked) return reconciled(receipt.operation)
-  if (receiving.has(receipt.operation)) return
+  if (receipt.acked) {
+    acknowledged.add(receipt.operation)
+    return reconciled(receipt.operation)
+  }
+  if (acknowledged.has(receipt.operation) || receiving.has(receipt.operation)) return
   receiving.add(receipt.operation)
   void inWorldCart
     .applyReceipt(receipt)
     .then(async (outcome) => {
-      if (outcome === 'applied' || outcome === 'already') await acknowledge(SHOP_METHODS.cartApplied, receipt.operation)
-      else if (outcome === 'resolved') await acknowledge(SHOP_METHODS.cartResolved, receipt.operation)
-      else if (outcome === 'reconcile' && !toReconcile.has(receipt.operation)) {
+      if (outcome === 'applied' || outcome === 'already' || outcome === 'resolved') {
+        reconciled(receipt.operation)
+        await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
+      } else if (outcome === 'reconcile' && !acknowledged.has(receipt.operation) && !toReconcile.has(receipt.operation)) {
         toReconcile.set(receipt.operation, receipt)
         publishReconcile()
       }
@@ -202,15 +209,28 @@ export function useCartReconciliations(buyer: string | null): readonly ShopCartR
   return buyer == null ? [] : all.filter((r) => r.buyer === buyer.toLowerCase())
 }
 
-/** Before the buyer changes the cart from a part's reconciliation: false when the cart couldn't keep that it began. */
-export const beginCartReconcile = (receipt: ShopCartReceipt): Promise<boolean> => inWorldCart.beginReconcile(receipt)
+/**
+ * Before the buyer changes the cart from a part's reconciliation: `ready` to edit; `applied` or `resolved`, the part is
+ * settled already (the row goes, and the shell is told); anything else, nothing may change yet (ReconcileStart).
+ */
+export async function beginCartReconcile(receipt: ShopCartReceipt): Promise<ReconcileStart> {
+  const start = await inWorldCart.beginReconcile(receipt)
+  if (start === 'applied' || start === 'resolved') {
+    reconciled(receipt.operation)
+    await acknowledge(start === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
+  }
+  return start
+}
 
-/** The buyer confirmed the cart is right for a part: it is settled by hand, and the shell told. False when it couldn't be kept. */
-export async function confirmCartReconcile(receipt: ShopCartReceipt): Promise<boolean> {
-  const outcome = await inWorldCart.resolveReceipt(receipt)
+/**
+ * The buyer confirmed the cart holds `confirmed` of a part's items: settled by hand once storage holds exactly that, and the
+ * shell told. False when it stays open (the cart changed, or a change is still waiting for storage, or it couldn't be kept).
+ */
+export async function confirmCartReconcile(receipt: ShopCartReceipt, confirmed: readonly ShopLine[]): Promise<boolean> {
+  const outcome = await inWorldCart.resolveReceipt(receipt, confirmed)
   if (outcome !== 'resolved' && outcome !== 'already') return false
-  await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
   reconciled(receipt.operation)
+  await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
   return true
 }
 
@@ -283,7 +303,8 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
   const request = useCallback(async (items: ShopLine[], cart: boolean, input?: PressedWith): Promise<ShopOpening> => {
     if (!inShell || items.length === 0) return 'unavailable'
     // Receipts are said to take only to a shell that delivers them: an older one refuses a field it doesn't know.
-    const receipts = cart && queryClient.getQueryData(purchaseQueries.capabilities().queryKey)?.cartReceipts === true
+    // And only from a page whose cart lock holds across tabs (Web Locks): receipts are taken under it alone.
+    const receipts = cart && queryClient.getQueryData(purchaseQueries.capabilities().queryKey)?.cartReceipts === true && inWorldCart.crossTab()
     const request: ShopBuyRequest = { v: SHOP_PROTOCOL, items, method: 'credits', ...(cart ? { cart: true as const } : {}), ...(receipts ? { receipts: true as const } : {}), ...(input ? { input } : {}) }
     try {
       versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buy, request, BUY_TIMEOUT_MS))
