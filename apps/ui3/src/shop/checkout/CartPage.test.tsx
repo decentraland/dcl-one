@@ -158,6 +158,44 @@ describe("the cart page", () => {
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([{ usdPriceCents: 115, contractAddress: BOOK.collection, itemId: "7" }]);
   });
 
+  describe("a cart that changes while the wallet signs", () => {
+    /** A covered Credits cart, paid; the wallet holds its signature until released. */
+    async function paidAndHeld() {
+      const rendered = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+      const { demo } = rendered;
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      return { demo, lineId: demo.cart.getSnapshot().lines[0]!.id };
+    }
+    async function release(demo: ReturnType<typeof createDemo>) {
+      await act(async () => {
+        demo.wallet.release();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+
+    it("a line removed before the wallet answers: nothing is relayed, and its credit goes back", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      act(() => demo.cart.removeLines([lineId]));
+      expect(demo.cart.getSnapshot().lines).toEqual([]);
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a change undone before the wallet answers doesn't bring the confirmation back: nothing is relayed", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      act(() => demo.cart.setQuantity(lineId, 2));
+      act(() => demo.cart.setQuantity(lineId, 1));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+  });
+
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
     await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());

@@ -2,7 +2,7 @@
 //       top-up resumes), app/src/hooks/useCartAvailability.ts
 import { NO_REVIEW, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "./useReviewAttempts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { partitionCart, type CartGroup, type CartPartition, type LineRefusal } from "@shop/cart/partition";
@@ -60,6 +60,12 @@ export type PurchasedLine = {
   itemId?: string;
   credits?: number;
 };
+
+/** A line's material terms for the review: its quantity, chosen method and the quotes it was priced at. */
+function reviewedTermsOf(line: CartLine, offer: PurchaseOffer | null | undefined): string {
+  const quotes = offer ? offer.quotes.map((q) => (q.method === "credits" ? `credits:${q.quoted}` : `mana:${q.amount}`)).join(",") : "none";
+  return [line.quantity, line.method ?? "", quotes].join("|");
+}
 
 export type PendingApproval = { request: ApprovalRequest; grant(): Promise<void>; resolve(granted: boolean): void };
 
@@ -273,6 +279,11 @@ export function useCheckout(
   const provider = useMemo(() => wallet.host?.provider?.() ?? null, [wallet.host]);
   // One token per confirmation: revoked on the first change of what was reviewed, and when the checkout goes.
   const attempts = useReviewAttempts(!!opts.changed);
+  // What the current confirmation reviewed: each line it pays, with its quantity, payment method and quoted price, and the
+  // buyer. The first material change to a line whose group hasn't been sent yet (removed, another quantity, method or
+  // price, another account) ends its token for good, even if the change is undone. Lines of groups already sent are not
+  // the review's any more: they are followed to the end, and the checkout removes them itself once bought.
+  const reviewedTerms = useRef<{ buyer: string; lines: Map<string, string> } | null>(null);
   const walletKind = wallet.host?.walletKind ?? null;
 
   const walletNeededKeys = useMemo(
@@ -406,6 +417,33 @@ export function useCheckout(
     [qc, lines, services.cart, opts],
   );
 
+  /** The review of the lines `ids` as they stand now, for this buyer. */
+  const reviewOf = useCallback(
+    (ids: string[]) => ({ buyer: (account ?? "").toLowerCase(), lines: new Map(ids.map((id) => {
+      const line = lines.find((l) => l.id === id);
+      return [id, line ? reviewedTermsOf(line, offers[id]) : "missing"] as const;
+    })) }),
+    [account, lines, offers],
+  );
+  // Read as the cart commits, so a wallet answering right after a change already finds the token ended.
+  useLayoutEffect(() => {
+    const reviewed = reviewedTerms.current;
+    if (!reviewed) return;
+    const sent = new Set((checkout?.groups ?? []).filter((g) => g.status === "submitted" || g.status === "pending" || g.status === "confirmed").flatMap((g) => g.lineIds));
+    const now = new Map(allLines.map((l) => [l.id, l]));
+    const moved =
+      (account ?? "").toLowerCase() !== reviewed.buyer ||
+      [...reviewed.lines].some(([id, terms]) => {
+        if (sent.has(id)) return false;
+        const line = now.get(id);
+        return !line || reviewedTermsOf(line, offers[id]) !== terms;
+      });
+    if (moved) {
+      reviewedTerms.current = null;
+      attempts.end();
+    }
+  }, [allLines, checkout, offers, account, attempts]);
+
   // One checkout at a time: two callers in one effect flush both see `running` false, so the lock is a ref.
   const confirming = useRef(false);
   const confirm = useCallback(async () => {
@@ -418,6 +456,7 @@ export function useCheckout(
     // This confirmation's token: what it starts goes no further once the review it was given for ends.
     const d = deps(attempts.begin());
     if (!d) return;
+    reviewedTerms.current = reviewOf(payableGroups.flatMap((g) => g.lineIds));
     confirming.current = true;
     setRunning(true);
     setTopUp(null);
@@ -445,10 +484,11 @@ export function useCheckout(
       });
       finish(runnable, next, resolved);
     } finally {
+      reviewedTerms.current = null;
       confirming.current = false;
       setRunning(false);
     }
-  }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host]);
+  }, [account, canConfirm, partition, deps, settle, payableGroups, services.cart, finish, wallet.host, reviewOf]);
 
   /** Follows the groups in flight, and starts nothing. */
   const watchInFlight = useCallback(
@@ -490,14 +530,16 @@ export function useCheckout(
       }
       const unfinished = state.groups.filter((g) => g.status !== "confirmed" && g.status !== "submitted" && g.status !== "pending");
       const groups = (partition?.groups ?? []).filter((g) => unfinished.some((u) => u.keyId === g.keyId));
+      reviewedTerms.current = reviewOf(groups.flatMap((g) => g.lineIds));
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
       const out = await resumeCheckout(d, state, groups, resolved);
       setResults((prev) => ({ ...prev, ...out }));
       finish(partition?.groups ?? [], out, resolved);
     } finally {
+      reviewedTerms.current = null;
       setRunning(false);
     }
-  }, [services.cart, deps, partition, settle, finish, canResume, watchInFlight]);
+  }, [services.cart, deps, partition, settle, finish, canResume, watchInFlight, reviewOf]);
 
   const discardCheckout = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
