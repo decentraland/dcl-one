@@ -3,6 +3,11 @@
 Builds and publishes the Explorer in `../../rendering/bevy-explorer/source` (its own Cargo
 workspace and `target/`); artifacts go to this app's ignored `dist/`.
 
+`src/play` is the Sites `/play` web host: its entry points, shell and the host modules behind
+`@hud-host` and `@shop-host`. Sites compiles it, and nothing here builds it
+([ADR](../../docs/adr/2026-11-30-play-web-host-in-bevy-explorer.md)); its
+[README](src/play/README.md) covers its tests and checks.
+
 ## Build locally
 
 Prerequisites: the [Explorer README](../../rendering/bevy-explorer/source/readme.md)'s platform
@@ -106,8 +111,18 @@ of the compiled engine's cache key, so that build recompiles the WASM.
 manual Explorer dispatch select all engine checks. Image-only edits reuse a matching completed
 web producer and do not select native compilation. On main, non-Linux headless packages build
 alongside Headless Smoke; its stripped, tested Linux binaries also supply the Linux npm package.
+*Relay wake in the browser* runs the `dcl_wasm` crate's wasm tests in headless Chrome: a scene
+worker's `Atomics.waitAsync` ends on the engine's send. It runs when that crate, the workspace and
+vendored crates it reaches by path, the protocol, the Bevy fork's patch series, the workspace's
+Cargo files, the web tools, the build cache tools or this workflow change; on main it compares with
+the web build's latest successful main execution. Integration guards compare its list of crate
+directories with `Cargo.lock`, so a new path dependency fails there until the list names it. The
+Test Suite runs the same crate's host tests.
+*Movement scene* type-checks the movement scene (`rendering/bevy-explorer/source/movement-scene`) and
+runs its unit tests in Node.js. It runs when the scene's directory or this workflow changes; on
+main it compares with the web build's latest successful main execution.
 
-The build jobs (*Test Suite*, *Headless Smoke*, *Clippy*, the web build) start beside *Integration guards* and the
+The build jobs (*Test Suite*, *Headless Smoke*, *Clippy*, *Relay wake in the browser*, *Movement scene*, the web build) start beside *Integration guards* and the
 format checks. When one of those checks fails on a pull request from this repository, the *Stop the build jobs*
 job cancels the run; a pull request from a fork runs to the end, because its token cannot cancel a run.
 
@@ -130,6 +145,7 @@ per writer:
 | *Build* | `bevy-explorer-ci-status.yml` | The web app and the headless engine with their artifacts, the web app's PR preview on the zone services (a row with the publish job's time, for a PR from this repository), and the `benchmark` runner per platform |
 | *Tests* | `bevy-explorer-ci-status.yml` | *Test Suite* per platform and *Headless Smoke*, with job times |
 | *Performance* | `bevy-explorer-benchmark.yml` | After each passed CI run that built the web app: running, not run and why, cancelled, or the report with a badge from its *Overall* line |
+| *SDK* | `sdk.yml` | For a PR from this repository that changes the SDK: the command that installs its preview packages. Such a PR gets the comment with this section alone when no explorer job reports |
 
 `bevy-explorer-ci-status.yml` runs after each `bevy-explorer-ci.yml` run (`workflow_run`), in the
 base context with write permission, and checks out only the action. It resolves the pull request
@@ -149,23 +165,29 @@ section, so it does not replace the results of that run. A cancelled run of a co
 pull request moved past writes nothing. `automation` and `inworld` sections are allowed for suites
 to come; they appear the first time one writes.
 
-Each writer replaces only its section, strips marker-shaped lines from a body, truncates a section
-over 12000 characters, re-reads to confirm the write and collapses duplicate comments
-(`upsert-ci-status.sh`). The scripts' tests (`test-*.sh`, against a stubbed `gh`) run in CI's
-*Integration guards*.
+Each write replaces only its sections (the pending and completed-run writes set build and tests
+together), strips marker-shaped lines from a body, truncates a section over 12000 characters,
+re-reads to confirm the write and collapses duplicate comments (`upsert-ci-status.sh`). The
+scripts' tests (`test-*.sh`, against a stubbed `gh`) run in CI's *Integration guards*.
 
 On main, a new push does not cancel a running CI run: it waits, replacing any run already waiting,
 so each completed run tests every earlier commit. A manual dispatch or re-run on main also waits
 and can replace a waiting push; to re-test main, push or dispatch rather than re-running an older
-run. A pull request push replaces that pull request's running run. Image and headless publishers
-run on successful main CI completion. They verify the source repository, workflow, SHA, attempt,
-complete platform matrix and artifacts before publishing. The launcher takes its version from all
-four platform packages, never the callback run ID. An APIs + Sites or headless release is
-superseded only by a newer main run that changed that component and succeeded or was re-run (an
-earlier attempt may have published); a newer first attempt still waiting or failed does not. Any
-failed consumer build also fails the coordinated run and prevents automatic publication; graphical
-acceptance is still a separate verdict. The standalone manual build/release entrypoints remain
-available.
+run. To publish after the newest main run failed, use "re-run failed jobs" on it within 3 days,
+the retention of its image artifacts: the APIs + Sites images publish once the run passes,
+including image builds kept from an earlier attempt while the web artifact they imported is still
+the run's. After the web package is published, any retry that re-runs the web jobs, "re-run all
+jobs" included, fails, because npm refuses the version again. Otherwise push, or dispatch: a
+dispatched run on main publishes nothing (no web package, rollout, headless packages or images);
+once it passes, run `apis-sites-images.yml` on main with `publish` for the images. A pull request
+push replaces that pull request's running run. Image and headless publishers run on successful
+main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
+matrix and artifacts before publishing. The launcher takes its version from all four platform
+packages, never the callback run ID. An APIs + Sites or headless release is superseded only by a
+newer main run that changed that component and succeeded or was re-run (an earlier attempt may
+have published); a newer first attempt still waiting or failed does not. Any failed consumer build
+also fails the coordinated run and prevents automatic publication; graphical acceptance is still a
+separate verdict. The standalone manual build/release entrypoints remain available.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the
@@ -221,8 +243,13 @@ manual headless run on main, a chosen `publish-tag` from a branch. npm trusted p
 of the six names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
 publish, `decentraland/actions/cdn-deploy` uploads the web package over OIDC without a rollout;
 once a main build's npm publish succeeds, the `rollout-web` job rolls that version out at
-`decentraland.zone/play`. Retry with "re-run failed jobs": the upload skips a version already on the
-CDN, and a failed rollout re-runs alone.
+`decentraland.zone/play`, unless the `next` dist-tag already names a newer run's version: the CDN
+broker also accepts older versions, so a re-run of an older run rolls nothing out (unless oddish
+could not read the dist-tags when it published and moved `next` back). It fails when it cannot
+read the dist-tags. Retry with "re-run failed jobs": the upload skips a version already on the
+CDN, and a failed rollout re-runs alone. The check reads `next`, not what the zone serves: after a
+manual rollout, the rollout of the run that `next` names rolls its version out again, whether it is
+re-run after a failure or was still queued behind the manual one.
 
 Same-repo PRs publish under the `pr-<n>` dist-tag. The CI status *Build* section links the exact
 package version for the run after checking its CDN completion marker's commit against the web
@@ -233,7 +260,7 @@ publisher needs "npm dist-tag"). A `pr-<n>` version is for testing only, never f
 while `BENCHMARK_ENABLED_RUNNERS` is `none`, a PR that compiles the engine also skips wasm-opt. The
 automatic rollout takes only main builds, so `publish-tag` builds need "Manual CDN rollout".
 Before archiving `decentraland/bevy-explorer`, verify one `next` of each package and re-adapt
-`apps/ui3/src/play`.
+`apps/bevy-explorer/src/play`.
 
 ## Container runtime
 

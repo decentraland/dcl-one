@@ -26,6 +26,25 @@
     outline-offset: 2px;
   }
 
+  /* Not in Figma: a tab of the Explorer HUD's strip. The TabsBar it sits in gives it its look. */
+  .hud {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--dcl-space-8);
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--dcl-neutrals-snow);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .hud:disabled {
+    cursor: default;
+  }
+
   .underline {
     composes: text6c6162656c2f6d642d63617073 from '../../foundations/typography/text-styles.module.css';
     --tab-bar: var(--dcl-primary-primary);
@@ -200,7 +219,7 @@
     text-transform: uppercase;
     white-space: nowrap;
   }
-  .routeRoot[aria-current='page'] {
+  .routeRoot:is([aria-current='page'], [aria-current='true']) {
     color: var(--dcl-neutrals-white);
     --tab-scale: 1;
     background-position:
@@ -221,7 +240,7 @@
         --tab-scale 200ms cubic-bezier(0.34, 1.56, 0.64, 1),
         color 140ms ease;
     }
-    .routeRoot[aria-current='page'] {
+    .routeRoot:is([aria-current='page'], [aria-current='true']) {
       transition:
         --tab-scale 200ms cubic-bezier(0.34, 1.56, 0.64, 1),
         background-position 0s 200ms,
@@ -236,7 +255,7 @@
       line-height: 18.75px;
       letter-spacing: 0.5px;
     }
-    .routeRoot:not([aria-current='page']):hover {
+    .routeRoot:not(:is([aria-current='page'], [aria-current='true'])):hover {
       --tab-underline: var(--dcl-transparencies-white-10);
     }
   }
@@ -250,7 +269,7 @@
       font-weight: 600;
       line-height: 14.52px;
     }
-    .routeRoot[aria-current='page'] {
+    .routeRoot:is([aria-current='page'], [aria-current='true']) {
       color: var(--dcl-neutrals-snow);
       font-size: var(--dcl-font-size-label-xs-caps);
       font-weight: 600;
@@ -279,7 +298,7 @@
     line-height: 19.36px;
     letter-spacing: normal;
   }
-  .routeRoot[aria-current='page']::before {
+  .routeRoot:is([aria-current='page'], [aria-current='true'])::before {
     font-size: var(--dcl-font-size-button-lg);
     font-weight: 700;
     line-height: 18.75px;
@@ -304,10 +323,10 @@
     .routeRoot::after {
       letter-spacing: normal;
     }
-    .routeRoot[aria-current='page']::after {
+    .routeRoot:is([aria-current='page'], [aria-current='true'])::after {
       letter-spacing: 0.5px;
     }
-    .routeRoot[aria-current='page']::before {
+    .routeRoot:is([aria-current='page'], [aria-current='true'])::before {
       font-size: var(--dcl-font-size-label-xs-caps);
       font-weight: 600;
       line-height: 15px;
@@ -320,7 +339,7 @@
   /* Forced colours drop both background bars. The current route's ::before already reserves its own (widest)
      text, so its ::after is free to become the marker; out of flow, it changes neither the width nor the label. */
   @media (forced-colors: active) {
-    .routeRoot[aria-current='page']::after {
+    .routeRoot:is([aria-current='page'], [aria-current='true'])::after {
       content: '';
       position: absolute;
       right: 0;

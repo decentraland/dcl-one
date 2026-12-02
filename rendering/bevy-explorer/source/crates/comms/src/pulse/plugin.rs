@@ -53,7 +53,8 @@ use super::transport::{
 };
 use super::{LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid};
 use crate::global_crdt::{
-    CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage, PlayerUpdate, SceneRealms,
+    process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
+    PlayerUpdate, SceneRealms,
 };
 use crate::profile::CurrentUserProfile;
 use crate::room_connection::{FailureKind, RealmRoom, RoomRecovery};
@@ -165,6 +166,9 @@ pub(crate) struct PulseSession {
     policy: ReconnectPolicy,
     /// Whether the current connection's handshake was accepted.
     accepted: bool,
+    /// The server ended the session for a newer one of the same wallet (`DuplicateSession`).
+    /// Kept for the session: the HUD's Session Ended dialog only exits.
+    taken_over: bool,
     /// The realm the pending or accepted handshake's initial state carried. The server holds the
     /// player there, so acceptance needs no teleport into it.
     initial_realm: Option<String>,
@@ -453,6 +457,16 @@ impl PulseSession {
         )
     }
 
+    /// Whether the server ended this session for another device of the same wallet.
+    pub(crate) fn taken_over(&self) -> bool {
+        self.taken_over
+    }
+
+    /// Whether this session is a player's, which carries its avatar, rather than a scene server's.
+    pub(crate) fn is_player(&self) -> bool {
+        matches!(self.role, PulseRole::Player(_))
+    }
+
     fn connection_enabled(&self, no_render: bool) -> Result<bool, &'static str> {
         if no_render || common::structs::server_mode() {
             return Err("Only a graphical player client can control the Pulse connection");
@@ -572,7 +586,9 @@ impl Plugin for PulsePlugin {
                 // re-announce that `follow_realm` may send can't carry the previous realm's one.
                 resolve_lsd_realm,
                 follow_realm,
-                pump_pulse,
+                // On the threaded executor, the drain could empty the channel between a join
+                // and its snapshot. Finish pumping before applying membership.
+                pump_pulse.before(process_transport_updates),
                 drain_pulse_outbox,
             )
                 .chain()
@@ -741,6 +757,7 @@ fn connect_pulse(
         pacer: DiscreteEventPacer::default(),
         policy: ReconnectPolicy::default(),
         accepted: false,
+        taken_over: false,
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
@@ -835,6 +852,9 @@ fn follow_realm(
     // flight, or as the bucket refills, it would put the player back there.
     if realm_changed {
         session.pacer.drop_waiting(FrameKind::Teleport);
+        if let Some(link) = session.link.as_mut() {
+            link.withdraw_teleport();
+        }
         // The dropped teleport may be the edge placement; the server never saw that realm.
         session.placed_realm = None;
     }
@@ -955,6 +975,7 @@ fn pump_pulse(
         // conflict nothing retries, until a realm change replaces the realm's rooms as it ends
         // this terminal stop. Their owners close what is still open.
         warn!("pulse: another device of this wallet took the session over — ending the island");
+        session.taken_over = true;
         for mut recovery in &mut realm_rooms {
             recovery.failure = Some(FailureKind::IdentityConflict);
         }

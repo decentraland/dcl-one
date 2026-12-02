@@ -11,8 +11,15 @@ import type {
   TypedDataDomain,
   TypedDataTypes
 } from './auth'
-import { BuilderServerError, isRefusedRequest, type PublishLinkedItemsResult, type SlotsCheque } from './builder'
+import {
+  BuilderServerError,
+  isRefusedRequest,
+  servedByUpstream,
+  type PublishLinkedItemsResult,
+  type SlotsCheque
+} from './builder'
 import { CurationStatus, type Collection } from './collections'
+import type { IndexedThirdPartySlots } from './indexedThirdPartySlots'
 import type { Item } from './items'
 import { canPushLinkedItem, type ItemCuration } from './linkedItemStatus'
 import { buildManaApproveCall } from './mana'
@@ -164,23 +171,31 @@ export function getResumablePayment(error: LinkedPublishError): LinkedPayment | 
 }
 
 export type LinkedSlots = {
-  /** Free slots, counting any the registry sold that builder-server hasn't indexed yet. */
+  /** Free slots after Builder reservations and on-chain consumption, including recently bought slots. */
   available: number
   /** Whether the registry has the third party, even if builder-server still reads it as virtual. */
   registered: boolean
 }
 
 /**
- * builder-server counts free slots against its indexed `maxItems`, which lags the registry after a purchase; adding
- * the difference tells a purchase still being indexed apart from one that never happened, so it is never bought twice.
+ * Builder subtracts all submitted items, including reviews that have yet to consume slots on-chain. Purchases and
+ * consumption only grow, so each higher total lets us correct for the lag between the on-chain sources.
  */
 export function getLinkedSlots(
   serverAvailable: number,
   indexedMaxItems: number,
-  registry: Pick<RegisteredThirdParty, 'registered' | 'maxItems'>
+  registry: Pick<RegisteredThirdParty, 'registered' | 'maxItems'>,
+  chainCapacity?: { consumedSlots: number; indexed?: IndexedThirdPartySlots }
 ): LinkedSlots {
+  const indexed = chainCapacity?.indexed
+  const maxItems = Math.max(registry.maxItems, indexed?.maxItems ?? 0)
+  const builderAvailable = serverAvailable + Math.max(0, maxItems - indexedMaxItems)
+  const indexedConsumed = indexed ? indexed.maxItems - indexed.availableSlots : 0
+  const registryAvailable = chainCapacity
+    ? Math.max(0, maxItems - Math.max(chainCapacity.consumedSlots, indexedConsumed))
+    : builderAvailable
   return {
-    available: serverAvailable + Math.max(0, registry.maxItems - indexedMaxItems),
+    available: Math.min(builderAvailable, registryAvailable),
     registered: registry.registered
   }
 }
@@ -475,16 +490,20 @@ const isTransientFailure = (error: unknown) => !isRefusedRequest(error)
 
 /**
  * POST /collections/:id/publish, retried while the subgraph has not caught up with the slots just bought (409
- * "exceeds the available slots", or 401 while the registration is unknown to it). The server also creates the
- * collection's forum post inside that request: a Discourse outage makes it answer 500 after the item curations
- * were already written, so a retry then gets 409 "already has published items". That 409 only means this run's
- * earlier attempt went through, so it counts as success; a 409 on the first attempt is a real pending review.
+ * "exceeds the available slots") or with a registration this run made (403 from the node, 401 from upstream
+ * builder-server, which only a Decentraland host reaches). The server also creates the collection's forum post
+ * inside that request: a Discourse outage makes it answer 500 after the item curations were already written,
+ * so a retry then gets 409 "already has published items". That 409 only means this run's earlier attempt went
+ * through, so it counts as success; a 409 on the first attempt is a real pending review.
+ *
+ * @param justRegistered - Whether this run registered the provider, so a refusal can be the registry lagging.
  */
 async function publishWithRetry(
   params: PublishLinkedParams,
   cheque: SlotsCheque,
   deps: PublishLinkedDeps,
-  sleep: (ms: number) => Promise<void>
+  sleep: (ms: number) => Promise<void>,
+  justRegistered: boolean
 ): Promise<PublishLinkedItemsResult | null> {
   const itemIds = params.itemsToPublish.map(item => item.id)
   let serverFailed = false
@@ -508,7 +527,9 @@ async function publishWithRetry(
       }
       const failedNow = isServerFailure(error)
       serverFailed ||= failedNow
-      const retriable = failedNow || isInsufficientSlotsError(error) || hasStatus(error, 401)
+      const registryLagging =
+        justRegistered && (hasStatus(error, 403) || (hasStatus(error, 401) && servedByUpstream()))
+      const retriable = failedNow || isInsufficientSlotsError(error) || registryLagging
       if (!retriable || attempt >= INDEXING_RETRIES - 1) throw error
       await sleep(INDEXING_RETRY_DELAY_MS)
     }
@@ -706,8 +727,8 @@ export async function publishLinkedItems(
         registered = true
       }
 
-      // A resumed registration still owes the delete, even once the refreshed third party reads as published.
-      if ((registered && !params.thirdParty.published) || params.paidTx?.registration) {
+      const justRegistered = (registered && !params.thirdParty.published) || params.paidTx?.registration === true
+      if (justRegistered) {
         step('delete_virtual')
         try {
           await retry(
@@ -724,7 +745,7 @@ export async function publishLinkedItems(
       }
 
       step('publish')
-      published = await publishWithRetry(params, cheque, deps, sleep)
+      published = await publishWithRetry(params, cheque, deps, sleep, justRegistered)
     }
 
     // The publish consumed the payment: nothing a later failure could resume from. An earlier payment this run never

@@ -191,7 +191,7 @@ pub async fn get_content(
 
 /// The worlds mount's GET and HEAD /contents/{hash}: worlds-content-server
 /// always sniffs the Content-Type and also answers a thumbnail's legacy
-/// SHA-256 hex key, read here as the raw-leaf CIDv1 with that digest. A miss
+/// SHA-256 hex key, resolved here to a raw-leaf CIDv1 or an imported alias. A miss
 /// is a 404 without a body (`content-file-handler.ts` `{ status: 404 }`).
 pub async fn get_world_content(
     State(state): State<SharedState>,
@@ -216,20 +216,37 @@ async fn serve(
     mount: Mount,
 ) -> AppResult<Response> {
     // `key` names the blob on disk; `hash_id` stays the client's ETag.
-    let key = if crate::auth::is_canonical_cid(&hash_id) {
-        hash_id.clone()
-    } else if let Some(cid) = mount
+    // Reject invalid identifiers before occupying the shared database pool.
+    let legacy_cid = mount
         .legacy_sha256
         .then(|| crate::auth::raw_cid_v1_from_sha256_hex(&hash_id))
-        .flatten()
-    {
-        cid
+        .flatten();
+    let key = if crate::auth::is_canonical_cid(&hash_id) {
+        hash_id.clone()
+    } else if let Some(cid) = legacy_cid.as_ref() {
+        if state.storage.exist(cid).await? {
+            cid.clone()
+        } else {
+            sqlx::query_scalar(
+                "SELECT blob_cid FROM worlds.thumbnail_aliases WHERE legacy_sha256 = $1",
+            )
+            .bind(&hash_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .unwrap_or_else(|| cid.clone())
+        }
     } else {
         return Err(missing(&hash_id));
     };
-    if state.denylist.contains(&hash_id) || state.denylist.contains(&key) {
-        return Err(missing(&hash_id));
+    let mut identities = vec![hash_id.as_str()];
+    if let Some(cid) = legacy_cid.as_deref() {
+        identities.push(cid);
     }
+    let checked = state
+        .storage
+        .check_of(&key, &identities, &[])
+        .await?
+        .ok_or_else(|| missing(&hash_id))?;
 
     if let Some(not_modified_headers) = check_not_modified(&headers, &hash_id) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
@@ -237,14 +254,12 @@ async fn serve(
         return Ok(response);
     }
 
-    let mut opened = match state.storage.open(&key).await? {
+    let mut opened = match checked.open().await? {
         Some(opened) => opened,
         None => match state.read_through() {
-            Some(read_through) if read_through.fill_content(&key).await => state
-                .storage
-                .open(&key)
-                .await?
-                .ok_or_else(|| missing(&hash_id))?,
+            Some(read_through) if read_through.fill_checked(&checked).await => {
+                checked.open().await?.ok_or_else(|| missing(&hash_id))?
+            }
             _ => return Err(missing(&hash_id)),
         },
     };
@@ -363,7 +378,7 @@ async fn serve(
     let mut response = Response::builder()
         .status(StatusCode::OK)
         .body(opened.into_body(head))
-        .unwrap();
+        .expect("a constant status always builds a response");
     apply_headers(&mut response, &base_headers);
     Ok(response)
 }
@@ -376,6 +391,11 @@ pub(crate) fn set_content_type(headers: &mut [(&'static str, String)], mime: &st
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,6 +469,79 @@ mod tests {
             headers,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn canonical_responses_use_one_authority_statement_and_invalid_ids_use_none() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let node = TestNode::with_pool_settings(
+            "authority-count",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        node.state.denylist.bind_authority(pool.clone());
+        node.store(TEST_CID, Bytes::from_static(b"image bytes"))
+            .await;
+        for (method, range, conditional, expected) in [
+            (Method::GET, None, false, StatusCode::OK),
+            (Method::HEAD, None, false, StatusCode::OK),
+            (
+                Method::GET,
+                Some("bytes=0-1"),
+                false,
+                StatusCode::PARTIAL_CONTENT,
+            ),
+            (Method::GET, None, true, StatusCode::NOT_MODIFIED),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(range) = range {
+                headers.insert("range", range.parse().unwrap());
+            }
+            if conditional {
+                headers.insert("if-none-match", "*".parse().unwrap());
+            }
+            let before = node.state.denylist.authority_statement_count();
+            let response = serve(
+                node.state.clone(),
+                TEST_CID.into(),
+                false,
+                method,
+                headers,
+                ROOT,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), expected);
+            assert_eq!(node.state.denylist.authority_statement_count() - before, 1);
+        }
+        pool.close().await;
+        for invalid in ["invalid", "../secret", "%2f", ""] {
+            let response = get_hash(&node, invalid, Method::GET, None, None)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+        for method in [Method::GET, Method::HEAD] {
+            let mut headers = HeaderMap::new();
+            headers.insert("if-none-match", "*".parse().unwrap());
+            let response = serve(
+                node.state.clone(),
+                TEST_CID.into(),
+                false,
+                method,
+                headers,
+                ROOT,
+            )
+            .await
+            .unwrap_err()
+            .into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
     }
 
     #[tokio::test]
@@ -1047,6 +1140,8 @@ mod tests {
             "a range is not the whole file"
         );
 
+        // The store keeps a present blob of the same length; a real key cannot change its bytes.
+        node.state.storage.delete_strict(TEST_CID).await.unwrap();
         node.store(TEST_CID, bmp.clone()).await;
         let whole = get(&node, Method::GET, Some(""), None).await.unwrap();
         assert_eq!(type_of(&whole), "image/gif", "kept");

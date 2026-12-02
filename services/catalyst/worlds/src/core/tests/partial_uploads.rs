@@ -2,6 +2,11 @@
 //! `docs/partial-deployment-contract.md` (202 `{missing}`, completion, replay, expiry,
 //! staging budgets) and the blob collector keeping a pending upload's files.
 
+#![allow(
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use axum::http::HeaderMap;
 use futures::FutureExt;
 use tokio::sync::Notify;
@@ -643,6 +648,52 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
 }
 
 #[tokio::test]
+async fn cleanup_records_failure_without_advancing_the_last_success() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let first = partial::delete_expired_uploads(&f.state).await;
+    assert_eq!(first.outcome, "success");
+    let before: (i64, chrono::NaiveDateTime) = sqlx::query_as(
+        "SELECT attempt, last_success_at FROM worlds.partial_upload_cleanup WHERE singleton",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION worlds.fail_cleanup_prune() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'cleanup prune fault'; END; $$; \
+         CREATE TRIGGER fail_cleanup_prune BEFORE DELETE ON worlds.partial_upload_rates \
+         FOR EACH STATEMENT EXECUTE FUNCTION worlds.fail_cleanup_prune()",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let failed = partial::delete_expired_uploads(&f.state).await;
+    assert_eq!(failed.outcome, "error");
+    let after: (i64, String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
+        "SELECT attempt, outcome, finished_at, last_success_at \
+         FROM worlds.partial_upload_cleanup WHERE singleton",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(after.0 > before.0);
+    assert_eq!(after.1, "error");
+    assert!(after.2 >= before.1);
+    assert_eq!(after.3, before.1);
+}
+
+#[tokio::test]
 async fn one_cleanup_run_reclaims_several_uploads() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
@@ -950,6 +1001,124 @@ async fn staging_is_held_to_the_owners_storage_allowance() {
     assert_eq!(pending_count(&f.pool, &v.entity_id).await, 0);
 }
 
+/// A NAME source that names `holder` for every label until `not_current`
+/// is set, then answers that the names index is not current.
+struct Switchable {
+    holder: String,
+    not_current: std::sync::atomic::AtomicBool,
+}
+
+impl Switchable {
+    fn answer<T>(
+        &self,
+        value: T,
+    ) -> Result<crate::chain_index::names::Answer<T>, crate::chain_index::names::NamesError> {
+        if self.not_current.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::chain_index::names::NamesError::NotEstablished(
+                "the names index is catching up".to_string(),
+            ));
+        }
+        Ok(crate::chain_index::names::Answer {
+            value,
+            observation: None,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::chain_index::names::NameAuthority for Switchable {
+    async fn owned_names(
+        &self,
+        _: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Arc<Vec<crate::chain_index::names::OwnedName>>>,
+        crate::chain_index::names::NamesError,
+    > {
+        self.answer(Arc::default())
+    }
+
+    async fn name_owner(
+        &self,
+        _: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Option<String>>,
+        crate::chain_index::names::NamesError,
+    > {
+        self.answer(Some(self.holder.clone()))
+    }
+
+    async fn name_owners(
+        &self,
+        labels: &[String],
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<std::collections::HashMap<String, Option<String>>>,
+        crate::chain_index::names::NamesError,
+    > {
+        self.answer(
+            labels
+                .iter()
+                .map(|l| (l.clone(), Some(self.holder.clone())))
+                .collect(),
+        )
+    }
+
+    async fn still_current(
+        &self,
+        _: &crate::chain_index::names::Observation,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<bool, crate::chain_index::names::NamesError> {
+        Ok(!self.not_current.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn observes(&self) -> bool {
+        true
+    }
+}
+
+/// A resumed batch skips the permission check, so the storage allowance
+/// resolves the world's owner itself: a names index that cannot establish
+/// it is refused as the permission check refuses it, the retryable 503
+/// naming `nft-index`, not an allowance fault. Nothing is published, and
+/// the same batch goes through once the index answers.
+#[tokio::test]
+async fn a_resumed_batch_the_names_index_cannot_answer_is_its_503() {
+    let Some(pool) = crate::db::scratch::pool(2).await else {
+        return;
+    };
+    let owner = Wallet::random();
+    let names = Arc::new(Switchable {
+        holder: owner.address.as_str().to_string(),
+        not_current: Default::default(),
+    });
+    let f = fixture_with_names(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+        Some(names.clone()),
+    )
+    .await;
+    let world = world_name();
+    let u = upload(&world, 2);
+    expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
+    names
+        .not_current
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 503).await;
+    assert_eq!(body["source"], "nft-index", "{body}");
+    assert_eq!(body["configure"], "MARKETPLACE_NFT_INDEX_ENABLED", "{body}");
+    assert_eq!(world_rows(&f.pool, &world).await, 0);
+    names
+        .not_current
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 200).await;
+}
+
 /// Moves each stored key's modification time `by` into the past.
 async fn age_keys(f: &Fixture, keys: &[&String], by: std::time::Duration) {
     let past = std::time::SystemTime::now() - by;
@@ -990,19 +1159,7 @@ async fn the_cleanup_unlinks_only_what_the_upload_stored() {
     };
     put(&f, &global_file_bytes).await;
     let global = put(&f, &global_bytes).await;
-    let pack_file = put(&f, format!("pack file {tag}").as_bytes()).await;
     let foreign = put(&f, format!("foreign file {tag}").as_bytes()).await;
-    sqlx::query(
-        "INSERT INTO builder.asset_catalog (id, packs, source, built_at) \
-         VALUES (1, $1, 'test', timezone('UTC', now())) \
-         ON CONFLICT (id) DO UPDATE SET packs = builder.asset_catalog.packs || EXCLUDED.packs",
-    )
-    .bind(json!([{ "assets": [{ "contents": { "a.glb": pack_file } }] }]))
-    .execute(&f.pool)
-    .await
-    .unwrap();
-
-    // A manifest naming stored files it never sends, one of its own and one left outstanding.
     let (world, owner) = owned(&f).await;
     let mut u = upload(&world, 2);
     let mut content: Vec<Value> = u
@@ -1011,7 +1168,7 @@ async fn the_cleanup_unlinks_only_what_the_upload_stored() {
         .enumerate()
         .map(|(i, (hash, _))| json!({ "file": format!("f{i}.bin"), "hash": hash }))
         .collect();
-    let named = [&global_file, &global, &pack_file, &foreign];
+    let named = [&global_file, &global, &foreign];
     for (i, hash) in named.iter().enumerate() {
         content.push(json!({ "file": format!("named{i}.bin"), "hash": hash }));
     }
@@ -1035,11 +1192,11 @@ async fn the_cleanup_unlinks_only_what_the_upload_stored() {
     let referenced = catalyst_storage::gc::referenced_among(
         &f.pool,
         gc_pins(&f),
-        &[global_file.clone(), global.clone(), pack_file.clone()],
+        &[global_file.clone(), global.clone()],
     )
     .await
     .unwrap();
-    assert_eq!(referenced.len(), 3, "{referenced:?}");
+    assert_eq!(referenced.len(), 2, "{referenced:?}");
 }
 
 #[tokio::test]
@@ -1624,6 +1781,208 @@ async fn partial_batches_complete_and_replay_with_one_pool_connection() {
     .expect("a partial batch must not check out a second connection");
 }
 
+/// A NAME source that reads the database as the nft index does: every read
+/// runs a statement, on the session the caller hands it or on a pooled
+/// connection. Under a one-connection pool a read that took a pooled
+/// connection while the upload holds the only one would wait forever.
+struct SessionNames {
+    pool: PgPool,
+    /// label -> holder.
+    holders: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl SessionNames {
+    async fn statement(
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<(), crate::chain_index::names::NamesError> {
+        sqlx::query("SELECT 1")
+            .execute(conn)
+            .await
+            .map(|_| ())
+            .map_err(|e| crate::chain_index::names::NamesError::Failed(e.to_string()))
+    }
+
+    async fn pooled(
+        &self,
+    ) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, crate::chain_index::names::NamesError>
+    {
+        self.pool
+            .acquire()
+            .await
+            .map_err(|e| crate::chain_index::names::NamesError::Failed(e.to_string()))
+    }
+
+    fn observation() -> Option<crate::chain_index::names::Observation> {
+        Some(crate::chain_index::names::Observation {
+            folded_block: 1,
+            folded_at_us: 1,
+        })
+    }
+
+    fn owned(
+        &self,
+        owner: &str,
+    ) -> crate::chain_index::names::Answer<Arc<Vec<crate::chain_index::names::OwnedName>>> {
+        let names = self
+            .holders
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, h)| h.as_str() == owner)
+            .map(|(label, _)| crate::chain_index::names::OwnedName {
+                name: label.clone(),
+                contract_address: "0x2a187453064356c898cae034eaed119e1663acb8".into(),
+                token_id: "1".into(),
+                price: None,
+            })
+            .collect();
+        crate::chain_index::names::Answer {
+            value: Arc::new(names),
+            observation: Self::observation(),
+        }
+    }
+
+    fn holder(&self, label: &str) -> crate::chain_index::names::Answer<Option<String>> {
+        crate::chain_index::names::Answer {
+            value: self.holders.lock().unwrap().get(label).cloned(),
+            observation: Self::observation(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::chain_index::names::NameAuthority for SessionNames {
+    async fn owned_names(
+        &self,
+        owner: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Arc<Vec<crate::chain_index::names::OwnedName>>>,
+        crate::chain_index::names::NamesError,
+    > {
+        Self::statement(&mut *self.pooled().await?).await?;
+        Ok(self.owned(owner))
+    }
+
+    async fn owned_names_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        owner: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Arc<Vec<crate::chain_index::names::OwnedName>>>,
+        crate::chain_index::names::NamesError,
+    > {
+        Self::statement(conn).await?;
+        Ok(self.owned(owner))
+    }
+
+    async fn name_owner(
+        &self,
+        label: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Option<String>>,
+        crate::chain_index::names::NamesError,
+    > {
+        Self::statement(&mut *self.pooled().await?).await?;
+        Ok(self.holder(label))
+    }
+
+    async fn name_owner_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        label: &str,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<Option<String>>,
+        crate::chain_index::names::NamesError,
+    > {
+        Self::statement(conn).await?;
+        Ok(self.holder(label))
+    }
+
+    async fn name_owners(
+        &self,
+        labels: &[String],
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<
+        crate::chain_index::names::Answer<std::collections::HashMap<String, Option<String>>>,
+        crate::chain_index::names::NamesError,
+    > {
+        Self::statement(&mut *self.pooled().await?).await?;
+        Ok(crate::chain_index::names::Answer {
+            value: labels
+                .iter()
+                .map(|l| (l.clone(), self.holder(l).value))
+                .collect(),
+            observation: Self::observation(),
+        })
+    }
+
+    async fn still_current(
+        &self,
+        _: &crate::chain_index::names::Observation,
+        _: crate::chain_index::names::Purpose,
+    ) -> Result<bool, crate::chain_index::names::NamesError> {
+        Ok(true)
+    }
+
+    fn observes(&self) -> bool {
+        true
+    }
+}
+
+/// The index-backed NAME reads a partial publish makes (the owner's
+/// authority, the held list its storage allowance counts, a scoped
+/// deployer's owner) run on the upload's own session: with one pooled
+/// connection, which the upload holds, every batch still completes.
+#[tokio::test]
+async fn partial_batches_read_indexed_names_on_the_upload_session() {
+    let Some(pool) = crate::db::scratch::pool(1).await else {
+        return;
+    };
+    let names = Arc::new(SessionNames {
+        pool: pool.clone(),
+        holders: Default::default(),
+    });
+    let f = fixture_with_names(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+        Some(names.clone()),
+    )
+    .await;
+    let (world, owner) = (world_name(), Wallet::random());
+    names.holders.lock().unwrap().insert(
+        world.label().to_string(),
+        owner.address.as_str().to_string(),
+    );
+    // A limited allowance makes the publish count the owner's held NAMEs.
+    f.allowance.set(&owner.address, Some(1024 * 1024));
+    let u = upload(&world, 2);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        expect_batch(&f.app, &u, Batch::of(&owner, true, &[0]), 202).await;
+        expect_batch(&f.app, &u, Batch::of(&owner, false, &[1]), 200).await;
+        assert_one_completion(&f, &u, &world).await;
+        // A scoped grantee's publish reads the world's owner on the session.
+        let grantee = Wallet::random();
+        grant_parcels(&f.pool, &world, &grantee.address, &["0,0"]).await;
+        let mut replacement = upload(&world, 1);
+        let previous: Value = serde_json::from_slice(&u.entity_bytes).unwrap();
+        let mut entity: Value = serde_json::from_slice(&replacement.entity_bytes).unwrap();
+        entity["timestamp"] = json!(previous["timestamp"].as_i64().unwrap() + 1);
+        replacement.entity_bytes = serde_json::to_vec(&entity).unwrap();
+        replacement.entity_id = hash_bytes_v1(&replacement.entity_bytes);
+        expect_batch(&f.app, &replacement, Batch::of(&grantee, true, &[0]), 200).await;
+    })
+    .await
+    .expect("an indexed NAME read must not check out a second connection");
+}
+
 #[tokio::test]
 async fn a_reservation_disappearance_without_a_receipt_is_refused() {
     reservation_disappearance(DisappearedUpload::NoReceipt).await;
@@ -1631,18 +1990,18 @@ async fn a_reservation_disappearance_without_a_receipt_is_refused() {
 
 #[tokio::test]
 async fn a_reservation_disappearance_with_an_expired_receipt_is_refused() {
-    reservation_disappearance(DisappearedUpload::ExpiredReceipt).await;
+    reservation_disappearance(DisappearedUpload::Expired).await;
 }
 
 #[tokio::test]
 async fn a_reservation_disappearance_with_another_signers_receipt_is_refused() {
-    reservation_disappearance(DisappearedUpload::OtherSignersReceipt).await;
+    reservation_disappearance(DisappearedUpload::OtherSigners).await;
 }
 
 enum DisappearedUpload {
     NoReceipt,
-    ExpiredReceipt,
-    OtherSignersReceipt,
+    Expired,
+    OtherSigners,
 }
 
 /// Remove the pending row at the reservation boundary, with no live publication to replay.
@@ -1665,13 +2024,13 @@ async fn reservation_disappearance(outcome: DisappearedUpload) {
                 reached_stage(&reached).await;
                 if !matches!(outcome, DisappearedUpload::NoReceipt) {
                     let other = Wallet::random();
-                    let signer = if matches!(outcome, DisappearedUpload::OtherSignersReceipt) {
+                    let signer = if matches!(outcome, DisappearedUpload::OtherSigners) {
                         &other
                     } else {
                         &owner
                     };
                     completed_elsewhere(&f.pool, &u, signer, &world).await;
-                    if matches!(outcome, DisappearedUpload::ExpiredReceipt) {
+                    if matches!(outcome, DisappearedUpload::Expired) {
                         sqlx::query("UPDATE worlds.completed_scene_uploads SET completed_at = completed_at - interval '2 days' WHERE entity_id = $1")
                         .bind(&u.entity_id).execute(&f.pool).await.unwrap();
                     }
@@ -1817,7 +2176,7 @@ async fn an_upload_expiring_while_it_completes_is_reclaimed_by_a_concurrent_clea
 }
 
 #[tokio::test]
-async fn the_cleanup_keeps_a_file_the_catalogue_names_once_its_run_began() {
+async fn the_cleanup_keeps_a_file_a_row_names_once_its_run_began() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = owned(&f).await;
     let u = upload(&world, 2);
@@ -1825,7 +2184,6 @@ async fn the_cleanup_keeps_a_file_the_catalogue_names_once_its_run_began() {
     let _cleanup = CLEANUP.lock().await;
     age_upload(&f, &u, std::time::Duration::from_secs(2 * 3600)).await;
 
-    // A publish holds the store lock while an import starts naming the upload's file.
     let mut held = f.pool.begin().await.unwrap();
     catalyst_storage::gc::lock_store_shared(&mut held)
         .await
@@ -1834,11 +2192,11 @@ async fn the_cleanup_keeps_a_file_the_catalogue_names_once_its_run_began() {
     let (report, ()) = tokio::join!(partial::delete_expired_uploads(&f.state), async {
         blocked_by(&f.pool, holder, "pg_advisory_xact_lock($1)", 1).await;
         sqlx::query(
-            "INSERT INTO builder.asset_catalog (id, packs, source, built_at) \
-             VALUES (1, $1, 'test', timezone('UTC', now())) \
-             ON CONFLICT (id) DO UPDATE SET packs = builder.asset_catalog.packs || EXCLUDED.packs",
+            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, $2, $3)",
         )
-        .bind(json!([{ "assets": [{ "contents": { "a.glb": u.files[0].0 } }] }]))
+        .bind(&u.files[0].0)
+        .bind(u.files[0].1.len() as i64)
+        .bind(format!("0x{}", "a".repeat(40)))
         .execute(&f.pool)
         .await
         .unwrap();
@@ -1848,9 +2206,14 @@ async fn the_cleanup_keeps_a_file_the_catalogue_names_once_its_run_began() {
     assert_eq!(pending_count(&f.pool, &u.entity_id).await, 0);
     assert!(
         f.storage.exist(&u.files[0].0).await.unwrap(),
-        "the catalogue names it"
+        "the upload row committed while the cleanup waited names it"
     );
     assert!(!f.storage.exist(&u.entity_id).await.unwrap());
+    sqlx::query("DELETE FROM builder.uploaded_contents WHERE hash = $1")
+        .bind(&u.files[0].0)
+        .execute(&f.pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -426,7 +426,8 @@ describe("EventsView", () => {
       expect(router.state.location.search).toBe("?id=up");
       const dialog = await screen.findByRole("dialog", { name: "Watch Party" });
       expect(within(dialog).getByText("Cards and chips.")).toBeTruthy();
-      await user.keyboard("{Escape}");
+      // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
+      fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(router.state.location.search).toBe("");
     });
@@ -434,12 +435,12 @@ describe("EventsView", () => {
 
   describe("when the URL deep-links an event", () => {
     describe("and the service knows it", () => {
-      it("should open it and keep focus inside the dialog", async () => {
-        const { user } = setup("/events?id=cal");
+      it("should open it in the shared modal dialog, which keeps focus inside natively", async () => {
+        setup("/events?id=cal");
         const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
-        await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
-        for (let i = 0; i < 8; i++) await user.tab();
-        expect(dialog.contains(document.activeElement)).toBe(true);
+        expect(dialog.tagName).toBe("DIALOG");
+        expect(dialog.getAttribute("data-layout")).toBe("detail");
+        expect(dialog.hasAttribute("open")).toBe(true);
       });
     });
 
@@ -692,6 +693,10 @@ describe("when /events opens My Events", () => {
       expect(within(items[0]!).getByText("Pending")).toBeTruthy();
       expect(within(items[1]!).getByText("Rejected")).toBeTruthy();
       expect(within(items[2]!).getByText("Approved")).toBeTruthy();
+      // Only the cover of an event still in review fades; its title and status keep their contrast.
+      expect(items[0]!.querySelector("[data-dimmed]")?.contains(within(items[0]!).getByRole("link", { name: "Draft Night" }))).toBe(false);
+      expect(items[0]!.querySelector("[data-dimmed]")).toBeTruthy();
+      expect(items[2]!.querySelector("[data-dimmed]")).toBeNull();
       expect(screen.getByRole("tab", { name: "My Events" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.queryByRole("navigation", { name: "Event days" })).toBeNull();
       expect(screen.getByRole("heading", { name: "Upcoming" })).toBeTruthy();
@@ -780,6 +785,19 @@ describe("when /events opens My Events", () => {
       await waitFor(() => expect(router.state.location.search).toBe("?day=1"));
       expect(await screen.findByRole("heading", { name: "All Events" })).toBeTruthy();
       expect(signIn.openSignIn).not.toHaveBeenCalled();
+    });
+
+    it("should ask to sign in when a later link opens My Events after the sign-out", async () => {
+      vi.mocked(loadAllOwnedEvents).mockResolvedValue([]);
+      signIn.openSignIn.mockImplementation(() => {});
+      const { router } = setup("/events?tab=my");
+      await screen.findByText("You don't have any event created");
+      auth.identity = null;
+      await act(() => router.navigate("/events?tab=my&day=1"));
+      await waitFor(() => expect(router.state.location.search).toBe("?day=1"));
+      await act(() => router.navigate("/events?tab=my"));
+      await waitFor(() => expect(signIn.openSignIn).toHaveBeenCalledWith({ redirectTo: "/events?tab=my" }));
+      expect(router.state.location.search).toBe("?tab=my");
     });
   });
 

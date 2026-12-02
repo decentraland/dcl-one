@@ -2,8 +2,7 @@
 //! `MemberSet(address indexed member, bool value)` logs, kept in
 //! `shop.committee_event` with the cursor advance. A wallet is a member
 //! when its latest event across both contracts (chain order) set it, as the
-//! collections subgraph's `Account.isCommitteeMember` folds them. Builder
-//! reads the membership by shared SQL once the cursor is published.
+//! collections subgraph's `Account.isCommitteeMember` folds them.
 
 use std::collections::HashMap;
 
@@ -130,7 +129,7 @@ impl ChainIndex for CommitteeIndex {
         .execute(conn)
         .await?
         .rows_affected();
-        Ok(written as usize)
+        Ok(super::casts::to_usize(written))
     }
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
         sqlx::query("DELETE FROM shop.committee_event WHERE network = $1 AND block_number > $2")

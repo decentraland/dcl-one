@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::interfaces::{LoginRecordError, LoginRecorder};
 use crate::jobs::Jobs;
+use crate::metrics::declarations;
 
 /// Namespace of the login ids derived from a handshake's challenge.
 const NAMESPACE: uuid::Uuid = uuid::uuid!("8c1f2b6e-4a7d-5e93-b0c2-71d5e4f8a6b3");
@@ -111,7 +112,9 @@ impl LoginCredits {
 }
 
 fn dropped(reason: &'static str) {
-    metrics::counter!("archipelago_login_credits_dropped_total", "reason" => reason).increment(1);
+    declarations::LOGIN_CREDITS_DROPPED
+        .handle([reason])
+        .increment(1);
 }
 
 impl Inner {
@@ -131,7 +134,7 @@ impl Inner {
             match outcome {
                 Ok(Ok(())) => return,
                 Ok(Err(LoginRecordError::Refused(reason))) => {
-                    metrics::counter!("archipelago_login_credits_refused_total").increment(1);
+                    declarations::LOGIN_CREDITS_REFUSED.handle([]).increment(1);
                     tracing::info!(wallet, reason, "login not credited");
                     return;
                 }
@@ -144,7 +147,7 @@ impl Inner {
                 tokio::time::sleep(limits.retry_delay * attempt).await;
             }
         }
-        metrics::counter!("archipelago_login_credits_failed_total").increment(1);
+        declarations::LOGIN_CREDITS_FAILED.handle([]).increment(1);
         tracing::warn!(
             wallet,
             "login not credited after {} attempts",

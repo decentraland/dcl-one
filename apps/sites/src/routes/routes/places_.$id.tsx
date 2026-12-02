@@ -1,7 +1,7 @@
-import { useLocation, useNavigate, useNavigation } from "react-router";
+import { redirect, useLocation, useNavigate, useNavigation } from "react-router";
 import { useEffect, useState } from "react";
 
-import { PlaceDetail } from "@dcl/one-ui/apps/sites/places/PlaceDetail";
+import { Button, PlaceDetail } from "@dcl/one-ui";
 import { isPlaceholderThumbnail, type PlaceViewer } from "@web-core/place-view";
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 
@@ -34,8 +34,14 @@ export function meta({ loaderData, matches, params }: Route.MetaArgs) {
   return placeDetailMeta(loaderData, publicBase(matches), sectionCard(PLACES_SECTION), `/places/${encodeURIComponent(params.id)}`);
 }
 
+/** Every place id is a UUID; anything else under `/places/` is a World's name, which cards used to link here. */
+const PLACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function loader({ request, params, context }: Route.LoaderArgs) {
   const { id } = params;
+  if (!PLACE_ID.test(id)) {
+    return redirect(`/places/world/${encodeURIComponent(id.toLowerCase())}${new URL(request.url).search}`, 301);
+  }
   return loadPlaceDetail(request, context, (signal) => loadPlace(id, { signal }), { path: `/places/${encodeURIComponent(id)}`, id });
 }
 
@@ -156,7 +162,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
             onTravel(place.id, jumpHref, launchError);
             if (!jumpHref) retryTravel();
           }}
-          detailSlot={launchError ? <div role="alert"><p>{launchError}</p><button type="button" disabled={navigation.state !== "idle"} onClick={() => { retryTravel(); }}>Retry travel</button></div> : undefined}
+          detailSlot={launchError ? <div role="alert"><p>{launchError}</p><Button variant="secondary" size="md" disabled={navigation.state !== "idle"} onClick={() => { retryTravel(); }}>Retry travel</Button></div> : undefined}
           scenePicker={{
             options: scenes.map((s) => ({ value: s.entityId, label: `${s.title} (${s.base})` })),
             value: sceneId ?? scenes[0]?.entityId ?? "",

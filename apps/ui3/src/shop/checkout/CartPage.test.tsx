@@ -8,8 +8,10 @@ import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
-import { batchAuthorization, creatorTrade } from "./fakes";
-import { createDemo, DemoShell, type DemoScenario } from "./demo";
+import { batchAuthorization, creatorTrade, resaleTrade } from "./fakes";
+import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
+import { cartPicturesScript, PRIORITY_LINE_COUNT } from "../cart/pictures";
+import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
 import { resetIapModeCache } from "../credits/iap";
 import { takeTopUpReturn } from "../credits/returns";
 import { RESUME_CART_KEY } from "./purchase/cart";
@@ -105,6 +107,19 @@ describe("the cart line, drawn as upstream's", () => {
     expect(screen.getByRole("button", { name: "Back from the Cart" })).toBeTruthy();
     await walletSettled();
   });
+
+  it("the first lines' pictures load at once, ahead of the other images, and the cart document's head script preloads the same ones", async () => {
+    const lines: DemoLine[] = Array.from({ length: PRIORITY_LINE_COUNT + 1 }, (_, n) => ({ offer: (s) => storeMint(s), listing: { tradeId: `trade-${n}` }, name: `Hat ${n}`, thumbnail: `https://example.test/${n}.png` }));
+    onTestFinished(() => localStorage.clear());
+    renderCart({ session: "signedOut", lines, storage: localStorage });
+    const pictures = lines.map((l) => within(screen.getByRole("article", { name: l.name })).getByRole("img", { name: l.name }));
+    expect(pictures.map((p) => [p.getAttribute("loading"), p.getAttribute("fetchpriority")])).toEqual([...lines.slice(0, PRIORITY_LINE_COUNT).map(() => ["eager", "high"]), ["lazy", null]]);
+    // The script reads the lines back from storage, before any page code: the same lines come first.
+    new Function(cartPicturesScript(SIGNED_OUT))();
+    onTestFinished(() => preloads().forEach((link) => link.remove()));
+    expect(preloaded()).toEqual(pictures.slice(0, PRIORITY_LINE_COUNT).map((p) => p.getAttribute("src")));
+    await walletSettled();
+  });
 });
 
 describe("the cart page", () => {
@@ -142,6 +157,229 @@ describe("the cart page", () => {
     const auth = demo.shop.log.find((r) => r.name === "authorizeCreditBatch")!;
     expect((auth.body as { items: { usdPriceCents: number }[] }).items).toEqual([{ usdPriceCents: 115, contractAddress: BOOK.collection, itemId: "7" }]);
   });
+
+  describe("a cart that changes while the wallet signs", () => {
+    /** A covered Credits cart, paid; the wallet holds its signature until released. */
+    async function paidAndHeld() {
+      const rendered = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+      const { demo } = rendered;
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      return { demo, lineId: demo.cart.getSnapshot().lines[0]!.id };
+    }
+    async function release(demo: ReturnType<typeof createDemo>) {
+      await act(async () => {
+        demo.wallet.release();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+
+    it("a line removed before the wallet answers: nothing is relayed, and its credit goes back", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      act(() => demo.cart.removeLines([lineId]));
+      expect(demo.cart.getSnapshot().lines).toEqual([]);
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a change undone before the wallet answers doesn't bring the confirmation back: nothing is relayed", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      act(() => demo.cart.setQuantity(lineId, 2));
+      act(() => demo.cart.setQuantity(lineId, 1));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    it("a change undone within one batch, before the page renders again, still ends the confirmation: nothing is relayed", async () => {
+      const { demo, lineId } = await paidAndHeld();
+      const quantities: (number | undefined)[] = [];
+      const off = demo.cart.subscribe(() => quantities.push(demo.cart.getSnapshot().lines[0]?.quantity));
+      act(() => {
+        demo.cart.setQuantity(lineId, 2);
+        demo.cart.setQuantity(lineId, 1);
+      });
+      off();
+      expect(quantities).toEqual([2, 1]);
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("the wallet switching accounts while the sign-in stays: nothing is relayed, and the credit goes back", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => demo.wallet.emit("accountsChanged", [BOOK.reseller]));
+      await waitFor(() => expect(screen.getByText("Your wallet switched accounts")).toBeTruthy());
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a switch away and back within one batch still ends the confirmation: nothing is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("accountsChanged", [BOOK.reseller]);
+        demo.wallet.emit("accountsChanged", [BOOK.buyer]);
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    it.each([
+      ["a disconnect", false],
+      ["a disconnect then a reconnect", true],
+    ])("%s from the wallet, its account kept: nothing is relayed, and the credit goes back", async (_case, reconnect) => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("disconnect", { code: 1011, message: "Disconnected" });
+        if (reconnect) demo.wallet.emit("connect", { chainId: "0x89" });
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("older MetaMask's transient disconnect (1013) keeps the confirmation: the purchase is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => demo.wallet.emit("disconnect", { code: 1013, message: "Try again later" }));
+      await release(demo);
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+    });
+
+    it("a transient disconnect followed by an account change still ends the confirmation: nothing is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("disconnect", { code: 1013, message: "Try again later" });
+        demo.wallet.emit("accountsChanged", [BOOK.reseller]);
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a disconnect while no purchase runs ends nothing: the next purchase goes through", async () => {
+      const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      act(() => demo.wallet.emit("disconnect", { code: 1011, message: "Disconnected" }));
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+    });
+
+    it("the stock running out at the same price before the wallet answers: nothing is relayed, and the credit goes back", async () => {
+      onTestFinished(marketplaceOn());
+      let soldOut = false;
+      const { demo } = renderCart({ session: "web3", lines: [MIXED[0]!] }, (d) => {
+        const read = d.services.fetchOffers!;
+        d.services.fetchOffers = async (ls, signal) => {
+          const offers = await read(ls, signal);
+          return soldOut ? Object.fromEntries(Object.entries(offers).map(([id, o]) => [id, o ? { ...o, available: 0 } : o])) : offers;
+        };
+      });
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      soldOut = true;
+      // Another item added to the cart has the cart check its prices again; the reviewed line keeps its price.
+      const other = wearableResale(demo.session);
+      act(() => demo.cart.add({ asset: other.asset, listing: { tradeId: "trade-resale-1" }, display: { name: "Other" }, seen: other }));
+      await waitFor(() => expect(screen.getByRole("article", { name: "Rainbow Hat" }).textContent).toMatch(/out of stock|only 0 left/i));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("Resume keeps the same contract: the wallet switching accounts before it answers relays nothing", async () => {
+      const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }], checkout: seeded("failed") });
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(() => screen.getByTestId("resume-checkout"));
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      act(() => demo.wallet.emit("accountsChanged", [BOOK.reseller]));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+    });
+
+    /**
+     * MIXED (a store mint and a resale), paid from Confirm or Resume, with the resale's listing replaced at settlement:
+     * the mint's group runs alone and the wallet holds its signature. Only then does the price check that settlement
+     * asked for land, and it finds the resale gone.
+     */
+    async function mintHeldWhileTheStaleResaleRequotes(start: "confirm" | "resume") {
+      onTestFinished(marketplaceOn());
+      let settledStale = false;
+      let landRequote = () => {};
+      const requote = new Promise<void>((r) => (landRequote = r));
+      const { demo } = renderCart(
+        {
+          session: "web3",
+          lines: MIXED,
+          ...(start === "resume" ? { checkout: seededMixed() } : {}),
+          resolvers: {
+            trade: async (line) => {
+              if (line.listing.tradeId !== "trade-resale-1") return null;
+              settledStale = true;
+              return resaleTrade({ id: "trade-resale-2" });
+            },
+          },
+        },
+        (d) => {
+          const read = d.services.fetchOffers!;
+          d.services.fetchOffers = async (ls, signal) => {
+            const offers = await read(ls, signal);
+            if (!settledStale) return offers;
+            await requote;
+            return Object.fromEntries(Object.entries(offers).map(([id, o]) => [id, o && o.asset.token.kind === "item" ? o : null]));
+          };
+        },
+      );
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(start === "resume" ? () => screen.getByTestId("resume-checkout") : confirmButton);
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      await act(async () => landRequote());
+      await within(screen.getByRole("article", { name: "Vintage Jacket" })).findByText("No longer available: sold or removed.");
+      const mint = demo.cart.getSnapshot().lines.find((l) => l.display.name === "Rainbow Hat")!;
+      return { demo, mintId: mint.id };
+    }
+
+    it.each(["confirm", "resume"] as const)("a line settlement leaves out doesn't end the groups that run (%s): the mint is relayed and bought", async (start) => {
+      const { demo } = await mintHeldWhileTheStaleResaleRequotes(start);
+      await release(demo);
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+      await waitFor(() => expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Vintage Jacket"]), { timeout: 5000 });
+    });
+
+    it("a change to the line that still runs ends the confirmation as before: nothing is relayed, and the credit goes back", async () => {
+      const { demo, mintId } = await mintHeldWhileTheStaleResaleRequotes("confirm");
+      act(() => demo.cart.setQuantity(mintId, 2));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+  });
+
+  /** MIXED's two groups, left failed by an earlier checkout. */
+  function seededMixed(): DemoScenario["checkout"] {
+    return (_lines, cart) => {
+      const session = { kind: "web3", wallet: BOOK.buyer } as const;
+      const offers = [storeMint(session), wearableResale(session)];
+      const part = partitionCart(cart.getSnapshot().lines.map((line, i) => ({ line, offer: offers[i]! })), session);
+      const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+      state.groups = state.groups.map((g) => ({ ...g, status: "failed", attempts: 1, failure: { kind: "rejected", message: "You cancelled the request in your wallet." } }));
+      return state;
+    };
+  }
 
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });

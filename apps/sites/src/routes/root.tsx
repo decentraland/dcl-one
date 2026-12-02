@@ -11,13 +11,23 @@ import {
   useMatches,
 } from "react-router";
 
-// The shared tokens, not foundations.css: the Inter faces are the app's own (@ui/atoms/inter.css, through primitives.css).
+// The shared tokens, not foundations.css: the Inter faces are the app's own (@ui/atoms/inter.css, the faces the
+// Shop's text is set in, served from /fonts), and app.css holds the document's base rules.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/profile-tokens.css";
-import "@ui/atoms/primitives.css";
-import logo from "@dcl/one-ui/apps/sites/assets/dcl-logo.svg?url";
+import "@ui/atoms/inter.css";
+import "./app.css";
+import {
+  dclLogoUrl as logo,
+  StatusPage,
+  SitesLocaleContext,
+  sitesLanguage,
+  type SitesLocale,
+  type SitesLocaleHandle,
+  ThumbnailPublicBase,
+} from "@dcl/one-ui";
 
 import { QUERY_CLIENT_CONFIG } from "@/core/lib/query/defaults";
 import ChromeAuthBridge from "@/features/components/chrome/ChromeAuthBridge";
@@ -27,17 +37,17 @@ import EmbedBridge from "@/features/components/chrome/EmbedBridge";
 import { reloadingForAccount } from "@/features/components/chrome/explorer-host";
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
-import { StatusPage } from "@dcl/one-ui/apps/sites/status/StatusPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
-import { ThumbnailPublicBase } from "@dcl/one-ui/components/AppChrome/thumbnail-public-base";
+import { isShopPath } from "@ui/shop/native-contract";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
 import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.server";
-import { SitesLocaleContext, sitesLanguage, type SitesLocale, type SitesLocaleHandle } from "@dcl/one-ui/apps/sites/chrome/sites-locale";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
+import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
+import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
@@ -55,6 +65,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const { segmentWriteKey, segmentApiHost } = sitesSegmentPublicConfig();
   // The Shop's own public write key (no fallback to Sites'); unset, Shop events are a no-op.
   const shopSegmentWriteKey = process.env.SHOP_SEGMENT_WRITE_KEY || process.env.VITE_SHOP_SEGMENT_WRITE_KEY || "";
+  // The sign-in pages' own public write key, the auth dapp's Segment source (no fallback); unset, they send nothing.
+  const authSegmentWriteKey = process.env.AUTH_SEGMENT_WRITE_KEY || process.env.VITE_AUTH_SEGMENT_WRITE_KEY || "";
   const docsBase = (typeof process !== "undefined" && process.env.DOCS_BASE) || "";
   const commitHash = (typeof process !== "undefined" && process.env.COMMIT_HASH) || "";
   const pulseServer = (typeof process !== "undefined" && process.env.PUBLIC_PULSE_SERVER) || "";
@@ -63,11 +75,15 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const forwardedScheme = request.headers.get("x-forwarded-proto");
   if (forwardedScheme === "http" || forwardedScheme === "https") requestUrl.protocol = forwardedScheme + ":";
   const shopApiMode = serverShopApiMode();
-  const wallet = readWallet(request);
-  // Only the Creator Hub reads the committee seat: other pages do not ask the node for the curation committee.
-  const committee = wallet && isCreatorPath(requestUrl.pathname)
-    ? await isCommitteeMember(wallet, request.signal).catch(() => false)
-    : false;
+  // A response a shared cache may store names no visitor: the nav reads the account on the client after hydration.
+  const shared = context.get(publicResponseContext);
+  const wallet = shared ? null : readWallet(request);
+  const [about, committee] = await Promise.all([
+    followsNodeNetwork(requestUrl.host) ? nodeAbout() : undefined,
+    wallet && isCreatorPath(requestUrl.pathname)
+      ? isCommitteeMember(wallet, request.signal).catch(() => false)
+      : false
+  ]);
   return {
     thirdwebClientId,
     walletConnectProjectId,
@@ -75,29 +91,40 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     segmentWriteKey,
     segmentApiHost,
     shopSegmentWriteKey,
+    authSegmentWriteKey,
     docsBase,
     commitHash,
     pulseServer,
+    /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
+    nodeNetworkId: about?.networkId,
+    /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
+    nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
     wallet,
-    locale: context.get(publicResponseContext)
-      ? undefined
-      : sitesLanguage(parseCookies(request.headers.get("cookie")).lang).code,
+    locale: shared ? undefined : sitesLanguage(parseCookies(request.headers.get("cookie")).lang).code,
     /** The curation committee seat; read only for a Creator Hub path, false on every other path. */
     committee,
     /**
      * The session id, also on a first visit, for a page whose own loader does not run on a client
-     * navigation. Null on a response a shared cache may store (the docs).
+     * navigation. Null on a response a shared cache may store (the docs, the cart's shared document).
      */
     sid: pageSid(request, context),
     /**
      * Segment's `userId`: the wallet the server verified (`dcl_wallet_verified`), never the display
      * cookie `wallet` comes from, which the browser writes. Null when none, and on a shared-cacheable response.
      */
-    analyticsUserId: context.get(publicResponseContext) ? null : readVerifiedWallet(request),
+    analyticsUserId: shared ? null : readVerifiedWallet(request),
   };
+}
+
+/** Root's data on this page came from a response a shared cache may store, so it names no visitor. */
+let rootNamesNoVisitor = false;
+
+/** App gives root's session id here: null only on a response a shared cache may store (`pageSid`). */
+export function noteRootSid(sid: string | null | undefined): void {
+  rootNamesNoVisitor = sid === null;
 }
 
 // Case-insensitive, as React Router matches routes.
@@ -132,10 +159,20 @@ export function shouldRevalidate({
   if (isPublicResponsePath(currentUrl.pathname) && !isPublicResponsePath(nextUrl.pathname)) {
     return true;
   }
+  // The same after the cart's shared document (shared-cart.ts), also on a move to another Shop page.
+  if (rootNamesNoVisitor) {
+    return true;
+  }
   // Entering the Creator Hub reads the committee seat the page before it did not.
   if (isCreatorPath(nextUrl.pathname) && !isCreatorPath(currentUrl.pathname)) {
     return true;
   }
+  // Shop pages read root's data only as a first-render seed, so a move between them waits for no server request.
+  if (isShopPath(currentUrl.pathname) && isShopPath(nextUrl.pathname)) {
+    return false;
+  }
+  // Single fetch gives true on every navigation that is not after an action (react-router
+  // dom/ssr/single-fetch.js), so a move out of the Shop reads root's data again.
   return defaultShouldRevalidate;
 }
 
@@ -148,9 +185,27 @@ export function meta({ error }: Route.MetaArgs) {
   return homeMeta(undefined);
 }
 
+/** A route's inline script for the document head: it runs while the document parses, before the page's code. */
+export type HeadScriptHandle = { headScript?: string };
+
+/**
+ * The matched routes' head scripts. Only the document that the server sends runs them: React makes a script that a
+ * client render adds through `innerHTML`, so the browser does not run it. Thus a route gives the browser bundle an
+ * empty text, and hydration keeps the server's text in the element.
+ */
+export function RouteHeadScripts() {
+  return useMatches().map(({ id, handle }) => {
+    const script = (handle as HeadScriptHandle | undefined)?.headScript;
+    return script === undefined ? null : (
+      // eslint-disable-next-line react/no-danger
+      <script key={id} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: script }} />
+    );
+  });
+}
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -163,9 +218,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
     SEGMENT_WRITE_KEY: data?.segmentWriteKey ?? "",
     SEGMENT_API_HOST: data?.segmentApiHost ?? "",
     SHOP_SEGMENT_WRITE_KEY: data?.shopSegmentWriteKey ?? "",
+    AUTH_SEGMENT_WRITE_KEY: data?.authSegmentWriteKey ?? "",
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    nodeNetworkId: data?.nodeNetworkId,
+    nodeLambdasUrl: data?.nodeLambdasUrl,
   }).replace(/</g, "\\u003c");
   const catalystBase = data?.catalystBase
     ? `;window.__CATALYST_BASE__=${JSON.stringify(data.catalystBase).replace(/</g, "\\u003c")}`
@@ -195,6 +253,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           // eslint-disable-next-line react/no-danger
           dangerouslySetInnerHTML={{ __html: NAV_PENDING_SCRIPT }}
         />
+        <RouteHeadScripts />
         <link rel="icon" type="image/svg+xml" href={logo} />
         <Meta />
         <Links />
@@ -333,6 +392,8 @@ export default function App() {
   const [queryClient] = useState(() => new QueryClient(QUERY_CLIENT_CONFIG));
   useRoutePageView();
   useSessionChangeRevalidation();
+  const rootSid = (useRouteLoaderData("root") as { sid?: string | null } | undefined)?.sid;
+  useEffect(() => noteRootSid(rootSid), [rootSid]);
   useEffect(() => {
     appHydrated = true;
     document.documentElement.removeAttribute("data-nav-loading");

@@ -78,6 +78,8 @@ pub struct SetAvatarError {
 
 pub type SetAvatarResult = Result<u32, SetAvatarError>;
 
+// SetAvatar is a rare call, and boxing it only moves the lint to the enums that hold a SystemApi
+#[allow(clippy::large_enum_variant)]
 #[derive(Event, Clone, Debug, Serialize, Deserialize)]
 pub enum SystemApi {
     ConsoleCommand(String, Vec<String>, RpcResultSender<Result<String, String>>),
@@ -122,6 +124,8 @@ pub enum SystemApi {
     ForgetLogin,
     GetSettings(RpcResultSender<Vec<SettingInfo>>),
     SetSetting(String, f32),
+    /// The settings list now, then again whenever a setting's value or choices change.
+    GetSettingsStream(RpcStreamSender<Vec<SettingInfo>>),
     /// Sign a request with the engine wallet, with caller-supplied metadata. Scene-originated
     /// signing goes through `RpcCall::SignRequest`, whose metadata the engine builds.
     SignRequest {
@@ -172,6 +176,8 @@ pub enum SystemApi {
     GetWorldAccess(String, RpcResultSender<WorldAccessVerdict>),
     /// Credential-free resolved service endpoints.
     GetServiceUrls(RpcResultSender<Vec<(String, String)>>),
+    /// The official wallets the nametags mark, lowercase `0x` addresses.
+    GetOfficialWallets(RpcResultSender<Vec<String>>),
     GetWelcome(RpcResultSender<WelcomeState>),
     AcceptTerms(RpcResultSender<()>),
     GetSatelliteView(RpcResultSender<Option<SatelliteView>>),
@@ -208,12 +214,19 @@ pub enum SystemApi {
         remove: bool,
     },
     GetChatReactionStream(RpcStreamSender<ChatReactionData>),
+    /// The local user reacts with an emoji, shown over their avatar.
+    SendReaction(String),
+    /// Situational reactions as they play, the local user's included.
+    GetReactionStream(RpcStreamSender<ReactionData>),
     Quit,
     GetPermissionRequestStream(RpcStreamSender<PermissionRequestEvent>),
     SetSinglePermission(SetSinglePermission),
     /// Scene requests to open the item purchase confirmation, sent as they are accepted.
     GetItemPurchaseRequestStream(RpcStreamSender<ItemPurchaseRequest>),
     SetItemPurchaseState(SetItemPurchaseState),
+    /// Scene requests to open the Shop on a section, sent as they are accepted.
+    GetShopRequestStream(RpcStreamSender<ShopRequest>),
+    SetShopRequestRefused(SetShopRequestRefused),
     SetPermanentPermission(SetPermanentPermission),
     GetPermissionUsedStream(RpcStreamSender<PermissionUsed>),
     GetPermanentPermissions(
@@ -276,6 +289,13 @@ pub enum SystemApi {
     SetChatBubbleText {
         message_id: String,
         message: String,
+    },
+    /// Puts a nametag on one of the system scene's avatars (`entity`, its `AvatarShape` entity as
+    /// the scene numbers it, read in the system scene's own context), or takes it away (`None`).
+    /// Only the system scene can ask (it is a `SystemApi`). The tag goes with the `AvatarShape`.
+    SetAvatarShapeNametag {
+        entity: u32,
+        nametag: Option<AvatarShapeNametag>,
     },
     // Voice chat (private calls and community streams)
     /// Emits the voice chat state now and whenever it changes, until dropped.

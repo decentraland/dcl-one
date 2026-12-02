@@ -30,14 +30,28 @@ class DevCiTest(unittest.TestCase):
         return dev.needs_macos(changed, self.dev)[0]
 
     def test_linux_covered_inputs_skip_macos(self):
-        for changed in (['apps/ui3/src/play/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/ui3/package.json'],
+        for changed in (['apps/ui3/src/shop/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/ui3/package.json'],
                         ['tooling/tests/test_dev.py'], ['tooling/bevy-ci.py'],
                         ['docs/development.md', 'rendering/bevy-explorer/source/react-web/src/App.tsx',
                          'apps/ui3/src/a.ts'],
                         ['services/catalyst/db/src/lib.rs'], ['library/protocol/proto/a.proto'],
-                        ['schemas/50_create.sql'], ['apps/creator-hub/packages/zip-extract/index.js']):
+                        ['schemas/50_create.sql'], ['apps/creator-hub/packages/zip-extract/index.js'],
+                        ['.github/workflows/closed-pr-cache.yml'], ['.github/workflows/creator-hub-ci.yml'],
+                        ['.github/workflows/bevy-explorer-benchmark.yml']):
             with self.subTest(changed=changed):
                 self.assertFalse(self.macos(*changed))
+
+    def test_the_play_web_host_runs_the_jobs_on_linux_only(self):
+        host = 'apps/bevy-explorer/src/play/App.tsx'
+        self.assertEqual(dev.watched_changes([host], self.dev), [host])
+        self.assertEqual(dev.needs_macos([host], self.dev), (False, 'Only Linux-covered inputs changed'))
+        self.assertEqual(dev.needs_rust([host], 'HEAD', self.dev)[0], False)
+        # Beside the host the workflow watches nothing new, and a host change cannot hide a macOS input.
+        for path in ('apps/bevy-explorer/src/other.ts', 'apps/bevy-explorer/src/playground/App.tsx',
+                     'apps/bevy-explorer/e2e/specs/chat.test.ts'):
+            with self.subTest(path=path):
+                self.assertEqual(dev.watched_changes([path], self.dev), [])
+        self.assertTrue(self.macos(host, 'services/catalyst/Cargo.lock'))
 
     def test_build_and_dev_stack_inputs_run_macos(self):
         for path in ('services/catalyst/Cargo.lock', 'services/catalyst/social/Cargo.toml',
@@ -119,7 +133,7 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(dev.watched_changes(['docs/development.md', 'README.md'], self.dev), [])
         self.assertEqual(dev.watched_changes(['docs/a.md', 'apps/ui3/src/a.ts'], self.dev), ['apps/ui3/src/a.ts'])
         self.assertTrue(dev.watched_changes(['services/catalyst/db/src/lib.rs'], self.dev))
-        for path in ('.github/workflows/bevy-explorer-benchmark.yml', 'infra/gateway/smoke.py'):
+        for path in ('.github/workflows/bevy-explorer-benchmark.yml', 'infra/gateway/smoke.py', '.github/workflows/closed-pr-cache.yml'):
             with self.subTest(path=path):
                 self.assertEqual(dev.watched_changes([path], self.dev), [path])
         # No change and an unfiltered workflow: nothing to skip on, so everything runs.
@@ -166,7 +180,7 @@ class DevCiTest(unittest.TestCase):
         with patch.object(dev, 'load_ci_local', side_effect=FileNotFoundError('ci-local.py')):
             self.assertTrue(dev.plan('pull_request', 'HEAD', 'HEAD')[2])
 
-    def test_the_gate_always_reports_and_requires_rust_smoke_tooling_and_web(self):
+    def test_the_gate_always_reports_and_requires_rust_clippy_smoke_tooling_and_web(self):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         on = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
         pull_request = on.split('  pull_request:', 1)[1]
@@ -174,17 +188,39 @@ class DevCiTest(unittest.TestCase):
         self.assertNotIn('paths:', pull_request)
         gate = workflow.split('\n  gate:\n', 1)[1]
         self.assertIn('name: CI gate', gate)
-        self.assertIn('needs: [changes, rust, smoke, tooling, web]', gate)
-        self.assertIn('for result in "$CHANGES" "$RUST" "$SMOKE" "$TOOLING" "$WEB"; do', gate)
+        self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web]', gate)
+        self.assertIn('for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do', gate)
         self.assertIn('if: ${{ always() }}', gate)
         self.assertIn('success|skipped)', gate)
-        for job in ('rust', 'smoke', 'tooling', 'web'):
+        for job in ('rust', 'clippy', 'smoke', 'tooling', 'web'):
             body = workflow.split(f'\n  {job}:\n', 1)[1].split('\n  ', 1)[0] + workflow.split(f'\n  {job}:\n', 1)[1][:600]
             with self.subTest(job=job):
                 self.assertIn("needs.changes.outputs.run != 'false'", body)
-                # Only the Rust job reads the Rust answer: the others run on every watched change.
-                self.assertEqual("needs.changes.outputs.rust != 'false'" in body.split('\n    steps:', 1)[0], job == 'rust')
+                # Only the Rust jobs read the Rust answer: the others run on every watched change.
+                self.assertEqual("needs.changes.outputs.rust != 'false'" in body.split('\n    steps:', 1)[0], job in ('rust', 'clippy'))
         self.assertIn('      rust: ${{ steps.plan.outputs.rust }}\n', workflow)
+
+    def test_clippy_lints_the_workspace_with_and_without_the_ts_feature_in_one_target_dir(self):
+        workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
+        job = workflow.split('\n  clippy:\n', 1)[1].split('\n  smoke:\n', 1)[0] + '\n'
+        target = 'CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy\n'
+        command = 'cargo clippy --manifest-path services/catalyst/Cargo.toml --locked --workspace --all-targets '
+        self.assertEqual(job.count(target), 2)
+        self.assertIn(command + '-- -D warnings\n', job)
+        self.assertIn(command + '--features catalyst/ts -- -D warnings\n', job)
+        self.assertLess(job.index(command + '-- -D'), job.index(command + '--features catalyst/ts'))
+
+    def test_clippy_then_fails_on_unused_dependencies_with_the_flake_machete(self):
+        workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
+        job = workflow.split('\n  clippy:\n', 1)[1].split('\n  smoke:\n', 1)[0] + '\n'
+        build = 'nix build --inputs-from . nixpkgs#cargo-machete -o .cache/cargo-machete\n'
+        run = '.cache/cargo-machete/bin/cargo-machete services/catalyst library/dcl-* apps/dcl-scene-cli\n'
+        self.assertIn(build, job)
+        self.assertIn(run, job)
+        self.assertLess(job.index('--features catalyst/ts -- -D warnings'), job.index(build))
+        self.assertLess(job.index(build), job.index(run))
+        # Machete skips gitignored paths: the job's target dir must be one of them.
+        self.assertIn('/target-*/\n', (dev.ROOT / 'services/catalyst/.gitignore').read_text())
 
     def rust(self, *changed):
         return dev.needs_rust(changed, 'HEAD', self.dev)[0]
@@ -199,7 +235,7 @@ class DevCiTest(unittest.TestCase):
 
     def test_files_outside_the_rust_inputs_skip_the_rust_tests(self):
         self.scanned_once()
-        for changed in (['apps/ui3/src/play/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/ui3/package.json'],
+        for changed in (['apps/ui3/src/shop/Hud.tsx'], ['apps/sites/src/app.ts', 'apps/ui3/package.json'],
                         ['library/ui/apps/hud/Hud.tsx', 'apps/sites/pnpm-lock.yaml', 'docs/development.md'],
                         ['rendering/bevy-explorer/source/src/main.rs', 'rendering/bevy-explorer/source/Cargo.lock'],
                         ['apps/bevy-explorer/e2e/play.spec.ts', '.github/workflows/bevy-explorer-ci.yml'],
@@ -207,7 +243,8 @@ class DevCiTest(unittest.TestCase):
                         ['tooling/bevy-ci.py', 'tooling/tests/test_bevy_ci.py', 'library/uix/a.ts'],
                         # A crate the Rust job does not compile, and names the scene CLI gives scene folders.
                         ['apps/ui3/src-native/Cargo.toml', 'apps/ui3/src-native/src/lib.rs'],
-                        ['README.md', 'docs/a.md', '.claude/skills/implement-figma-design/SKILL.md']):
+                        ['README.md', 'docs/a.md', '.claude/skills/implement-figma-design/SKILL.md'],
+                        ['.github/workflows/closed-pr-cache.yml']):
             with self.subTest(changed=changed):
                 self.assertFalse(self.rust(*changed))
 
@@ -222,7 +259,7 @@ class DevCiTest(unittest.TestCase):
                      'tooling/tests/test_dev_regressions.py', '.github/workflows/development.yml'):
             with self.subTest(path=path):
                 self.assertTrue(self.rust(path))
-                self.assertTrue(self.rust('apps/ui3/src/play/Hud.tsx', path))
+                self.assertTrue(self.rust('apps/ui3/src/shop/Hud.tsx', path))
         self.assertEqual(dev.needs_rust([], 'HEAD', self.dev), (True, 'No changed files to compare'))
 
     def test_every_rust_input_is_a_path_the_workflow_watches(self):
@@ -387,6 +424,7 @@ class FrontendSelectionTest(unittest.TestCase):
         self.write(self.backend, 'original')
         self.write('apps/ui3/src/example.test.ts', 'frontend')
         self.write('apps/sites/src/example.ts', 'sites')
+        self.write('apps/bevy-explorer/src/play/test/example.test.ts', 'the /play web host')
         self.write('library/catalyst-api/example.ts', 'shared helper')
         self.base = self.commit()
 
@@ -462,7 +500,7 @@ class FrontendSelectionTest(unittest.TestCase):
 
     def test_shared_frontend_config_manifests_and_unknown_files_keep_units(self):
         for name in ('apps/ui3/src/example.test.ts', 'apps/sites/package.json',
-                     'apps/ui3/editor-scene/src/index.ts', 'schemas/storage.sql',
+                     'apps/ui3/src/play/host.ts', 'schemas/storage.sql',
                      'library/catalyst-api/worlds/schema.ts', 'services/catalyst/shared/src/lib.rs',
                      'services/catalyst/config/src/worlds.rs', 'services/catalyst/worlds/Cargo.toml',
                      'services/catalyst/Cargo.lock', 'services/catalyst/build.rs',
@@ -587,7 +625,7 @@ class FrontendSelectionTest(unittest.TestCase):
     def test_helper_and_source_references_are_not_limited_to_test_filenames(self):
         for helper in ('apps/ui3/src/helpers/backend-source.ts',
                        'apps/sites/src/backend-source.mjs',
-                       'apps/ui3/editor-scene/test/source.cjs',
+                       'apps/bevy-explorer/src/play/test/backend-source.ts',
                        'library/catalyst-api/backend-source.ts',
                        'apps/sites/src/fixtures/backend-source.json'):
             with self.subTest(helper=helper):

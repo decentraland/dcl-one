@@ -39,14 +39,60 @@ pub struct ContentConfig {
     #[arg(long, env = "SYNC_FROM_TIMESTAMP_MS", default_value_t = 0)]
     pub sync_from_timestamp_ms: i64,
 
+    /// Seconds between the starts of two item history replay passes, or none
+    /// when a pass took longer: 0 (off) or 600 to 1440. Each pass reads every
+    /// source catalyst's whole wearable and emote `/pointer-changes` history
+    /// (about 81 MB and 160 requests per source in November 2026), so the
+    /// default 1200 costs each source about 5.8 GB a day, 600 about 11.6 GB,
+    /// 1440 about 4.9 GB. A pass proves item coverage for 30 minutes from its
+    /// start; off, the builder can't tell a new third-party item URN is unused.
+    /// A node with `CREATE_WRITES_ENABLED=false` never runs it.
+    #[arg(long, env = "SYNC_ITEM_REPLAY_INTERVAL_SECS", default_value_t = 1200)]
+    pub sync_item_replay_interval_secs: u64,
+
+    /// Milliseconds between two pages of an item history replay pass: 50 to
+    /// 1000 (a pass of 160 pages takes about 2 minutes at 200).
+    #[arg(long, env = "SYNC_ITEM_REPLAY_PAGE_PAUSE_MS", default_value_t = 200)]
+    pub sync_item_replay_page_pause_ms: u64,
+
+    /// How many source catalysts an item history replay pass reads at once:
+    /// 1 to 32. A pass lasts about as long as the slowest source when every
+    /// source is read at once.
+    #[arg(long, env = "SYNC_ITEM_REPLAY_CONCURRENCY", default_value_t = 8)]
+    pub sync_item_replay_concurrency: usize,
+
     /// Non-profile types first, then profiles; /about reports the ready types.
     #[arg(long, env = "PHASED_SYNC", default_value_t = true, action = clap::ArgAction::Set)]
     pub phased_sync: bool,
 
+    /// Seconds after initial bootstrap before rechecking snapshots from syncing peers.
+    #[arg(
+        long,
+        env = "SYNC_SNAPSHOT_RESYNC_INITIAL_DELAY_SECS",
+        default_value_t = 3_600,
+        value_parser = clap::value_parser!(u32).range(60..)
+    )]
+    pub sync_snapshot_resync_initial_delay_secs: u32,
+
+    /// Seconds between subsequent peer snapshot checks.
+    #[arg(long, env = "SYNC_SNAPSHOT_RESYNC_INTERVAL_SECS", default_value_t = 14 * 86_400, value_parser = clap::value_parser!(u32).range(60..))]
+    pub sync_snapshot_resync_interval_secs: u32,
+
+    /// Seconds between steady-state pointer-change polls.
+    #[arg(
+        long,
+        env = "SYNC_POINTER_CHANGES_POLL_INTERVAL_SECS",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub sync_pointer_changes_poll_interval_secs: u32,
+
     /// https L1 JSON-RPC endpoint: the EIP-1654 (contract wallet) signature
     /// check and the L1 deploy access checks (LAND, names, v1 items) of local
-    /// deployments; the L2 checks use RPC_ENDPOINT_POLYGON. Plaintext http://
-    /// is refused at startup. Unset or empty:
+    /// deployments; the L2 checks use RPC_ENDPOINT_POLYGON. It must serve
+    /// historical state: a contract wallet refused at latest is asked again at
+    /// the entity's block, and a node that cannot answer there leaves the
+    /// deploy undecided (503). Plaintext http:// is refused at startup. Unset or empty:
     /// https://rpc.decentraland.org/<mainnet|sepolia>?project=dcl-one
     /// by ETH_NETWORK, except under NODE_POSTURE island and journey. May come
     /// from ETH_RPC_URL_FILE; an empty file fails startup.
@@ -431,7 +477,9 @@ fn ms_duration(raw: &str) -> Result<u64, String> {
         "y" | "yr" | "yrs" | "year" | "years" => 31_557_600e3,
         other => return Err(format!("unknown duration unit {other:?} in {raw:?}")),
     };
-    Ok((value * unit_ms).round() as u64)
+    Ok(catalyst_shared::casts::f64_to_u64(
+        (value * unit_ms).round(),
+    ))
 }
 
 impl ContentConfig {
@@ -529,7 +577,7 @@ pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Third Party Registry subgraph on L2 (the approved providers the shop lists); public https.
+    /// Third Party Registry subgraph on L2: the approved providers the shop lists, and every provider the builder reads a third-party collection's managers from (unset: third-party builder requests answer 503); public https.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
@@ -538,7 +586,7 @@ pub struct ValidatorConfig {
     pub third_party_registry_l2_subgraph_url: Option<String>,
 
     /// Skip the chain-derived access checks of local deploys (LAND, names, items, collections, third party); the pointer-ownership rule still runs.
-    /// Also lets `WORLDS_WRITES_ENABLED=true` start without `MARKETPLACE_SUBGRAPH_URL`, with personal worlds only.
+    /// Also lets `WORLDS_WRITES_ENABLED=true` start without a DCL NAME reader (the nft index or `MARKETPLACE_SUBGRAPH_URL`), with personal worlds only.
     #[arg(long, env = "IGNORE_BLOCKCHAIN_ACCESS_CHECKS", default_value_t = false, action = clap::ArgAction::Set)]
     pub ignore_blockchain_access_checks: bool,
 
@@ -761,6 +809,9 @@ mod tests {
         assert_eq!(c.content.sync_entity_types, "");
         assert!(c.content.phased_sync);
         assert_eq!(c.content.sync_from_timestamp_ms, 0);
+        assert_eq!(c.content.sync_snapshot_resync_initial_delay_secs, 3_600);
+        assert_eq!(c.content.sync_snapshot_resync_interval_secs, 14 * 86_400);
+        assert_eq!(c.content.sync_pointer_changes_poll_interval_secs, 5);
         assert!(c.content.eth_rpc_url.is_none());
         assert_eq!(c.content.concurrent_sync_downloads, 200);
         assert_eq!(c.content.connections_max_idle, 25);
@@ -838,6 +889,28 @@ mod tests {
         assert!(!cli.content.phased_sync);
         assert!(!cli.content.retry_failed_enabled);
         assert_eq!(cli.content.sync_entity_types, "store,outfits");
+    }
+
+    #[test]
+    fn sync_poll_intervals_enforce_their_minimums() {
+        let cli =
+            |flag, value| parse(&["x", "--database-url", "postgres:///catalyst", flag, value]);
+        for flag in [
+            "--sync-snapshot-resync-initial-delay-secs",
+            "--sync-snapshot-resync-interval-secs",
+        ] {
+            assert!(cli(flag, "59").is_err(), "{flag}");
+            assert!(cli(flag, "60").is_ok(), "{flag}");
+        }
+        let flag = "--sync-pointer-changes-poll-interval-secs";
+        assert!(cli(flag, "0").is_err());
+        assert_eq!(
+            cli(flag, "17")
+                .unwrap()
+                .content
+                .sync_pointer_changes_poll_interval_secs,
+            17
+        );
     }
 
     #[test]

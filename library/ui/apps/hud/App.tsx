@@ -16,7 +16,7 @@ import { NotificationToastHost } from './features/notifications/NotificationToas
 import { SkyboxMenu } from './features/skybox/SkyboxMenu'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
-import { setGiftBackpackOpener } from './features/gifting/GiftReceivedPopup'
+import { setBackpackOpener } from './features/backpack/backpackOpener'
 import { CommunitiesPage } from './features/communities/CommunitiesPage'
 import { MapPage } from './features/map/MapPage'
 import { PlacesPage } from './features/places/PlacesPage'
@@ -28,12 +28,14 @@ import { SceneVoiceChatBanner } from './features/voiceChat/SceneVoiceChatBanner'
 import { VoiceChatToasts } from './features/voiceChat/voiceChatToasts'
 import { NearbyVoiceRefusals } from './features/voice/NearbyVoiceRefusals'
 import { GalleryPage } from './features/gallery/GalleryPage'
+import { travelToPhoto } from './features/gallery/reelActions'
 import { Sidebar } from './features/sidebar/Sidebar'
 import { Pointer } from './features/pointer/Pointer'
 import { PhotoModeOverlay } from './features/photoMode/PhotoModeOverlay'
 import { openPassport } from './features/profile/Passport'
 import type { PassportTab } from './features/profile/ProfilePassport'
 import { openWorldVisit } from './components/WorldVisitModal'
+import { confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
 import { openPermissionDialog } from './features/permissions/PermissionDialog'
 import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDialog'
 import { PopupHost, ToastHost, showDialog } from './design'
@@ -41,6 +43,7 @@ import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
 import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
+import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { DebugPanelHost } from './features/debug/DebugPanel'
 import { BootProgress } from './features/engine/BootProgress'
 import { StartupFlow } from './features/startup/StartupFlow'
@@ -64,11 +67,14 @@ import { SurfaceBoundary } from './features/error/SurfaceBoundary'
 import { CrashModal } from './features/error/CrashModal'
 import { openRealmError } from './features/error/RealmErrorModal'
 import { ConnectivityFeedback } from './features/error/ConnectivityFeedback'
+import { LoadingFailure } from './features/error/LoadingFailure'
+import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
 import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
+import { useGiftTransfers } from './features/gifting/giftTracking'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
 // failed load, so a crash swaps in a fresh one for the next open.
 const loadEditorHost = () => lazy(() => import('./features/editorHost/EditorHost'))
@@ -258,6 +264,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
+  useGiftTransfers(session.profile.data?.address, session.playSound)
   // The signed-in account the places discovery reads for its favourites, once the profile names it.
   const discoveryAccount = session.profile.data?.address
   // mounted for good once wanted: `?editor`, or Create opened
@@ -374,16 +381,16 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   useEffect(() => {
     if (!session.backpack.open) setBackpackTab('wearables')
   }, [session.backpack.open])
-  // A gift-received popup's GO TO BACKPACK opens the Backpack on the gift's tab.
+  // A gift-received popup's GO TO BACKPACK opens the Backpack on the gift's tab, and a reward's notification on Wearables.
   // Read through a ref: the session's backpack is a new object each render, and the opener is set once.
   const backpackRef = useRef(session.backpack)
   backpackRef.current = session.backpack
   useEffect(() => {
-    setGiftBackpackOpener((tab) => {
+    setBackpackOpener((tab) => {
       setBackpackTab(tab)
       if (!backpackRef.current.open) backpackRef.current.toggle()
     })
-    return () => setGiftBackpackOpener(null)
+    return () => setBackpackOpener(null)
   }, [])
   // Open MY OWN passport (Sidebar profile icon + the menu's "View Profile") — same popup the profile
   // card opens for others.
@@ -440,7 +447,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         <EventsPage events={session.events} profile={session.profile} friends={session.friends} onNavigate={goToMenuPage} />
       </SurfaceBoundary>
       <SurfaceBoundary name="Gallery" open={session.gallery.open} onCrash={session.closeAllPanels}>
-        <GalleryPage gallery={session.gallery} profile={session.profile} onNavigate={goToMenuPage} onTeleport={(x, y) => session.map.teleport(x, y)} onViewProfile={(u) => openPassport(u.address)} />
+        <GalleryPage gallery={session.gallery} profile={session.profile} onNavigate={goToMenuPage} onJumpIn={(place) => travelToPhoto(place, session.map)} onViewProfile={(u) => openPassport(u.address)} />
       </SurfaceBoundary>
     </>
   )
@@ -452,8 +459,10 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // The scene editor owns the screen: no chrome in 'edit', only the reticle and prompts in 'play',
   // and no loading overlay in either (a scene reloads on every edit).
   const editorMode = session.editor.mode
-  // photo mode shows only its own overlay (and the reticle) over the world
-  const chrome = !pageOpen && editorMode === 'off' && !session.photoMode.active
+  // photo mode shows only its own overlay (and the reticle) over the world; the HideUi key hides
+  // the chrome and the reticle and keeps the scene's own UI
+  const chrome = !pageOpen && editorMode === 'off' && !session.photoMode.active && !session.hudHidden
+  const loadingShown = loadingScreenShown({ phase: session.phase, editorMode, createOpen: session.create.open })
 
   // Tell the engine how much of the screen the persistent HUD occupies. A full-screen page is
   // transient, so the last in-world value stands while one is open.
@@ -479,6 +488,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   return (
     <SessionProvider value={session}>
       {rpc && <EngineHost rpc={rpc} />}
+      <UnderEngineWindow>
       {MODE === 'engine' && <BootProgress flow={session.login} />}
       {(session.phase === 'login' || session.phase === 'welcome') && <StartupFlow flow={session.login} music={loginMusic} />}
       {session.phase === 'picking' && <PlacesPicker account={discoveryAccount} onPick={session.pickDestination} />}
@@ -489,12 +499,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} anchor="lobby" />
           </SurfaceBoundary>
           <SurfaceBoundary name="Backpack" open={session.backpack.open} onCrash={session.closeAllPanels}>
-            <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} initialTab={backpackTab} modal />
+            <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal />
           </SurfaceBoundary>
           {discoveryPages}
         </>
       )}
-      {session.phase === 'entering' && editorMode === 'off' && !session.create.open && (
+      {loadingShown && (
         <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} />
       )}
       {session.phase === 'world' && !session.menuOpen && (
@@ -513,7 +523,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           {chrome && <VoiceChatPanel />}
           {chrome && <SceneVoiceChatBanner />}
           {/* Reticle (when pointer-locked) + world-hover prompt — hidden under a full-screen page. */}
-          {!pageOpen && editorMode !== 'edit' && (
+          {!pageOpen && editorMode !== 'edit' && !session.hudHidden && (
             <Pointer
               hover={session.hover}
               locked={session.cursorLocked}
@@ -524,8 +534,9 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             chat={session.chat}
             hidden={session.friends.open || !chrome}
             me={session.profile.data}
-            onTeleport={(x, y) => session.map.teleport(x, y)}
+            onTeleport={(x, y) => void confirmTeleport(x, y, session.minimap.linkRealm, session.map.teleport)}
             onVisitWorld={(name) => openWorldVisit({ worldName: name, onConfirm: () => session.map.changeRealm(name) })}
+            onOpenUrl={(url) => void confirmOpenLink(url, session.openExternalUrl)}
             onOpenSettings={session.settings.toggle}
           />
           <SurfaceBoundary name="Friends" open={session.friends.open} onCrash={session.closeAllPanels}>
@@ -550,7 +561,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             />
           </SurfaceBoundary>
           <SurfaceBoundary name="Backpack" open={session.backpack.open} onCrash={session.closeAllPanels}>
-            <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} initialTab={backpackTab} modal={session.lobbyPage.open} />
+            <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal={session.lobbyPage.open} />
           </SurfaceBoundary>
           {discoveryPages}
           <SurfaceBoundary
@@ -579,11 +590,13 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           </Suspense>
         </SurfaceBoundary>
       )}
+      </UnderEngineWindow>
       {/* Popups (imperative overlay stack) live inside the session provider so popup-mounted surfaces
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
       <ToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={session.logout} />
+      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />

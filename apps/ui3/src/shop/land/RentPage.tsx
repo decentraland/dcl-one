@@ -3,10 +3,11 @@
 // RentConfirmedModal/RentConfirmedModal,RentConfirmedModal/CTA/CTA}.tsx, webapp/src/modules/rental/sagas.ts
 // (ACCEPT_RENTAL_LISTING)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
+import { useReviewAttempts } from "../checkout/useReviewAttempts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 
-import Button from "../../atoms/Button";
+import { Button } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { tokenAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
@@ -79,6 +80,8 @@ const STAGE_TEXT: Record<RentalTxStage, string> = {
 
 export default function RentPage(props: RentPageProps) {
   const params = useParams();
+  // The tenant's confirmation of a rental (`@shop/model/review`): begun on Confirm, ended on cancel and when the page goes.
+  const rentAttempts = useReviewAttempts();
   const location = useLocation();
   const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
   const tokenId = props.tokenId ?? params.tokenId ?? "";
@@ -332,7 +335,7 @@ export default function RentPage(props: RentPageProps) {
                   ) : null}
                   {phase.kind === "select" ? (
                     <div className="shop-land-actions">
-                      <Button onClick={() => setPhase({ kind: "confirm" })} disabled={!canRent}>
+                      <Button size="md" onClick={() => setPhase({ kind: "confirm" })} disabled={!canRent}>
                         Rent
                       </Button>
                     </div>
@@ -344,7 +347,10 @@ export default function RentPage(props: RentPageProps) {
                       periodIndex={periodIndex}
                       account={wallet.signer}
                       now={now}
-                      onCancel={() => setPhase({ kind: "select" })}
+                      onCancel={() => {
+                        rentAttempts.end();
+                        setPhase({ kind: "select" });
+                      }}
                       onConfirm={async (operator) => {
                         const provider = wallet.provider!;
                         let hash: string | null = null;
@@ -352,6 +358,7 @@ export default function RentPage(props: RentPageProps) {
                         try {
                           const out = await acceptRentalListing({
                             provider,
+                            review: rentAttempts.begin(),
                             account: wallet.signer!,
                             asset: { chainId, contractAddress, tokenId, openRentalId: result.nft.openRentalId ?? rental.id },
                             rental,
@@ -480,10 +487,10 @@ function ConfirmRent({
         I will be the operator of this LAND
       </label>
       <div className="shop-land-actions">
-        <Button type="submit" disabled={!priceMatches || !operatorValid}>
+        <Button size="md" type="submit" disabled={!priceMatches || !operatorValid}>
           Confirm
         </Button>
-        <Button variant="secondary" onClick={onCancel}>
+        <Button size="md" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
       </div>

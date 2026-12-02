@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 
-import type { BlogArticle, BlogCard } from "@dcl/one-ui/apps/sites/blog/blogModel";
+import type { BlogArticle, SitesBlogCard as BlogCard } from "@dcl/one-ui";
 
 import { FIRST_POST_BODY } from "../blog/cms.test-utils";
 import type { Place } from "../catalyst/schema";
@@ -269,6 +269,11 @@ describe("placesIndexToMarkdown", () => {
     expect(md).toContain("## Neon Arcade");
     expect(md).toContain("[View](/places/abc-123)");
     expect(md).not.toMatch(NO_HTML);
+  });
+
+  it("links a World to its World page by name", () => {
+    const md = placesIndexToMarkdown([makePlace({ id: "party.dcl.eth", title: "Party", world: true, world_name: "Party.dcl.eth" })]);
+    expect(md).toContain("[View](/places/world/party.dcl.eth)");
   });
 });
 

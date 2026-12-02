@@ -4,10 +4,11 @@
 //! database did not hold.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use parking_lot::Mutex;
 use sqlx::PgPool;
 use tokio::sync::{Semaphore, broadcast};
 
@@ -23,6 +24,9 @@ pub enum RenderOutcome {
 }
 
 const NOT_FOUND_TTL: Duration = Duration::from_secs(300);
+/// A render work directory older than this was left by a render that never
+/// cleaned up (its process was killed); far past any render's timeout.
+const STALE_WORKDIR_AGE: Duration = Duration::from_secs(60 * 60);
 const NOT_FOUND_MAX: usize = 65536;
 
 /// Bounded negative memo for profiles the resolver reported missing.
@@ -40,19 +44,18 @@ impl MissMemo {
     fn hit(&self, entity: &str) -> bool {
         self.map
             .lock()
-            .ok()
-            .and_then(|m| m.get(entity).copied())
+            .get(entity)
+            .copied()
             .is_some_and(|at| at.elapsed() < NOT_FOUND_TTL)
     }
 
     fn record(&self, entity: &str) {
-        if let Ok(mut m) = self.map.lock() {
-            if m.len() >= NOT_FOUND_MAX {
-                m.retain(|_, at| at.elapsed() < NOT_FOUND_TTL);
-            }
-            if m.len() < NOT_FOUND_MAX {
-                m.insert(entity.to_string(), Instant::now());
-            }
+        let mut m = self.map.lock();
+        if m.len() >= NOT_FOUND_MAX {
+            m.retain(|_, at| at.elapsed() < NOT_FOUND_TTL);
+        }
+        if m.len() < NOT_FOUND_MAX {
+            m.insert(entity.to_string(), Instant::now());
         }
     }
 }
@@ -83,6 +86,11 @@ impl RenderQueue {
         max_concurrent: usize,
         workdir_root: impl Into<std::path::PathBuf>,
     ) -> Self {
+        let workdir_root = workdir_root.into();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let root = workdir_root.clone();
+            runtime.spawn_blocking(move || sweep_stale_workdirs(&root, STALE_WORKDIR_AGE));
+        }
         Self {
             inner: Arc::new(Inner {
                 inflight: Mutex::new(HashMap::new()),
@@ -92,7 +100,7 @@ impl RenderQueue {
                 pool,
                 renderer,
                 content_base,
-                workdir_root: workdir_root.into(),
+                workdir_root,
             }),
         }
     }
@@ -106,7 +114,7 @@ impl RenderQueue {
         }
 
         let (leader, mut rx, tx) = {
-            let mut map = self.inner.inflight.lock().unwrap();
+            let mut map = self.inner.inflight.lock();
             if let Some(existing) = map.get(entity) {
                 (false, existing.subscribe(), existing.clone())
             } else {
@@ -164,10 +172,10 @@ impl RenderQueue {
             }
         };
 
-        let workdir =
-            self.inner
-                .workdir_root
-                .join(format!("render-{}-{}", entity, std::process::id()));
+        // Unique per render: every pod runs as process 1 and the in-flight
+        // guard is per process, so on a shared cache directory two processes
+        // rendering one entity would otherwise share, and delete, one directory.
+        let workdir = workdir_for(&self.inner.workdir_root, entity);
 
         let result = self
             .inner
@@ -226,11 +234,7 @@ struct InflightGuard {
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         {
-            let mut map = self
-                .inner
-                .inflight
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut map = self.inner.inflight.lock();
             map.remove(&self.entity);
         }
         let outcome = self
@@ -239,6 +243,41 @@ impl Drop for InflightGuard {
             .unwrap_or_else(|| RenderOutcome::Failed("render task aborted".into()));
         let _ = self.tx.send(outcome);
     }
+}
+
+/// A work directory no other render uses. Unique per render: every pod runs
+/// as process 1 and the in-flight guard is per process, so on a shared cache
+/// directory two processes rendering one entity would otherwise share, and
+/// delete, one directory.
+fn workdir_for(root: &std::path::Path, entity: &str) -> std::path::PathBuf {
+    root.join(format!("render-{entity}-{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// Removes `render-*` work directories older than `max_age`, which a killed
+/// render left behind (a random name is never reused, so nothing else would).
+/// Age keeps a render still running in another process safe. Best effort.
+fn sweep_stale_workdirs(root: &std::path::Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_string_lossy().starts_with("render-")
+            && entry.metadata().is_ok_and(|m| {
+                m.is_dir()
+                    && m.modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age >= max_age)
+            });
+        if stale && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, root = %root.display(), "removed abandoned render work directories");
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -274,6 +313,36 @@ mod tests {
     }
 
     #[test]
+    fn renders_of_one_entity_get_their_own_work_directories() {
+        let root = std::path::Path::new("/cache/.render-tmp");
+        assert_ne!(workdir_for(root, "bafy"), workdir_for(root, "bafy"));
+    }
+
+    #[test]
+    fn a_stale_work_directory_is_swept_and_a_fresh_one_kept() {
+        let root =
+            std::env::temp_dir().join(format!("render-sweep-{}", uuid::Uuid::new_v4().simple()));
+        let (old, fresh, other) = (
+            root.join("render-a-1"),
+            root.join("render-b-2"),
+            root.join("keep"),
+        );
+        for dir in [&old, &fresh, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let aged = std::time::SystemTime::now() - 2 * STALE_WORKDIR_AGE;
+        for dir in [&old, &other] {
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        }
+        assert_eq!(sweep_stale_workdirs(&root, STALE_WORKDIR_AGE), 1);
+        assert!(!old.exists() && fresh.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn miss_memo_remembers_recent_misses_only() {
         let memo = MissMemo::new();
         assert!(!memo.hit("a"));
@@ -282,7 +351,6 @@ mod tests {
         assert!(!memo.hit("b"));
         memo.map
             .lock()
-            .unwrap()
             .insert("old".into(), Instant::now() - NOT_FOUND_TTL * 2);
         assert!(!memo.hit("old"));
     }

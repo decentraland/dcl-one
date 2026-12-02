@@ -1,7 +1,7 @@
 import { availableParallelism } from 'node:os'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
-import { hudAliases } from './gallery/vite.config'
+import { hudAliases } from './gallery/hudBuild'
 
 export default defineConfig({
   plugins: [react()],
@@ -42,6 +42,8 @@ export default defineConfig({
           include: [
             'components/**/*.test.tsx',
             'apps/sites/**/*.test.{ts,tsx}',
+            'apps/shop/*.test.{ts,tsx}',
+            'apps/shop/preview/*.test.{ts,tsx}',
             'foundations/**/*.test.ts',
             'test/**/*.test.{ts,tsx}',
             'figma/review/test/**/*.dom.test.tsx',

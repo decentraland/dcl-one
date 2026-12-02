@@ -1,3 +1,5 @@
+-- Nonempty changed target projections advance worlds.index_revision in this transaction;
+-- replicas discover imports through the same marker as API and mirror writes.
 -- Imported worlds are local (mirror_source NULL). Columns upstream lacks
 -- (blocked_since, realm_name_override, preview_wearable_urns) are untouched.
 
@@ -38,6 +40,19 @@ DO $kept$ DECLARE n bigint; BEGIN
   SELECT count(*) INTO n FROM stage s WHERE NOT EXISTS (SELECT 1 FROM wcs_world_apply a WHERE a.name = s.name);
   IF n > 0 THEN RAISE NOTICE 'worlds-content-server/world: kept % worlds whose settings changed on the node', n;
   END IF; END $kept$;
+
+-- Keep the verified legacy URLs whose full digest cannot be converted to a raw CID.
+-- The source URL still resolves when the node's newer settings are kept.
+-- The shared storage collector lock protects the new references until the batch commits.
+SELECT pg_advisory_xact_lock_shared(6004511417961498435); -- storage::gc::STORE_LOCK_KEY
+INSERT INTO worlds.thumbnail_aliases (legacy_sha256, blob_cid)
+SELECT DISTINCT b.object_key, b.hash
+FROM stage s JOIN dcl_migration.blob_inventory b
+  ON b.source = 'worlds-content-server' AND b.object_key = s.thumbnail_hash
+WHERE b.object_key ~ '^[0-9a-f]{64}$' AND b.size > 256 * 1024 AND b.size <= 1024 * 1024
+ON CONFLICT (legacy_sha256) DO UPDATE SET mirror_expires_at = NULL
+WHERE worlds.thumbnail_aliases.blob_cid = EXCLUDED.blob_cid
+  AND worlds.thumbnail_aliases.mirror_expires_at IS NOT NULL;
 
 INSERT INTO worlds.worlds AS w (
     name, owner, access_type, access_secret_hash, access_nft, spawn_coordinates,

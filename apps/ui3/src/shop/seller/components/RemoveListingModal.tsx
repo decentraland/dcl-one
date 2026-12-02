@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import Button from "../../../atoms/Button";
+import { Button } from "@dcl/one-ui";
 import { shopPath } from "../../routes";
 import { useShopWallet } from "../../wallet/context";
 import { markListingCancelled } from "../../market/lib/dead-listings";
@@ -30,12 +30,12 @@ export function RemoveListing({ token }: { token: TokenRecord }) {
   const tradeId = token.listing?.tradeId ?? null;
 
   const cancel = (mode: CancelMode) =>
-    write.run(mode === "direct" ? "Confirm the cancellation in your wallet (you pay the gas)…" : "Confirm in your wallet (no gas needed)…", "Removed from sale.", async () => {
+    write.run(mode === "direct" ? "Confirm the cancellation in your wallet (you pay the gas)…" : "Confirm in your wallet (no gas needed)…", "Removed from sale.", async (_progress, review) => {
       let hash: string;
       if (tradeId) {
         const trade = await fetchTrade(tradeId);
         try {
-          hash = await cancelTrade({ provider: provider!, trade, mode });
+          hash = await cancelTrade({ provider: provider!, review, trade, mode });
         } catch (e) {
           if (e instanceof GaslessCancelFailedError) setGaslessFailed(true);
           throw e;
@@ -44,7 +44,7 @@ export function RemoveListing({ token }: { token: TokenRecord }) {
       } else {
         const [order] = await fetchLegacyOrders({ contractAddress: token.contractAddress, tokenId: token.tokenId, owner: token.owner });
         if (!order) throw new Error("This listing is already gone.");
-        hash = await cancelLegacyOrder({ provider: provider!, order });
+        hash = await cancelLegacyOrder({ provider: provider!, review, order });
       }
       patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "removed" });
       await qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -69,9 +69,9 @@ export function RemoveListing({ token }: { token: TokenRecord }) {
         <button type="button" className="seller-btn" disabled={write.busy} onClick={() => navigate(shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
           Cancel
         </button>
-        <button type="button" className="seller-btn seller-btn--primary" disabled={write.busy} onClick={() => void cancel(tradeId ? "gasless-only" : "direct")}>
+        <Button size="md" tone="danger" disabled={write.busy} onClick={() => void cancel(tradeId ? "gasless-only" : "direct")}>
           {write.busy ? "Removing…" : "Confirm"}
-        </button>
+        </Button>
       </div>
       <WriteStatus state={write.state} />
       {gaslessFailed ? (
@@ -94,9 +94,9 @@ function DisabledActions({ token }: { token: TokenRecord }) {
       <button type="button" className="seller-btn" onClick={() => navigate(shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId }))}>
         Cancel
       </button>
-      <button type="button" className="seller-btn seller-btn--primary" disabled>
+      <Button size="md" tone="danger" disabled>
         Confirm
-      </button>
+      </Button>
     </div>
   );
 }

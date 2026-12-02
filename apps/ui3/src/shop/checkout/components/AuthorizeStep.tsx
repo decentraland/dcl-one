@@ -3,9 +3,9 @@
 // the buyer's MANA and why, counted when a basket needs several ("1 of 2"). The grant runs inside the
 // buyer's click (wallets refuse unattributed wallet requests). A managed wallet never sees this.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import Button from "../../../atoms/Button";
+import { Button } from "@dcl/one-ui";
 import Modal from "../../../components/Modal";
 import { shortAddress } from "@shop/model/address";
 import { chainLabel } from "@shop/model/chain";
@@ -41,14 +41,26 @@ export default function AuthorizeStep({ auth, step, requiredWei, grant, onAuthor
   const [error, setError] = useState<string | null>(null);
   const spender = contractAt(auth.chainId, auth.spenderAddress);
   const spenderName = spender?.label ?? shortAddress(auth.spenderAddress);
+  // The grant waits on the wallet: what follows it is the step's callback as it is then, never the one the click saw, and
+  // nothing once the step is gone (its purchase moved on meanwhile).
+  const authorized = useRef(onAuthorized);
+  authorized.current = onAuthorized;
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   async function authorize() {
     setBusy(true);
     setError(null);
     try {
       await grant();
-      onAuthorized();
+      if (shown.current) authorized.current();
     } catch (e) {
+      if (!shown.current) return;
       setError(
         isRejection(e)
           ? "You declined the approval in your wallet."
@@ -96,10 +108,10 @@ export default function AuthorizeStep({ auth, step, requiredWei, grant, onAuthor
           </p>
         ) : null}
         <div className="shop-authorize__actions">
-          <Button variant="ghost" onClick={onCancel} disabled={busy}>
+          <Button size="md" variant="outline" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={() => void authorize()} disabled={busy} data-testid="authorize-step-action">
+          <Button size="md" onClick={() => void authorize()} disabled={busy} data-testid="authorize-step-action">
             {busy ? "Confirm in your wallet…" : "Approve"}
           </Button>
         </div>

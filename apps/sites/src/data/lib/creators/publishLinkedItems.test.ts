@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import './test/setup'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContractNetwork } from '@dcl/schemas'
 import {
   TEST_SIGNER,
@@ -11,6 +11,7 @@ import {
 } from './test/chain'
 import { BuilderServerError, type SlotsCheque } from './builder'
 import { CurationStatus, type Collection } from './collections'
+import type { IndexedThirdPartySlots } from './indexedThirdPartySlots'
 import { ItemType, type Item } from './items'
 import type { ItemCuration } from './linkedItemStatus'
 import {
@@ -489,7 +490,7 @@ describe('publishLinkedItems', () => {
     const publish = vi
       .fn<PublishLinkedDeps['publishLinkedItems']>()
       .mockRejectedValueOnce(INSUFFICIENT_SLOTS)
-      .mockRejectedValueOnce(serverError(401, 'Unauthorized'))
+      .mockRejectedValueOnce(serverError(403, 'Unauthorized'))
       .mockResolvedValueOnce(publishedResult)
     const deps = makeDeps({ publishLinkedItems: publish })
 
@@ -497,6 +498,54 @@ describe('publishLinkedItems', () => {
 
     expect(publish).toHaveBeenCalledTimes(3)
     expect(result.itemCurations).toEqual(publishedResult.itemCurations)
+  })
+
+  describe('and upstream builder-server does not list this run’s registration yet', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('should retry the publish on a Decentraland host, where upstream answers the 401', async () => {
+      vi.stubGlobal('location', { ...window.location, host: 'decentraland.zone' })
+      const publish = vi
+        .fn<PublishLinkedDeps['publishLinkedItems']>()
+        .mockRejectedValueOnce(serverError(401, 'Unauthorized'))
+        .mockResolvedValueOnce(publishedResult)
+      const deps = makeDeps({ publishLinkedItems: publish })
+
+      const result = await publishLinkedItems(makeParams(), deps)
+
+      expect(publish).toHaveBeenCalledTimes(2)
+      expect(result.itemCurations).toEqual(publishedResult.itemCurations)
+    })
+
+    it('should stop on a node, whose 401 only means the identity is unknown', async () => {
+      const publish = vi
+        .fn<PublishLinkedDeps['publishLinkedItems']>()
+        .mockRejectedValue(serverError(401, 'Unauthorized'))
+      const deps = makeDeps({ publishLinkedItems: publish })
+
+      const error = await failure(publishLinkedItems(makeParams(), deps))
+
+      expect(error.step).toBe('publish')
+      expect(publish).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it.each([
+    ['403', serverError(403, 'Unauthorized')],
+    ['401', serverError(401, 'Unauthorized')]
+  ])('should stop at a %s when the run registered nothing the registry could be missing', async (_case, refusal) => {
+    const publish = vi.fn<PublishLinkedDeps['publishLinkedItems']>().mockRejectedValue(refusal)
+    const deps = makeDeps({ publishLinkedItems: publish })
+
+    const error = await failure(
+      publishLinkedItems(
+        makeParams({ thirdParty: { ...thirdParty, published: true }, slots: { available: 3, registered: true } }),
+        deps
+      )
+    )
+
+    expect(error.step).toBe('publish')
+    expect(publish).toHaveBeenCalledTimes(1)
   })
 
   it('counts a pending-review conflict after a server failure as a publish that went through', async () => {
@@ -1121,6 +1170,44 @@ describe('getLinkedSlots', () => {
     expect(getLinkedSlots(2, 5, { registered: true, maxItems: 5 })).toEqual({ available: 2, registered: true })
     // A registration the server still reads as virtual.
     expect(getLinkedSlots(0, 0, { registered: true, maxItems: 3 })).toEqual({ available: 3, registered: true })
+  })
+
+  describe('when Catalyst is unavailable for a registered Polygon provider', () => {
+    let registry: { registered: boolean; maxItems: number }
+    let liveCapacity: { consumedSlots: number }
+
+    beforeEach(() => {
+      registry = { registered: true, maxItems: 12 }
+      liveCapacity = { consumedSlots: 4 }
+    })
+
+    it('should cap availability with the live registry balance', () => {
+      expect(getLinkedSlots(10, 12, registry, liveCapacity).available).toBe(8)
+    })
+  })
+
+  describe('when Catalyst indexes the provider', () => {
+    let indexed: IndexedThirdPartySlots
+
+    beforeEach(() => {
+      indexed = { maxItems: 10, availableSlots: 7 }
+    })
+
+    it('should honor Builder reservations that have yet to consume slots on-chain', () => {
+      expect(getLinkedSlots(1, 10, { registered: true, maxItems: 10 }, { consumedSlots: 3, indexed }).available).toBe(1)
+    })
+
+    describe('and a live purchase has yet to reach Catalyst', () => {
+      it('should count the extra slots without exceeding the on-chain balance', () => {
+        expect(getLinkedSlots(10, 12, { registered: true, maxItems: 12 }, { consumedSlots: 3, indexed }).available).toBe(9)
+      })
+    })
+
+    describe('and live purchases and consumption are both ahead of Catalyst', () => {
+      it('should subtract the slots consumed since the index checkpoint', () => {
+        expect(getLinkedSlots(10, 12, { registered: true, maxItems: 12 }, { consumedSlots: 4, indexed }).available).toBe(8)
+      })
+    })
   })
 })
 

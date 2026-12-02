@@ -51,8 +51,8 @@
 //! row is omitted from public galleries and its metadata answers 404.
 //! Its blobs answer 404 on the protected byte routes of the ONE store:
 //! the reel's `GET /api/files/{name}` (from `review_status`), the content server's
-//! `/contents/{hash}` at the root and under the worlds nest and the
-//! builder's `/contents/{hash}` (from `camera_reel.withheld_blobs`, written
+//! `/contents/{hash}` at the root and under the worlds nest (from
+//! `camera_reel.withheld_blobs`, written
 //! in the review's and the delete's transaction and mirrored into the shared
 //! in-memory `content::Denylist`, refilled at boot by
 //! [`State::load_withheld`]). A rejection withholds the row's hashes whatever
@@ -67,13 +67,13 @@
 //! (`?cursor=`) over the same order, `nextCursor` on the wire only when
 //! asked for.
 //!
-//! `GET /api/images/{name}` redirects whether or not the object exists.
+//! `GET /api/images/{name}` resolves UUID filename aliases against live photos.
 //! With no bucket origin configured, the target is `/api/files/{name}`,
 //! which resolves exact filename aliases and checks the underlying hash's
 //! denylist. With a configured bucket origin (an http(s) URL without
 //! credentials, query or fragment; anything else falls back to
-//! `/api/files`), redirects retain the requested filename without reading the
-//! database, and a hash the shared denylist withholds answers 404 instead.
+//! `/api/files`), redirects retain the requested filename after the SQL photo and
+//! blob authority checks. Deleted or rejected aliases and withheld hashes return 404.
 //! Point that origin at `/api/files` or configure its ingress to resolve
 //! filenames; a hash-only origin is insufficient. An external origin must
 //! enforce its own object availability; this process only controls local
@@ -97,13 +97,9 @@
 //! path, and the `x-original-path` the proxy sets when it ends with the
 //! route).
 //!
-//! `/metrics` exposes this router's request counts and latency histograms.
-//! Scrapes require `CAMERA_REEL_METRICS_BEARER_TOKEN`; an unset token fails closed.
+//! Request counts and latency are exposed by the host process under the camera-reel component.
 //! Documentation and Swagger UI assets are served locally under `/api/docs`.
 
-// The crates this one builds on, under their module names (AGENTS.md).
-#[cfg(test)]
-pub(crate) use catalyst_builder as builder;
 pub(crate) use catalyst_content as content;
 pub(crate) use catalyst_jobs as jobs;
 pub(crate) use catalyst_shared as shared;
@@ -165,8 +161,6 @@ pub struct Settings {
     pub admin_token: Option<String>,
     /// `CREATE_WRITES_ENABLED`.
     pub writes_enabled: bool,
-    /// Protects the service metrics endpoint; an unset token refuses scrapes.
-    pub metrics_bearer_token: Option<String>,
     /// Successful world-name lookup cache lifetime (`PLACES_CACHE_TTL_SECONDS`).
     pub places_cache_ttl_seconds: u64,
     /// Maximum world-name lookup cache entries (`PLACES_CACHE_MAX_SIZE`).
@@ -181,7 +175,6 @@ impl Settings {
             max_images_per_user: DEFAULT_MAX_IMAGES_PER_USER,
             admin_token: None,
             writes_enabled: false,
-            metrics_bearer_token: None,
             places_cache_ttl_seconds: DEFAULT_PLACES_CACHE_TTL_SECONDS,
             places_cache_max_size: DEFAULT_PLACES_CACHE_MAX_SIZE,
         }
@@ -198,10 +191,10 @@ pub struct State {
     /// `/api/images/{hash}` included.
     pub denylist: Arc<Denylist>,
     eip1654: Option<Arc<dyn Eip1654Validator>>,
-    metrics: http::Metrics,
     /// Keep a committed camera verdict and its shared in-memory projection in
     /// the same order across upload finalization, deletion and moderation.
     blob_verdict: tokio::sync::Mutex<()>,
+    withheld_revision: std::sync::atomic::AtomicI64,
 }
 
 pub type SharedState = Arc<State>;
@@ -231,29 +224,50 @@ impl State {
             storage,
             denylist,
             eip1654,
-            metrics: http::Metrics::default(),
             blob_verdict: tokio::sync::Mutex::new(()),
+            withheld_revision: std::sync::atomic::AtomicI64::new(-1),
         }
     }
 
-    /// Fills the shared denylist from `camera_reel.withheld_blobs`; `serve`
-    /// runs it once before listening, so a restart keeps every rejected and
-    /// deleted photo's bytes off the content routes. Returns the count.
+    /// Load at startup, then probe a scalar revision on each replica follower.
+    /// Retained deleted-photo hashes are scanned only after a committed change.
     pub async fn load_withheld(&self) -> Result<usize, sqlx::Error> {
-        let hashes = self.db.withheld_hashes().await?;
-        for hash in &hashes {
-            self.denylist.add(hash);
+        let _reload = self.denylist.camera_reload.lock().await;
+        let revision = self.db.withheld_revision().await?;
+        if revision
+            == self
+                .withheld_revision
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(self.denylist.camera_len());
         }
-        Ok(hashes.len())
+        let hashes = self.db.withheld_hashes().await?;
+        let count = hashes.len();
+        self.denylist.set_camera(hashes);
+        self.withheld_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(count)
     }
 
-    /// Mirrors what a review or delete wrote to `withheld_blobs`.
-    pub(crate) fn apply_verdict(&self, verdict: &db::BlobVerdict) {
-        for hash in &verdict.withheld {
-            self.denylist.add(hash);
+    /// Re-read only the mutation's hashes under the projection reload gate. A
+    /// delayed callback cannot reinstall an older committed verdict. Leave the
+    /// full-set revision unacknowledged so the follower observes other writers.
+    pub(crate) async fn apply_verdict(&self, verdict: &db::BlobVerdict) {
+        let hashes: Vec<String> = verdict
+            .withheld
+            .iter()
+            .chain(&verdict.released)
+            .cloned()
+            .collect();
+        if hashes.is_empty() {
+            return;
         }
-        for hash in &verdict.released {
-            self.denylist.remove(hash);
+        let _reload = self.denylist.camera_reload.lock().await;
+        match self.db.withheld_among(&hashes).await {
+            Ok(withheld) => {
+                self.denylist.update_camera(&hashes, withheld);
+            }
+            Err(error) => tracing::warn!(%error, "camera moderation projection reload failed"),
         }
     }
 
@@ -285,7 +299,8 @@ impl State {
     }
 
     /// The verified signer of a write; every refusal is 401, a request a
-    /// scene signed included.
+    /// scene signed included, except a contract-wallet check the client
+    /// source's budget refused (429).
     pub async fn require_auth(
         &self,
         headers: &HeaderMap,
@@ -301,6 +316,9 @@ impl State {
         .await
         .map_err(|e| {
             tracing::debug!(error = %e, "auth chain verification failed");
+            if matches!(e, SignedFetchError::RateLimited) {
+                return ApiError::TooManyRequests(e.to_string());
+            }
             ApiError::SignedFetchUnauthorized
         })
     }
@@ -428,24 +446,18 @@ pub fn router(state: SharedState) -> Router {
     let router = Router::new()
         .route("/health", get(health))
         .route("/health/live", get(health))
-        .route(
-            "/metrics",
-            get(http::metrics).head(|| async { axum::http::StatusCode::NOT_FOUND }),
-        )
         .nest("/api", api)
         .merge(admin)
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(state.clone());
-    let router = router
-        .layer(axum::middleware::from_fn(http::cors))
-        .layer(axum::middleware::from_fn_with_state(state, http::observe));
+        .with_state(state)
+        .layer(axum::middleware::from_fn(http::cors));
     Router::new()
         .fallback_service(
             tower::ServiceBuilder::new()
                 .map_request(http::routing_request)
-                .service(router),
+                .service(dcl_metrics::http::component(router, "camera-reel")),
         )
         .layer(axum::middleware::map_response(without_allow))
 }

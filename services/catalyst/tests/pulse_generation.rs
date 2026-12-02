@@ -1,9 +1,182 @@
 //! Deployment control metadata is independent of Pulse's in-memory assignment ledger.
-#[path = "support/db.rs"]
-mod db;
-#[path = "support/gate.rs"]
-mod gate;
+#[cfg(unix)]
+#[path = "support/auth.rs"]
+mod auth;
+use crate::db;
+use crate::gate;
 use catalyst::comms::interfaces::PulseGeneration;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pulse_process_disconnects_enet_peers_on_unix_signals() {
+    use catalyst::comms::protocol::pulse::decentraland::pulse::{
+        ClientMessage, HandshakeRequest, ServerMessage, client_message, server_message,
+    };
+    use catalyst::comms::pulse::{
+        handshake::build_signed_fetch_payload,
+        transport::{Event, Host, HostConfig, Packet},
+    };
+    use prost::Message as _;
+    use std::{net::TcpListener, path::PathBuf, process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        process::Command,
+        time::{Instant, timeout, timeout_at},
+    };
+
+    struct ReplayFiles(PathBuf);
+    impl Drop for ReplayFiles {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("replay-journal.lock"));
+            let _ = std::fs::remove_file(self.0.with_extension("replay-journal.tmp"));
+        }
+    }
+
+    gate::required_database_in_ci();
+    let Some(url) = catalyst::db::scratch::url().await else {
+        return;
+    };
+    let audience = format!("pulse-signal-test-{}", uuid::Uuid::new_v4());
+    let replay = ReplayFiles(std::env::temp_dir().join(format!("{audience}.tsv")));
+    let bans = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bans_url = format!("http://{}/bans", bans.local_addr().unwrap());
+    for signal in ["-TERM", "-INT"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_catalyst"))
+            .arg("pulse")
+            .env_clear()
+            .env("DATABASE_URL", &url)
+            .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", &audience)
+            .env("COMMS_MODERATOR_TOKEN", "pulse-test")
+            .env("PULSE_BANS_URL", &bans_url)
+            .env("PULSE_BIND", "127.0.0.1:0")
+            .env("PULSE_METRICS_BIND", "127.0.0.1:0")
+            .env("PULSE_REPLAY_STATE_PATH", &replay.0)
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let bind = timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.contains("listening (enet)") {
+                    return line
+                        .split_ascii_whitespace()
+                        .find_map(|field| field.strip_prefix("local="))
+                        .expect("Pulse did not log its bound ENet address")
+                        .parse()
+                        .unwrap();
+                }
+            }
+            panic!("Pulse exited before starting its ENet listener");
+        })
+        .await
+        .expect("Pulse startup timed out");
+        let stdout_drain = tokio::spawn(async move {
+            tokio::io::copy(&mut lines.into_inner(), &mut tokio::io::sink()).await
+        });
+
+        let mut client = Host::bind(HostConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_peers: 1,
+            channel_limit: 3,
+        })
+        .await
+        .unwrap();
+        let peer = client.connect(bind, 3).unwrap();
+        timeout(Duration::from_secs(10), async {
+            while !matches!(client.service().await.unwrap(), Some(Event::Connect { .. })) {}
+        })
+        .await
+        .expect("client did not connect to Pulse");
+
+        let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+        let metadata = r#"{"signer":"dcl:explorer"}"#;
+        let payload = build_signed_fetch_payload("connect", "/", &timestamp, metadata);
+        let chain = auth::signed_chain(&payload).await;
+        let auth_chain = serde_json::to_vec(&serde_json::json!({
+            "x-identity-auth-chain-0": serde_json::to_string(&chain[0]).unwrap(),
+            "x-identity-auth-chain-1": serde_json::to_string(&chain[1]).unwrap(),
+            "x-identity-timestamp": timestamp,
+            "x-identity-metadata": metadata,
+        }))
+        .unwrap();
+        let request = ClientMessage {
+            message: Some(client_message::Message::Handshake(HandshakeRequest {
+                auth_chain,
+                ..Default::default()
+            })),
+        };
+        client
+            .send(peer, Packet::reliable(0, request.encode_to_vec()))
+            .await
+            .unwrap();
+        client.flush();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                match client.service().await.unwrap() {
+                    Some(Event::Receive { packet, .. }) => {
+                        let response = ServerMessage::decode(packet.data).unwrap();
+                        if let Some(server_message::Message::Handshake(handshake)) =
+                            response.message
+                        {
+                            assert!(
+                                handshake.success,
+                                "Pulse refused the test login: {handshake:?}"
+                            );
+                            return;
+                        }
+                    }
+                    Some(Event::Disconnect { .. }) => panic!("Pulse disconnected before login"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("Pulse did not complete the test login");
+        let wire_deadline = Instant::now() + Duration::from_secs(2);
+        assert!(
+            Command::new("kill")
+                .args([signal, &pid.to_string()])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        let (received_notice, status, drained) = tokio::join!(
+            async {
+                timeout_at(wire_deadline, async {
+                    while !matches!(
+                        client.service().await.unwrap(),
+                        Some(Event::Disconnect { .. })
+                    ) {}
+                })
+                .await
+                .is_ok()
+                    && Instant::now() < wire_deadline
+            },
+            timeout(Duration::from_secs(10), child.wait()),
+            timeout(Duration::from_secs(10), stdout_drain),
+        );
+        let status = status.expect("Pulse did not shut down").unwrap();
+        drained
+            .expect("Pulse stdout did not close")
+            .expect("Pulse stdout reader task failed")
+            .expect("could not drain Pulse stdout");
+        assert!(
+            status.success(),
+            "Pulse exited after {signal} with {status}"
+        );
+        assert!(
+            received_notice,
+            "the ENet peer did not disconnect after {signal}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn generation_is_exclusive_monotonic_and_does_not_persist_assignments() {
@@ -740,4 +913,73 @@ async fn current_view_retains_exact_predecessor_until_reseed_and_reclaims_absent
     current.close().await;
     drop((first, current, fence));
     db.teardown().await;
+}
+
+/// Two deployments on one database with the same audience hold different
+/// locks, as their fleet jobs do; within one namespace the lease is exclusive.
+#[tokio::test]
+async fn generation_lease_is_taken_in_the_deployment_lease_namespace() {
+    gate::required_database_in_ci();
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let settings = |namespace: &str| catalyst::jobs::LeaseSettings {
+        namespace: namespace.into(),
+        ..Default::default()
+    };
+    let acquire = |namespace: &'static str| {
+        catalyst::pulse_generation::HeldPulseGeneration::acquire_with(
+            db.pool.clone(),
+            "namespace-test".into(),
+            settings(namespace),
+        )
+    };
+    let blue = acquire("blue").await.unwrap();
+    assert!(acquire("blue").await.is_err(), "one holder in a namespace");
+    let green = acquire("green").await.unwrap();
+    assert!(
+        green.binding().epoch > blue.binding().epoch,
+        "the row's epoch still orders the two"
+    );
+    blue.close().await;
+    green.close().await;
+}
+
+#[test]
+fn pulse_reads_the_lease_settings_of_the_deployment_from_its_environment() {
+    use catalyst::pulse_generation::lease_settings;
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    };
+    let defaults = lease_settings(env(&[])).unwrap();
+    assert_eq!(defaults.namespace, "catalyst");
+    assert_eq!(defaults.keepalive, std::time::Duration::from_secs(5));
+    assert_eq!(defaults.poll, std::time::Duration::from_secs(15));
+    let blank = lease_settings(env(&[
+        ("JOB_LEASE_NAMESPACE", " "),
+        ("JOB_LEASE_POLL_MS", ""),
+    ]));
+    assert_eq!(blank.unwrap().namespace, "catalyst");
+    let set = lease_settings(env(&[
+        ("JOB_LEASE_NAMESPACE", "blue"),
+        ("JOB_LEASE_KEEPALIVE_MS", "3000"),
+        ("JOB_LEASE_POLL_MS", "6000"),
+    ]))
+    .unwrap();
+    assert_eq!(set.namespace, "blue");
+    assert_eq!(set.keepalive, std::time::Duration::from_secs(3));
+    assert_eq!(set.poll, std::time::Duration::from_secs(6));
+    for refused in [
+        &[("JOB_LEASE_KEEPALIVE_MS", "500")][..],
+        &[("JOB_LEASE_KEEPALIVE_MS", "fast")][..],
+        &[("JOB_LEASE_POLL_MS", "1000")][..],
+    ] {
+        let refused: &'static [(&str, &str)] = refused;
+        assert!(lease_settings(env(refused)).is_err(), "{refused:?}");
+    }
 }
