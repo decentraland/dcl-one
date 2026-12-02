@@ -1,18 +1,18 @@
+import type { Output } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/actions'
 import {
   matchesTailFilters,
-  Output,
   runExecutions,
   runLogs,
   runMetrics
 } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/actions'
-import { InsightsClient } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/client'
+import type { InsightsClient } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/client'
 import {
   formatLogEntry,
   formatTable,
   formatValue,
   sparkline
 } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/format'
-import { LogEntry, MetricSeries } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
+import type { LogEntry, MetricSeries } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/types'
 
 function logEntry(id: string, message: string, overrides: Partial<LogEntry> = {}): LogEntry {
   return {

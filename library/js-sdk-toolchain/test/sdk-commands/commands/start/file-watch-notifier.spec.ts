@@ -3,7 +3,8 @@ import os from 'os'
 import path from 'path'
 import ignore from 'ignore'
 import { dclIgnored } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/file-watch-notifier'
-import chokidar, { FSWatcher } from 'chokidar'
+import type { FSWatcher } from 'chokidar'
+import chokidar from 'chokidar'
 import { WsSceneMessage } from '@dcl/protocol/out-js/decentraland/sdk/development/local_development.gen'
 import { wireFileWatcherToWebSockets } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/file-watch-notifier'
 import { sceneUpdateClients } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/routes'
@@ -116,38 +117,34 @@ describe('preview ws hot-reload contract (file-watch-notifier)', () => {
     await writeFile(path.join(projectRoot, 'asset.bin'), 'payload')
   }
 
-  it(
-    'broadcasts binary WsSceneMessage first, then the legacy "update" and SCENE_UPDATE text frames',
-    async () => {
-      const { client, frames } = makeFakeClient()
-      sceneUpdateClients.add(client)
+  it('broadcasts binary WsSceneMessage first, then the legacy "update" and SCENE_UPDATE text frames', async () => {
+    const { client, frames } = makeFakeClient()
+    sceneUpdateClients.add(client)
 
-      await wire()
-      await waitFor(() => frames.length >= 3, DEBOUNCE_MS * 2 + 5000)
+    await wire()
+    await waitFor(() => frames.length >= 3, DEBOUNCE_MS * 2 + 5000)
 
-      const [first, second, third] = frames
+    const [first, second, third] = frames
 
-      // 1) new protocol: binary frame, decodable as WsSceneMessage, carrying
-      // the b64 sceneId derived from the project root
-      expect(first.binary).toBe(true)
-      const decoded = WsSceneMessage.decode(first.data as Uint8Array)
-      expect(decoded.message).toEqual({ $case: 'updateScene', updateScene: { sceneId: expectedSceneId } })
-      // the sceneId is the documented "b64-..." encoding derived from the project root
-      expect(expectedSceneId).toMatch(/^b64-/)
-      expect(Buffer.from(expectedSceneId.slice('b64-'.length), 'base64').toString('utf-8')).toContain(projectRoot)
+    // 1) new protocol: binary frame, decodable as WsSceneMessage, carrying
+    // the b64 sceneId derived from the project root
+    expect(first.binary).toBe(true)
+    const decoded = WsSceneMessage.decode(first.data as Uint8Array)
+    expect(decoded.message).toEqual({ $case: 'updateScene', updateScene: { sceneId: expectedSceneId } })
+    // the sceneId is the documented "b64-..." encoding derived from the project root
+    expect(expectedSceneId).toMatch(/^b64-/)
+    expect(Buffer.from(expectedSceneId.slice('b64-'.length), 'base64').toString('utf-8')).toContain(projectRoot)
 
-      // 2) legacy protocol, frame A: the bare TEXT string "update".
-      // Bevy clients key their reload on exactly this frame.
-      expect(second.binary).toBe(false)
-      expect(second.data).toBe('update')
+    // 2) legacy protocol, frame A: the bare TEXT string "update".
+    // Bevy clients key their reload on exactly this frame.
+    expect(second.binary).toBe(false)
+    expect(second.data).toBe('update')
 
-      // 3) legacy protocol, frame B: the SCENE_UPDATE JSON TEXT frame
-      expect(third.binary).toBe(false)
-      expect(JSON.parse(third.data as string)).toEqual({
-        type: 'SCENE_UPDATE',
-        payload: { sceneId: expectedSceneId, sceneType: 'scene' }
-      })
-    },
-    20000
-  )
+    // 3) legacy protocol, frame B: the SCENE_UPDATE JSON TEXT frame
+    expect(third.binary).toBe(false)
+    expect(JSON.parse(third.data as string)).toEqual({
+      type: 'SCENE_UPDATE',
+      payload: { sceneId: expectedSceneId, sceneType: 'scene' }
+    })
+  }, 20000)
 })

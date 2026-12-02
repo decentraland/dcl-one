@@ -2,11 +2,12 @@ import { execFileSync } from 'child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
-import { AuthChain, Authenticator, AuthLinkType } from '@dcl/crypto'
+import type { AuthChain } from '@dcl/crypto'
+import { Authenticator, AuthLinkType } from '@dcl/crypto'
 import { ethSign } from '@dcl/crypto/dist/crypto'
 import { hexToBytes } from 'eth-connect'
 import { createFsComponent } from '../../../../packages/@dcl/sdk-commands/src/components/fs'
-import { IFileSystemComponent } from '../../../../packages/@dcl/sdk-commands/src/components/fs'
+import type { IFileSystemComponent } from '../../../../packages/@dcl/sdk-commands/src/components/fs'
 import {
   createEphemeralIdentity,
   getInsightsSessionMessage,
