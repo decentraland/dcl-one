@@ -468,7 +468,7 @@ async fn evict_corrupt_entity_file_locked(
                     it was kept and a later retry will re-check it");
         }
     };
-    // A staging-style name: never addressable, and swept at the next start if this process dies.
+    // A staging-style name: never addressable, and reclaimed by the leased sweep if this process dies.
     let aside = path.with_file_name(format!(
         "{entity_id}.evict-{}.tmp",
         uuid::Uuid::new_v4().simple()
@@ -495,7 +495,7 @@ async fn settle_moved_entity_file(
         .map(|bytes| verify_cached_entity(&bytes, entity_id));
     if matches!(verified, Ok(CachedEntityVerification::Mismatch)) {
         if let Err(e) = tokio::fs::remove_file(aside).await {
-            // Not addressable under its moved name; the startup sweep removes it.
+            // Not addressable under its moved name; the leased staging sweep removes it.
             warn!(entity_id, error = %e, "the moved corrupt entity file was not unlinked");
         }
         metrics::corrupt_entity_file_evicted();
