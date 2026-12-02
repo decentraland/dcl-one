@@ -523,9 +523,10 @@ pub(super) async fn list(
     }
     let _slot = read_slot(&state.sales_pages_slots)?;
     let (mut snap, nets) = snapshot(state, f.network).await?;
-    if f.categories
-        .iter()
-        .any(|c| matches!(c.as_str(), "wearable" | "emote"))
+    if f.seller.is_some()
+        || f.categories
+            .iter()
+            .any(|c| matches!(c.as_str(), "wearable" | "emote"))
     {
         require_metadata(&mut snap, nets, "items", Source::ItemsMirror).await?;
         if nets.contains(&ChainNet::Ethereum) && f.categories.iter().any(|c| c == "wearable") {
@@ -705,23 +706,12 @@ pub(super) async fn volume(
         key,
         snap.expires_at,
         async {
-            let (sales, volume, creators_earnings, dao_earnings, incomplete): (
-                i64,
-                String,
-                String,
-                String,
-                bool,
-            ) = sales_query!(nets, "volume.sql")
-                .bind(from_ms / 1000)
-                .fetch_one(&mut *snap.transaction)
-                .await
-                .map_err(db_error)?;
-            if incomplete {
-                return Err(unavailable(
-                    Source::SalesIndex,
-                    "the requested volume contains an unresolved payment split",
-                ));
-            }
+            let (sales, volume, creators_earnings, dao_earnings): (i64, String, String, String) =
+                sales_query!(nets, "volume.sql")
+                    .bind(from_ms / 1000)
+                    .fetch_one(&mut *snap.transaction)
+                    .await
+                    .map_err(db_error)?;
             Ok(super::rankings::VolumeData {
                 sales,
                 volume,

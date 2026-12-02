@@ -18,7 +18,7 @@ use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trad
 use crate::chain_index::rpc::Rpc;
 
 // The input decoder version is independent of how public sales are derived.
-pub(super) const PUBLICATION_VERSION: i32 = 4;
+pub(super) const PUBLICATION_VERSION: i32 = 5;
 
 fn venue_query(
     net: ChainNet,
@@ -91,7 +91,7 @@ impl Inputs {
     }
 
     fn reusable_prefix(&self, marker: &Marker) -> Option<i64> {
-        if !matches!(marker.input_version, 1 | 2 | 3 | PUBLICATION_VERSION)
+        if !matches!(marker.input_version, 1..=PUBLICATION_VERSION)
             || marker.input_epochs.get(..self.rows.len()) != self.epochs().get(..self.rows.len())
             || marker.input_revisions.len() < self.rows.len()
         {
@@ -110,7 +110,7 @@ impl Inputs {
     }
 
     fn covers(&self, marker: &Marker) -> bool {
-        matches!(marker.input_version, 1 | 2 | 3 | PUBLICATION_VERSION)
+        matches!(marker.input_version, 1..=PUBLICATION_VERSION)
             && marker.input_epochs.starts_with(&self.epochs())
             && marker.input_revisions.starts_with(&self.revisions())
             && marker.late_collections == self.late_collections
@@ -633,6 +633,20 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         )).bind(net.db_name()).fetch_all(&mut *tx).await?;
         days.extend(repair_days);
     }
+    let upgrading_sellers = previous.as_ref().is_some_and(|m| m.input_version < 5);
+    if upgrading_sellers {
+        // Only trade bids can change seller. Republish their account and
+        // first-purchase relationships together with the version fence.
+        let bid_days = sqlx::query_scalar::<_, i64>(
+            "SELECT DISTINCT e.block_time/86400*86400
+            FROM shop.sale_asset a JOIN shop.sale_execution e USING(network,block_number,log_index)
+            WHERE a.network=$1 AND a.kind='bid' AND e.kind='trade' AND a.price>0",
+        )
+        .bind(net.db_name())
+        .fetch_all(&mut *tx)
+        .await?;
+        days.extend(bid_days);
+    }
     let upgrading_prices = previous
         .as_ref()
         .is_some_and(|marker| matches!(marker.input_version, 1..=3));
@@ -674,7 +688,8 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
             SELECT k.ctid AS id, (
                 SELECT min(e.block_time)/86400*86400 FROM shop.sale_asset a
                 JOIN shop.sale_execution e USING(network,block_number,log_index)
-                WHERE (a.network,a.buyer,a.seller,a.contract_address,a.currency)=
+                CROSS JOIN LATERAL shop.sale_seller(e.kind,a.kind,a.seller,a.network,a.block_number,a.log_index,a.currency) seller
+                WHERE (a.network,a.buyer,seller.address,a.contract_address,a.currency)=
                       (k.network,k.buyer,k.seller,k.contract_address,k.currency)
                   AND a.item_id IS NOT DISTINCT FROM k.item_id AND a.price>0
                   AND (e.kind<>'trade' OR NOT EXISTS (SELECT FROM shop.sale_asset other WHERE
@@ -784,6 +799,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     // prefix and a newly restored publication invalidate those results.
     let replace_generation = !same_history
         || upgrading_prices
+        || upgrading_sellers
         || corrected_creators
         || corrected_payments
         || corrected_buyers
