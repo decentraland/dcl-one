@@ -340,8 +340,7 @@ async fn dead_reclaims(
 
 /// The number of otherwise retryable reclaims released as dead that name
 /// another escrow than the configured one, as this process last logged it.
-static FOREIGN_RECLAIMS_LOGGED: std::sync::atomic::AtomicI64 =
-    std::sync::atomic::AtomicI64::new(0);
+static FOREIGN_RECLAIMS_LOGGED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Logs the reclaims released as dead that name another escrow than the
 /// configured one: the retry never selects them (a reclaim is sent only to
