@@ -485,7 +485,7 @@
   },
   "apps/sites/src/features/shop/names/names.css": {
     "primitives": 0,
-    "tokens": 26
+    "tokens": 20
   },
   "apps/sites/src/features/social/report/ReportForm.module.css": {
     "primitives": 0,
