@@ -1288,9 +1288,9 @@ index (`place_creator_idx`, `place_metadata_creator_idx`,
 `place_raw_creator_idx`), so the filter is a BitmapOr of three index scans.
 With `only_served_creator=true`, `GET /api/places` keeps the column leg alone:
 one equality probe of `place_creator_idx` per request, sent by the sites tip
-screen once per tip shown. A wallet's own places are few, so the probe returns
-a handful of rows however many scenes name that wallet in their metadata. The
-parameter adds no index and no write.
+screen once per tip shown. The probe returns only the rows whose column is
+that wallet, however many scenes name it in their metadata. The parameter adds
+no index and no write.
 
 ## Community place ids
 
