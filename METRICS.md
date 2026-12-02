@@ -1221,3 +1221,17 @@ A PostgreSQL fixture contained 200,000 Polygon account-day rows across 365 UTC d
 | First 96 successful orders in a 250,000-block window | Primary key scan filtered 4,704 events in 0.313 ms | The partial order index returned 96 rows in 0.108 ms |
 
 These measurements cover the SQL lookups. Receipt RPC time and production replay throughput remain unmeasured.
+
+## Category-filtered sales pages
+
+PostgreSQL 17.6 held 307,988 synthetic sales (280,425 Polygon, 27,563 Ethereum) with 9,560 Ethereum v1 resales across 42 contracts. The 307,982 classified assets included 68,156 emotes, all on Polygon. The original shallow wearable query sorted 221,823 rows for 24. With 389 intervening transfers per v1 Issue, the original cold first-sale query took 15.415 s and read 227,577 PostgreSQL blocks. The fixture models the distribution and transfer history. Live data supplied the network totals.
+
+The chronological early-stop alternative took 28.9 ms and 2,441 shared block reads for 24 wearables on the shallow fixture, and 381.9 ms and 5,586 reads for an empty Ethereum emote page on the deep fixture. With published keys, a real HTTP GET to the Shop router returned the following results. Each sample started a new server and HTTP client after stopping the isolated database, evicting its database files from the OS cache, checking zero resident pages, and restarting PostgreSQL with 128 MiB of shared buffers. Times include the connection, readiness checks, page, total, JSON encoding and reading the complete response over TCP loopback.
+
+| `GET /shop-api/v1/sales?first=24` | HTTP | Rows | Total | Cold elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| `category=wearable`, both networks | 200 | 24 | 5,000 | 65.9 ms |
+| `category=emote&network=ETHEREUM` | 200 | 0 | 0 | 45.4 ms |
+| `category=wearable`, both networks, independent restart | 200 | 24 | 5,000 | 52.4 ms |
+
+Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.

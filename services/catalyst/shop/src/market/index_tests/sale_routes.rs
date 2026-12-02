@@ -1278,6 +1278,17 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
         .unwrap();
     // With the catalogue published, a missing Issue still leaves attribution
     // unresolved for an item creator who does not own the collection.
+    crate::market::category_jobs::refresh(&db.pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    let classified: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM shop.sale_category
+        WHERE network='ethereum' AND category='wearable')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(classified);
     let v1_wearables =
         format!("/v1/sales?network=ETHEREUM&contractAddress={CARL}&tokenId=42&category=wearable");
     let (code, wearable) = get_json(&app, &v1_wearables).await;
@@ -1625,6 +1636,24 @@ async fn sales_category_pages_count_only_classified_rows() {
     )
     .await;
 
+    crate::market::category_jobs::refresh(&db.pool, net)
+        .await
+        .unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM shop.sale_category WHERE network='matic'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 2);
+    let priced = "/v1/sales?network=MATIC&category=wearable&category=emote&category=emote&sortBy=most_expensive&first=1";
+    let (code, first_price) = get_json(&app, priced).await;
+    assert_eq!(code, StatusCode::OK, "{first_price}");
+    assert_eq!(first_price["total"], 2);
+    let (_, second_price) = get_json(&app, &format!("{priced}&skip=1")).await;
+    assert!(
+        first_price["data"][0]["id"].as_str().unwrap()
+            < second_price["data"][0]["id"].as_str().unwrap()
+    );
     let base = format!("/v1/sales?network=MATIC&contractAddress={DAVE}&first=1");
     for (filter, total, item) in [
         ("&category=wearable", 1, "1"),
@@ -1652,6 +1681,79 @@ async fn sales_category_pages_count_only_classified_rows() {
     assert_eq!(code, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2);
     assert_eq!(page["data"][0]["itemId"], "2");
+    // Metadata corrected between ticks is visible in the same sales snapshot.
+    // Once published, its key replaces the prior category exactly once.
+    sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic' AND item_id=1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (_, pending) = get_json(&app, &format!("{base}&category=emote")).await;
+    assert_eq!(pending["total"], 3);
+    crate::market::category_jobs::refresh(&db.pool, net)
+        .await
+        .unwrap();
+    let (_, indexed) = get_json(&app, &format!("{base}&category=emote")).await;
+    assert_eq!(pending, indexed);
+    sqlx::query("DELETE FROM shop.sale_execution WHERE network='matic' AND log_index=3")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (_, rewound) = get_json(&app, &format!("{base}&category=emote")).await;
+    assert_eq!(rewound["total"], 2);
+    crate::market::category_jobs::refresh(&db.pool, net)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, &format!("{base}&category=emote")).await.1,
+        rewound
+    );
+
+    // A rolling writer may stage positions above the visible prefix. Only an
+    // unprocessed change at or below this snapshot can affect the category.
+    sqlx::query(
+        "INSERT INTO shop.sale_category_dirty(network,block_number,log_index)
+        SELECT 'matic',101,n FROM generate_series(1,129) n",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        get_json(&app, &format!("{base}&category=emote")).await.1,
+        rewound
+    );
+    sqlx::query(
+        "INSERT INTO shop.sale_category_dirty(network,block_number,log_index)
+        SELECT 'matic',99,n FROM generate_series(1,129) n",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (code, _) = get_json(&app, &format!("{base}&category=emote")).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(get_json(&app, &base).await.0, StatusCode::OK);
+    crate::market::category_jobs::refresh(&db.pool, net)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, &format!("{base}&category=emote")).await.1,
+        rewound
+    );
+    sqlx::query("TRUNCATE shop.sale_asset")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, &format!("{base}&category=emote")).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    crate::market::category_jobs::refresh(&db.pool, net)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, &format!("{base}&category=emote")).await.1,
+        json!({"data":[],"total":0})
+    );
+
     db.drop().await;
 }
 
@@ -2459,7 +2561,8 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     // and BOB for the Polygon mints, including those CARL signed for them.
     let (code, daily) = get_json(&app, "/v1/rankings/creators/day?sortBy=most_sales").await;
     assert_eq!(code, StatusCode::OK, "{daily}");
-    let alice_daily = json!({"id":ALICE,"sales":3,"earned":"120","uniqueCollectors":2,"collections":3});
+    let alice_daily =
+        json!({"id":ALICE,"sales":3,"earned":"120","uniqueCollectors":2,"collections":3});
     assert_eq!(daily["data"], json!([alice_daily, bob]));
     let (code, counts) = get_json(&app, &count_path).await;
     assert_eq!(code, StatusCode::OK, "{counts}");

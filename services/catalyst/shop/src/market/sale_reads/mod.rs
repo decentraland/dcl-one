@@ -28,7 +28,13 @@ macro_rules! sales_query {
         sales_query!(@query $nets, ", scoped_assets AS NOT MATERIALIZED (SELECT * FROM shop.sale_asset)"; $($path),+)
     };
     (@query $nets:expr, $scope:expr; $($path:literal),+) => {
-        sqlx::query_as(concat!(include_str!("seller_evidence.sql"), $scope, include_str!("public_sales.sql"),$(include_str!($path)),+))
+        sales_query!(@tail $nets, $scope, concat!($(include_str!($path)),+))
+    };
+    (@tail $nets:expr, $scope:expr, $tail:expr) => {
+        sales_query!(@bind $nets,concat!(include_str!("seller_evidence.sql"), $scope, include_str!("public_sales.sql"), $tail))
+    };
+    (@bind $nets:expr,$sql:expr) => {
+        sqlx::query_as($sql)
             .bind($nets.iter().map(|n|n.db_name()).collect::<Vec<_>>())
             .bind(listings::mana_token(1)).bind(listings::mana_token(137))
             .bind(LAND_REGISTRY_MAINNET).bind(ESTATE_REGISTRY_MAINNET).bind(nft_index::DCL_REGISTRAR)
@@ -659,12 +665,41 @@ async fn sale_page(
         && f.max_price.is_none()
         && f.categories.is_empty()
         && f.sort_by != Some(SaleSortBy::MostExpensive);
-    let query = if f.seller.is_some() {
-        sales_query!(nets, wallet "$9"; "v1_resale_items.sql", "list.sql")
-    } else if recent_lane {
-        sales_query!(@query nets, include_str!("recent_assets.sql"); "v1_resale_items.sql", "list.sql")
+    let pending = if f.categories.is_empty() {
+        None
     } else {
-        sales_query!(nets, "v1_resale_items.sql", "list.sql")
+        Some(
+            super::category_jobs::pending(&mut snap.transaction, nets, &snap.published_through)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(|| {
+                    unavailable(Source::SalesIndex, "the sale category index is catching up")
+                })?,
+        )
+    };
+    let has_changes = pending.as_ref().is_some_and(|keys| !keys.is_empty());
+    let query = if pending.is_some() && !has_changes {
+        // Keep catalogue history and Issue evidence out of the standing page's
+        // plan. Its keys already reflect those sources on this snapshot.
+        sales_query!(@bind nets,concat!(include_str!("seller_evidence.sql"),
+            ", saved AS NOT MATERIALIZED (SELECT k.* FROM shop.sale_category k ",include_str!("category_filters.sql"),
+            "), fresh AS (SELECT * FROM shop.sale_category WHERE false ",include_str!("category_page.sql"),include_str!("sale_page_json.sql")))
+    } else if has_changes {
+        sales_query!(@tail nets, ", pending_keys AS MATERIALIZED (SELECT * FROM unnest($24::text[],$25::bigint[],$26::integer[]) AS p(network,block_number,log_index)),
+            scoped_assets AS NOT MATERIALIZED (SELECT a.* FROM pending_keys p JOIN shop.sale_asset a USING(network,block_number,log_index))",
+            concat!(include_str!("v1_resale_items.sql"), include_str!("classified_categories.sql"),
+                ", saved AS NOT MATERIALIZED (SELECT k.* FROM shop.sale_category k ", include_str!("category_filters.sql"),
+                " AND (cardinality($24::text[])=0 OR NOT EXISTS (SELECT FROM pending_keys p
+                    WHERE (p.network,p.block_number,p.log_index)=(k.network,k.block_number,k.log_index)))
+                 ), fresh AS NOT MATERIALIZED (SELECT k.* FROM (SELECT network,block_number,log_index,ordinal,
+                    public_id,sale_category AS category,block_time,price FROM classified_categories) k ",
+                include_str!("category_filters.sql"), include_str!("category_page.sql"), include_str!("sale_page_json.sql")))
+    } else if f.seller.is_some() {
+        sales_query!(nets, wallet "$9"; "list.sql","sale_page_json.sql")
+    } else if recent_lane {
+        sales_query!(@query nets, include_str!("recent_assets.sql"); "list.sql","sale_page_json.sql")
+    } else {
+        sales_query!(nets, "list.sql", "sale_page_json.sql")
     };
     // A generic plan cannot distinguish a token lookup from a wide page
     // when the predicates are optional. Keep the index paths parameter-aware.
@@ -672,7 +707,7 @@ async fn sale_page(
         .execute(&mut *snap.transaction)
         .await
         .map_err(db_error)?;
-    let (total, incomplete, rows): (i64, bool, Value) = query
+    let query = query
         .bind(f.sale_type.map(|t| t.as_str()))
         .bind(&f.buyer)
         .bind(&f.seller)
@@ -692,7 +727,16 @@ async fn sale_page(
         .bind(skip)
         .bind(unfiltered)
         .bind(readers::count_cap(first, skip))
-        .bind(allow_partial)
+        .bind(allow_partial);
+    let query = if let Some(keys) = pending.filter(|keys| !keys.is_empty()) {
+        let networks: Vec<_> = keys.iter().map(|(net, _, _)| net.clone()).collect();
+        let blocks: Vec<_> = keys.iter().map(|(_, b, _)| *b).collect();
+        let logs: Vec<_> = keys.iter().map(|(_, _, l)| *l).collect();
+        query.bind(networks).bind(blocks).bind(logs)
+    } else {
+        query
+    };
+    let (total, incomplete, rows): (i64, bool, Value) = query
         .fetch_one(&mut *snap.transaction)
         .await
         .map_err(db_error)?;
