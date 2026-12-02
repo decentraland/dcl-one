@@ -239,8 +239,8 @@ impl RelayAuthority {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-        _now_secs: u64,
-        _now: Instant,
+        now_secs: u64,
+        now: Instant,
     ) -> Result<(), DenialReason> {
         let timestamp =
             one_header(headers, "x-pulse-authority-timestamp").ok_or(DenialReason::Invalid)?;
@@ -271,9 +271,13 @@ impl RelayAuthority {
         if !signed_request::verify(&self.service_key, &preimage, signature) {
             return Err(DenialReason::NotAuthorized);
         }
+        // This wider, reject-only window avoids SQL work for ancient captures.
+        if !signed_request::fresh_timestamp(timestamp, now_secs, 65) {
+            return Err(DenialReason::Invalid);
+        }
         if let Some((pool, _)) = &self.generation {
             tokio::time::timeout_at(
-                _now + CHECK_TIMEOUT,
+                now + CHECK_TIMEOUT,
                 signed_replay::admit(pool, Authority::Pulse, nonce, timestamp_secs),
             )
             .await
@@ -287,11 +291,11 @@ impl RelayAuthority {
         } else {
             #[cfg(any(test, feature = "test-support"))]
             {
-                if !signed_request::fresh_timestamp(timestamp, _now_secs, 5) {
+                if !signed_request::fresh_timestamp(timestamp, now_secs, 5) {
                     return Err(DenialReason::Invalid);
                 }
                 self.replays
-                    .admit(nonce, _now)
+                    .admit(nonce, now)
                     .map_err(|replay| match replay {
                         Replay::Seen => DenialReason::NotAuthorized,
                         Replay::Full => DenialReason::Capacity,

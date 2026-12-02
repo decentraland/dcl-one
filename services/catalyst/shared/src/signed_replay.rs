@@ -31,7 +31,7 @@ pub enum Refusal {
 }
 
 /// One admission transaction uses the existing serve pool and never holds it over effects.
-/// The scope lock serializes capacity, expiry and the database clock high-water mark.
+/// The nonce partition lock serializes its capacity, expiry and clock high-water mark.
 pub async fn admit(
     pool: &PgPool,
     authority: Authority,
@@ -66,7 +66,7 @@ async fn admit_inner(
     let nonce_hex = hex::encode(nonce);
     let sql = sqlx::AssertSqlSafe(format!(
         "SET LOCAL lock_timeout='400ms'; SET LOCAL statement_timeout='400ms'; \
-         SELECT social.admit_internal_request_0465f07f42ed('{scope}',decode('{nonce_hex}','hex'),{timestamp})"
+         SELECT social.admit_internal_request_ff7f44ab39da('{scope}',decode('{nonce_hex}','hex'),{timestamp})"
     ));
     // fetch_all drains SQLx's stream through ReadyForQuery, after the implicit
     // commit. A DataRow alone is not admission: commit or its acknowledgment may

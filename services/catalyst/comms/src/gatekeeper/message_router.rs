@@ -8,18 +8,17 @@
 //! the gateway keeps `/internal/message-router` off the public front.
 
 use std::sync::Arc;
-#[cfg(test)]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use tokio::sync::Semaphore;
 #[cfg(test)]
 use tokio::time::Instant;
 
 use crate::shared::livekit::{AccessToken, LiveKit, VideoGrants};
-#[cfg(test)]
 use crate::shared::message_router::MAX_SKEW_SECS;
 use crate::shared::message_router::{
     self as contract, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, MAX_BODY, TOKEN_PATH,
@@ -44,6 +43,9 @@ pub struct MessageRouterAuthority {
     room: String,
     livekit: LiveKit,
     pool: Option<sqlx::PgPool>,
+    requests: Semaphore,
+    // Only this module's unit tests construct an authority without a pool.
+    // Integration consumers, including test-support builds, always use SQL.
     #[cfg(test)]
     replays: ReplayCache,
 }
@@ -81,12 +83,16 @@ impl MessageRouterAuthority {
             room: room.to_owned(),
             livekit,
             pool,
+            requests: Semaphore::new(16),
             #[cfg(test)]
             replays: ReplayCache::new(REPLAY_TTL, MAX_REPLAYS),
         })
     }
 
     async fn handle(&self, request: Request<Body>) -> Response {
+        let Ok(_permit) = self.requests.try_acquire() else {
+            return refusal(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        };
         if request.method() != Method::POST {
             return refusal(StatusCode::METHOD_NOT_ALLOWED, "POST only");
         }
@@ -94,8 +100,12 @@ impl MessageRouterAuthority {
             return refusal(StatusCode::NOT_FOUND, "not found");
         }
         let (parts, body) = request.into_parts();
-        let Ok(body) = to_bytes(body, MAX_BODY).await else {
-            return refusal(StatusCode::PAYLOAD_TOO_LARGE, "body too large");
+        let body = match tokio::time::timeout(Duration::from_millis(500), to_bytes(body, MAX_BODY))
+            .await
+        {
+            Ok(Ok(body)) => body,
+            Ok(Err(_)) => return refusal(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
+            Err(_) => return refusal(StatusCode::REQUEST_TIMEOUT, "body timed out"),
         };
         if let Err(response) = self.authenticate(&parts.headers, &body).await {
             return response;
@@ -158,6 +168,13 @@ impl MessageRouterAuthority {
         if !contract::verify(&self.key, timestamp, nonce_text, body, signature) {
             return Err(unauthorized());
         }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| refusal(StatusCode::SERVICE_UNAVAILABLE, "clock unavailable"))?;
+        // Reject ancient captures cheaply; SQL remains the acceptance authority.
+        if !signed_request::fresh_timestamp(timestamp, now.as_secs(), MAX_SKEW_SECS + 60) {
+            return Err(unauthorized());
+        }
         if let Some(pool) = &self.pool {
             signed_replay::admit(pool, Authority::MessageRouter, nonce, timestamp_secs)
                 .await
@@ -171,9 +188,6 @@ impl MessageRouterAuthority {
         } else {
             #[cfg(test)]
             {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| refusal(StatusCode::SERVICE_UNAVAILABLE, "clock unavailable"))?;
                 if !signed_request::fresh_timestamp(timestamp, now.as_secs(), MAX_SKEW_SECS) {
                     return Err(unauthorized());
                 }

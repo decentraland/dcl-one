@@ -11,6 +11,7 @@ pub struct LostCommitProxy {
     armed: std::sync::Arc<std::sync::atomic::AtomicU8>,
     dropped_commits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     forwarded_replay_rows: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    release: std::sync::Arc<tokio::sync::Notify>,
     task: tokio::task::JoinHandle<()>,
 }
 #[allow(
@@ -31,6 +32,8 @@ impl LostCommitProxy {
         let dropped = dropped_commits.clone();
         let forwarded_replay_rows = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let forwarded = forwarded_replay_rows.clone();
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let resume = release.clone();
         let task = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -38,7 +41,7 @@ impl LostCommitProxy {
                     accepted = listener.accept(), if connections.len()<4 => {
                         let (client,_) = accepted.unwrap();
                         client.set_nodelay(true).unwrap();
-                        let host=host.clone(); let fault=fault.clone(); let dropped=dropped.clone(); let forwarded=forwarded.clone();
+                        let host=host.clone(); let fault=fault.clone(); let dropped=dropped.clone(); let forwarded=forwarded.clone(); let resume=resume.clone();
                         connections.spawn(async move {
                             let server=tokio::net::TcpStream::connect((host.as_str(),port)).await.unwrap();
                             server.set_nodelay(true).unwrap();
@@ -57,6 +60,9 @@ impl LostCommitProxy {
                                     }
                                     let explicit_commit=header[0]==b'C' && body==b"COMMIT\0";
                                     let final_replay_ack=header[0]==b'Z' && body==b"I" && replay_result;
+                                    if final_replay_ack && fault.compare_exchange(3,0,std::sync::atomic::Ordering::SeqCst,std::sync::atomic::Ordering::SeqCst).is_ok() {
+                                        resume.notified().await;
+                                    }
                                     let wanted=if explicit_commit {1} else if final_replay_ack {2} else {0};
                                     if wanted!=0 && fault.compare_exchange(wanted,0,std::sync::atomic::Ordering::SeqCst,std::sync::atomic::Ordering::SeqCst).is_ok(){
                                         dropped.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
@@ -96,8 +102,15 @@ impl LostCommitProxy {
             armed,
             dropped_commits,
             forwarded_replay_rows,
+            release,
             task,
         }
+    }
+    pub fn stall_next_replay_ack(&self) {
+        self.armed.store(3, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn release_replay_ack(&self) {
+        self.release.notify_one();
     }
     pub fn dropped_commits(&self) -> usize {
         self.dropped_commits

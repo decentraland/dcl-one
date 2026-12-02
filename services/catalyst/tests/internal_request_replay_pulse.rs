@@ -306,10 +306,13 @@ impl Drop for LatencyProxy {
 struct LoadResults {
     joins: usize,
     join_failures: usize,
+    late_joins: usize,
     renewals: usize,
+    measured_renewals: usize,
     renew_failures: usize,
     releases: usize,
     status_unavailable: usize,
+    http_timeouts: usize,
     denial_capacity: usize,
     denial_expired: usize,
     latencies: Vec<u64>,
@@ -325,6 +328,55 @@ fn percentile(values: &mut [u64], percent: usize) -> u64 {
         return 0;
     }
     values[(values.len() - 1) * percent / 100]
+}
+
+#[derive(Clone)]
+struct HttpLoadClient {
+    client: reqwest::Client,
+    url: String,
+}
+async fn call_http(
+    app: &HttpLoadClient,
+    body: &[u8],
+    nonce: [u8; 16],
+    source: &str,
+    key: &[u8; 32],
+) -> (StatusCode, wire::AuthorityResponse) {
+    call_http_at(app, body, nonce, source, key, wall()).await
+}
+async fn call_http_at(
+    app: &HttpLoadClient,
+    body: &[u8],
+    nonce: [u8; 16],
+    source: &str,
+    key: &[u8; 32],
+    timestamp: u64,
+) -> (StatusCode, wire::AuthorityResponse) {
+    let headers = request(body, timestamp, nonce, source, key)
+        .headers()
+        .clone();
+    let response = tokio::time::timeout(std::time::Duration::from_millis(750), async {
+        let response = app
+            .client
+            .post(&app.url)
+            .headers(headers)
+            .body(body.to_vec())
+            .send()
+            .await
+            .ok()?;
+        let status = response.status();
+        let bytes = response.bytes().await.ok()?;
+        Some((status, wire::AuthorityResponse::decode(bytes).ok()?))
+    })
+    .await;
+    response.ok().flatten().unwrap_or((
+        StatusCode::GATEWAY_TIMEOUT,
+        wire::AuthorityResponse {
+            result: Some(wire::authority_response::Result::Denied(wire::Denied {
+                reason: wire::denied::Reason::Unavailable as i32,
+            })),
+        },
+    ))
 }
 
 /// Opt-in production-path scenario; does not assert an unmeasured population is supported.
@@ -352,17 +404,77 @@ async fn pulse_replay_load_envelope() {
         .unwrap_or_else(|_| "60".into())
         .parse()
         .unwrap();
+    let warmup: u64 = std::env::var("REPLAY_LOAD_WARMUP_SECONDS")
+        .unwrap_or_else(|_| "1".into())
+        .parse()
+        .unwrap();
+    let commit_delay_ms: u64 = std::env::var("REPLAY_LOAD_COMMIT_DELAY_MS")
+        .unwrap_or_else(|_| "0".into())
+        .parse()
+        .unwrap();
+    assert!(
+        (1..=16384).contains(&population)
+            && (1..=120).contains(&seconds)
+            && (1..=60).contains(&warmup)
+    );
+    assert!(commit_delay_ms <= 100);
     let backlog = std::env::var("REPLAY_LOAD_BACKLOG").is_ok_and(|v| v == "1");
+    let held_snapshot = std::env::var("REPLAY_LOAD_HELD_SNAPSHOT").is_ok_and(|v| v == "1");
+    let replay_rps: u32 = std::env::var("REPLAY_LOAD_REPLAY_RPS")
+        .unwrap_or_else(|_| "0".into())
+        .parse()
+        .unwrap();
+    assert!(replay_rps <= 1000);
     gate::required_database_in_ci();
     let Some(db) = db::scratch_database().await else {
         panic!("database required");
     };
     let source = uuid::Uuid::new_v4().to_string();
     generation(&db.pool, "replay-load", &source).await;
+    let baseline_sql = std::env::var("REPLAY_LOAD_BASELINE_SQL").ok();
+    if let Some(path) = &baseline_sql {
+        // Explicit opt-in experiment input; install the pinned baseline function
+        // under this binary's call name in this disposable database only.
+        let sql = std::fs::read_to_string(path).unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
     if backlog {
         sqlx::query("INSERT INTO social.internal_request_authority(scope,nonce_count) VALUES ('pulse-room-authority-v1',262144)").execute(&db.pool).await.unwrap();
-        sqlx::query("INSERT INTO social.internal_request_nonce(scope,nonce,expires_second) SELECT 'pulse-room-authority-v1',decode(md5(n::text),'hex'),1 FROM generate_series(1,262144) n").execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO social.internal_request_nonce(scope,nonce,expires_second) SELECT 'pulse-room-authority-v1',nonce,1 FROM (SELECT nonce,row_number() OVER (PARTITION BY get_byte(sha256(nonce),0) ORDER BY nonce) rank FROM (SELECT decode(md5(n::text),'hex') nonce FROM generate_series(1,524288) n) candidates) partitioned WHERE rank<=1024").execute(&db.pool).await.unwrap();
+        sqlx::query("UPDATE social.internal_request_shard SET nonce_count=1024 WHERE scope='pulse-room-authority-v1'").execute(&db.pool).await.unwrap();
     }
+    if commit_delay_ms > 0 {
+        // Hold the real admission lock through a deferred commit trigger. This
+        // models added commit service time, not measured WAL/replica latency.
+        let sql = format!(
+            "CREATE FUNCTION social.replay_commit_delay() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep({commit_delay_ms}::double precision/1000); RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER replay_commit_delay AFTER INSERT ON social.internal_request_nonce DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION social.replay_commit_delay()"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let snapshot = if held_snapshot {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT count(*) FROM social.internal_request_shard")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        Some(tx)
+    } else {
+        None
+    };
+    let wal_start: String = sqlx::query_scalar("SELECT pg_current_wal_lsn()::text")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     let proxy = LatencyProxy::start(&db.pool, Duration::from_millis(rtt_ms), pool_size).await;
     let mut sql_latencies = Vec::new();
     for _ in 0..20 {
@@ -372,10 +484,70 @@ async fn pulse_replay_load_envelope() {
     }
     let policy = Arc::new(Policy::default());
     let application = app(&proxy.pool, "replay-load", KEY, policy);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}{}",
+        listener.local_addr().unwrap(),
+        AUTHORITY_PATH
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, application).await.unwrap();
+    });
+    let application = HttpLoadClient {
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_millis(750))
+            .build()
+            .unwrap(),
+        url,
+    };
     let results = Arc::new(tokio::sync::Mutex::new(LoadResults::default()));
     let permits = Arc::new(tokio::sync::Semaphore::new(128));
     let start = Instant::now() + Duration::from_millis(100);
-    let stop = start + Duration::from_secs(seconds);
+    // Give the last ramped join two seconds to finish before the measured window.
+    let measure_start = start + Duration::from_secs(warmup + 2);
+    let stop = measure_start + Duration::from_secs(seconds);
+    let captured_app = application.clone();
+    let captured_source = source.clone();
+    let captured = tokio::spawn(async move {
+        if replay_rps == 0 {
+            return (0usize, 0usize);
+        }
+        let timestamp = wall();
+        let body = join_body(900_000);
+        let nonce = *uuid::Uuid::new_v4().as_bytes();
+        let initial = call_http_at(
+            &captured_app,
+            &body,
+            nonce,
+            &captured_source,
+            &KEY,
+            timestamp,
+        )
+        .await;
+        assert_eq!(initial.0, StatusCode::OK);
+        let mut refused = 0usize;
+        let mut other = 0usize;
+        let mut tick = tokio::time::interval(Duration::from_secs_f64(1.0 / f64::from(replay_rps)));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while Instant::now() < stop {
+            tick.tick().await;
+            let response = call_http_at(
+                &captured_app,
+                &body,
+                nonce,
+                &captured_source,
+                &KEY,
+                timestamp,
+            )
+            .await;
+            if response.0 == StatusCode::UNAUTHORIZED {
+                refused += 1;
+            } else {
+                other += 1;
+            }
+        }
+        (refused, other)
+    });
     // Unrelated shared-pool traffic: 100 read-only statements/s. Sampling uses the
     // independent observer pool and cannot contend for the measured pool's slots.
     let background_pool = proxy.pool.clone();
@@ -413,7 +585,7 @@ async fn pulse_replay_load_envelope() {
         while Instant::now() < stop {
             tick.tick().await;
             let permit = churn_permits.acquire().await.unwrap();
-            let response = call(
+            let response = call_http(
                 &churn_app,
                 &join_body(member),
                 *uuid::Uuid::new_v4().as_bytes(),
@@ -427,7 +599,7 @@ async fn pulse_replay_load_envelope() {
                     operation: Some(wire::authority_request::Operation::Release(context(&lease))),
                 }
                 .encode_to_vec();
-                let response = call(
+                let response = call_http(
                     &churn_app,
                     &body,
                     *uuid::Uuid::new_v4().as_bytes(),
@@ -478,7 +650,7 @@ async fn pulse_replay_load_envelope() {
         members.spawn(async move {
             let offset = if staggered {
                 Duration::from_nanos(
-                    u64::try_from(member).unwrap() * 1_000_000_000
+                    u64::try_from(member).unwrap() * warmup * 1_000_000_000
                         / u64::try_from(population).unwrap(),
                 )
             } else {
@@ -488,7 +660,7 @@ async fn pulse_replay_load_envelope() {
             let offered = Instant::now();
             let permit = permits.acquire().await.unwrap();
             let sent = Instant::now();
-            let response = call(
+            let response = call_http(
                 &application,
                 &join_body(u64::try_from(member).unwrap()),
                 *uuid::Uuid::new_v4().as_bytes(),
@@ -502,14 +674,21 @@ async fn pulse_replay_load_envelope() {
                 _ => {
                     let mut r = results.lock().await;
                     r.join_failures += 1;
+                    if response.0 == StatusCode::GATEWAY_TIMEOUT {
+                        r.http_timeouts += 1;
+                    }
                     r.latencies.push(latency_us(sent));
                     r.end_to_end.push(latency_us(offered));
                     return;
                 }
             };
+            let established_before_measurement = Instant::now() < measure_start;
             {
                 let mut r = results.lock().await;
                 r.joins += 1;
+                if !established_before_measurement {
+                    r.late_joins += 1;
+                }
                 r.latencies.push(latency_us(sent));
                 r.end_to_end.push(latency_us(offered));
             }
@@ -527,7 +706,7 @@ async fn pulse_replay_load_envelope() {
                     operation: Some(wire::authority_request::Operation::Renew(context(&current))),
                 }
                 .encode_to_vec();
-                let response = call(
+                let response = call_http(
                     &application,
                     &body,
                     *uuid::Uuid::new_v4().as_bytes(),
@@ -547,6 +726,9 @@ async fn pulse_replay_load_envelope() {
                     && Instant::now() < deadline;
                 if !valid {
                     r.renew_failures += 1;
+                    if response.0 == StatusCode::GATEWAY_TIMEOUT {
+                        r.http_timeouts += 1;
+                    }
                     if response.0 == StatusCode::SERVICE_UNAVAILABLE {
                         r.status_unavailable += 1;
                     }
@@ -561,6 +743,9 @@ async fn pulse_replay_load_envelope() {
                     return;
                 }
                 r.renewals += 1;
+                if offered >= measure_start {
+                    r.measured_renewals += 1;
+                }
                 drop(r);
                 deadline = sent + Duration::from_secs(2);
                 next = sent + Duration::from_secs(1);
@@ -572,7 +757,7 @@ async fn pulse_replay_load_envelope() {
             }
             .encode_to_vec();
             let permit = permits.acquire().await.unwrap();
-            let response = call(
+            let response = call_http(
                 &application,
                 &body,
                 *uuid::Uuid::new_v4().as_bytes(),
@@ -582,7 +767,9 @@ async fn pulse_replay_load_envelope() {
             .await;
             drop(permit);
             let mut r = results.lock().await;
-            r.survivors += 1;
+            if established_before_measurement {
+                r.survivors += 1;
+            }
             if matches!(
                 response.1.result,
                 Some(wire::authority_response::Result::Released(_))
@@ -594,16 +781,66 @@ async fn pulse_replay_load_envelope() {
     while let Some(result) = members.join_next().await {
         result.unwrap();
     }
+    let (captured_refused, captured_other) = captured.await.unwrap();
     let (churn_completed, churn_failed) = churn.await.unwrap();
     let (background_ok, background_failed, mut background_latencies) = background.await.unwrap();
     let (samples, lock_wait, peak_busy) = sample.await.unwrap();
+    let partition_counts: (i64,i64,i64) = sqlx::query_as("SELECT min(nonce_count),max(nonce_count),sum(nonce_count)::bigint FROM social.internal_request_shard WHERE scope='pulse-room-authority-v1'").fetch_one(&db.pool).await.unwrap();
+    let relation_bytes: i64=sqlx::query_scalar("SELECT pg_total_relation_size('social.internal_request_authority')+pg_total_relation_size('social.internal_request_shard')+pg_total_relation_size('social.internal_request_nonce')").fetch_one(&db.pool).await.unwrap();
+    let index_bytes:i64=sqlx::query_scalar("SELECT pg_indexes_size('social.internal_request_authority')+pg_indexes_size('social.internal_request_shard')+pg_indexes_size('social.internal_request_nonce')").fetch_one(&db.pool).await.unwrap();
+    let dead_tuple_estimate:i64=sqlx::query_scalar("SELECT coalesce(sum(n_dead_tup),0)::bigint FROM pg_stat_user_tables WHERE schemaname='social' AND relname IN ('internal_request_authority','internal_request_shard','internal_request_nonce')").fetch_one(&db.pool).await.unwrap();
+    let cluster_wal_bytes: i64 =
+        sqlx::query_scalar("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(),$1::text::pg_lsn)::bigint")
+            .bind(wal_start)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    if let Some(tx) = snapshot {
+        tx.rollback().await.unwrap();
+    }
+    let retained_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM social.internal_request_nonce")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     let mut r = results.lock().await;
-    let output = serde_json::json!({"population":population,"duration_seconds":seconds,"staggered":staggered,"injected_sql_rtt_ms":rtt_ms,"pool_size":pool_size,"expired_backlog":backlog,
-        "sql_rtt_us_p50":percentile(&mut sql_latencies,50),"sql_rtt_us_p95":percentile(&mut sql_latencies,95),"joins":r.joins,"join_failures":r.join_failures,"renewals":r.renewals,"renew_failures":r.renew_failures,"survivors":r.survivors,"releases":r.releases,
-        "renewal_completed_per_second":f64::from(u32::try_from(r.renewals).unwrap()) / f64::from(u32::try_from(seconds).unwrap()),"unavailable":r.status_unavailable,"capacity":r.denial_capacity,"expired":r.denial_expired,
-        "request_latency_us_p50":percentile(&mut r.latencies,50),"request_latency_us_p95":percentile(&mut r.latencies,95),"request_latency_us_p99":percentile(&mut r.latencies,99),"scheduled_latency_us_p99":percentile(&mut r.end_to_end,99),
-        "churn_completed":churn_completed,"churn_failed":churn_failed,"background_ok":background_ok,"background_failed":background_failed,"background_latency_us_p99":percentile(&mut background_latencies,99),"lock_wait_connection_samples":lock_wait,"observation_samples":samples,"peak_pool_busy":peak_busy});
+    let mut output = serde_json::json!({
+        "population":population,"baseline_function_fixture":baseline_sql.is_some(),"retained_nonce_rows":retained_rows,
+        "duration_seconds":seconds,"warmup_seconds":warmup,"transport":"loopback HTTP with 750ms total client timeout",
+        "injected_commit_service_ms":commit_delay_ms,"staggered":staggered,"injected_sql_rtt_ms":rtt_ms,
+        "pool_size":pool_size,"expired_backlog":backlog,"held_repeatable_read_snapshot":held_snapshot,
+        "sql_rtt_us_p50":percentile(&mut sql_latencies,50),"sql_rtt_us_p95":percentile(&mut sql_latencies,95),
+        "joins":r.joins,"join_failures":r.join_failures,"late_joins":r.late_joins,"renewals":r.renewals,
+        "renew_failures":r.renew_failures,"survivors":r.survivors,"releases":r.releases
+    });
+    for fields in [
+        serde_json::json!({
+            "steady_renewals":r.measured_renewals,
+            "steady_renewals_per_second":f64::from(u32::try_from(r.measured_renewals).unwrap()) / f64::from(u32::try_from(seconds).unwrap()),
+            "renewal_completed_per_second":f64::from(u32::try_from(r.renewals).unwrap()) / f64::from(u32::try_from(seconds+warmup+2).unwrap()),
+            "unavailable":r.status_unavailable,"capacity":r.denial_capacity,"expired":r.denial_expired,"http_timeouts":r.http_timeouts,
+            "request_latency_us_p50":percentile(&mut r.latencies,50),"request_latency_us_p95":percentile(&mut r.latencies,95),
+            "request_latency_us_p99":percentile(&mut r.latencies,99),"scheduled_latency_us_p99":percentile(&mut r.end_to_end,99),
+            "request_latency_us_max":r.latencies.iter().max().copied().unwrap_or(0),"scheduled_latency_us_max":r.end_to_end.iter().max().copied().unwrap_or(0),
+            "churn_completed":churn_completed,"churn_failed":churn_failed,"background_ok":background_ok,"background_failed":background_failed,
+            "background_latency_us_p99":percentile(&mut background_latencies,99),"lock_wait_connection_samples":lock_wait,
+            "observation_samples":samples,"peak_pool_busy":peak_busy
+        }),
+        serde_json::json!({
+            "partition_min_count":partition_counts.0,"partition_max_count":partition_counts.1,"partition_total_count":partition_counts.2,
+            "replay_relation_bytes":relation_bytes,"replay_index_bytes":index_bytes,"captured_request_target_rps":replay_rps,
+            "captured_request_unauthorized":captured_refused,"captured_request_other_status":captured_other,
+            "dead_tuple_estimate":dead_tuple_estimate,"cluster_wal_bytes":cluster_wal_bytes,
+            "storage_observation_limits":"dead tuples are delayed estimates; WAL is cluster-wide and includes unrelated databases; bytes include current retained relations and indexes, not a physical capacity guarantee"
+        }),
+    ] {
+        output
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+    }
     std::fs::write(report, serde_json::to_vec_pretty(&output).unwrap()).unwrap();
+    server.abort();
     proxy.pool.close().await;
     drop(proxy);
     db.teardown().await;
