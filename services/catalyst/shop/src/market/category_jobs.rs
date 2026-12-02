@@ -4,7 +4,7 @@ use super::{chain_walk::ChainNet, listings, nft_index};
 use crate::land_authz::{ESTATE_REGISTRY_MAINNET, LAND_REGISTRY_MAINNET};
 use sqlx::{PgConnection, PgPool};
 
-const BATCH: i64 = 512;
+const BATCH: u16 = 512;
 type Position = (i64, i32);
 
 #[derive(sqlx::FromRow)]
@@ -123,7 +123,7 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
         sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
             .execute(&mut *tx)
             .await?;
-        let rows = positions(&mut tx, net, scan, i64::MAX, BATCH).await?;
+        let rows = positions(&mut tx, net, scan, i64::MAX, i64::from(BATCH)).await?;
         let (blocks, logs): (Vec<_>, Vec<_>) = rows.iter().copied().unzip();
         sqlx::query(include_str!("category_enqueue_positions.sql"))
             .bind(n)
@@ -131,7 +131,7 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .bind(logs)
             .execute(&mut *tx)
             .await?;
-        if rows.len() == BATCH as usize {
+        if rows.len() == usize::from(BATCH) {
             let (block, log) = rows[rows.len() - 1];
             sqlx::query("UPDATE shop.sale_category_scan SET after_block=$3,after_log=$4 WHERE network=$1 AND contract_address=$2 AND scope=$5 AND asset_id=$6::text::numeric")
                 .bind(n).bind(contract).bind(block).bind(log).bind(&scan.scope).bind(&scan.asset_id).execute(&mut *tx).await?;
@@ -162,7 +162,7 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     let rows: Vec<Position>=sqlx::query_as("DELETE FROM shop.sale_category_dirty d USING (
         SELECT ctid FROM shop.sale_category_dirty WHERE network=$1 AND block_number>=0 ORDER BY block_number,log_index LIMIT $2 FOR UPDATE
         ) p WHERE d.ctid=p.ctid RETURNING d.block_number,d.log_index")
-        .bind(n).bind(BATCH).fetch_all(&mut *tx).await?;
+        .bind(n).bind(i64::from(BATCH)).fetch_all(&mut *tx).await?;
     let more = scans.is_some() || !rows.is_empty();
     if !rows.is_empty() {
         let (blocks, logs): (Vec<_>, Vec<_>) = rows
