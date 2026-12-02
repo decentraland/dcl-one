@@ -125,6 +125,12 @@ pub struct Grid {
     pub digest: [u8; 32],
     /// Mixed into ETags and cache keys, so two grids with one stamp still differ.
     pub content_tag: u64,
+    /// `/v2/tiles/info`'s `landVersion` ([`tiles::land_version`]) and
+    /// `overlayVersion` ([`tiles::overlay_version`]), computed once when the
+    /// grid is built or loaded, so every process serving a revision answers
+    /// the same pair; never stored in the row.
+    pub land_version: String,
+    pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
     /// estate id -> coords of every parcel carrying it (the fallback selection).
@@ -215,12 +221,16 @@ impl Grid {
             content_tag ^= b as u64;
             content_tag = content_tag.wrapping_mul(0x0000_0100_0000_01b3);
         }
+        let land_version = tiles::land_version(&tiles);
+        let overlay_version = tiles::overlay_version(&land_version, &tiles);
         Self {
             tiles,
             last_updated_at,
             fetched_at,
             digest,
             content_tag,
+            land_version,
+            overlay_version,
             estates_owned,
             estates_all,
             bounds,
