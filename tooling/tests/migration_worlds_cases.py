@@ -130,6 +130,10 @@ class WorldsMigrationCases:
         before_revision = int(self.sql(db, 'SELECT revision FROM worlds.index_revision WHERE singleton;').strip())
         self.sql(db, self.world_stage() + load)
         self.assertGreater(int(self.sql(db, 'SELECT revision FROM worlds.index_revision WHERE singleton;').strip()), before_revision)
+        stable = self.sql(db, 'SELECT revision FROM worlds.index_revision WHERE singleton;')
+        self.sql(db, self.world_stage() + load)
+        self.assertEqual(self.sql(db, 'SELECT revision FROM worlds.index_revision WHERE singleton;'), stable)
+
         self.assertEqual(self.sql(db, 'SELECT name, title FROM worlds.worlds ORDER BY name;').strip(),
                          'bare.dcl.eth\tupstream\nkept.dcl.eth\tupstream')
         self.sql(db, f"""UPDATE worlds.worlds SET title = 'node', settings_version = settings_version + 1,

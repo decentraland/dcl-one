@@ -218,6 +218,7 @@ a sibling scene or inferring authority from parcel overlap.
 
 The `world` and `world_scene` loads fire target statement triggers that advance
 `worlds.index_revision` in their transaction. An imported publish, undeploy or
-world setting change invalidates every serving replica’s index projection on
-its next revision poll. The marker is derived state and is never copied from
-the source.
+world block-status change invalidates every serving replica’s index projection on
+its next revision poll. Empty statements and updates that leave index fields
+unchanged do not advance it. The marker is derived state and is never copied
+from the source.

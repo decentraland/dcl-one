@@ -721,3 +721,6 @@ class FinancialMigrationCases:
         self.favorites_load(db, 'picks', [f"'{list_id}', 'item', '{owner}', '2026-01-01'"])
         self.assertEqual(self.sql(db, 'SELECT count(*) FROM shop.picks;').strip(), '1')
         self.assertGreater(int(self.sql(db, 'SELECT revision FROM shop.picks_revision WHERE singleton;').strip()), before)
+        stable = self.sql(db, 'SELECT revision FROM shop.picks_revision WHERE singleton;')
+        self.favorites_load(db, 'picks', [f"'{list_id}', 'item', '{owner}', '2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT revision FROM shop.picks_revision WHERE singleton;'), stable)

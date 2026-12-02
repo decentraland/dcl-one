@@ -438,8 +438,6 @@ pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
     picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
-    picks_reload: tokio::sync::Mutex<()>,
-    picks_generation: parking_lot::Mutex<u64>,
     picks_revision: std::sync::atomic::AtomicI64,
 }
 
@@ -456,8 +454,6 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
-            picks_reload: tokio::sync::Mutex::new(()),
-            picks_generation: parking_lot::Mutex::new(0),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
@@ -469,8 +465,6 @@ impl Cache {
     /// A local pick write happened: every cached page's counts are stale.
     pub fn invalidate(&self) {
         self.pages.clear();
-        let mut generation = self.picks_generation.lock();
-        *generation = generation.wrapping_add(1);
         self.picks.clear();
     }
 
@@ -513,29 +507,27 @@ impl Cache {
         {
             return Ok(hit);
         }
-        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
-            let _reload = self.picks_reload.lock().await;
-            if let Some((revision, hit)) = self.picks.get_fresh(&ids)
-                && revision
-                    == self
+        let refreshed = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.picks.get_or_fetch_if(
+                ids.clone(),
+                |(revision, _)| {
+                    *revision
+                        == self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire)
+                },
+                || async {
+                    let revision = self
                         .picks_revision
-                        .load(std::sync::atomic::Ordering::Acquire)
-            {
-                return Ok(hit);
-            }
-            let generation = *self.picks_generation.lock();
-            let revision = self
-                .picks_revision
-                .load(std::sync::atomic::Ordering::Acquire);
-            let value = fetch().await?;
-            let current = self.picks_generation.lock();
-            if *current == generation {
-                self.picks.insert(ids.clone(), (revision, value.clone()));
-            }
-            Ok(value)
-        })
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    fetch().await.map(|value| (revision, value))
+                },
+            ),
+        )
         .await
-        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")));
+        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
+        .map(|(_, value)| value);
         match refreshed {
             Ok(value) => Ok(value),
             Err(error) => self
@@ -2579,43 +2571,73 @@ mod tests {
         assert!(cache.picks.get_stale(&ids).is_none());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn slow_pick_refills_do_not_hold_other_misses_past_the_budget() {
-        let cache = Cache::new(Duration::from_secs(300));
-        let ids = vec!["stale".to_owned()];
-        let old = Arc::new(Vec::new());
-        cache.picks.insert(ids.clone(), (0, old.clone()));
-        cache
-            .picks_revision
-            .store(1, std::sync::atomic::Ordering::Release);
-        let _slow_other_key = cache.picks_reload.lock().await;
-        let started = tokio::time::Instant::now();
-        let fallback = cache
-            .picks_or_fetch(ids, || async {
-                panic!("waiter must not take a second fill")
+    #[tokio::test]
+    async fn slow_pick_refills_do_not_block_unrelated_cold_keys() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let slow = {
+            let cache = cache.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(vec!["slow".into()], || async {
+                        started_tx.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                    .await
             })
+        };
+        started_rx.await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+        )
+        .await
+        .expect("unrelated keys fill concurrently")
+        .unwrap();
+        slow.abort();
+        let _ = slow.await;
+        cache
+            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .expect("cancelled leader releases its key");
+    }
+
+    #[tokio::test]
+    async fn pick_statement_deadline_releases_a_single_connection_pool() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_statement_deadline").await
+        else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
             .await
             .unwrap();
-        assert_eq!(started.elapsed(), Duration::from_secs(5));
-        assert!(Arc::ptr_eq(&old, &fallback));
-        let hot = vec!["hot".to_owned()];
-        cache.picks.insert(hot.clone(), (1, old.clone()));
-        let started = tokio::time::Instant::now();
-        assert!(
-            cache
-                .picks_or_fetch(hot, || async { panic!("hot hit must not wait") })
-                .await
-                .is_ok()
-        );
-        assert!(started.elapsed().is_zero());
-        assert!(
-            cache
-                .picks_or_fetch(vec!["cold".to_owned()], || async {
-                    Ok(Arc::new(Vec::new()))
-                })
-                .await
-                .is_err()
-        );
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.picks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            super::super::lists::picks_stats(&reader, &["fixture".into()], None),
+        )
+        .await
+        .expect("server cancels before request deadline");
+        let Err(ApiError::Database(sqlx::Error::Database(error))) = result else {
+            panic!("expected a PostgreSQL statement timeout");
+        };
+        assert_eq!(error.code().as_deref(), Some("57014"));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("cancelled statement releases the pool connection")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        reader.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]

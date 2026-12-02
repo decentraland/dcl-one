@@ -3922,9 +3922,15 @@ async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
     metadata["placeId"] = json!(place);
     metadata["visiblePeople"][0]["isEmoting"] = Value::Null;
     let (body, ct) = multipart(&png(8, 8, 6), "image/png", &metadata, Some(false));
+    let withheld_before = s.db().withheld_revision().await.unwrap();
     let headers = signed_headers(&w, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
+    assert_eq!(
+        s.db().withheld_revision().await.unwrap(),
+        withheld_before,
+        "a normal upload must not invalidate the retained overlay"
+    );
     let id = json_of(&resp)["image"]["id"].as_str().unwrap().to_string();
     let events = events_of(&s, &owner).await;
     assert_eq!(events.len(), 1);

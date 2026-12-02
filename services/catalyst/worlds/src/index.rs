@@ -28,7 +28,6 @@ struct IndexPage {
 
 pub struct IndexState {
     pages: TtlMap<(i64, i64), Arc<IndexPage>>,
-    reload: tokio::sync::Mutex<()>,
     revision: std::sync::atomic::AtomicI64,
 }
 
@@ -36,7 +35,6 @@ impl Default for IndexState {
     fn default() -> Self {
         Self {
             pages: TtlMap::bounded(INDEX_MEMO_TTL, INDEX_MEMO_PAGES),
-            reload: tokio::sync::Mutex::new(()),
             revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
@@ -55,7 +53,6 @@ async fn load_page(state: &SharedState, limit: i64, offset: i64) -> AppResult<Ar
         etag: etag_for(&body),
         body: body.into(),
     });
-    state.index.pages.insert((limit, offset), page.clone());
     Ok(page)
 }
 
@@ -156,24 +153,20 @@ pub async fn get_index(
         }) {
         Some(hit) => hit,
         None => {
-            let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
-                let _reload = state.index.reload.lock().await;
-                if let Some(page) = state
-                    .index
-                    .pages
-                    .get_fresh(&(limit, offset))
-                    .filter(|page| {
+            let refreshed = tokio::time::timeout(
+                Duration::from_secs(5),
+                state.index.pages.get_or_fetch_if(
+                    (limit, offset),
+                    |page| {
                         page.revision
                             == state
                                 .index
                                 .revision
                                 .load(std::sync::atomic::Ordering::Acquire)
-                    })
-                {
-                    return Ok(page);
-                }
-                load_page(&state, limit, offset).await
-            })
+                    },
+                    || load_page(&state, limit, offset),
+                ),
+            )
             .await
             .unwrap_or_else(|_| Err(AppError::Internal("world index refresh timed out".into())));
             match refreshed {
@@ -385,6 +378,45 @@ mod tests {
         );
         writer.close().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn index_statement_deadline_releases_a_single_connection_pool() {
+        let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*writer.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut lock = writer.begin().await.unwrap();
+        sqlx::query("LOCK TABLE worlds.world_scenes IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            crate::queries::list_index_scenes(&reader, 1, 0, &[]),
+        )
+        .await
+        .expect("server cancels before request deadline");
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("statement timeout")
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("cancelled statement releases the pool connection")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        reader.close().await;
+        writer.close().await;
     }
 
     #[test]

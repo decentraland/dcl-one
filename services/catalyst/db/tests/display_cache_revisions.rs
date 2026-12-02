@@ -79,6 +79,7 @@ async fn display_revisions_upgrade_preserves_rows_and_covers_every_statement_wri
     };
     sqlx::raw_sql(
         "INSERT INTO worlds.worlds(name) VALUES ('revision.dcl.eth');
+        DROP INDEX content.content_denylist_lower_id_idx;
         DROP TABLE worlds.index_revision CASCADE;
         DROP TABLE credits.packs_revision CASCADE;
         DROP TABLE shop.picks_revision CASCADE;
@@ -87,7 +88,7 @@ async fn display_revisions_upgrade_preserves_rows_and_covers_every_statement_wri
         DROP FUNCTION credits.advance_packs_revision() CASCADE;
         DROP FUNCTION shop.advance_picks_revision() CASCADE;
         DROP FUNCTION camera_reel.advance_withheld_revision() CASCADE;
-        DELETE FROM meta.schema_steps WHERE step LIKE '0104%';",
+        DELETE FROM meta.schema_steps WHERE step LIKE '0104%' OR step LIKE '0105%';",
     )
     .execute(&db.pool)
     .await
@@ -103,14 +104,17 @@ async fn display_revisions_upgrade_preserves_rows_and_covers_every_statement_wri
     .await
     .unwrap();
     assert!(exists);
+    let pointer_index: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_index WHERE indexrelid = 'content.content_denylist_lower_id_idx'::regclass AND indisvalid)"
+    ).fetch_one(&db.pool).await.unwrap();
+    assert!(pointer_index);
     assert!(
         schema_migrate::migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await
             .unwrap()
             .is_empty()
     );
-    // Empty statements also fire. This covers direct SQL/import writers without
-    // depending on application invalidation or one fixture's row shape.
+    // Empty DML does not invalidate; TRUNCATE remains a conservative invalidation.
     for (table, owner, key) in [
         ("worlds.worlds", "worlds.index_revision", "name"),
         ("worlds.world_scenes", "worlds.index_revision", "world_name"),
@@ -129,11 +133,13 @@ async fn display_revisions_upgrade_preserves_rows_and_covers_every_statement_wri
             format!("TRUNCATE {table} CASCADE"),
         ] {
             let before = revision(&db.pool, owner).await;
+            let truncates = statement.starts_with("TRUNCATE");
             sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
                 .execute(&db.pool)
                 .await
                 .unwrap();
-            assert!(revision(&db.pool, owner).await > before, "{table}");
+            let after = revision(&db.pool, owner).await;
+            assert_eq!(after > before, truncates, "{table}");
         }
     }
     db.close().await;
@@ -151,14 +157,14 @@ async fn display_revision_changes_follow_commit_order_and_rollback() {
         .unwrap();
     let initial = revision(&reader, "worlds.index_revision").await;
     let mut first = db.pool.begin().await.unwrap();
-    sqlx::query("UPDATE worlds.worlds SET name=name WHERE false")
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ('first.dcl.eth')")
         .execute(&mut *first)
         .await
         .unwrap();
     assert_eq!(revision(&reader, "worlds.index_revision").await, initial);
     let second_pool = reader.clone();
     let second = tokio::spawn(async move {
-        sqlx::query("UPDATE worlds.world_scenes SET world_name=world_name WHERE false")
+        sqlx::query("INSERT INTO worlds.worlds(name) VALUES ('second.dcl.eth')")
             .execute(&second_pool)
             .await
             .unwrap();
@@ -175,7 +181,7 @@ async fn display_revision_changes_follow_commit_order_and_rollback() {
         initial + 2
     );
     let mut rolled_back = db.pool.begin().await.unwrap();
-    sqlx::query("DELETE FROM worlds.worlds WHERE false")
+    sqlx::query("DELETE FROM worlds.worlds WHERE name='first.dcl.eth'")
         .execute(&mut *rolled_back)
         .await
         .unwrap();
@@ -186,4 +192,151 @@ async fn display_revision_changes_follow_commit_order_and_rollback() {
     );
     reader.close().await;
     db.close().await;
+}
+
+#[tokio::test]
+async fn unchanged_world_writes_do_not_lock_or_advance_the_revision() {
+    let Some(db) = OwnedDatabase::new().await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ('unchanged.dcl.eth')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let before = revision(&db.pool, "worlds.index_revision").await;
+    let mut lock = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT revision FROM worlds.index_revision FOR UPDATE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        sqlx::raw_sql(
+            "UPDATE worlds.worlds SET name=name;
+         UPDATE worlds.worlds SET updated_at=now(), title='settings-only';
+         INSERT INTO worlds.worlds(name) VALUES ('unchanged.dcl.eth') ON CONFLICT DO NOTHING;
+         DELETE FROM worlds.world_scenes WHERE false;",
+        )
+        .execute(&db.pool),
+    )
+    .await
+    .expect("no-op statements must not lock the revision")
+    .unwrap();
+    lock.rollback().await.unwrap();
+    assert_eq!(revision(&db.pool, "worlds.index_revision").await, before);
+    sqlx::query("UPDATE worlds.worlds SET blocked_since=now()")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        revision(&db.pool, "worlds.index_revision").await,
+        before + 1
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stamped_0104_upgrades_trigger_bodies_without_rewriting_its_receipt() {
+    let Some(db) = OwnedDatabase::new().await else {
+        return;
+    };
+    let old = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0104_display_cache_revisions.sql"
+    ));
+    sqlx::raw_sql(old).execute(&db.pool).await.unwrap();
+    for (table, trigger, function) in [
+        (
+            "worlds.worlds",
+            "worlds_index_revision_changed",
+            "worlds.advance_index_revision",
+        ),
+        (
+            "worlds.world_scenes",
+            "world_scenes_index_revision_changed",
+            "worlds.advance_index_revision",
+        ),
+        (
+            "shop.picks",
+            "picks_picks_revision_changed",
+            "shop.advance_picks_revision",
+        ),
+        (
+            "credits.packs",
+            "packs_packs_revision_changed",
+            "credits.advance_packs_revision",
+        ),
+        (
+            "camera_reel.withheld_blobs",
+            "camera_withheld_revision",
+            "camera_reel.advance_withheld_revision",
+        ),
+    ] {
+        for suffix in ["insert", "update", "delete", "truncate"] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP TRIGGER {trigger}_{suffix} ON {table}"
+            )))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE TRIGGER {trigger} AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON {table}
+             FOR EACH STATEMENT EXECUTE FUNCTION {function}()"
+        ))).execute(&db.pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "DELETE FROM meta.schema_steps WHERE step LIKE '0105%';
+        INSERT INTO worlds.worlds(name) VALUES ('preserved.dcl.eth');",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let before = revision(&db.pool, "worlds.index_revision").await;
+    schema_migrate::migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE worlds.worlds SET name=name")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(revision(&db.pool, "worlds.index_revision").await, before);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM worlds.worlds WHERE name='preserved.dcl.eth'"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(
+        schema_migrate::migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[test]
+fn revision_replacement_bodies_match_the_fresh_schema() {
+    let correction = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0105_display_revision_changes.sql"
+    ));
+    for function in [
+        "worlds.advance_index_revision",
+        "shop.advance_picks_revision",
+        "credits.advance_packs_revision",
+        "camera_reel.advance_withheld_revision",
+    ] {
+        let start = SCHEMA_SQL
+            .find(&format!("CREATE FUNCTION {function}()"))
+            .unwrap();
+        let body = &SCHEMA_SQL[start..];
+        let end = body.find("$$ LANGUAGE plpgsql;").unwrap() + "$$ LANGUAGE plpgsql;".len();
+        let replacement = body[..end].replacen("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1);
+        assert!(correction.contains(&replacement), "{function}");
+    }
 }

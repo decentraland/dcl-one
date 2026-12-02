@@ -478,6 +478,16 @@ async fn delete_all_paths_invalidate_their_scope() {
         .await
         .unwrap();
     assert!(store.player_get(&scope, &a, "k").await.unwrap().is_none());
+    assert_eq!(
+        store
+            .player_get(&scope, &b, "k")
+            .await
+            .unwrap()
+            .unwrap()
+            .as_ref(),
+        ser(&json!(b.as_str())),
+        "clearing one player preserves the other player's value"
+    );
     sqlx::query("DELETE FROM worlds.player_storage WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3")
         .bind(scope.realm())
         .bind(scope.scene_namespace())
@@ -490,6 +500,10 @@ async fn delete_all_paths_invalidate_their_scope() {
         "a direct SQL delete must be visible without local invalidation"
     );
 
+    store
+        .player_upsert_with_quota(&scope, &b, "k", "1", LIMITS)
+        .await
+        .unwrap();
     store.player_delete_all(&scope).await.unwrap();
     assert!(
         store.player_get(&scope, &b, "k").await.unwrap().is_none(),

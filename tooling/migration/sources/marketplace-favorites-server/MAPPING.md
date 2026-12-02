@@ -39,4 +39,5 @@ apply it. `pgmigrations`.
 The `picks` load fires the target statement trigger that advances
 `shop.picks_revision` in the load transaction. Anonymous catalogue pick counts
 follow that revision on every serving replica; no process-local invalidation
-is required from the importer. The revision is derived state, never imported.
+is required from the importer. Empty loads and unchanged replays do not advance
+it. The revision is derived state, never imported.
