@@ -103,7 +103,16 @@ struct Authority {
 struct Observation {
     guard: Authority,
     room_sid: String,
-    matches: bool,
+    participant: ObservedParticipant,
+}
+enum ObservedParticipant {
+    Active { sid: String },
+    Absent,
+}
+impl Observation {
+    fn matches(&self, sid: &str) -> bool {
+        matches!(&self.participant, ObservedParticipant::Active { sid: current } if current == sid)
+    }
 }
 async fn authority_on(
     conn: &mut PgConnection,
@@ -172,20 +181,30 @@ async fn observation_if_needed(
     let read = async {
         let participants = state
             .room_service()
-            .active_participants(&p.room)
+            .participant_observations(&p.room)
             .await
             .map_err(|_| unavailable())?;
-        let mut matching = participants
-            .iter()
-            .filter(|candidate| super::identity_key(&p.room, &candidate.identity) == p.current_key);
-        let current = matching.next().ok_or_else(unavailable)?;
+        let mut matching = participants.iter().filter(|candidate| {
+            super::identity_key(&p.room, &candidate.participant().identity) == p.current_key
+        });
+        let current = matching.next();
         if matching.next().is_some() {
             return Err(unavailable());
         }
         Ok(Observation {
             guard,
             room_sid,
-            matches: current.sid == p.sid,
+            participant: match current {
+                Some(crate::shared::livekit::ParticipantObservation::Active(current)) => {
+                    ObservedParticipant::Active {
+                        sid: current.sid.clone(),
+                    }
+                }
+                Some(crate::shared::livekit::ParticipantObservation::Unknown(_)) => {
+                    return Err(unavailable());
+                }
+                None => ObservedParticipant::Absent,
+            },
         })
     };
     tokio::time::timeout(std::time::Duration::from_secs(2), read)
@@ -274,7 +293,7 @@ pub(in crate::gatekeeper) async fn admit(
             .as_deref()
             .is_some_and(|sid| Some(sid) == known_sid);
         let current = authority.identity.as_ref();
-        superseded = evidence.as_ref().is_some_and(|e| !e.matches)
+        superseded = evidence.as_ref().is_some_and(|e| !e.matches(&p.sid))
             || (event.joined() && finished && room_matches)
             || if event.joined() {
                 current.is_some_and(|s| s.0 == p.sid)
@@ -289,7 +308,7 @@ pub(in crate::gatekeeper) async fn admit(
         }
         let effective_sid = evidence
             .as_ref()
-            .filter(|e| e.matches)
+            .filter(|e| e.matches(&p.sid))
             .map(|e| e.room_sid.clone())
             .or_else(|| event.room_sid.clone())
             .or_else(|| known_sid.map(str::to_owned));
@@ -370,8 +389,12 @@ pub(in crate::gatekeeper) async fn admit(
     let initial:i64=sqlx::query_scalar("SELECT octet_length(payload::text)::bigint+COALESCE(octet_length(session::text),0)::bigint+COALESCE((SELECT sum(octet_length(payload::text)) FROM social.livekit_webhook_effects WHERE event_id=$1),0)::bigint FROM social.livekit_webhook_events WHERE event_id=$1")
         .bind(&event.id).fetch_one(&mut *tx).await?;
     let reserved = initial
-        + i64::try_from(DEFERRED_EFFECT_BYTES)
-            .map_err(|_| ApiError::internal("Webhook reservation exceeds database range"))?;
+        + i64::try_from(if event.participant().is_some() {
+            DEFERRED_EFFECT_BYTES
+        } else {
+            64
+        })
+        .map_err(|_| ApiError::internal("Webhook reservation exceeds database range"))?;
     let accepted=sqlx::query("UPDATE social.livekit_webhook_budget SET events=events+1,payload_bytes=payload_bytes+$1 WHERE singleton AND events<$2 AND payload_bytes+$1<=$3")
         .bind(reserved).bind(EVENT_CAPACITY).bind(PAYLOAD_CAPACITY).execute(&mut *tx).await?.rows_affected();
     if accepted == 0 {
@@ -392,7 +415,7 @@ pub(in crate::gatekeeper) async fn claim(
 ) -> Result<Option<Receipt>, ApiError> {
     let claim = Uuid::new_v4();
     let mut tx = begin(pool).await?;
-    let row:Option<(Value,Option<Value>,bool,bool,i16,i16)>=sqlx::query_as("UPDATE social.livekit_webhook_events SET claim=$2,claimed_until=clock_timestamp()+interval '60 seconds' WHERE event_id=$1 AND (completed OR claimed_until IS NULL OR claimed_until<clock_timestamp()) RETURNING payload,session,superseded,completed,required_receivers,accepted_receivers")
+    let row:Option<(Value,Option<Value>,bool,bool,i16,i16)>=sqlx::query_as("UPDATE social.livekit_webhook_events SET claim=$2,claimed_until=clock_timestamp()+interval '60 seconds',attempts=CASE WHEN completed THEN attempts WHEN attempts<2147483647 THEN attempts+1 ELSE attempts END WHERE event_id=$1 AND (completed OR (retry_at<=clock_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp()))) RETURNING payload,session,superseded,completed,required_receivers,accepted_receivers")
         .bind(id).bind(claim).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     row.map(
@@ -419,7 +442,7 @@ pub(in crate::gatekeeper) async fn release(
     complete: bool,
 ) -> Result<(), ApiError> {
     let mut tx = begin(pool).await?;
-    sqlx::query("UPDATE social.livekit_webhook_events SET completed=$3,claim=NULL,claimed_until=NULL,retry_at=clock_timestamp()+interval '5 seconds' WHERE event_id=$1 AND claim=$2")
+    sqlx::query("UPDATE social.livekit_webhook_events SET completed=$3,claim=NULL,claimed_until=NULL,retry_at=clock_timestamp()+make_interval(secs=>LEAST(300,5*(1<<LEAST(GREATEST(attempts-1,0),6)))) WHERE event_id=$1 AND claim=$2 AND claimed_until>clock_timestamp()")
         .bind(&receipt.event.id).bind(receipt.claim).bind(complete).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
@@ -544,7 +567,7 @@ pub(in crate::gatekeeper) async fn start_effect_on(
     ensure_owned_on(conn, receipt).await?;
     put_effect(conn, &receipt.event.id, effect, &serde_json::json!({})).await?;
     let attempt = Uuid::new_v4();
-    let updated=sqlx::query("UPDATE social.livekit_webhook_effects SET attempt=$3,attempts=attempts+1,started_at=clock_timestamp() WHERE event_id=$1 AND effect=$2 AND NOT completed")
+    let updated=sqlx::query("UPDATE social.livekit_webhook_effects SET attempt=$3,attempts=CASE WHEN attempts<9223372036854775807 THEN attempts+1 ELSE attempts END,started_at=clock_timestamp() WHERE event_id=$1 AND effect=$2 AND NOT completed")
         .bind(&receipt.event.id).bind(effect).bind(attempt).execute(conn).await?.rows_affected();
     Ok((updated != 0).then_some(attempt))
 }
@@ -609,13 +632,52 @@ pub(in crate::gatekeeper) async fn due(pool: &PgPool) -> Result<Vec<String>, sql
 
 /// Finished events retain the original authenticated deduplication window.
 /// Unfinished work and durable session watermarks have no JWT-based expiry.
-pub(in crate::gatekeeper) async fn compact(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub(in crate::gatekeeper) async fn compact(pool: &PgPool) -> Result<(i64, i64), sqlx::Error> {
     let mut tx = begin(pool).await?;
     let released:(i64,i64)=sqlx::query_as("WITH due AS(SELECT event_id FROM social.livekit_webhook_events WHERE completed AND retain_until<extract(epoch FROM clock_timestamp())::bigint ORDER BY retain_until,event_id LIMIT 256 FOR UPDATE SKIP LOCKED),deleted AS(DELETE FROM social.livekit_webhook_events e USING due WHERE e.event_id=due.event_id RETURNING storage_bytes) SELECT count(*)::bigint,COALESCE(sum(storage_bytes),0)::bigint FROM deleted")
         .fetch_one(&mut *tx).await?;
     sqlx::query("UPDATE social.livekit_webhook_budget SET events=events-$1,payload_bytes=payload_bytes-$2 WHERE singleton")
         .bind(released.0).bind(released.1).execute(&mut *tx).await?;
     tx.commit().await?;
+    Ok(released)
+}
+
+/// At most four short transactions per pass, independently of effect recovery.
+pub(in crate::gatekeeper) async fn compact_pass(pool: &PgPool) -> Result<(), sqlx::Error> {
+    use crate::metrics::declarations;
+    for _ in 0..4 {
+        let (count, bytes) = compact(pool).await?;
+        declarations::WEBHOOK_COMPACTED_RECEIPTS
+            .handle([])
+            .increment(u64::try_from(count).unwrap_or(0));
+        declarations::WEBHOOK_COMPACTED_BYTES
+            .handle([])
+            .increment(u64::try_from(bytes).unwrap_or(0));
+        if count < 256 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
+    use crate::metrics::declarations;
+    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(0.0);
+    let mut tx = begin(pool).await?;
+    let budget: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let (count, bytes) = budget.unwrap_or_default();
+    declarations::WEBHOOK_RECEIPTS
+        .handle([])
+        .set(crate::casts::i64_f64(count));
+    declarations::WEBHOOK_RESERVED_BYTES
+        .handle([])
+        .set(crate::casts::i64_f64(bytes));
+    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(1.0);
     Ok(())
 }
 
@@ -686,6 +748,12 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .insert("state".into(), serde_json::json!("ACTIVE"));
+        inventory_provider(serde_json::json!({"participants":[participant]}), pause).await
+    }
+    async fn inventory_provider(
+        inventory: Value,
+        pause: bool,
+    ) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
         let entered = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -694,7 +762,7 @@ mod tests {
         let app = axum::Router::new().route(
             "/twirp/livekit.RoomService/ListParticipants",
             axum::routing::post(move || {
-                let participant = participant.clone();
+                let inventory = inventory.clone();
                 let seen = seen.clone();
                 let release = release.clone();
                 let reads = reads.clone();
@@ -703,7 +771,7 @@ mod tests {
                         seen.notify_one();
                         release.notified().await;
                     }
-                    axum::Json(serde_json::json!({"participants":[participant]}))
+                    axum::Json(inventory)
                 }
             }),
         );
@@ -996,7 +1064,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
-        let state = lobby_state(pool.clone());
+        let mut state = lobby_state(pool.clone());
         let room = "world-checkpoint.dcl.eth";
         let now = chrono::Utc::now().timestamp_millis();
         let e = event("reserved", room, "PA_reserved", true, now, 0);
@@ -1016,6 +1084,11 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        observes(
+            &mut state,
+            &raw_event("refused", room, "PA_next", true, now + 1, 0),
+        )
+        .await;
         assert_eq!(
             admit(
                 &state,
@@ -1024,8 +1097,8 @@ mod tests {
             )
             .await
             .unwrap_err()
-            .code,
-            503
+            .message,
+            "Webhook retention capacity reached"
         );
         let authority: String = sqlx::query_scalar(
             "SELECT participant_sid FROM social.livekit_webhook_sessions WHERE room=$1",
@@ -1445,10 +1518,398 @@ mod tests {
             fail_second: std::sync::atomic::AtomicBool::new(fail_second),
         })
     }
+    async fn make_due(pool: &PgPool, id: &str) {
+        sqlx::query(
+            "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id=$1",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
     async fn receivers(pool: &PgPool, fail: bool) -> Arc<RequiredReceivers> {
         sqlx::query("CREATE TABLE public.webhook_receiver_test(consumer text,event_id text,session_id text,PRIMARY KEY(consumer,event_id))")
             .execute(pool).await.unwrap();
         receiver_set(pool, RoomEventReceivers::ALL, false, fail)
+    }
+
+    #[tokio::test]
+    async fn superseded_guards_use_current_principal_policy_without_restoring_presenters() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let requests = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+        let captured = requests.clone();
+        let app = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/ListParticipants",
+                axum::routing::post(|| async {
+                    axum::Json(serde_json::json!({"participants":[]}))
+                }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/RemoveParticipant",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let captured = captured.clone();
+                    async move {
+                        captured.lock().push(body);
+                        axum::Json(serde_json::json!({}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut worker = state(pool.clone());
+        worker.livekit.api_url = url.clone();
+        worker.settings.livekit_live_participants_api_url = Some(url);
+        let worker = Arc::new(worker);
+        let at = chrono::Utc::now().timestamp_millis();
+        let deadline = crate::casts::unix_secs() + 300;
+        let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        for publisher in [true, false] {
+            let room = if publisher {
+                "publisher-room"
+            } else {
+                "watcher-room"
+            };
+            let credential = Uuid::new_v4();
+            let identity = if publisher {
+                format!("stream:place:{credential}:{}", Uuid::new_v4())
+            } else {
+                format!("watch:{}", Uuid::new_v4())
+            };
+            let mut current = raw_event(
+                &format!("current-{publisher}"),
+                room,
+                "PA_current",
+                true,
+                at,
+                0,
+            );
+            current["participant"]["identity"] = serde_json::json!(identity);
+            if !publisher {
+                current["participant"]["attributes"] =
+                    serde_json::json!({"dcl.castWatcher":wallet});
+            }
+            admit(&worker, &ValidatedEvent::parse(&current).unwrap(), deadline)
+                .await
+                .unwrap();
+            if !publisher {
+                sqlx::query("INSERT INTO social.user_bans(banned_address,banned_by,reason) VALUES($1,$1,'test')").bind(wallet).execute(&pool).await.unwrap();
+            }
+            let mut historical = current.clone();
+            historical["id"] = serde_json::json!(format!("denied-{publisher}"));
+            historical["participant"]["sid"] = serde_json::json!("PA_history");
+            assert_eq!(
+                post(worker.clone(), &historical).await,
+                axum::http::StatusCode::OK
+            );
+            assert_eq!(
+                requests.lock().last().unwrap(),
+                &serde_json::json!({"room":room,"identity":identity})
+            );
+            if publisher {
+                sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,ingress_id,room_id,generated_by,expiration_time,active) VALUES($1,'place','rtmp://ingress.example/live','test','IN_test',$2,$3,timezone('UTC',now())+interval '1 day',true)")
+                    .bind(credential).bind(room).bind(wallet).execute(&pool).await.unwrap();
+            } else {
+                sqlx::query("UPDATE social.user_bans SET lifted_at=timezone('UTC',now()),lifted_by=$1 WHERE banned_address=$1").bind(wallet).execute(&pool).await.unwrap();
+            }
+            let count = requests.lock().len();
+            historical["id"] = serde_json::json!(format!("allowed-{publisher}"));
+            assert_eq!(
+                post(worker.clone(), &historical).await,
+                axum::http::StatusCode::OK
+            );
+            assert_eq!(
+                requests.lock().len(),
+                count,
+                "authorized replacement must survive the historical join"
+            );
+        }
+        assert_eq!(requests.lock().len(), 2);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM social.livekit_webhook_effects WHERE effect='cast_guard' AND completed").fetch_one(&pool).await.unwrap(),4);
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_effects WHERE effect IN ('cast_join','voice_plan','metadata'))").fetch_one(&pool).await.unwrap());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn departed_short_session_delivers_both_facts_without_replacing_authority() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let store = receivers(&pool, false).await;
+        let room = crate::rooms::worlds_service_world_room(
+            &crate::world_identity::WorldName::parse("checkpoint.dcl.eth").unwrap(),
+        );
+        let mut worker = lobby_state(pool.clone()).with_room_event_store(store.clone());
+        let at = chrono::Utc::now().timestamp_millis();
+        let deadline = crate::casts::unix_secs() + 300;
+        admit(
+            &worker,
+            &event("current", &room, "PA_current", true, at, 0),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let before: (String, String, bool) = sqlx::query_as(
+            "SELECT participant_sid,event_id,left_room FROM social.livekit_webhook_sessions",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let url = inventory_provider(serde_json::json!({"participants":[]}), false)
+            .await
+            .0;
+        worker.settings.livekit_live_participants_api_url = Some(url.clone());
+        worker.livekit.api_url = url;
+        let join = event("short-join", &room, "PA_short", true, at, 0);
+        admit(&worker, &join, deadline).await.unwrap();
+        let leave = event("short-leave", &room, "PA_short", false, at, 0);
+        admit(&worker, &leave, deadline).await.unwrap();
+        drop(worker);
+        let recovered = lobby_state(replica(&pool).await).with_room_event_store(store);
+        for id in [&join.id, &leave.id] {
+            super::super::process_event(&recovered, id).await.unwrap();
+            super::super::process_event(&recovered, id).await.unwrap();
+        }
+        let after: (String, String, bool) = sqlx::query_as(
+            "SELECT participant_sid,event_id,left_room FROM social.livekit_webhook_sessions",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(before, after);
+        let facts: Vec<(String,i64)> = sqlx::query_as("SELECT event_id,count(*) FROM public.webhook_receiver_test GROUP BY event_id ORDER BY event_id").fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            facts,
+            vec![("short-join".into(), 2), ("short-leave".into(), 2)]
+        );
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM social.livekit_webhook_events WHERE event_id LIKE 'short-%' AND superseded AND session IS NULL AND completed AND required_receivers=accepted_receivers").fetch_one(&pool).await.unwrap(),2);
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_effects WHERE event_id LIKE 'short-%' AND effect IN ('cast_join','voice_plan','metadata'))").fetch_one(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn unknown_or_ambiguous_live_entries_never_become_absence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let room = community(&pool).await;
+        let mut worker = state(pool.clone());
+        let at = chrono::Utc::now().timestamp_millis();
+        let deadline = crate::casts::unix_secs() + 300;
+        admit(
+            &worker,
+            &event("current", &room, "PA_current", true, at, 0),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let raw = raw_event("candidate", &room, "PA_candidate", true, at, 0);
+        let candidate = ValidatedEvent::parse(&raw).unwrap();
+        let participant = raw["participant"].clone();
+        let mut joined = participant.clone();
+        joined["state"] = serde_json::json!("JOINED");
+        let mut uppercase = participant.clone();
+        uppercase["identity"] = serde_json::json!("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        uppercase["sid"] = serde_json::json!("PA_other");
+        uppercase["state"] = serde_json::json!("ACTIVE");
+        for inventory in [
+            serde_json::json!({"participants":[participant.clone()]}),
+            serde_json::json!({"participants":[joined]}),
+            serde_json::json!({"participants":[participant,uppercase]}),
+            serde_json::json!({"participants":null}),
+        ] {
+            let url = inventory_provider(inventory, false).await.0;
+            worker.settings.livekit_live_participants_api_url = Some(url.clone());
+            worker.livekit.api_url = url;
+            assert_eq!(
+                admit(&worker, &candidate, deadline).await.unwrap_err().code,
+                503
+            );
+        }
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_events WHERE event_id='candidate')").fetch_one(&pool).await.unwrap());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT participant_sid FROM social.livekit_webhook_sessions"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "PA_current"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_persist_backoff_reject_http_bypass_and_fence_stale_owners() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let worker = state(pool.clone());
+        let raw = serde_json::json!({"id":"retry", "event":"room_finished", "room":{"name":"retry-room","sid":"RM_retry"},"createdAt":1});
+        let event = ValidatedEvent::parse(&raw).unwrap();
+        admit(&worker, &event, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        for (attempt, seconds) in [
+            (1, 5),
+            (2, 10),
+            (3, 20),
+            (4, 40),
+            (5, 80),
+            (6, 160),
+            (7, 300),
+            (8, 300),
+        ] {
+            make_due(&pool, "retry").await;
+            let owned = claim(&pool, "retry").await.unwrap().unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT attempts FROM social.livekit_webhook_events WHERE event_id='retry'"
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+                attempt
+            );
+            let before: chrono::DateTime<chrono::Utc> =
+                sqlx::query_scalar("SELECT clock_timestamp()")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            release(&pool, &owned, false).await.unwrap();
+            let bounded: bool=sqlx::query_scalar("SELECT retry_at BETWEEN $2+make_interval(secs=>$1) AND clock_timestamp()+make_interval(secs=>$1) FROM social.livekit_webhook_events WHERE event_id='retry'").bind(seconds).bind(before).fetch_one(&pool).await.unwrap();
+            assert!(bounded);
+            // Admission of another authenticated delivery cannot reset the retry deadline.
+            admit(&worker, &event, crate::casts::unix_secs() + 300)
+                .await
+                .unwrap();
+            assert!(claim(&pool, "retry").await.unwrap().is_none());
+        }
+        assert_eq!(
+            post(Arc::new(worker), &raw).await,
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        make_due(&pool, "retry").await;
+        let old = claim(&pool, "retry").await.unwrap().unwrap();
+        sqlx::query("UPDATE social.livekit_webhook_events SET claimed_until=clock_timestamp()-interval '1 second',attempts=2147483647 WHERE event_id='retry'").execute(&pool).await.unwrap();
+        let next = claim(&replica(&pool).await, "retry")
+            .await
+            .unwrap()
+            .unwrap();
+        release(&pool, &old, true).await.unwrap();
+        let row:(i32,bool,Option<Uuid>)=sqlx::query_as("SELECT attempts,completed,claim FROM social.livekit_webhook_events WHERE event_id='retry'").fetch_one(&pool).await.unwrap();
+        assert_eq!(row, (i32::MAX, false, Some(next.claim)));
+        release(&pool, &next, true).await.unwrap();
+        assert!(claim(&pool, "retry").await.unwrap().unwrap().completed);
+    }
+
+    #[tokio::test]
+    async fn compaction_is_bounded_and_releases_only_expired_completed_reservations() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1102,110200)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) SELECT 'expired-'||n,'{}',false,true,0,100 FROM generate_series(1,1100) n").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) VALUES('pending','{}',false,false,0,100),('unexpired','{}',false,true,9223372036854775807,100)").execute(&pool).await.unwrap();
+        let started = std::time::Instant::now();
+        compact_pass(&pool).await.unwrap();
+        eprintln!(
+            "webhook compaction fixture: 1024 of 1100 eligible receipts, {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT events,payload_bytes FROM social.livekit_webhook_budget"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            (78, 7800)
+        );
+        // Another recovery replica can compact while a receipt's work is held.
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT event_id FROM social.livekit_webhook_events WHERE event_id='pending' FOR UPDATE").execute(&mut *held).await.unwrap();
+        let other = replica(&pool).await;
+        let (left, right) = tokio::join!(compact(&pool), compact(&other));
+        let (left, right) = (left.unwrap(), right.unwrap());
+        assert_eq!((left.0 + right.0, left.1 + right.1), (76, 7600));
+        held.rollback().await.unwrap();
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT events,payload_bytes FROM social.livekit_webhook_budget"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            (2, 200)
+        );
+    }
+
+    #[tokio::test]
+    async fn nonparticipant_reserves_only_checkpoint_envelopes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let worker = state(pool.clone());
+        let event=ValidatedEvent::parse(&serde_json::json!({"id":"room-start", "event":"room_started", "room":{"name":"room","sid":"RM_room"},"createdAt":1})).unwrap();
+        admit(&worker, &event, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT storage_bytes-octet_length(payload::text) FROM social.livekit_webhook_events WHERE event_id='room-start'").fetch_one(&pool).await.unwrap(),64);
+        let mut tx = begin(&pool).await.unwrap();
+        put_effect(&mut tx, &event.id, "metadata", &serde_json::json!({}))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let reserved: i64 = sqlx::query_scalar(
+            "SELECT storage_bytes FROM social.livekit_webhook_events WHERE event_id='room-start'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE social.livekit_webhook_budget SET payload_bytes=$1")
+            .bind(PAYLOAD_CAPACITY - reserved)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let another=ValidatedEvent::parse(&serde_json::json!({"id":"room-other", "event":"room_started", "room":{"name":"room","sid":"RM_room"},"createdAt":1})).unwrap();
+        admit(&worker, &another, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT payload_bytes FROM social.livekit_webhook_budget")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            PAYLOAD_CAPACITY
+        );
+        let participant = super::super::ValidatedEvent::parse(&raw_event(
+            "participant-full",
+            "new-room",
+            "PA_refused",
+            true,
+            1,
+            0,
+        ))
+        .unwrap();
+        assert_eq!(
+            admit(&worker, &participant, crate::casts::unix_secs() + 300)
+                .await
+                .unwrap_err()
+                .message,
+            "Webhook retention capacity reached"
+        );
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM social.livekit_webhook_sessions WHERE room='new-room') OR EXISTS(SELECT 1 FROM social.livekit_webhook_rooms WHERE room='new-room') OR EXISTS(SELECT 1 FROM social.livekit_webhook_events WHERE event_id='participant-full')").fetch_one(&pool).await.unwrap());
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT events,payload_bytes FROM social.livekit_webhook_budget"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            (2, PAYLOAD_CAPACITY)
+        );
     }
 
     #[tokio::test]
@@ -1506,6 +1967,7 @@ mod tests {
                 false,
                 false,
             ));
+            make_due(&pool, &id).await;
             let first_attempt = super::super::process_event(&badges, &id).await;
             assert_eq!(first_attempt.is_ok(), !initial.credits);
             let credits = lobby_state(replica(&pool).await).with_room_event_store(receiver_set(
@@ -1514,6 +1976,7 @@ mod tests {
                 false,
                 false,
             ));
+            make_due(&pool, &id).await;
             super::super::process_event(&credits, &id).await.unwrap();
             let all = lobby_state(replica(&pool).await).with_room_event_store(receiver_set(
                 &pool,
@@ -1570,6 +2033,7 @@ mod tests {
             false,
             false,
         ));
+        make_due(&pool, "first-failed").await;
         super::super::process_event(&badges, "first-failed")
             .await
             .unwrap();
@@ -1823,6 +2287,7 @@ mod tests {
             .await
             .unwrap();
         let restarted = lobby_state(replica(&pool).await).with_room_event_store(store);
+        make_due(&pool, "checkpoint").await;
         super::super::process_event(&restarted, "checkpoint")
             .await
             .unwrap();
@@ -2166,14 +2631,10 @@ mod tests {
             } else {
                 [new.clone(), old.clone()]
             } {
-                let expected = if !older_first
-                    && raw.get("id").and_then(Value::as_str) == Some("old-room-join")
-                {
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    axum::http::StatusCode::OK
-                };
-                assert_eq!(post(s.clone(), &raw).await, expected);
+                assert_eq!(post(s.clone(), &raw).await, axum::http::StatusCode::OK);
+                if !older_first && raw["id"] == "old-room-join" {
+                    assert!(sqlx::query_scalar::<_,bool>("SELECT superseded AND session IS NULL FROM social.livekit_webhook_events WHERE event_id='old-room-join'").fetch_one(&pool).await.unwrap());
+                }
             }
             let mut left = old;
             left.as_object_mut()
@@ -2202,7 +2663,7 @@ mod tests {
         }
     }
 
-    async fn paused_observation_scenario(interruption: &str) {
+    async fn paused_observation_scenario(interruption: &str, absent: bool) {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -2226,7 +2687,11 @@ mod tests {
                 .unwrap()
                 .insert("sid".into(), serde_json::json!("RM_candidate"));
         }
-        let (url, entered, resume) = observed_provider(&candidate, true).await;
+        let (url, entered, resume) = if absent {
+            inventory_provider(serde_json::json!({"participants":[]}), true).await
+        } else {
+            observed_provider(&candidate, true).await
+        };
         let mut worker = state(pool.clone());
         worker.settings.livekit_live_participants_api_url = Some(url.clone());
         worker.livekit.api_url = url;
@@ -2296,16 +2761,23 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn absence_cannot_outlive_authority_leave_or_room_finish() {
+        for interruption in ["replacement", "leave", "room-finish"] {
+            paused_observation_scenario(interruption, true).await;
+        }
+    }
+
+    #[tokio::test]
     async fn a_positive_observation_cannot_outlive_a_committed_replacement() {
-        paused_observation_scenario("replacement").await;
+        paused_observation_scenario("replacement", false).await;
     }
     #[tokio::test]
     async fn leave_before_join_invalidates_an_in_flight_positive_observation() {
-        paused_observation_scenario("leave").await;
+        paused_observation_scenario("leave", false).await;
     }
     #[tokio::test]
     async fn finish_before_room_switch_invalidates_an_in_flight_positive_observation() {
-        paused_observation_scenario("room-finish").await;
+        paused_observation_scenario("room-finish", false).await;
     }
 
     async fn ranking_retry_after_replacement(fail_checkpoint: bool) {
@@ -2367,6 +2839,7 @@ mod tests {
         let mut restarted = state(replica(&pool).await);
         restarted.social = social.clone();
         // Its media endpoint is closed: another DeleteRoom would fail.
+        make_due(&pool, &leave.id).await;
         super::super::process_event(&restarted, &leave.id)
             .await
             .unwrap();

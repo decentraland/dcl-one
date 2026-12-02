@@ -743,6 +743,7 @@ mod credits_room_event_tests {
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             );
+            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
             let badges = make_app(replica_pool.clone(), RoomEventReceivers::BADGES);
             assert_eq!(
                 post(&badges).await.unwrap().status(),
@@ -752,6 +753,7 @@ mod credits_room_event_tests {
                     StatusCode::OK
                 }
             );
+            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
             let credits_only = make_app(replica_pool.clone(), RoomEventReceivers::CREDITS);
             assert_eq!(post(&credits_only).await.unwrap().status(), StatusCode::OK);
             let restarted = make_app(replica_pool.clone(), RoomEventReceivers::ALL);

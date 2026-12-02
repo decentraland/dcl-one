@@ -29,6 +29,15 @@ room SID and an explicitly ACTIVE participant bind the fact to its incarnation.
 A legacy event may reuse its established exact participant/incarnation binding;
 an unknown binding cannot be recovered from a room inventory snapshot.
 
+A successful complete live inventory can instead prove that the identity has
+already departed. The historical join then commits as superseded, under the same
+unchanged SQL observation guard, and retains its required downstream handoff.
+A present entry with missing or non-ACTIVE state is unknown, not absent. Neither
+provider errors nor a filtered ACTIVE-only empty list establish absence. The
+superseded join keeps its durable current-policy guard but cannot promote voice
+or restore presenters. Leaving a prior session does not make an unseen replacement
+SID authoritative without the live read.
+
 An older session's leave cannot change a newer admitted session, dispatch a newly
 authorized teardown, or complete SQL cleanup over replacement membership. Room
 teardown checks the target room's generation and captured membership stamps;
@@ -81,8 +90,14 @@ required. The current SID's join and left marker remain authoritative.
 Admission reserves the exact initial payload bytes and bounded space for all
 remaining fixed checkpoints in the same transaction. A full receipt budget
 refuses new work while admitted obligations can finish using their reservation;
-completion and receipt cleanup release it. The budget never evicts unfinished
-work or ordering authority. Durable room, identity and ingress watermarks are retained
+completion and receipt cleanup release it. Only participant events reserve the
+bounded deferred room fact; other event kinds retain their fixed checkpoint
+allowance. Cleanup runs independently of effect recovery and processes a bounded
+number of batches per callback. Persistent attempt counts and capped exponential
+backoff apply to both recovery and duplicate HTTP attempts. They reduce retry
+work without completing, dropping or expiring an outstanding obligation. An
+unavailable admitted receiver must be restored or handled through a separately
+accepted retirement policy. The budget never evicts unfinished work or ordering authority. Durable room, identity and ingress watermarks are retained
 independently; their lifetime storage cost must be included in capacity planning.
 No provider retry horizon is inferred from a webhook JWT.
 

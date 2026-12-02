@@ -351,6 +351,15 @@ impl Settings {
             "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
             raw.livekit_live_participants_api_url.as_deref(),
         )?;
+        if livekit_live_participants_api_url
+            .as_deref()
+            .map(|url| url.trim_end_matches('/'))
+            != Some(endpoints.api_url.trim_end_matches('/'))
+        {
+            tracing::warn!(
+                "LIVEKIT_LIVE_PARTICIPANTS_API_URL missing or mismatched; replacement webhook joins remain retryable. Verify api.enable_psrpc_for_get_list_participants on the self-hosted LiveKit endpoint and declare its API URL"
+            );
+        }
         Ok(Self {
             livekit_live_participants_api_url,
             livekit: LiveKit {

@@ -1221,3 +1221,22 @@ A PostgreSQL fixture contained 200,000 Polygon account-day rows across 365 UTC d
 | First 96 successful orders in a 250,000-block window | Primary key scan filtered 4,704 events in 0.313 ms | The partial order index returned 96 rows in 0.108 ms |
 
 These measurements cover the SQL lookups. Receipt RPC time and production replay throughput remain unmeasured.
+
+## Durable webhook receipts
+
+Every serve samples the shared PostgreSQL budget after its independent webhook
+cleanup pass, scheduled every five seconds after the preceding pass.
+`comms_webhook_receipts` counts retained receipts and
+`comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
+Both describe one database and are duplicated by replicas: do not sum replica
+samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
+or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+sample and zero after a failed sample; failure retains the previous gauge values,
+which must not be treated as a fresh observation.
+
+`comms_webhook_compacted_receipts_total` and
+`comms_webhook_compacted_bytes_total` count receipts and their accounted bytes
+released by that process after committed cleanup. These process counters can be
+summed across replicas. Cleanup cannot release pending obligations or durable
+room, identity and ingress watermarks. Budget saturation rejects new receipts;
+backoff does not free the space held by an unavailable required receiver.

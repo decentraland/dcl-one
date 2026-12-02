@@ -181,6 +181,73 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    catalyst_db::apply_schema(&db.pool).await.unwrap();
+    let pool = &db.pool;
+    // This disposable fixture models the schema stamped before the retry column.
+    sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0106_livekit_webhook_retry';").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
+    let facts = "SELECT jsonb_build_array(e.event_id,e.payload,e.session,e.superseded,e.required_receivers,e.accepted_receivers,e.completed,e.claim,e.claimed_until,e.retry_at,e.created_at,e.retain_until,e.storage_bytes,(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id)) FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
+    let before: serde_json::Value = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
+    let started = std::time::Instant::now();
+    let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    eprintln!(
+        "populated webhook retry migration: one receipt, one effect, {:?}",
+        started.elapsed()
+    );
+    assert_eq!(migrated.steps, ["0106_livekit_webhook_retry"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, serde_json::Value>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT attempts FROM social.livekit_webhook_events WHERE event_id='preserved'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE social.livekit_webhook_events SET attempts=17 WHERE event_id='preserved'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT attempts FROM social.livekit_webhook_events WHERE event_id='preserved'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        17
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, serde_json::Value>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_ledger() {
     let Some(db) = Database::new().await else {
         return;
@@ -293,6 +360,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0103_livekit_webhook_sessions",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
+            "0106_livekit_webhook_retry",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
