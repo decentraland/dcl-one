@@ -17,7 +17,9 @@ WITH unresolved AS NOT MATERIALIZED (
             AND (p.network,p.block_number,p.log_index)=(a.network,a.block_number,a.log_index)
             AND (a.venue_kind<>'store' OR a.ordinal=p.ordinal)
         UNION ALL SELECT i.creator FROM shop.items i WHERE (i.network,i.contract_address,i.item_id)=(a.network,a.contract_address,a.item_id)
+            AND i.chain_id=CASE a.network WHEN 'ethereum' THEN 1 ELSE 137 END
         UNION ALL SELECT c.creator FROM shop.collections c WHERE (c.network,c.contract_address)=(a.network,a.contract_address)
+            AND c.chain_id=CASE a.network WHEN 'ethereum' THEN 1 ELSE 137 END
         UNION ALL SELECT s.creator FROM shop.collection_seed s WHERE (s.network,s.contract_address)=(a.network,a.contract_address)
         UNION ALL SELECT v.address FROM shop.collection_event t CROSS JOIN LATERAL (VALUES(t.account),(t.previous_account)) v(address)
             WHERE t.kind='creatorship_transferred' AND (t.network,t.contract_address)=(a.network,a.contract_address)

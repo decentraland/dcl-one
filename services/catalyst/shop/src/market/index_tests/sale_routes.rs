@@ -1796,7 +1796,8 @@ async fn deep_sales_pages_keep_equal_timestamps_in_id_order_across_networks() {
     // list's 25,000-row paging window on a single network.
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
-        SELECT 'items',net,'test',timezone('UTC',now()) FROM unnest(ARRAY['ethereum','matic']) net",
+        SELECT mirror,net,'test',timezone('UTC',now()) FROM unnest(ARRAY['items','collections']) mirror
+        CROSS JOIN unnest(ARRAY['ethereum','matic']) net",
     )
     .execute(&db.pool)
     .await
@@ -3099,6 +3100,41 @@ async fn mediated_bids_share_the_seller_and_keep_proven_market_totals() {
     .execute(&db.pool)
     .await
     .unwrap();
+    let seller_paths = |seller: &str| {
+        [
+            format!("/v1/sales?network=MATIC&seller={seller}"),
+            format!("/v1/proceeds?network=MATIC&seller={seller}"),
+            format!("/v1/proceeds/summary?network=MATIC&seller={seller}"),
+        ]
+    };
+    for path in seller_paths(DAVE) {
+        let (code, body) = get_json(&app, &path).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert_eq!(body["source"], "collections-mirror", "{path}: {body}");
+    }
+    // Only the collection links DAVE to the second bid, whose beneficiary is unknown.
+    sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,
+        is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES('matic',$1,137,'Collection',$2,$2,'test:collection',true,true,false,1,1,1,timezone('UTC',now()))")
+        .bind(CARL).bind(DAVE).execute(&db.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at,chain_id)
+        VALUES('collections','matic','test',timezone('UTC',now()),137)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    for path in seller_paths(DAVE) {
+        let (code, body) = get_json(&app, &path).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert_eq!(body["source"], "sales-index", "{path}: {body}");
+    }
+    for path in seller_paths(BOB).iter().take(2) {
+        let (code, body) = get_json(&app, path).await;
+        assert_eq!(code, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body["total"], 0, "{path}: {body}");
+        assert_eq!(body["data"], json!([]), "{path}: {body}");
+    }
     let (code, body) = get_json(&app, &list).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["total"], 1);

@@ -301,6 +301,16 @@ impl MetadataProofs {
     }
 }
 
+// A wallet can be linked to an unresolved sale by either its item or its collection.
+async fn require_wallet_metadata(
+    snap: &mut sale_fold::SalesSnapshot,
+    nets: &[ChainNet],
+) -> Result<(), Response> {
+    require_metadata(snap, nets, "items", Source::ItemsMirror).await?;
+    require_metadata(snap, nets, "collections", Source::CollectionsMirror).await?;
+    Ok(())
+}
+
 pub(crate) async fn require_metadata(
     snap: &mut sale_fold::SalesSnapshot,
     nets: &[ChainNet],
@@ -523,10 +533,12 @@ pub(super) async fn list(
     }
     let _slot = read_slot(&state.sales_pages_slots)?;
     let (mut snap, nets) = snapshot(state, f.network).await?;
-    if f.seller.is_some()
-        || f.categories
-            .iter()
-            .any(|c| matches!(c.as_str(), "wearable" | "emote"))
+    if f.seller.is_some() {
+        require_wallet_metadata(&mut snap, nets).await?;
+    } else if f
+        .categories
+        .iter()
+        .any(|c| matches!(c.as_str(), "wearable" | "emote"))
     {
         require_metadata(&mut snap, nets, "items", Source::ItemsMirror).await?;
         if nets.contains(&ChainNet::Ethereum) && f.categories.iter().any(|c| c == "wearable") {

@@ -1093,7 +1093,7 @@ async fn sales_accounting_keeps_unallocated_evidence_out_of_public_totals() {
     assert_eq!(counts, (7, 0, 9, 0, 0, 0));
     sqlx::query(
         "INSERT INTO shop.mirror_state(mirror,network,source_url,last_complete_pass_at)
-        VALUES('items','ethereum','test',timezone('UTC',now()))",
+        VALUES('items','ethereum','test',timezone('UTC',now())),('collections','ethereum','test',timezone('UTC',now()))",
     )
     .execute(&db.pool)
     .await
