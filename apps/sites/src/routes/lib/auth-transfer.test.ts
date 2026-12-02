@@ -106,7 +106,7 @@ describe("fetchCreatorPlace", () => {
       imageUrl: "https://places.example/gallery.png",
       location: { kind: "genesis", position: "10,20" },
     });
-    expect(fetchImpl.mock.calls[0][0]).toBe(`/places/api/places?creator_address=${RECIPIENT}`);
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/places/api/places?creator_address=${RECIPIENT}&only_served_creator=true`);
   });
 
   it("shows no place for none, several, one nothing locates, or any failure", async () => {
@@ -123,7 +123,7 @@ describe("fetchCreatorPlace", () => {
     expect(await answer(new TypeError("Failed to fetch"))).toBeNull();
   });
 
-  it("skips a place whose scene.json names the wallet but whose served creator is another", async () => {
+  it("skips a place whose served creator is another wallet, as a node that does not read the flag answers", async () => {
     const spoofed = { ...place, title: "Not theirs", creator_address: "0x00000000000000000000000000000000000e0001" };
     const answer = (data: unknown[]) =>
       fetchCreatorPlace(RECIPIENT, (async () => json({ ok: true, data })) as unknown as typeof fetch);

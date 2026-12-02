@@ -260,14 +260,23 @@ pub(super) fn own_rows_sql() -> impl Iterator<Item = &'static str> {
 /// creator a derived place's scene.json names, and a mirrored place's own
 /// `creator_address` (a derived document repeats its deployer there).
 pub(super) const CREATOR_FILTER_EXPRS: [&str; 3] = [
-    "LOWER(creator_address)",
+    SERVED_CREATOR_EXPR,
     "LOWER(raw->>'metadata_creator')",
     "LOWER(raw->>'creator_address')",
 ];
 
+/// The column a row serves as `creator_address` (rows.rs `place_columns`),
+/// lowercased as its index (`place_creator_idx`) is.
+const SERVED_CREATOR_EXPR: &str = "LOWER(creator_address)";
+
 /// `CREATOR_FILTER_EXPRS` against the lowercased bind `$idx`, a BitmapOr over
-/// their indexes.
-fn creator_filter_sql(idx: usize) -> String {
+/// their indexes. With `served_only` (`only_served_creator`) the column alone,
+/// so every row matched serves the wallet asked for as its `creator_address`:
+/// no wallet a scene.json or a mirrored document names selects a row.
+fn creator_filter_sql(idx: usize, served_only: bool) -> String {
+    if served_only {
+        return format!("{SERVED_CREATOR_EXPR} = ${idx}");
+    }
     let legs: Vec<String> = CREATOR_FILTER_EXPRS
         .iter()
         .map(|expr| format!("{expr} = ${idx}"))
@@ -433,7 +442,7 @@ pub(super) fn build_where_from(
         idx += 1;
     }
     if let Some(addr) = &f.creator_address {
-        clauses.push(creator_filter_sql(idx));
+        clauses.push(creator_filter_sql(idx, f.only_served_creator));
         binds.push(Bind::Text(addr.to_lowercase()));
         idx += 1;
     }
@@ -1253,6 +1262,27 @@ mod tests {
             Bind::Text(s) => assert_eq!(s, "0xabc"),
             _ => panic!("expected creator text bind"),
         }
+        // `only_served_creator` keeps the column leg alone, and is nothing
+        // without a creator to match.
+        let served = PlaceListFilters {
+            only_served_creator: true,
+            ..f
+        };
+        let (where_clause, binds) = build_where(&served, false);
+        assert!(
+            where_clause.ends_with("LOWER(creator_address) = $1"),
+            "{where_clause}"
+        );
+        assert!(!where_clause.contains("metadata_creator"), "{where_clause}");
+        assert!(matches!(binds.as_slice(), [Bind::Text(s)] if s == "0xabc"));
+        let flag_alone = PlaceListFilters {
+            only_served_creator: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_where(&flag_alone, false).0,
+            build_where(&PlaceListFilters::default(), false).0
+        );
     }
 
     /// `Place/model.ts:630`: the places with players lead the `most_active`

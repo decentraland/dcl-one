@@ -1084,7 +1084,8 @@ mod tests {
         let listed = |path: &'static str, creator: String| {
             let state = state.clone();
             async move {
-                let uri = format!("{path}?creator_address={creator}");
+                let sep = if path.contains('?') { '&' } else { '?' };
+                let uri = format!("{path}{sep}creator_address={creator}");
                 let response = crate::router(state)
                     .oneshot(axum::http::Request::get(&uri).body(Body::empty()).unwrap())
                     .await
@@ -1146,6 +1147,29 @@ mod tests {
                 "{path}"
             );
         }
+        // `only_served_creator` answers a wallet only the rows that serve it
+        // as `creator_address`: not the creator a scene.json names, nor a
+        // mirrored document's own creator.
+        let served = "/api/places?only_served_creator=true";
+        assert_eq!(
+            listed(served, deployer.to_uppercase().replace("0X", "0x")).await,
+            vec![(derived_id.clone(), deployer.to_string())]
+        );
+        assert_eq!(
+            listed(served, owner.to_string()).await,
+            vec![(mirrored_id.clone(), owner.to_string())]
+        );
+        for creator in [author, legacy_creator, stranger] {
+            assert!(
+                listed(served, creator.to_string()).await.is_empty(),
+                "{creator}"
+            );
+        }
+        // Any other value of the flag leaves the filter as it is.
+        assert_eq!(
+            listed("/api/places?only_served_creator=1", author.to_string()).await,
+            vec![(derived_id, deployer.to_string())]
+        );
     }
 
     #[tokio::test]
