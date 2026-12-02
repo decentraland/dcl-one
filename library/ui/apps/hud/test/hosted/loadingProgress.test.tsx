@@ -33,12 +33,35 @@ describe('loading progress', () => {
 
   it('counts each step forward, even while the shown value holds', () => {
     const p = createLoadingProgress()
-    // the player is ready before the scene's models: the shown value holds at its highest
-    p.next(input({ scene: scene(null, false), playerReady: true }))
-    const held = p.next(input({ scene: scene(30), playerReady: true }))
+    p.next(input({ scene: scene(10) }))
+    // a bigger batch arrives after half the first: the shown value holds at its highest
+    const held = p.next(input({ scene: scene(5) }))
+    expect(p.next(input({ scene: scene(40) }))).toBe(held)
     const before = p.advances()
-    expect(p.next(input({ scene: scene(20), playerReady: true }))).toBe(held)
+    expect(p.next(input({ scene: scene(30) }))).toBe(held)
     expect(p.advances()).toBe(before + 1)
+  })
+
+  // Reported: the bar read 92 % from the first second to the end of the scene load. The player
+  // is ready from the lobby, and a reading taken before the scene showed held the bar above the
+  // whole model stage.
+  it('a player already spawned does not hold the bar above the models', () => {
+    const p = createLoadingProgress()
+    const before = p.next(input({ scene: scene(null, false), playerReady: true }))
+    const models = [20, 15, 10, 5, 0].map((n) => p.next(input({ scene: scene(n), playerReady: true })))
+    expect(before).toBeLessThan(10)
+    for (let i = 1; i < models.length; i++) expect(models[i]).toBeGreaterThan(models[i - 1])
+    expect(models.at(-1)).toBeLessThanOrEqual(80)
+    expect(p.next(input({ scene: scene(null, false), playerReady: true }))).toBe(92)
+  })
+
+  it('starts over when a new travel starts', () => {
+    const p = createLoadingProgress()
+    p.next(input({ scene: scene(0) }))
+    expect(p.next(input({ scene: scene(null, false), playerReady: true }))).toBe(92)
+    expect(p.next(input({ scene: scene(null, false), playerReady: true, travelling: true }))).toBeLessThan(10)
+    const models = [8, 4, 0].map((n) => p.next(input({ scene: scene(n), playerReady: true })))
+    for (let i = 1; i < models.length; i++) expect(models[i]).toBeGreaterThan(models[i - 1])
   })
 
   it('does not count a loading that is not moving, nor a new batch of models', () => {

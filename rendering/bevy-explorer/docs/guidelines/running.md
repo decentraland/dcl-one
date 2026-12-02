@@ -422,7 +422,7 @@ State, in every build:
   `not_connected`, unless the realm has no multiplayer by design or the world is held. `/connectivity_retry` requests immediate recovery and a new
   reachability check; terminal admission failures and intentional pauses stay stopped.
   The Connectivity debug section exposes both. The HUD's Connection Lost alert has Retry and
-  Exit Application buttons; recovery dismisses it, while Exit signs out through the existing session flow.
+  Exit Application buttons; recovery dismisses it, while Exit leaves the Explorer and the alert stays up meanwhile.
   `sessionEnded` opens Session Ended.
   Room states share the same calculation as voice and room diagnostics: first admission is
   `connecting`, a refused dial is `failed`, and pauses and terminal refusals retain their

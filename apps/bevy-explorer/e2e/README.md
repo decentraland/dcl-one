@@ -544,7 +544,7 @@ credentials or raw server responses. The HUD exposes one `alertdialog` named `Co
 with `Retry` and `Exit Application` buttons, and a `status` named `Multiplayer status` for scoped room
 degradation. Retry is disabled and `aria-busy` while its command is pending. The dialog
 follows engine state through retry, reopening or remaining available when a probe fails.
-Recovery retracts it automatically; Exit follows session sign-out.
+Recovery retracts it automatically; Exit Application leaves the Explorer and the dialog stays up.
 
 Connectivity and voice diagnostics share room states: `connecting` for first admission,
 `connected`, `reconnecting`, `disconnected`, `failed`, `paused`, and the terminal reasons
