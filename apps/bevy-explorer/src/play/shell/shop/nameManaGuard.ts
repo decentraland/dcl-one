@@ -3,7 +3,7 @@ import { landNetwork } from '@shop/land/contracts'
 import { nameManaCalls } from '@shop/names/mana'
 import { nameTokenIdOf } from '@shop/names/name'
 import type { Eip1193Provider } from '@ui/data/auth/wallet'
-import { RefusedBeforeWallet } from '@ui/shop/checkout/chain/wallet'
+import { RefusedBeforeWallet } from './walletGuard'
 import { requireChain } from '@ui/shop/wallet/chain'
 import { type NameRecord, TX_HASH } from './nameManaJournal'
 
