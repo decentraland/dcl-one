@@ -121,6 +121,47 @@ node that accepted it. A new deployment or a replay of that manifest fails
 validation. The `content_sync_manifest_rejections_total` counter reports peer
 rejections with the reason `declaration_limit` or `invalid_cid`.
 
+## Fleet job leases
+
+Workload: one dedicated session per process that runs fleet jobs (`serve`,
+`index`, and `catalyst pulse` for its generation lease), beside its pool. It
+holds one session advisory lock per job the process runs, keyed
+`(hashtext(namespace), hashtext(name))`, and writes no table. Each standby job
+asks for its lock every `JOB_LEASE_POLL_MS` (15 s, plus up to a quarter of
+jitter); the keeper runs one statement every `JOB_LEASE_KEEPALIVE_MS` (5 s).
+Production rates are unmeasured.
+
+Invariants:
+
+- The locks belong to one backend. `DATABASE_URL` must reach PostgreSQL
+  directly or through a pooler in session mode; a pooler in transaction mode
+  hands one backend to several clients, and a lock taken there is held by none
+  of them. The session compares `pg_backend_pid()` across two statements when
+  it connects, and each keeper pass reads the pid again with the session's
+  granted locks in `pg_locks`. A changed pid or a missing lock loses every
+  lease of the process and counts in
+  `dcl_job_lease_session_faults_total{reason}` (`backend_changed`,
+  `lock_missing`). A pooler that happens to keep the client on one backend
+  passes until it moves it.
+- The session sets `statement_timeout` and `lock_timeout` to four fifths of the
+  keepalive and `idle_in_transaction_session_timeout` to the keepalive. A slow
+  statement of a control operation ends with an error and keeps the leases; the
+  client gives the session up, and every lease with it, only when a statement
+  outlasts the keepalive.
+- A lock key is 32 bits of `hashtext(name)`. `serve` and `index` refuse to
+  start when two of their leased jobs share a key, and a name taken later is
+  refused when its key belongs to another name the process already asked for.
+  Two processes that ask for colliding names nobody else in their own process
+  uses are not told apart.
+- Every process on one database uses the same `JOB_LEASE_NAMESPACE`, the Pulse
+  process included; changing it is a coordinated restart, because the old and
+  the new name do not exclude each other.
+- A lease stops a job only at its next cancellation point. A process notices a
+  lost session within about two keepalives, and the pass it is running may
+  still finish. Durable effects that must not be applied twice carry their own
+  fence (a claim on the lease session, a row lock, or a compare against a value
+  the pass read).
+
 ## Fleet operator controls and job observations
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer
