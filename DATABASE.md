@@ -7255,7 +7255,8 @@ The authority statement is the read boundary; it cannot retract bytes already
 sent or an external origin's own cached copies.
 
 Callers that already hold a connection pass it to Storage's `retrieve_on`,
-`file_info_on` or `file_path_on`: partial-world staging and reclaim, content history
+`file_info_on`, `file_path_on` or `read_range_on`: partial-world staging and reclaim,
+world publication thumbnail validation, content history
 pruning and corrupt-file eviction, GC pin reads and Social uploaded community content. This preserves the
 existing transaction snapshot and avoids a nested checkout, including a pool of
 one. Ordinary request paths use the attached pool. Separate standalone Storage

@@ -355,6 +355,29 @@ impl Storage {
         if self.denylist.contains_authoritative(hash).await? {
             return Ok(None);
         }
+        self.read_range_checked(hash, start, end).await
+    }
+
+    /// Read a signature or range with the caller's held session, without another checkout.
+    pub async fn read_range_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        hash: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<Option<Bytes>, StorageError> {
+        if self.denylist.contains_authoritative_on(conn, hash).await? {
+            return Ok(None);
+        }
+        self.read_range_checked(hash, start, end).await
+    }
+
+    async fn read_range_checked(
+        &self,
+        hash: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<Option<Bytes>, StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
         let Some((file, meta)) = open_for_read(&self.known_shards, &path).await? else {
             return Ok(None);

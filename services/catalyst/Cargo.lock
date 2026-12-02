@@ -2392,7 +2392,6 @@ dependencies = [
  "dcl-metrics",
  "flate2",
  "futures",
- "hashlink",
  "hex",
  "http-body-util",
  "multer",
