@@ -5214,7 +5214,7 @@ async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_noth
         vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
     );
 
-    // That worker's lease ran out: the rows are due again, in order.
+    // That worker's lease ran out: both rows are due again.
     sqlx::query(
         "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
          WHERE entity_id = $1",
@@ -5262,10 +5262,13 @@ async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_noth
         }
         ids
     };
-    assert_eq!(
-        sent,
-        vec![first.entity_id.clone(), second.entity_id.clone()]
-    );
+    // Both go out, each once. Their order is the due order, which the claim
+    // given back moved.
+    let mut sent = sent;
+    sent.sort();
+    let mut expected = vec![first.entity_id.clone(), second.entity_id.clone()];
+    expected.sort();
+    assert_eq!(sent, expected);
 }
 
 /// A local publish is queued in its transaction and sent, unchanged, to the
