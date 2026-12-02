@@ -23,7 +23,7 @@ TRANSFER_ERROR = re.compile(
     r'|(?:Operation |Read )?timed out\b|Timeout\b|5[0-9]{2}(?:\s|$))', re.IGNORECASE)
 APT_FETCH_SUMMARIES = {
     'E: Some index files failed to download. They have been ignored, or old ones used instead.',
-    'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?',
+    'E: Some files failed to download',
 }
 
 
@@ -78,7 +78,8 @@ def ubuntu_transfer_failed(line, mirrors):
         return False
     url, reason = parts
     return ((url.startswith(f'mirror+file:{mirrors}/') or UBUNTU_MIRROR.match(url) is not None)
-            and TRANSFER_ERROR.match(reason) is not None)
+            and TRANSFER_ERROR.match(reason) is not None
+            and 'certificate verification' not in reason.lower())
 
 
 class RetryableAptError(subprocess.CalledProcessError):

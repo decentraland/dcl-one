@@ -114,7 +114,7 @@ class LinuxDependenciesTest(unittest.TestCase):
             'E: Failed to fetch https://security.ubuntu.com/ubuntu/pool/main/a/a.deb  '
             'Could not wait for server fd - select (11: Resource temporarily unavailable)\n'
             f'E: Failed to fetch mirror+file:{mirrors}/pool/main/b/b.deb  Connection failed\n'
-            'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?\n', 100)
+            'E: Some files failed to download\n', 100)
         with (patch.object(deps.subprocess, 'Popen', side_effect=[
                 self.apt_process(), failure, self.apt_process(), self.apt_process()]) as spawn,
               patch.object(deps.subprocess, 'run') as install):
@@ -134,7 +134,8 @@ class LinuxDependenciesTest(unittest.TestCase):
                       'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  Hash Sum mismatch\n',
                       'E: The repository does not have a Release file.\n',
                       'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  404 Not Found\n',
-                      'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  Invalid signature\n'):
+                      'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  Invalid signature\n',
+                      'E: Failed to fetch https://security.ubuntu.com/ubuntu/a.deb  Could not handshake: Error in the certificate verification\n'):
             with self.subTest(error=error):
                 failure = self.apt_process(error + 'W: Delayed item\n' * 1000 + connection, 100)
                 with (patch.object(deps.subprocess, 'Popen', return_value=failure) as spawn,
@@ -281,8 +282,10 @@ class LinuxDependenciesTest(unittest.TestCase):
         command = [sys.executable, '-c',
                    "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
                    "'import time; time.sleep(10)'])"]
+        started = deps.time.monotonic()
         with self.assertRaises(deps.RetryableAptError):
             deps.run_transfer(command, os.environ, self.root / 'apt-mirrors.txt', timeout=0.5)
+        self.assertLess(deps.time.monotonic() - started, 5)
 
 
 if __name__ == '__main__':
