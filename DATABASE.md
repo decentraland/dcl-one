@@ -1550,9 +1550,10 @@ The builder's own rows: a `builder.collections` row is a creator's draft.
 - `publication_pending` freezes the draft and its items while the standard
   publication row is in flight.
 
-The curation console's under-review listing reads the collections subgraph
-through the marketplace's subgraph readers and adds no table; its committee
-list reads the shop's committee index ("Curation committee" below). The
+The curation console's under-review listing reads the catalogue and the
+collections index's curations and adds no table ("Builder curation queue
+workload" below); its committee list reads the shop's committee index
+("Curation committee" below). The
 collection body and the collection listings read the catalogue
 ("Builder collection listings workload" below), and so do the item bodies and
 listings ("Builder items workload" below).
@@ -1666,6 +1667,54 @@ and decisions answer 503 once the pass, the row or the absence is 30 minutes
 old. `shop.items.content_hash` (the subgraph `Item.contentHash`, written by
 the items mirror) follows the items pass, once per interval; a row the
 mirror hasn't walked since the column was added holds NULL.
+
+## Builder curation queue workload
+
+`GET /v1/collections/curation` answers the committee's queue: the committee
+members from the shop's committee index ("Builder committee workload") and
+the collections under review from the node's own database
+(`services/catalyst/builder/src/onchain.rs`). It reads, never writes,
+`shop.collections` (`network`, `contract_address`, `name`, `creator`,
+`items_count`, `is_completed`, `is_approved`, `created_at`, `reviewed_at`)
+and, through `chain_index::curations`, `shop.collection_event`,
+`shop.collection_event_tx` and the `collections` cursor of
+`shop.chain_cursor` ("Committee curations"). Changing a column it reads
+updates this section and root `AGENTS.md`'s builder paragraph in the same
+change.
+
+One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
+source's readiness and published fold, the catalogue's rows and their
+curations all come from one snapshot, so a fold that advances mid-request
+never splits the answer.
+
+Invariants:
+
+- The queue is listed only while the collections index serves the catalogue
+  for the builder's chain, by the shared readiness rule's `Describe`
+  verdict (`chain_state::index_fold`, the rule of "Builder chain state
+  workload"). While the collections mirror serves it, while the index has
+  no current publication, or when the read fails, the route answers
+  `collections: null` with the committee still listed, never an empty
+  queue: Sites reads that committee to grant the Creator Hub curator seat.
+- The rows are the catalogue's `network = 'matic' AND is_completed AND NOT
+  is_approved`, newest `created_at` first, ties by `contract_address`
+  (`COLLATE "C"`), at most 1,000 (`onchain::MAX_REVIEW_ROWS`). Ethereum
+  rows are not in the queue, and third-party collections are not in the
+  catalogue at all.
+- The curations are read at the index's published `folded_block`, in that
+  same snapshot: a curation the walk has read past the fold is not
+  answered. A collection whose curations are not all settled is listed
+  without one, like a collection no committee transaction ever curated, and
+  the node logs it. The queue never drops a row because its curations are
+  unknown.
+- Every row says `status: under_review` and `is_approved: false`, which the
+  filter already decides, and `type: standard`.
+
+No index is added for the queue. The listing is a scan of `shop.collections`
+filtered to the review backlog and sorted by `created_at`, read by a handful
+of curators behind the admin token or a `BUILDER_ADMIN_ADDRESSES` signature;
+the curations read dominates it, and on a production-shaped history it reads
+the queue's few hundred collections in a few milliseconds.
 
 ## Builder collection listings workload
 
@@ -6918,17 +6967,16 @@ On mainnet the posture derives the rest from the effective ownership list:
 - `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks,
   and on when a network is left to the mirror. A network with a replay start
   or stop block counts as left to the mirror, even when listed explicitly.
-- Both collections subgraph URLs stay set on every mainnet mirror node: for
-  the mirror of a network left to it, and for the Builder's on-chain routes
-  (`builder/src/onchain.rs`), which Builder and the web Shop's Sell page read,
-  until those routes read the collections index (#2806). The catalogue,
-  trending, owners, NAMEs and first-wear notifications don't read them.
-- The Builder routes merge both networks, so a node without both URLs (an
-  operator blanked one) answers 503 "marketplace data unavailable" on
-  `/v1/{address}/collections` and `/v1/{address}/items`. The curation route
-  still answers its committee there, which Sites reads for the Creator Hub
-  curator seat, with `collections: null` instead of the queue, as it does
-  when the queue read fails. It never answers partial or empty data.
+- `MATIC_COLLECTIONS_SUBGRAPH_URL` stays set on every mainnet mirror node:
+  for the collections mirror of a network left to it, and for the Builder's
+  rarities read (`builder/src/rarities.rs`), until it reads the rarities
+  contract (#2806). The catalogue, trending, owners, NAMEs and first-wear
+  notifications don't read it.
+- The Builder's curation queue reads the collections index's published fold
+  on this node, not a subgraph: where that index does not serve the Polygon
+  catalogue, `GET /v1/collections/curation` still answers its committee,
+  which Sites reads for the Creator Hub curator seat, with `collections:
+  null` instead of the queue. It never answers partial or empty data.
 - `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
   LAND and DCL NAMEs from its own indexes.
 
@@ -6984,8 +7032,8 @@ lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
 
 The native Shop readers on a mainnet mirror-posture node need neither
-collections subgraph URL; the Builder address reads, which Builder and the
-web Shop's Sell page use, need both (above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
+collections subgraph URL; the Builder's rarities read needs the Polygon one
+(above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
 `/v3/catalog/creators`, the suggested floor and the suggest tiebreak) read
 the mainnet sales index, and `/v1/owners` reads the NFT index; that posture
 walks both. A node with `MARKETPLACE_SALES_INDEX_ENABLED` or
@@ -7033,9 +7081,10 @@ with no URL.
    through them. Remove the warming phase's explicit
    `MARKETPLACE_MIRRORS_ENABLED=true` unless a process still needs it: with
    both networks owned, the mainnet posture leaves the mirrors off (it keeps
-   the collections subgraph URLs for the Builder routes), and the startup
-   line names anything still on. Keep the replacement writers running
-   through the first publication on every network being handed over.
+   the Polygon collections subgraph URL for the Builder's rarities read),
+   and the startup line names anything still on. Keep the replacement
+   writers running through the first publication on every network being
+   handed over.
 4. Check ownership and publication for every network being handed over.
    Edit the `VALUES` list to match the cutover scope. A network still
    appears if its cursor or projection row is missing.
