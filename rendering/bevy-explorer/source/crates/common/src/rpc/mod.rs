@@ -190,7 +190,9 @@ pub enum OpenExplorerUiResult {
 pub enum RpcOrigin {
     /// the calling scene: its root entity and its scene hash
     Scene { entity: Entity, hash: Arc<str> },
-    /// the engine itself: console and agent commands, system ui, automatic testing
+    /// the engine itself: console and agent commands, system ui, automatic testing. Only engine
+    /// code sends it; a scene's calls are always wrapped as `Scene`, so the checks that apply to
+    /// a scene's calls alone (such as `move_camera`'s containing scene) can skip it
     Engine,
 }
 
