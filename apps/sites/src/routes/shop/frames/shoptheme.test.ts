@@ -3,8 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// The Shop's stylesheets still read names from the shared primitives sheet. Sites does not load that sheet
-// and the native Shop mounts in the Explorer's document, so shoptheme.css declares each one inside the Shop scope.
+// The legacy primitives stylesheet is embedded in Scene CLI previews. Its names supply the inventory for
+// this assertion. Sites Shop loads its own scoped declarations from shoptheme.css.
 const repo = fileURLToPath(new URL("../../../../../../", import.meta.url));
 const read = (path: string) => readFileSync(`${repo}${path}`, "utf8");
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, " ");

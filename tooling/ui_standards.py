@@ -14,8 +14,8 @@ comments, then prints the totals. It measures how far a surface has moved onto
 the shared foundations (docs/ui-standards.md, "Verification").
 
 `--token-floor` is a check: for every stylesheet under FLOOR_PATHS it fails when
-the `var(--dcl-` uses drop below, or the `var()` uses of a Sites
-primitives.css property rise above, what tooling/ui-token-floor.json
+the `var(--dcl-` uses drop below, or the `var()` reads of a legacy property
+from the Scene CLI primitives stylesheet rise above, what tooling/ui-token-floor.json
 records (a stylesheet it does not list may use no primitives property), and
 when the file records a stylesheet that is not there, so a move or a removal
 is a reviewed change of the floor. `--write-token-floor` records the current

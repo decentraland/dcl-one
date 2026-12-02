@@ -216,7 +216,7 @@ migration. Do not rewrite unrelated components or tokens in the same change.
 - `make check` and CI also run `tooling/ui_standards.py --token-floor`. For
   each stylesheet of the surfaces that use the shared foundations (the
   `FLOOR_PATHS` of the script) it fails when the `var(--dcl-` uses drop
-  below, or the uses of a Sites `primitives.css` (`library/ui/apps/sites`) property rise
+  below, or the uses of a legacy property from `library/ui/apps/sites/primitives.css` rise
   above, the counts in `tooling/ui-token-floor.json`, and when that file
   records a stylesheet that is not there. After a deliberate change (a moved
   or removed stylesheet, a count that must change), run
