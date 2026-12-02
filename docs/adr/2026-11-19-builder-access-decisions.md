@@ -215,7 +215,7 @@ source is down.
   keeps the owner's access.
 - A wallet the committee no longer lists reads and changes no curation,
   even one it is assigned to or decided, and a write the committee admitted
-  commits nothing once the subgraph drops the curator or the assignee before
+  commits nothing once the committee index drops the curator or the assignee before
   the write's transaction reads the committee; a committee member who also holds a
   role reads and writes as that role until the table asks for the
   committee.
@@ -229,9 +229,9 @@ source is down.
   admitting a caller by a value the request supplied.
 - **The committee from the collections subgraph, kept an hour.** A removed
   member would keep the role for up to the hour.
-- **The committee from the Polygon collections subgraph.** It is the last
-  thing the builder would read from a subgraph, and the node cannot check
-  which chain a subgraph indexes, so a deployment pointed at the wrong one
+- **The committee from the Polygon collections subgraph.** It would be the
+  builder's only subgraph read, and the node cannot check which chain a
+  subgraph indexes, so a deployment pointed at the wrong one
   grants the wrong committee. A node with a new database does wait for the
   index's first pass over the Committee contracts before it can answer any
   committee decision, and answers 503 meanwhile, as it already does for the
@@ -245,7 +245,7 @@ source is down.
 - **A registry read kept for a time, or one read per provider.** A kept read
   would let a removed manager keep access for its lifetime, and would break
   the old builder web's wait for a new merkle root. Reads keyed by provider
-  would let a caller cycling provider ids send one subgraph query per id;
+  would let a caller cycling provider ids send one index read per id;
   the whole registry is small enough to read at once.
 - **The virtual third party alone before approval.** It would leave the
   provider to whichever wallet claimed its id first, until approval.

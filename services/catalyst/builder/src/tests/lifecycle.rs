@@ -14,8 +14,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, committee_index, contents_of,
-    own_pool, request, save_collection, saved_item, unique, upload,
+    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, contents_of,
+    index_without_subgraphs, own_pool, request, save_collection, saved_item, unique, upload,
 };
 
 const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -95,10 +95,7 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     .execute(&pool)
     .await
     .unwrap();
-    let market = match &options.committee {
-        Some(committee) => Some(committee_index(committee).await),
-        None => Some(super::support::index_without_subgraphs().await),
-    };
+    let market = Some(index_without_subgraphs().await);
     let committee = options.committee.clone();
     if let Some(committee) = &committee {
         committee.on_chain(options.network.chain_id);

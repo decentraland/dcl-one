@@ -146,10 +146,6 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
 pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Settings> {
     builder::Settings::parse(builder::RawSettings {
         eth_network: Some(config.node.eth_network.clone()),
-        matic_collections_subgraph_url: config
-            .market_upstreams
-            .matic_collections_subgraph_url
-            .clone(),
         writes_enabled: config.create.create_writes_enabled,
         polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
         admin_addresses: config.create.builder_admin_addresses.clone(),
@@ -300,35 +296,6 @@ mod tests {
         );
         let err = format!("{:#}", settings(&[("ETH_NETWORK", "goerli")]).unwrap_err());
         assert!(err.contains("ETH_NETWORK=goerli"), "{err}");
-    }
-
-    #[test]
-    fn the_builder_reads_its_networks_collections_subgraph_unless_a_setting_names_one() {
-        let subgraph = |extra: &[(&'static str, &'static str)]| {
-            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
-            vars.extend_from_slice(extra);
-            let settings = builder_settings(&Config::parse_env_for_tests(vars).unwrap()).unwrap();
-            settings.default_collections_subgraph
-        };
-        let some = |url: &str| Some(url.to_string());
-        assert_eq!(
-            subgraph(&[]),
-            some("https://subgraph.decentraland.org/collections-matic-mainnet")
-        );
-        assert_eq!(
-            subgraph(&[("ETH_NETWORK", "sepolia")]),
-            some("https://subgraph.decentraland.org/collections-matic-amoy")
-        );
-        for value in ["https://subgraph.example/set", ""] {
-            assert_eq!(
-                subgraph(&[
-                    ("ETH_NETWORK", "sepolia"),
-                    ("MATIC_COLLECTIONS_SUBGRAPH_URL", value),
-                ]),
-                None,
-                "{value:?} is set: the node's settings answer"
-            );
-        }
     }
 
     #[test]

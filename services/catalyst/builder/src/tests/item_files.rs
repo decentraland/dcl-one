@@ -20,7 +20,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, address, committee_index, fresh_pass, request, signed, temp_storage, unique,
+    FakeCommittee, address, fresh_pass, index_without_subgraphs, request, signed, temp_storage,
+    unique,
 };
 use crate::storage::Storage;
 
@@ -523,7 +524,7 @@ async fn files(committee: &FakeCommittee) -> Option<Files> {
             denylist.clone(),
             dcl_http::Outbound::for_tests(),
             dcl_http::Outbound::for_tests(),
-            Some(committee_index(committee).await),
+            Some(index_without_subgraphs().await),
             None,
             std::sync::Arc::default(),
             crate::Settings {

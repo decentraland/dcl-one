@@ -632,20 +632,15 @@ pub async fn state_without_db(
 }
 
 /// The curation committee a test holds, published into the shop's committee
-/// index ([`FakeCommittee::published`] writes what it holds into
-/// `shop.committee_event` and its cursor before each request, `down`
-/// publishes nothing so the index can't tell), and the loopback Polygon
-/// collections subgraph the rarities read uses ([`committee_index`]): to a
-/// query of `rarities` it answers the rarities it holds (`None` answers a
-/// GraphQL error) and counts its reads.
+/// index: [`FakeCommittee::published`] writes what it holds into
+/// `shop.committee_event` and its cursor before each request, and `down`
+/// publishes nothing so the index can't tell.
 ///
 /// A publication rewrites the index's tables, so a test that holds one needs
 /// a database of its own ([`own_pool`]).
 #[derive(Clone, Default)]
 pub struct FakeCommittee {
     members: Arc<std::sync::Mutex<Option<Vec<String>>>>,
-    rarities: Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
-    rarity_hits: Arc<std::sync::atomic::AtomicUsize>,
     chain: Arc<std::sync::Mutex<Option<i64>>>,
     unpublished: Arc<std::sync::atomic::AtomicBool>,
     publishing: Arc<tokio::sync::Mutex<()>>,
@@ -727,34 +722,6 @@ impl FakeCommittee {
             },
         ))
     }
-
-    /// The `rarities` the subgraph answers, each `(name, usd price, max
-    /// supply)`; `None` answers a GraphQL error.
-    pub fn set_rarities(&self, rarities: Option<&[(&str, &str, &str)]>) {
-        *self.rarities.lock().unwrap() = rarities.map(|r| {
-            r.iter()
-                .map(|(name, price, max_supply)| {
-                    serde_json::json!({ "id": name, "name": name, "price": price, "maxSupply": max_supply })
-                })
-                .collect()
-        });
-    }
-
-    pub fn rarity_hits(&self) -> usize {
-        self.rarity_hits.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    async fn answer(
-        axum::extract::State(fake): axum::extract::State<Self>,
-        axum::Json(_): axum::Json<serde_json::Value>,
-    ) -> axum::Json<serde_json::Value> {
-        fake.rarity_hits
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        axum::Json(match fake.rarities.lock().unwrap().clone() {
-            Some(rarities) => serde_json::json!({ "data": { "rarities": rarities } }),
-            None => serde_json::json!({ "errors": [{ "message": "indexing error" }] }),
-        })
-    }
 }
 
 /// The curation committee contract a test's `MemberSet` logs come from.
@@ -826,24 +793,6 @@ pub async fn member_set(
     .execute(conn)
     .await
     .unwrap();
-}
-
-/// A chain index whose Polygon collections subgraph answers `fake`'s
-/// rarities.
-pub async fn committee_index(fake: &FakeCommittee) -> Arc<crate::chain_index::ChainIndex> {
-    let app = axum::Router::new().route(
-        "/subgraph",
-        axum::routing::post(FakeCommittee::answer).with_state(fake.clone()),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let index = market_without_db(crate::chain_index::IndexSettings {
-        matic_collections_subgraph_url: Some(format!("http://{addr}/subgraph")),
-        ..crate::chain_index::IndexSettings::for_tests()
-    });
-    index.allow_loopback_for_tests();
-    index
 }
 
 /// The third-party registry a test holds, as the shop's published index:
@@ -1106,17 +1055,25 @@ pub fn market_without_db(
 
 alloy_sol_types::sol! {
     struct OracleRarity { string name; uint256 maxSupply; uint256 price; }
+    function raritiesCount() external view returns (uint256);
+    function rarities(uint256 index) external view returns (string name, uint256 maxSupply, uint256 price);
     function getRarityByName(string rarity) external view returns (OracleRarity);
 }
 
+/// One rarity the fake's contract holds: name, USD price, max supply.
+type ContractRarity = (String, String, String);
+
 /// A loopback JSON-RPC of a Polygon chain (mainnet unless [`FakeOracle::on`])
-/// that answers its chain id and `eth_call`s of `getRarityByName` on that
-/// chain's rarities-with-oracle contract with the MANA price it holds for
-/// the name (an unknown name reverts, `None` answers HTTP 502),
-/// and records the names it was asked.
+/// that answers its chain id and, on that chain's rarities-with-oracle
+/// contract, `raritiesCount()` and `rarities(i)` with the list it holds
+/// ([`FakeOracle::list`], `None` reverts) and `getRarityByName` with the MANA
+/// price it holds for the name (an unknown name reverts, `None` answers HTTP
+/// 502); it counts its list reads and records the names it was asked.
 #[derive(Clone, Default)]
 pub struct FakeOracle {
     prices: Arc<std::sync::Mutex<Option<BTreeMap<String, String>>>>,
+    listed: Arc<std::sync::Mutex<Option<Vec<ContractRarity>>>>,
+    list_reads: Arc<std::sync::atomic::AtomicUsize>,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
     deployed: Arc<std::sync::Mutex<BTreeMap<String, u64>>>,
     code_reads: Arc<std::sync::atomic::AtomicUsize>,
@@ -1165,6 +1122,27 @@ impl FakeOracle {
         });
     }
 
+    /// The contract's `rarities` array, each `(name, USD price, max
+    /// supply)`; `None` reverts `raritiesCount()`.
+    pub fn list(&self, rarities: Option<&[(&str, &str, &str)]>) {
+        *self.listed.lock().unwrap() = rarities.map(|r| {
+            r.iter()
+                .map(|(name, price, max_supply)| {
+                    (
+                        (*name).to_string(),
+                        (*price).to_string(),
+                        (*max_supply).to_string(),
+                    )
+                })
+                .collect()
+        });
+    }
+
+    /// How many `raritiesCount()` reads the fake answered.
+    pub fn list_reads(&self) -> usize {
+        self.list_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
@@ -1210,6 +1188,45 @@ impl FakeOracle {
     /// How many `eth_getCode` reads the fake answered.
     pub fn code_reads(&self) -> usize {
         self.code_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The answer to `raritiesCount()` or `rarities(i)`; `None` when the
+    /// calldata is neither.
+    fn list_call(&self, id: &serde_json::Value, data: &str) -> Option<serde_json::Value> {
+        use alloy_sol_types::SolCall;
+        let bytes = alloy_primitives::hex::decode(data).ok()?;
+        let hex = |value: Vec<u8>| {
+            serde_json::json!({ "jsonrpc": "2.0", "id": id,
+                "result": alloy_primitives::hex::encode_prefixed(value) })
+        };
+        let reverted = serde_json::json!({ "jsonrpc": "2.0", "id": id,
+            "error": { "code": 3, "message": "execution reverted" } });
+        if raritiesCountCall::abi_decode(&bytes).is_ok() {
+            self.list_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Some(match self.listed.lock().unwrap().as_ref() {
+                Some(listed) => hex(raritiesCountCall::abi_encode_returns(
+                    &alloy_primitives::U256::from(listed.len()),
+                )),
+                None => reverted,
+            });
+        }
+        let index: usize = raritiesCall::abi_decode(&bytes)
+            .ok()?
+            .index
+            .try_into()
+            .ok()?;
+        let row = self.listed.lock().unwrap().clone()?.get(index).cloned();
+        Some(match row {
+            Some((name, price, max_supply)) => {
+                hex(raritiesCall::abi_encode_returns(&raritiesReturn {
+                    name,
+                    maxSupply: max_supply.parse().unwrap(),
+                    price: price.parse().unwrap(),
+                }))
+            }
+            None => reverted,
+        })
     }
 
     async fn answer(
@@ -1271,10 +1288,16 @@ impl FakeOracle {
             }
             _ => {}
         }
+        let data = call["data"].as_str().unwrap_or_default();
+        if body["method"] == "eth_call"
+            && target.as_deref() == Some(fake.network.rarities_with_oracle)
+            && let Some(answer) = fake.list_call(&id, data)
+        {
+            return axum::Json(answer).into_response();
+        }
         let Some(prices) = fake.prices.lock().unwrap().clone() else {
             return axum::http::StatusCode::BAD_GATEWAY.into_response();
         };
-        let data = call["data"].as_str().unwrap_or_default();
         let decoded = alloy_primitives::hex::decode(data)
             .ok()
             .and_then(|bytes| getRarityByNameCall::abi_decode(&bytes).ok());

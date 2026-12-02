@@ -20,7 +20,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeRegistry, OWNER_KEY, address, call, committee_index, on_chain, own_pool,
+    FakeCommittee, FakeRegistry, OWNER_KEY, address, call, index_without_subgraphs, on_chain,
+    own_pool,
 };
 use crate::curation::transitions::{
     self, Actor, Change, Curation, Request as Asked, Status, TransitionRefusal,
@@ -146,7 +147,7 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(committee_index(&options.committee).await),
+        Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
             admin_addresses: vec![address(ADMIN_KEY)],
@@ -1379,7 +1380,7 @@ async fn a_creator_reads_its_curations_whatever_case_the_copy_holds_its_address_
     assert_eq!((status, listed), (200, true), "{answer}");
 }
 
-/// A curator, or an assignee, the collections subgraph drops after the
+/// A curator, or an assignee, the committee index drops after the
 /// decision writes nothing, even one that still holds a role on the
 /// collection: the write reads the committee again inside its transaction.
 #[tokio::test]

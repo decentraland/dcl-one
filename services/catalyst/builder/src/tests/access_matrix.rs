@@ -30,7 +30,9 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, address, committee_index, fresh_pass, request};
+use super::support::{
+    FakeCommittee, FakeOracle, address, fresh_pass, index_without_subgraphs, request,
+};
 use super::upstream_routes::{Route, UPSTREAM};
 use crate::shared::validator_signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -60,7 +62,7 @@ enum Caller {
     Validator,
     /// A wallet `BUILDER_ADMIN_ADDRESSES` lists.
     Admin,
-    /// A wallet the collections subgraph no longer lists on the committee.
+    /// A wallet the committee index no longer lists on the committee.
     FormerCommittee,
     /// A minter the copy lists for an on-chain collection.
     Minter,
@@ -1660,6 +1662,7 @@ struct Matrix {
     app: Router,
     state: crate::SharedState,
     forum: crate::curation::forum::fake::FakeForum,
+    oracle: FakeOracle,
     sibling: Uuid,
 }
 
@@ -1695,12 +1698,12 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
     .await
     .unwrap();
     committee.publish(&pool).await;
-    committee.set_rarities(Some(&[("common", "10000000000000000000", "100000")]));
     let oracle = FakeOracle::with(&[("common", "4000000000000000000")]);
+    oracle.list(Some(&[("common", "10000000000000000000", "100000")]));
     let forum = crate::curation::forum::fake::FakeForum::default();
     let mut state = super::support::state(
         pool.clone(),
-        Some(committee_index(committee).await),
+        Some(index_without_subgraphs().await),
         crate::Settings {
             writes_enabled: true,
             polygon_rpc_url: if rpc { Some(oracle.url().await) } else { None },
@@ -1738,6 +1741,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
         app,
         state: shared,
         forum,
+        oracle,
         sibling,
     })
 }
@@ -1998,7 +2002,7 @@ async fn matrix_in(condition: Condition) -> Option<Matrix> {
                 .await
                 .unwrap();
         }
-        Condition::RaritiesDown => committee.set_rarities(None),
+        Condition::RaritiesDown => m.oracle.list(None),
         _ => {}
     }
     Some(m)
@@ -2505,11 +2509,11 @@ async fn the_loser_of_a_concurrent_creation_is_refused_as_a_stranger() {
 
 /// What any signer sees of published content never depends on the
 /// committee; a committee member gets the wide view of a published
-/// collection's items and of a minted item only while the collections
-/// subgraph lists it: not once it stops listing it (past the read window),
-/// nor while the subgraph can't tell.
+/// collection's items and of a minted item only while the committee index
+/// lists it: not once it stops listing it (past the read window), nor while
+/// the index can't tell.
 #[tokio::test]
-async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it() {
+async fn the_committee_widens_published_content_only_while_the_index_lists_it() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;
