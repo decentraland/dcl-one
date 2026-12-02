@@ -13,7 +13,7 @@
 
 import { decodeFunctionData, type Hex } from 'viem'
 import { TRANSFER_ABI } from '@explorer-core/features/donate/tip'
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { guardedMetaTxProvider, lower, refuse } from '../metaTxGuard'
 
 export interface DonationIntent {
@@ -51,6 +51,7 @@ function checkTransfer(data: unknown, intent: DonationIntent): void {
 export function guardedDonationProvider(provider: Eip1193Provider, intent: DonationIntent): Eip1193Provider {
   return guardedMetaTxProvider(provider, { from: intent.from, chainId: intent.chainId, contract: intent.token, nonce: intent.nonce, current: intent.current }, {
     feature: 'Donate',
+    action: 'send this tip',
     only: 'Donate only signs the tip you confirmed.',
     changed: 'Your sign-in changed meanwhile. Open Donate again to tip.',
     checkCall: (data) => checkTransfer(data, intent)
