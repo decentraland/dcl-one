@@ -38,7 +38,7 @@ import {
   type NameRegistrationStage,
   type UseCreditsSubmitter,
 } from "./names";
-import { stashNameResume } from "./resume";
+import { clearNameResume, stashNameResume } from "./resume";
 import { shopClient } from "../api/host";
 import "./names.css";
 
@@ -527,14 +527,17 @@ function TopUp({ shortBy, iapMode, name, client, navigate, account }: { shortBy:
       // A late answer for an order the buyer left opens nothing, and leaves the NAME to resume alone: it may be a
       // newer dialog's. The NAME is saved only for the checkout this answer opens.
       assertReviewLive(review);
-      if (order.url) {
-        stashNameResume(name);
-        window.location.assign(order.url);
-        return;
-      }
-      if (!order.orderId) throw new Error("The checkout returned neither a redirect nor an order.");
+      const { url, orderId } = order;
+      const open = url ? () => window.location.assign(url) : orderId ? () => navigate(`/shop/credits?order=${encodeURIComponent(orderId)}`) : null;
+      if (!open) throw new Error("The checkout returned neither a redirect nor an order.");
       stashNameResume(name);
-      navigate(`/shop/credits?order=${encodeURIComponent(order.orderId)}`);
+      try {
+        open();
+      } catch (e) {
+        // A navigation that throws opens no checkout: the NAME this attempt just saved would reopen on a later visit.
+        clearNameResume();
+        throw e;
+      }
     } catch (e) {
       setOrderedFor(null);
       if (!(e instanceof ReviewEndedError)) setError("We couldn't start the Credits checkout. Nothing was charged; please try again.");

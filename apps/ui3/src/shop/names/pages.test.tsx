@@ -228,6 +228,20 @@ describe("the NAME buy dialog", () => {
     vi.unstubAllGlobals();
   });
 
+  it("a top-up whose checkout redirect throws keeps no NAME to resume: no checkout opened", async () => {
+    const assign = vi.fn(() => {
+      throw new TypeError("Invalid URL");
+    });
+    vi.stubGlobal("location", { ...window.location, assign });
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { body: { orderId: "o1", url: "https://[" } } } });
+    const dialog = await open();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
+    expect(await within(dialog).findByText(/We couldn't start the Credits checkout/)).toBeInTheDocument();
+    expect(assign).toHaveBeenCalledWith("https://[");
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it("a top-up whose dialog goes while its order is signed sends no order and opens no checkout", async () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
