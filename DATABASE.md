@@ -2957,7 +2957,9 @@ Period creator rankings attribute mint counts and net mint amounts to the collec
 
 Lifetime primary sorts include a collection founder with delegated mints even when their seller sales are zero. They sort on attributed mint count or net mint amount and display the account's own lifetime seller sales, collections and earnings on networks where it founded a collection. The default lifetime earnings ranking requires seller sales. Founder attribution can use a Polygon catalogue row whose update time is covered by the published collection fold. While the walk is ahead of the fold, the latest event in the fold supplies that time bound.
 
-Accounts read `shop.sale_account_total` for monetary totals. The sale fold credits net proceeds to the public seller, including the first consideration beneficiary of a mediated bid. Payout recipients retain their separate fee and royalty amounts. The publication upgrade repairs the UTC days containing affected bids from stored evidence before readers use those totals.
+Collector rankings count a priced purchase and its spend when the seller is unknown. Only identified sellers contribute to the distinct supported count. Market volume counts published priced assets and sums the recorded, allocated creator and protocol payouts. Missing payment splits leave those earnings amounts partial until the fold repairs them. Wallet proceeds retain their seller and payment proof requirements. Seller-filtered sales and wallet proceeds (page and summary) require published items and collections on every requested network. Either catalogue can link a wallet to a sale with an unresolved seller.
+
+Accounts read `shop.sale_account_total` for monetary totals. The sale fold credits net proceeds to the public seller, including the first same-currency consideration beneficiary of a mediated bid. Sale pages, seller evidence, account rollups and first purchases use `shop.sale_seller` for that identity. Payout recipients retain their separate fee and royalty amounts. The publication upgrade repairs the UTC days containing affected bids from stored evidence before readers use those totals.
 
 The special-execution index supports scans of store, trade and NAME-fee executions by network, kind and published block. The unresolved-asset index bounds the seller-evidence scans to priced bids and assets whose seller is missing. Token history uses the priced token lookup, with contract as a further constraint, and sale-type pages use the priced kind and block lookup. The creator ranking uses `collection_event_creatorship_position_idx` to find the transfer before or after a mint. The index adds one entry per creatorship transfer.
 
@@ -5670,6 +5672,25 @@ builds it from its own indexes.
   validators, even to a conditional request), naming the source the build
   recorded, or the grid itself (`map-grid`, no `configure`) before any
   build has.
+- **Parcel metadata reads** (`land_map::parcel_data`, through
+  `ShopLandMarket::parcel_data`): each parcel document request
+  (`/v2/parcels/{x}/{y}`, the LAND registry's
+  `/v2/contracts/{address}/tokens/{id}`, the OpenSea resolver's LAND leg)
+  that the HTTP caches do not answer needs the LAND's data document. It is
+  read on one pooled connection and in one statement: the nft index's
+  publication on Ethereum and the LAND's `shop.land_data` row by primary
+  key. The trades sources do not gate it. Each process reuses an answer for
+  60 s (8,192 tokens at most), runs at most 4 reads at once (a request waits
+  2 s for a slot), and after a refused or failed read makes none for 5 s,
+  so a burst of uncached requests, or one during an outage, costs the
+  shared pool little. The parcel takes that row's name (`Parcel x,y` when
+  empty or absent) and description (`""`). The document is read apart from
+  the grid, so the grid stamp never validates it: a parcel document carries
+  its cache policy without `Last-Modified` and is never 304. Without an
+  answer (no reader, the index not published, a database error, no slot)
+  it takes the tile's name and an empty description with `no-store`. The
+  OpenSea resolver serves that answer without storing it, and prefers a
+  stored answer, even a stale one.
 - **Write:** the stored row is the grid's revision. `etag` holds the hex
   SHA-256 of the body a build stored (the canonical JSON, tiles in key
   order), and `last_updated_at` its stamp, which only grows. A pass reads
