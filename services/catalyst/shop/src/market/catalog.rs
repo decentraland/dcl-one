@@ -160,15 +160,37 @@ impl CatalogFilters {
             || self.max_price.is_some()
     }
 
-    // Concrete contract and item lookups use the scoped book query, so
-    // they avoid reading a price prefix across unrelated orders.
-    fn uses_price_prefix(&self) -> bool {
-        self.sort_by == Some(CatalogSortBy::Cheapest)
-            && !self.has_listing_filters()
-            && self.contract_addresses.is_empty()
+    // Concrete lookups use the existing scoped query.
+    fn can_rank_page(&self) -> bool {
+        self.contract_addresses.is_empty()
             && self.ids.is_empty()
             && self.item_id.is_none()
             && clamp_skip(self.skip) <= MAX_PAGE_LIMIT - clamp_first(self.first, MAX_PAGE_LIMIT)
+    }
+
+    fn uses_price_prefix(&self) -> bool {
+        self.sort_by == Some(CatalogSortBy::Cheapest)
+            && !self.has_listing_filters()
+            && self.can_rank_page()
+    }
+
+    fn listing_rank_sort(&self) -> Option<CatalogSortBy> {
+        if !self.can_rank_page()
+            || self.first.is_none_or(|first| first <= 0)
+            || self.only_listing
+            || self.only_minting
+            || self.min_price.is_some()
+            || self.max_price.is_some()
+        {
+            return None;
+        }
+        match (self.sort_by?, self.is_on_sale) {
+            (sort @ CatalogSortBy::RecentlyListed, None | Some(true))
+            | (sort @ (CatalogSortBy::Cheapest | CatalogSortBy::RecentlySold), Some(true)) => {
+                Some(sort)
+            }
+            _ => None,
+        }
     }
 
     fn needs_resales(&self) -> bool {
@@ -415,7 +437,8 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, Arc<Vec<PickStats>>>,
+    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
+    picks_revision: std::sync::atomic::AtomicI64,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -431,6 +454,7 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            picks_revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
@@ -475,8 +499,73 @@ impl Cache {
         if !self.enabled {
             return fetch().await;
         }
-        self.picks.get_or_fetch(ids, fetch).await
+        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
+            && revision
+                == self
+                    .picks_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(hit);
+        }
+        let refreshed = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.picks.get_or_fetch_if(
+                ids.clone(),
+                |(revision, _)| {
+                    *revision
+                        == self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire)
+                },
+                || async {
+                    let revision = self
+                        .picks_revision
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    fetch().await.map(|value| (revision, value))
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
+        .map(|(_, value)| value);
+        match refreshed {
+            Ok(value) => Ok(value),
+            Err(error) => self
+                .picks
+                .get_stale(&ids)
+                .map(|(_, value)| value)
+                .ok_or(error),
+        }
     }
+
+    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let revision: i64 = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar(
+                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+            )
+            .fetch_one(pool),
+        )
+        .await??;
+        self.picks_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
+    let state = state.clone();
+    jobs.spawn_periodic(
+        "catalogue-picks-reload",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = state.clone();
+            async move { state.catalog_cache.reload_picks(&state.pool).await }
+        },
+    );
 }
 
 pub struct Builder {
@@ -720,14 +809,18 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
 /// trades that sell from those contracts, as a semi-join that stays hashed
 /// whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
-    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None)
+    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
 
+/// [`unified_trades_cte_of`] for a read of `listing_type` that takes only the rows `reads`
+/// accepts: a predicate over the trade `t` and its received asset `recv`. Every other
+/// row is left out before it is verified.
 pub(super) fn unified_trades_cte_for_listing(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<&str>,
 ) -> String {
     use super::shop::ShopListingType;
 
@@ -766,7 +859,7 @@ pub(super) fn unified_trades_cte_for_listing(
            JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
            WHERE {trade_kind} \
-             AND t.expires_at > {now_p} AND t.effective_since <= {now_p} \
+             AND t.expires_at > {now_p} AND t.effective_since <= {now_p}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
              AND {counted} \
@@ -790,7 +883,8 @@ pub(super) fn unified_trades_cte_for_listing(
         shift = ITEM_ID_SHIFT,
         listable = super::trade_events::listable_on_chain_sql("t", now_p),
         backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
-        counted = super::trades::counted_sql("t.", since_p)
+        counted = super::trades::counted_sql("t.", since_p),
+        reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
 }
 
@@ -929,6 +1023,7 @@ fn listing_contracts(f: &CatalogFilters) -> Vec<String> {
 enum LegacyRows {
     Book,
     PricePrefix,
+    ListingRank(CatalogSortBy),
     RankedPage,
 }
 
@@ -1001,6 +1096,10 @@ fn build_legacy_orders_cte(
         if let Some(max) = &max {
             live.push_str(&format!(" AND o.price <= {max}::numeric"));
         }
+        if let (LegacyRows::ListingRank(sort), ChainNet::Matic) = (rows, net) {
+            build_polygon_listing_rank(b, sort, &live, &owner_at_fold);
+            continue;
+        }
         let order_rows = match (rows, net) {
             (LegacyRows::PricePrefix, _) => "legacy_price_prefix o".to_owned(),
             // nft_index::FOLD_NFT_SQL sets Polygon item_id = div(token_id, ITEM_SHIFT).
@@ -1071,6 +1170,67 @@ fn build_legacy_orders_cte(
     b.push(") ");
 }
 
+/// The first verified order in rank order suffices for each item's rank
+/// and sale membership. Full listing fields come from the selected page.
+fn build_polygon_listing_rank(
+    b: &mut Builder,
+    sort: CatalogSortBy,
+    live: &str,
+    owner_at_fold: &str,
+) {
+    let (priority, membership) = match sort {
+        CatalogSortBy::RecentlyListed => (" ORDER BY o.created_at DESC", ""),
+        CatalogSortBy::Cheapest => (" ORDER BY o.price", ""),
+        // Sold time lives on the item. An available store offer already
+        // proves membership without a resale.
+        _ => ("", " AND NOT ranked.has_store_offer"),
+    };
+    // nft_index::FOLD_NFT_SQL derives Polygon item_id from these token bits.
+    // Each live order's item is computed once, behind an `OFFSET 0` fence,
+    // and joined to the candidates by hash. Without the fence the planner
+    // may reach orders per candidate through the contract index: on a page
+    // with few candidates (emotes), every candidate rescans its contract's
+    // whole open book.
+    b.push(&format!(
+        "SELECT 'matic'::text AS network, g.contract_address, g.item_id,
+                1::bigint AS listings_count, chosen.price AS min_price,
+                chosen.price AS max_price, chosen.created_at AS latest
+         FROM (
+             SELECT o.contract_address, ranked.item_id,
+                    array_agg(ROW(o.token_id, o.seller::text, o.price, o.created_at){priority}) AS orders
+             FROM (
+                 SELECT o.contract_address, o.token_id, o.seller, o.price, o.created_at,
+                        div(o.token_id, {ITEM_ID_SHIFT}::numeric) AS item_id
+                 FROM shop.legacy_order o
+                 JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
+                 WHERE {live}
+                 OFFSET 0
+             ) o
+             JOIN listing_rank_items ranked ON ranked.network = 'matic'
+                 AND ranked.contract_address = o.contract_address
+                 AND ranked.item_id = o.item_id
+             WHERE true{membership}
+             GROUP BY o.contract_address, ranked.item_id
+         ) g
+         JOIN LATERAL (
+             SELECT o.price, o.created_at
+             FROM ROWS FROM (
+                 unnest(g.orders) AS (token_id numeric, seller text, price numeric, created_at bigint)
+             ) WITH ORDINALITY o
+             JOIN LATERAL (
+                 SELECT n.network, n.contract_address, n.token_id, n.item_id, n.transferred_block
+                 FROM shop.nft n
+                 WHERE n.network = 'matic' AND n.contract_address = g.contract_address
+                   AND n.token_id = o.token_id AND n.owner = o.seller
+                 OFFSET 0
+             ) n ON true
+             JOIN shop.chain_cursor nft_fold ON nft_fold.indexer = 'nft' AND nft_fold.network = 'matic'
+             WHERE n.item_id = g.item_id AND {owner_at_fold}
+             ORDER BY o.ordinality LIMIT 1
+         ) chosen ON true"
+    ));
+}
+
 struct ListingValues {
     count: &'static str,
     min: &'static str,
@@ -1117,6 +1277,8 @@ fn head_or_accessory_list(list: &[&str]) -> String {
 }
 
 /// The item-level predicates every catalog shape applies (old `build_collections_where`).
+const STORE_OFFER_SQL: &str = "(items.search_is_store_minter = true AND items.available > 0)";
+
 fn build_where(
     b: &mut Builder,
     f: &CatalogFilters,
@@ -1170,7 +1332,7 @@ fn build_where(
     if f.is_sold_out {
         parts.push("items.available = 0".to_string());
     }
-    let store = "(items.search_is_store_minter = true AND items.available > 0)";
+    let store = STORE_OFFER_SQL;
     let trade_mint = if is_v2 {
         format!(
             "(COALESCE({}, false) AND COALESCE(offchain_orders.items_listings_count, 0) > 0 AND items.available > 0)",
@@ -1481,27 +1643,99 @@ fn build_catalog_price_prefix(f: &CatalogFilters, scope: &CatalogScope, now_ms: 
     b
 }
 
+fn build_catalog_listing_rank(
+    f: &CatalogFilters,
+    scope: &CatalogScope,
+    now_ms: i64,
+    sort: CatalogSortBy,
+) -> Builder {
+    let mut b = Builder::new();
+    let now = b.bind_i64(now_ms);
+    let mint_price = mint_price_sql(false);
+    b.push(&format!(
+        "WITH listing_rank_items AS MATERIALIZED (
+            SELECT items.network, items.contract_address, items.item_id,
+                   items.first_listed_at, items.sold_at,
+                   {STORE_OFFER_SQL} AS has_store_offer, {mint_price} AS mint_price"
+    ));
+    catalog_item_joins(&mut b, false);
+    let metadata = CatalogFilters {
+        is_on_sale: None,
+        ..f.clone()
+    };
+    let listings = ListingValues::new(true, false);
+    build_where(&mut b, &metadata, false, &listings, Some(scope));
+    b.push("), ");
+    build_legacy_orders_cte(&mut b, f, scope, &now, false, LegacyRows::ListingRank(sort));
+    b.push(
+        ", ranked_listings AS MATERIALIZED (
+            SELECT items.network, items.contract_address, items.item_id,
+                   items.first_listed_at, items.sold_at, legacy_orders.latest,
+                   LEAST(items.mint_price, legacy_orders.min_price) AS min_price_num
+            FROM listing_rank_items items ",
+    );
+    b.push(CATALOG_LEGACY_JOIN);
+    if f.is_on_sale == Some(true) {
+        b.push(" WHERE items.has_store_offer OR legacy_orders.listings_count > 0 ");
+    }
+    b.push(
+        ") SELECT page.network, page.contract_address, page.item_id, total, true AS covered
+           FROM (SELECT count(*) AS total FROM ranked_listings) counted
+           LEFT JOIN LATERAL (
+               SELECT items.network, items.contract_address, items.item_id::text AS item_id
+               FROM ranked_listings items ",
+    );
+    build_order_by(
+        &mut b,
+        f,
+        false,
+        &ListingValues {
+            latest: "items.latest",
+            ..listings
+        },
+    );
+    catalog_limit(&mut b, f);
+    b.push(") page ON true");
+    b
+}
+
 #[derive(sqlx::FromRow)]
 struct RankedCatalogItem {
-    network: String,
-    contract_address: String,
-    item_id: String,
+    network: Option<String>,
+    contract_address: Option<String>,
+    item_id: Option<String>,
     total: i64,
     covered: bool,
 }
 
+struct CatalogItemKey {
+    network: String,
+    contract_address: String,
+    item_id: String,
+}
+
 struct RankedCatalogPage {
-    items: Vec<RankedCatalogItem>,
+    items: Vec<CatalogItemKey>,
     total: i64,
 }
 
 impl RankedCatalogPage {
     fn covered(items: Vec<RankedCatalogItem>) -> Option<Self> {
         let total = items.first()?.total;
-        items
-            .iter()
-            .all(|item| item.covered)
-            .then_some(Self { items, total })
+        if items.iter().any(|item| !item.covered) {
+            return None;
+        }
+        let items = items
+            .into_iter()
+            .filter_map(|item| {
+                Some(CatalogItemKey {
+                    network: item.network?,
+                    contract_address: item.contract_address?,
+                    item_id: item.item_id?,
+                })
+            })
+            .collect();
+        Some(Self { items, total })
     }
 
     fn bind_candidates(&self, b: &mut Builder) {
@@ -1791,23 +2025,34 @@ async fn rank_catalog_page(
     is_v2: bool,
     books: Option<&CatalogScope>,
 ) -> Result<Option<RankedCatalogPage>, sqlx::Error> {
-    let Some(scope) = books.filter(|scope| {
-        !is_v2
-            && scope.reads_book
-            && (scope.nets.len() == ChainNet::ALL.len()
-                || (f.network == Some(Network::Matic) && scope.nets == [ChainNet::Matic]))
-            && f.uses_price_prefix()
-    }) else {
+    let Some(scope) = books.filter(|scope| !is_v2 && scope.reads_book) else {
         return Ok(None);
     };
-    let probe = build_catalog_price_prefix(f, scope, read.now.timestamp_millis());
+    let listing_sort = if scope.nets.contains(&ChainNet::Matic) {
+        f.listing_rank_sort()
+    } else {
+        None
+    };
+    let now = read.now.timestamp_millis();
+    let probe = if let Some(sort) = listing_sort {
+        build_catalog_listing_rank(f, scope, now, sort)
+    } else if f.uses_price_prefix()
+        && (scope.nets.len() == ChainNet::ALL.len()
+            || (f.network == Some(Network::Matic) && scope.nets == [ChainNet::Matic]))
+    {
+        build_catalog_price_prefix(f, scope, now)
+    } else {
+        return Ok(None);
+    };
     let rows = sqlx::query_as_with(sqlx::AssertSqlSafe(probe.sql), probe.args)
         .fetch_all(&mut *read.tx)
         .await?;
     // A full prefix proves only prices before its frontier. An empty
     // page may still need the original count query for a nonzero skip.
     let ranked = RankedCatalogPage::covered(rows);
-    tracing::debug!(covered = ranked.is_some(), "catalog price prefix evaluated");
+    if listing_sort.is_none() {
+        tracing::debug!(covered = ranked.is_some(), "catalog price prefix evaluated");
+    }
     Ok(ranked)
 }
 
@@ -1836,6 +2081,11 @@ async fn fetch_page_answering(
     let ranked = rank_catalog_page(read, f, is_v2, books)
         .await
         .map_err(page_error)?;
+    if let Some(page) = &ranked
+        && page.items.is_empty()
+    {
+        return Ok((Vec::new(), page.total));
+    }
     let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *read.tx)
@@ -2263,6 +2513,139 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let ids = vec!["urn:fixture".to_owned()];
+        let old = Arc::new(Vec::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let filling = {
+            let cache = cache.clone();
+            let ids = ids.clone();
+            let old = old.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(ids, || async {
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        Ok(old)
+                    })
+                    .await
+                    .unwrap()
+            })
+        };
+        started_rx.await.unwrap();
+        cache
+            .picks_revision
+            .store(1, std::sync::atomic::Ordering::Release);
+        release_tx.send(()).unwrap();
+        filling.await.unwrap();
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), || async {
+                Err(ApiError::bad_request("database unavailable"))
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let new = Arc::new(Vec::new());
+        let current = cache
+            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &current));
+        let hit = cache
+            .picks_or_fetch(ids, || async {
+                panic!("hot display hit must not query SQL")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &hit));
+    }
+
+    #[tokio::test]
+    async fn pick_local_invalidation_rejects_an_inflight_fill() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["urn:fixture".to_owned()];
+        cache
+            .picks_or_fetch(ids.clone(), || async {
+                cache.invalidate();
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        assert!(cache.picks.get_stale(&ids).is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_pick_refills_do_not_block_unrelated_cold_keys() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let slow = {
+            let cache = cache.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(vec!["slow".into()], || async {
+                        started_tx.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                    .await
+            })
+        };
+        started_rx.await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+        )
+        .await
+        .expect("unrelated keys fill concurrently")
+        .unwrap();
+        slow.abort();
+        let _ = slow.await;
+        cache
+            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .expect("cancelled leader releases its key");
+    }
+
+    #[tokio::test]
+    async fn pick_statement_deadline_releases_a_single_connection_pool() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_statement_deadline").await
+        else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.picks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            super::super::lists::picks_stats(&reader, &["fixture".into()], None),
+        )
+        .await
+        .expect("server cancels before request deadline");
+        let Err(ApiError::Database(sqlx::Error::Database(error))) = result else {
+            panic!("expected a PostgreSQL statement timeout");
+        };
+        assert_eq!(error.code().as_deref(), Some("57014"));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("cancelled statement releases the pool connection")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        reader.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn the_book_memo_key_changes_at_the_exact_expiry_boundary() {
         let Some(db) = super::super::tests::support::OwnDb::create("catalog_book_expiry").await
         else {
@@ -2301,7 +2684,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn price_prefix_proves_catalog_pages_before_hydrating() {
+    async fn ranked_catalog_pages_match_the_full_book() {
         let Some(db) = super::super::tests::support::OwnDb::create("catalog_prefix").await else {
             return;
         };
@@ -2545,6 +2928,86 @@ mod tests {
             .uses_price_prefix()
         );
         drop(read);
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.legacy_order SET price=1, created_at=99
+             WHERE network='matic' AND token_id={ITEM_ID_SHIFT}::numeric+2;
+             UPDATE shop.items SET search_is_store_minter=false WHERE item_id=1;
+             UPDATE shop.items SET item_type='emote_v1', search_is_store_minter=true
+             WHERE network='ethereum' AND item_id=3;"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut read = catalogue::begin_unchecked(&state).await;
+        read.now = chrono::DateTime::from_timestamp_millis(2000).unwrap();
+        for (book, network) in [(&scope, None), (&polygon, Some(Network::Matic))] {
+            for (sort, sale) in [
+                (CatalogSortBy::RecentlyListed, None),
+                (CatalogSortBy::RecentlyListed, Some(true)),
+                (CatalogSortBy::Cheapest, Some(true)),
+                (CatalogSortBy::RecentlySold, Some(true)),
+            ] {
+                for skip in [0, 1, 7] {
+                    let f = CatalogFilters {
+                        sort_by: Some(sort),
+                        network,
+                        is_on_sale: sale,
+                        category: sale.map(|_| NftCategory::Wearable),
+                        first: Some(1),
+                        skip: Some(skip),
+                        ..Default::default()
+                    };
+                    let ranked = rank_catalog_page(&mut read, &f, false, Some(book))
+                        .await
+                        .unwrap()
+                        .expect("exact listing rank");
+                    let expected_total = match (network, sale) {
+                        (Some(_), _) => 2,
+                        (None, Some(_)) => 3,
+                        (None, None) => 4,
+                    };
+                    assert_eq!(ranked.total, expected_total);
+                    assert_eq!(ranked.items.is_empty(), skip == 7);
+                    let (sql, args) = build_catalog_page_query(
+                        &f,
+                        false,
+                        read.now.naive_utc(),
+                        None,
+                        false,
+                        Some(book),
+                        None,
+                    );
+                    let expected = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                        .fetch_all(&mut *read.tx)
+                        .await
+                        .unwrap();
+                    let (page, total) = fetch_page(&state, &mut read, &f, false, Some(book))
+                        .await
+                        .unwrap();
+                    assert_eq!(total, expected_total);
+                    assert_eq!(
+                        serde_json::to_value(&page).unwrap(),
+                        serde_json::to_value(expected.iter().map(row_to_item).collect::<Vec<_>>())
+                            .unwrap(),
+                        "{sort:?}, {sale:?}, {network:?}, offset {skip}"
+                    );
+                }
+            }
+        }
+        let zero_page = CatalogFilters {
+            sort_by: Some(CatalogSortBy::RecentlyListed),
+            is_on_sale: Some(true),
+            first: Some(0),
+            ..Default::default()
+        };
+        assert!(zero_page.listing_rank_sort().is_none());
+        let (page, total) = fetch_page(&state, &mut read, &zero_page, false, Some(&scope))
+            .await
+            .unwrap();
+        assert!(page.is_empty());
+        assert_eq!(total, 0);
+        drop(read);
         db.drop().await;
     }
 
@@ -2629,6 +3092,120 @@ mod tests {
             listings: None,
             owners: None,
             picks: None,
+        }
+    }
+
+    /// The listing rank never runs with a concrete contract, item or price
+    /// filter: those pages keep the scoped full query. (`live` would carry
+    /// the contract and price predicates into the rank's fenced scan; only
+    /// `listing_rank_sort` keeps them out.)
+    #[test]
+    fn the_listing_rank_runs_only_without_contract_item_or_price_filters() {
+        let shallow = || CatalogFilters {
+            sort_by: Some(CatalogSortBy::RecentlyListed),
+            is_on_sale: Some(true),
+            first: Some(24),
+            ..Default::default()
+        };
+        assert_eq!(
+            shallow().listing_rank_sort(),
+            Some(CatalogSortBy::RecentlyListed)
+        );
+        let contract = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for (filter, f) in [
+            (
+                "contract_addresses",
+                CatalogFilters {
+                    contract_addresses: vec![contract.to_string()],
+                    ..shallow()
+                },
+            ),
+            (
+                "ids",
+                CatalogFilters {
+                    ids: vec![format!("{contract}-1")],
+                    ..shallow()
+                },
+            ),
+            (
+                "item_id",
+                CatalogFilters {
+                    item_id: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+            (
+                "min_price",
+                CatalogFilters {
+                    min_price: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+            (
+                "max_price",
+                CatalogFilters {
+                    max_price: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+        ] {
+            assert_eq!(f.listing_rank_sort(), None, "{filter}");
+        }
+    }
+
+    /// Every Polygon listing rank reads the live orders once, behind the
+    /// `OFFSET 0` fence, and joins the candidates on the item ID that
+    /// subquery computes. Without the fence the planner may rescan a
+    /// contract's open book per candidate (#2896). The live predicates (open,
+    /// unexpired, in a Polygon mainnet collection) stay inside the fence: out
+    /// of it, the scan would read the whole book, or rank filled and expired
+    /// orders.
+    #[test]
+    fn the_listing_rank_joins_candidates_to_one_fenced_scan_of_the_live_orders() {
+        let fenced = "div(o.token_id, $SHIFT::numeric) AS item_id \
+             FROM shop.legacy_order o \
+             JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address \
+             WHERE o.network = 'matic' AND"
+            .replace("$SHIFT", ITEM_ID_SHIFT);
+        let joined = "OFFSET 0 ) o JOIN listing_rank_items ranked ON ranked.network = 'matic' \
+             AND ranked.contract_address = o.contract_address AND ranked.item_id = o.item_id";
+        for nets in [ChainNet::ALL.to_vec(), vec![ChainNet::Matic]] {
+            let mut scope = CatalogScope::new(Catalogue::Mainnet, nets.clone());
+            scope.reads_book = true;
+            for sort in [
+                CatalogSortBy::RecentlyListed,
+                CatalogSortBy::Cheapest,
+                CatalogSortBy::RecentlySold,
+            ] {
+                let f = CatalogFilters {
+                    sort_by: Some(sort),
+                    is_on_sale: Some(true),
+                    first: Some(24),
+                    ..Default::default()
+                };
+                assert_eq!(f.listing_rank_sort(), Some(sort));
+                let sql = build_catalog_listing_rank(&f, &scope, 0, sort)
+                    .sql
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(sql.contains(&fenced), "{nets:?} {sort:?}: {sql}");
+                assert!(sql.contains(joined), "{nets:?} {sort:?}: {sql}");
+                let start = sql.find("AS item_id FROM shop.legacy_order o").unwrap();
+                let end = start + sql[start..].find(joined).unwrap();
+                let inside = &sql[start..end];
+                for predicate in [
+                    "o.network = 'matic'",
+                    "c.chain_id = 137",
+                    "o.status = 'open'",
+                    "o.expires_at >",
+                ] {
+                    assert!(
+                        inside.contains(predicate),
+                        "{nets:?} {sort:?}: {predicate} left the fence: {sql}"
+                    );
+                }
+            }
         }
     }
 
