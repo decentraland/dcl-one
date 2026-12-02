@@ -14,6 +14,8 @@ import { locomotionCases, selectCases, checkHeader, auditOracles, trajectoryErro
 const visual = process.argv.includes('--headed')
 const baseline = process.argv.includes('--baseline')
 const arcade = process.argv.includes('--arcade')
+const pivotComparison = process.argv.includes('--dcl-pivot-ab')
+const pivotInputs = (process.argv.find(arg => arg.startsWith('--pivot-input='))?.slice(14) ?? 'ws').split(',')
 const review = process.argv.includes('--review')
 const video = process.argv.includes('--video')
 const screenshots = !process.argv.includes('--no-screenshots')
@@ -43,8 +45,8 @@ let onlyCase = process.argv.find(arg => arg.startsWith('--case='))?.slice(7).spl
 const caseFiles = process.argv.filter(arg => arg.startsWith('--case-file=')).map(arg => arg.slice(12))
 assert(runTag === undefined || /^[a-z0-9-]+$/.test(runTag), 'Use a simple capture tag')
 const [checkout, browserOrigin = 'http://localhost:5173'] = process.argv.slice(2)
-  .filter(arg => !['--headed', '--baseline', '--arcade', '--review', '--video', '--no-screenshots', '--staged', '--contact', '--simple-study', '--reference-replay', '--references', '--fixed', '--external', '--gizmos','--profile-check','--native-rig','--pose-audit','--ground-motion','--coverage','--cmu-walk','--require-live-player','--require-frame-input'].includes(arg)
-    && arg!=='--freestyle' && !arg.startsWith('--tag=') && !arg.startsWith('--case=') && !arg.startsWith('--case-file=') && !arg.startsWith('--suite=') && !arg.startsWith('--reference-mode='))
+  .filter(arg => !['--headed', '--baseline', '--arcade', '--dcl-pivot-ab', '--review', '--video', '--no-screenshots', '--staged', '--contact', '--simple-study', '--reference-replay', '--references', '--fixed', '--external', '--gizmos','--profile-check','--native-rig','--pose-audit','--ground-motion','--coverage','--cmu-walk','--require-live-player','--require-frame-input'].includes(arg)
+    && arg!=='--freestyle' && !arg.startsWith('--tag=') && !arg.startsWith('--case=') && !arg.startsWith('--case-file=') && !arg.startsWith('--suite=') && !arg.startsWith('--reference-mode=') && !arg.startsWith('--pivot-input='))
 assert(!caseFiles.length || references && review && !paritySuite, 'Local cases are for reference review')
 assert(!(baseline && arcade), 'Choose one portable')
 assert(!review || arcade, 'The transition review requires the arcade portable')
@@ -56,7 +58,9 @@ assert(!nativeReplay || simple)
 assert(!references || arcade && review && !contact && !staged && !simple)
 assert(!coverage || !baseline && !arcade && !simple, 'Coverage runs in the original motion-matching SDK scene')
 assert(!cmuWalk || !baseline && !arcade && !simple, 'CMU walk study uses the ground-matcher suite')
-assert(!external || references && visual && !fixed)
+assert(!pivotComparison || arcade && review && !references && !simple && !contact && !staged,
+  'Use --arcade --review with --dcl-pivot-ab')
+assert(!external || (references || pivotComparison) && visual && !fixed)
 assert(!freestyle || external && poseAudit && referenceMode==='gasp' && caseFiles.length===1 && !onlyCase,
   'Freestyle needs one GASP pose-audit case and external input in the game window')
 assert(!checkProfile || references && referenceMode==='all')
@@ -134,8 +138,8 @@ const referenceScene=process.env.MM_REFERENCE_SCENE || (nativeRig ? 'references-
 const pocPort=Number(process.env.MM_POC_PORT || 8127)
 assert(Number.isInteger(referencePort) && referencePort>0 && referencePort<65536 && /^[a-z0-9-]+$/.test(referenceScene))
 assert(Number.isInteger(pocPort) && pocPort > 0 && pocPort < 65536)
-const sceneUrl = baseline ? 'movecontroller.dcl.eth' : `http://localhost:${references ? referencePort : simple ? 8131 : contact ? 8130 : arcade ? (staged ? 8129 : 8128) : pocPort}`
-const outputName = baseline ? (visual ? 'baseline-visual' : 'baseline')
+const sceneUrl = baseline ? 'movecontroller.dcl.eth' : `http://localhost:${pivotComparison ? 8234 : references ? referencePort : simple ? 8131 : contact ? 8130 : arcade ? (staged ? 8129 : 8128) : pocPort}`
+const outputName = pivotComparison ? `dcl-pivot-ab/${visual ? 'visible' : 'headless'}` : baseline ? (visual ? 'baseline-visual' : 'baseline')
   : arcade ? (visual ? 'arcade-visual' : 'arcade') : (visual ? 'visual' : 'smoke')
 const output = new URL(`../.local/${outputName}${runTag ? `-${runTag}` : ''}/`, import.meta.url)
 await mkdir(output, { recursive: true })
@@ -152,11 +156,11 @@ if (!baseline) {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pointers: ['0,0'] }),
   })).json()
   const entity = entities[0]
-  assert.equal(entity.metadata.display.title, references ? 'Motion Matching References' : simple ? 'Simple Motion Study' : arcade ? 'Arcade Motion Matching' : 'Motion Matching PoC')
+  assert.equal(entity.metadata.display.title, pivotComparison ? 'DCL Running Pivot Comparison' : references ? 'Motion Matching References' : simple ? 'Simple Motion Study' : arcade ? 'Arcade Motion Matching' : 'Motion Matching PoC')
   const entry = entity.content.find(file => file.file === 'bin/game.js')
   const served = Buffer.from(await (await fetch(`${content}/contents/${entry.hash}`)).arrayBuffer())
   const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-  const localScene = references ? '../.local/'+referenceScene : simple ? '../.local/simple-scene' : arcade ? `../.local/arcade-${contact ? 'contact' : staged ? 'staging' : 'scene'}`
+  const localScene = pivotComparison ? '../.local/dcl-pivot-ab/scene' : references ? '../.local/'+referenceScene : simple ? '../.local/simple-scene' : arcade ? `../.local/arcade-${contact ? 'contact' : staged ? 'staging' : 'scene'}`
     : cmuWalk ? '../.local/cmu-walk-study' : '..'
   sceneGame=sha(served)
   assert.equal(sceneGame, sha(await readFile(new URL(`${localScene}/bin/game.js`, import.meta.url))))
@@ -178,7 +182,8 @@ const browserUrl = new URL(browserOrigin)
 browserUrl.search = new URLSearchParams({ baseDomain: 'decentraland.zone', realm: process.env.MM_TEST_REALM || (paritySuite || nativeRig ? 'http://127.0.0.1:8135' : 'sdk7testscenes.dcl.eth'),
   position: visual ? '24,44' : '20,40', portables: sceneUrl, bridgePort: '8110', guest: '1' })
 const driver = await launch({ url: browserUrl.href, headless: !visual,
-  windowSize: visual || video ? [1100, 740] : references ? [760, 520] : undefined })
+  windowSize: pivotComparison ? [1000, 700] : visual || video ? [1100, 740] : references ? [760, 520] : undefined,
+  args: pivotComparison ? ['--force-device-scale-factor=1'] : [] })
 const con = (line, timeout = 8000) => driver.console(line, { timeout })
 let phase = 'boot'
 let capturePrefix = ''
@@ -388,6 +393,66 @@ async function captureBaseline() {
       reverseMs: Math.round(1000 * (newVelocity.t - frames[reverse].t)),
       yaw150Ms: Math.round(1000 * (turned.t - frames[reverse].t)),
       releaseMs: Math.round(1000 * (stopped.t - frames[release].t)), clips: animation }))
+  }
+}
+
+async function capturePivotComparison(pivotInput) {
+  assert(['ws', 'ad', 'ad-gap', 'da-gap'].includes(pivotInput), 'Unknown pivot input')
+  const sideways = pivotInput !== 'ws'
+  const from = pivotInput === 'da-gap' ? 1 : -1
+  const gap = pivotInput.endsWith('-gap') ? .07 : 0
+  const input = sideways ? { ...lateralReversals.find(item => item.id === 'side-jog'), id: pivotInput,
+    events: [{ t: 0, fwd: 0, right: from }, ...(gap ? [{ t: 1.5, fwd: 0, right: 0 }] : []),
+      { t: 1.5 + gap, fwd: 0, right: -from }, { t: 3, fwd: 0, right: 0 }] }
+    : JSON.parse(await readFile(resolve(loco, 'scenarios-anim-h', 'turn180-full-jog-W__fps60.json'), 'utf8'))
+  const [definition] = (await readFile(new URL('../.local/dcl-pivot-ab/scene/src/turn-data.ts', import.meta.url), 'utf8')).split('\n')
+  const modes = JSON.parse(definition.trim().slice('export default '.length, -' as const'.length)).comparison
+  const currentMode = () => driver.consoleMessages().map(line => /\[mm-pivot-ab\] variant=([\w-]+)/.exec(line.text)?.[1]).filter(Boolean).at(-1)
+  await lib.waitFor(() => currentMode(), { timeout: 10000, what: 'initial comparison mode' })
+  const initial = modes.findIndex(mode => mode.id === currentMode())
+  assert(initial >= 0, 'Unknown initial comparison mode')
+  for (const [index, mode] of [...modes.slice(initial), ...modes.slice(0, initial)].entries()) {
+    const variant = mode.id
+    const captureName = pivotInputs.length > 1 ? `${pivotInput}-${variant}` : variant
+    phase = 'pivot-' + variant
+    if (index) {
+      await lib.sleep(150)
+      await tap('e', 69)
+    }
+    await lib.waitFor(() => currentMode() === variant, { timeout: 10000, what: variant + ' comparison mode' })
+    if (onlyCase && !onlyCase.includes(variant)) continue
+    if (video) await startVideo(60)
+    let result
+    try {
+      await play(input)
+      if (external) {
+        [result] = await Promise.all([capture(captureName), externalKeys(input.events, input.duration)])
+      } else result = await capture(captureName)
+    } finally {
+      if (video) await finishVideo(captureName)
+    }
+    const { frames, footer } = result
+    const edge = frames.findIndex(row => sideways ? row.in?.right === -from : row.in?.fwd < 0)
+    assert(edge > 0, `${variant}: missing ${pivotInput} reversal input`)
+    const start = frames[edge]
+    const before = frames.slice(0, edge).findLast(row => sideways ? row.in?.right === from : row.in?.fwd > 0)
+    assert(before, `${variant}: missing approach input`)
+    const approach = Math.hypot(before.vel[0], before.vel[2])
+    assert(approach > 6, `${variant}: the runner did not reach running speed before reversing`)
+    const direction = [before.vel[0] / approach, before.vel[2] / approach]
+    const along = (values) => values[0] * direction[0] + values[2] * direction[1]
+    const window = frames.slice(edge).filter(row => row.t - start.t < .8)
+    const reversed = window.find(row => along(row.vel) < -.1)
+    const half = window.find(row => along(row.vel) <= -approach / 2)
+    assert(reversed && half, `${variant}: capsule failed to reverse`)
+    const clips = window.flatMap(row => row.extra?.anim?.filter(clip => clip.w > .15).map(clip => clip.clip) ?? [])
+    const selected = clips.filter(clip => clip.toLowerCase().includes(`dcl_pivot_${variant}_`))
+    if (mode.clips) assert(selected.length >= 2, `${variant}: requested clip was not visible in active animation feedback (${[...new Set(clips)]})`)
+    else assert(!clips.some(clip => /dcl_pivot_/i.test(clip)), `${variant}: baseline played a comparison clip`)
+    console.log(JSON.stringify({ variant, input: pivotInput, frames: frames.length, dropped: footer.dropped,
+      reverseMs: Math.round(1000 * (reversed.t - start.t)), halfMs: Math.round(1000 * (half.t - start.t)),
+      overshootCm: Math.round(100 * Math.max(...window.map(row => along(row.pos) - along(before.pos)))),
+      selected: [...new Set(selected)], activeFrames: selected.length }))
   }
 }
 
@@ -1225,7 +1290,10 @@ try {
   }
 
   if (baseline) await captureBaseline()
-  if (review) {
+  if (pivotComparison) {
+    for (const input of pivotInputs) await capturePivotComparison(input)
+  }
+  else if (review) {
     if (referenceMode!=='catalog' && ((!poseAudit && !groundMotion) || referenceMode!=='all')) await captureArcadeReview()
   } else if (arcade) await captureArcade()
 

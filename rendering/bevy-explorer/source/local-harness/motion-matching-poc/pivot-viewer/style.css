@@ -1,0 +1,51 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; background: #101518; color: #e9f2f1; font-size: 15px; }
+body { margin: 0 }
+main { width: min(1512px, 100%); margin: 0 auto; padding: 18px 24px }
+header, .settings, .transport, .steps, .timeline, .playback-rate, .overlay { display: flex; align-items: center }
+header { justify-content: space-between; gap: 16px; flex-wrap: wrap }
+h1 { margin: 0; font-size: clamp(30px, 4vw, 46px); line-height: 1.08; letter-spacing: -.055em; font-weight: 720 }
+h1 span { color: #83dccc }
+.transport, .settings { gap: 9px; flex-wrap: wrap }
+.settings { margin: 13px 0; gap: 16px }
+button, select, fieldset { font: inherit; margin: 0; color: inherit; background: #1b2428; border: 1px solid #37484c; border-radius: 7px }
+button, select { padding: 7px 10px; min-height: 34px; cursor: pointer }
+button:hover, select:hover { border-color: #83dccc }
+:focus-visible { outline: 2px solid #83dccc; outline-offset: 3px }
+button:disabled, input:disabled { opacity: .45; cursor: wait }
+#play { background: #83dccc; color: #132d29; border-color: transparent; min-width: 88px; font-weight: 650 }
+.steps { gap: 3px }
+.steps button { padding: 3px 12px; font-size: 21px; line-height: 1 }
+fieldset { display: flex; border: 0; background: #1a2327; padding: 3px; min-width: 0; flex-wrap: wrap }
+fieldset label { cursor: pointer; position: relative; }
+fieldset span { display: block; border-radius: 5px; padding: 5px 10px; color: #b6c8c8 }
+fieldset input { position: absolute; top: 50%; left: 50%; opacity: 0; margin: 0 }
+fieldset input:checked + span { background: #364f50; color: #f3fcfa }
+fieldset input:focus-visible + span { outline: 2px solid #83dccc }
+.check { display: inline-flex; gap: 6px; align-items: center; cursor: pointer }
+input { accent-color: #83dccc }
+#status { color: #b6c8c8; margin: 12px 0 }
+#status:empty { display: none }
+#grid { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; isolation: isolate; }
+#renderer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1 }
+.panel { min-width: 0; border: 1px solid #334448; border-radius: 8px; overflow: hidden; background: #1a2327; }
+.selector { position: relative; padding: 6px 9px; z-index: 2; background: #1a2327; }
+.source { width: 100%; background: #232f33; border-color: #45575a; font-weight: 620 }
+.viewport { position: relative; height: clamp(155px, calc((100dvh - 414px) / 2), 365px); }
+.overlay { position: absolute; top: 8px; left: 10px; right: 10px; z-index: 2; justify-content: space-between; gap: 8px; pointer-events: none; color: #c9dada; font-size: 12px; }
+.overlay span:not(:empty) { border-radius: 4px; background: #121b1dda; padding: 3px 6px }
+.panel-status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 15px; pointer-events: none; z-index: 2 }
+.trajectory { position: relative; z-index: 2; margin: 0; padding: 4px 9px; color: #b9cdcd; font-size: 11px; background: #1a2327; font-variant-numeric: tabular-nums }
+.timeline, .playback-rate { position: relative; gap: 8px; padding: 2px 9px 5px; background: #1a2327; z-index: 2 }
+.timeline input, .playback-rate input { flex: 1; min-width: 0; margin: 0; height: 22px; cursor: ew-resize; }
+.timeline output, .playback-rate output { color: #b9cdcd; font: 11px ui-monospace, monospace; text-align: right }
+.timeline output { min-width: 95px }
+.playback-rate { border-top: 1px solid #334448; color: #c9dada; font-size: 12px }
+.playback-rate output { min-width: 44px }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 630px) {
+  main { padding: 12px }
+  header { gap: 8px }
+  #grid { grid-template-columns: minmax(0, 1fr) }
+  .viewport { height: 210px }
+}

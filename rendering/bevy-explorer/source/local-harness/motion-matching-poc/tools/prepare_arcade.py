@@ -128,7 +128,8 @@ def flow_transform(t, side, forward, pace, profile):
     brake, plant, push = (profile[name] for name in ('brake', 'plant', 'push'))
     before = min(1, t / brake)
     after = max(0, min(1, (t - brake - plant) / push))
-    distance = pace * (brake * (before - before**3 + .5 * before**4) - push * (after**3 - .5 * after**4))
+    recovery = max(0, t - brake - plant - push)
+    distance = pace * (brake * (before - before**3 + .5 * before**4) - push * (after**3 - .5 * after**4) - recovery)
     yaw = side * math.pi * smoothstep((t - profile['yawStart']) / (profile['yawEnd'] - profile['yawStart']))
     return forward * distance, Quaternion(UP, yaw)
 
@@ -150,7 +151,7 @@ def leg_rotations(points, rotations, bones, target, sole):
             shin: quat_values(thigh_rot.inverted() @ shin_rot), ankle: quat_values(shin_rot.inverted() @ sole)}
 
 
-def planted_pose(gait, sample, times, side, idle, pace, profile):
+def planted_pose(gait, sample, times, side, idle, pace, profile, trajectory=None):
     start = min(.055, .65 * profile['brake'])
     end = profile['brake'] + profile['plant'] + .42 * profile['push']
     plant_pose = .78 * profile['brake']
@@ -165,7 +166,8 @@ def planted_pose(gait, sample, times, side, idle, pace, profile):
     free_side = 'Right' if leg == 'Left' else 'Left'
     free_bones = tuple(f'Avatar_{free_side}{name}' for name in ('UpLeg', 'Leg', 'Foot'))
     free_ankle, free_toe = free_bones[2], f'Avatar_{free_side}ToeBase'
-    origin, facing = flow_transform(plant_pose, side, forward, pace, profile)
+    transform = trajectory or (lambda t: flow_transform(t, side, forward, pace, profile))
+    origin, facing = transform(plant_pose)
     anchor = origin + facing @ points[ankle]
     anchor.y -= min(points[ankle].y - neutral[ankle].y, points[toe].y - neutral[toe].y)
     foot_rotation = facing @ rotations[ankle]
@@ -177,7 +179,7 @@ def planted_pose(gait, sample, times, side, idle, pace, profile):
         if weight <= 0:
             continue
         points, rotations = gait.fk(t, sample)
-        origin, facing = flow_transform(t, side, forward, pace, profile)
+        origin, facing = transform(t)
         to_local = facing.inverted()
         target = points[ankle].lerp(to_local @ (anchor - origin), weight)
         sole = rotations[ankle].slerp(to_local @ foot_rotation, weight)
@@ -199,14 +201,15 @@ def planted_pose(gait, sample, times, side, idle, pace, profile):
             lifted = points[free_ankle] + UP * ((-.008 - clearance) * weight)
             for name, rotation in leg_rotations(points, rotations, free_bones, lifted, rotations[free_ankle]).items():
                 keys[t][name, 'rotation'] = rotation
-    return keys, ankle, anchor, forward
+    return keys, ankle, anchor, transform
 
 
-def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pace=0, profile=None):
+def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pace=0, profile=None,
+                     *, recovery=0, destination=None, trajectory=None):
     flow = idle is not None
-    frames = round(sum(profile[key] for key in ('brake', 'plant', 'push')) * RATE) if flow else (21 if angle == 180 else 18)
+    frames = round((sum(profile[key] for key in ('brake', 'plant', 'push')) + recovery) * RATE) if flow else (21 if angle == 180 else 18)
     duration = frames / RATE
-    doc = {'asset': {'version': '2.0', 'generator': 'DCL arcade turn bake'},
+    doc = {'asset': {'version': '2.0', 'generator': 'DCL arcade turn bake' if pivot else 'DCL procedural pivot bake'},
            'scene': 0, 'scenes': [{'nodes': [gait.root]}],
            'nodes': [{k: v for k, v in n.items() if k in ('name', 'children', 'translation', 'rotation', 'scale')}
                      for n in gait.nodes], 'animations': [{'name': f'{name}_Avatar', 'channels': [], 'samplers': []}],
@@ -235,7 +238,7 @@ def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pa
     def transition_sample(node, path, t):
         gait_time = wrap(phase * gait.duration + t, gait.duration)
         value = gait.sample(node, path, gait_time)
-        if node['name'] in LEGS and path == 'rotation':
+        if pivot is not None and node['name'] in LEGS and path == 'rotation':
             strength = .72 if flow else (.95 if angle == 180 else .82)
             envelope = strength * smoothstep(t / (duration * .23 if flow else .055)) * smoothstep((duration - t) / (duration * .34 if flow else .11))
             leg = pivot.sample(node, path, first + t * (1.25 if flow else 1.6))
@@ -249,7 +252,7 @@ def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pa
             return quat_values(Quaternion(axis, math.radians(twist)) @ quat(value))
         return value
 
-    locks, ankle, anchor, forward = planted_pose(gait, transition_sample, times, side, idle, pace, profile) if flow else ({}, None, None, None)
+    locks, ankle, anchor, transform = planted_pose(gait, transition_sample, times, side, idle, pace, profile, trajectory) if flow else ({}, None, None, None)
     for index, node in enumerate(gait.nodes):
         for path, (kind, _) in MODES.items():
             if (node['name'], path) not in gait.tracks:
@@ -274,7 +277,7 @@ def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pa
     doc['buffers'] = [{'byteLength': len(blob)}]
     encoded = json.dumps(doc, separators=(',', ':')).encode()
     encoded += b' ' * (-len(encoded) % 4)
-    path = ASSETS / f'{name}.glb'
+    path = (ASSETS if destination is None else destination) / f'{name}.glb'
     path.write_bytes(struct.pack('<4s4I', b'glTF', 2, 28 + len(encoded) + len(blob), len(encoded), 0x4E4F534A)
                      + encoded + struct.pack('<2I', len(blob), 0x004E4942) + blob)
     generated = Clip(path)
@@ -288,7 +291,7 @@ def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pa
         for foot in ('Avatar_LeftFoot', 'Avatar_RightFoot'):
             leg_motion = max(leg_motion, (posed[foot] - base[foot]).length)
         if flow and profile['brake'] <= t <= profile['brake'] + profile['plant']:
-            origin, facing = flow_transform(t, side, forward, pace, profile)
+            origin, facing = transform(t)
             anchor_error = max(anchor_error, (origin + facing @ posed[ankle] - anchor).length)
     if max_roll_diff > 0.05 or leg_motion < 0.025:
         raise ValueError(f'{name}: roll mismatch {max_roll_diff:.3f}°, foot motion {leg_motion:.3f} m')
@@ -298,7 +301,7 @@ def write_transition(name, gait, pivot, phase, first, side, angle, idle=None, pa
             raise ValueError(f'{name}: stance-foot anchor error {anchor_error:.3f} m')
         print(f'{name}: stance-foot anchor error {anchor_error:.3f} m on nominal path ({ankle})')
     return {'src': f'assets/animations/{name}.glb', 'duration': duration, 'side': side,
-            'exitTime': wrap(phase * gait.duration + duration, gait.duration)}
+            'entryTime': phase * gait.duration, 'exitTime': wrap(phase * gait.duration + duration, gait.duration)}
 
 
 def add_pose_rows(path, poses, rows, loop):
@@ -335,7 +338,7 @@ def main():
     metadata = json.loads((ROOT / 'scene.json').read_text(encoding='utf-8'))
     metadata['display'] = {'title': 'Arcade Motion Matching', 'description': 'Decentraland gait with phase-matched reversals'}
     (SCENE / 'scene.json').write_text(json.dumps(metadata), encoding='utf-8')
-    for file in ('index.ts', 'controller.ts', 'pose-match.ts'):
+    for file in ('index.ts', 'controller.ts', 'pose-match.ts', 'dcl-pivot-brake.ts'):
         shutil.copy2(ROOT / 'arcade' / file, src / file)
     lengths, turns, flows, poses, rows = {}, {}, {}, {}, []
     idle = Clip(STOCK / 'Idle.glb')

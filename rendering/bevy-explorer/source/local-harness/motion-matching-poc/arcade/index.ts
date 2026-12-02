@@ -4,6 +4,7 @@ import {
 } from '@dcl/sdk/ecs'
 import { Quaternion } from '@dcl/sdk/math'
 import { advance, JOG_SPEED, SPRINT_SPEED, WALK_SPEED, wrapAngle, type Intent, type Motion, type ReversalMode } from './controller.ts'
+import { advanceDclJogPivot, type PivotRelease } from './dcl-pivot-brake.ts'
 import data from './turn-data.ts'
 import { matchLoop, transitionCost, type Sample } from './pose-match.ts'
 
@@ -11,7 +12,10 @@ type Loop = 'Idle' | 'Walk' | 'Jog' | 'Run'
 type RunningGait = 'Jog' | 'Run'
 type MovingGait = Exclude<Loop, 'Idle'>
 type TurnAngle = 90 | 180
-type Turn = (typeof data.turns)[RunningGait][TurnAngle][number] | (typeof data.flows)[MovingGait][number]
+interface Turn { src: string; side: -1 | 1; duration: number; exitTime: number }
+interface ComparisonChoice { id: string; label: string; clips?: readonly Turn[] }
+const comparison = (data as typeof data & { comparison?: readonly ComparisonChoice[] }).comparison
+let comparisonIndex = Math.max(0, comparison?.findIndex(mode => mode.id === 'authored') ?? 0)
 const clip = (name: keyof typeof data.lengths) => `assets/animations/${name}.glb`
 const gaitSpeed = { Walk: WALK_SPEED, Jog: JOG_SPEED, Run: SPRINT_SPEED }
 const motion: Motion = { speed: 0, directionX: 0, directionZ: 1, vx: 0, vz: 0, yaw: 0 }
@@ -36,7 +40,7 @@ let rate = 1
 let previousSrc = ''
 const observed: Sample = { src: '', time: 0 }
 const heldBeforeRelease = { gait: 'Jog' as MovingGait, pose: { src: '', time: 0 }, vx: 0, vz: 0, speed: 0 }
-const RELEASE_GAP = .085
+const RELEASE_GAP = comparison ? .14 : .085
 let releaseAge = RELEASE_GAP
 let cameraYaw: number | undefined
 let cameraArc = 0
@@ -57,9 +61,10 @@ export function main(): void {
     height: 32, heightUnit: YGUnit.YGU_POINT, pointerFilter: PointerFilterMode.PFM_NONE,
   })
   UiBackground.create(banner, { color: { r: .04, g: .05, b: .07, a: .8 }, textureMode: BackgroundTextureMode.STRETCH, uvs: [] })
-  UiText.create(banner, { value: 'Arcade · Match · Flow · E/F compare', fontSize: 15 })
+  UiText.create(banner, { value: comparison ? 'Run · A/D or W/S · E selects a transition' : 'Arcade · Match · Flow · E/F compare', fontSize: 15 })
   console.log('[mm-arcade] mode=pivot')
   console.log('[mm-arcade] reversal=flow')
+  if (comparison) console.log(`[mm-pivot-ab] variant=${comparison[comparisonIndex].id}`)
 
   engine.addSystem(systemDt => {
     const player = Transform.getOrNull(engine.PlayerEntity)
@@ -76,14 +81,17 @@ export function main(): void {
     }
 
     const toggling = inputSystem.isPressed(InputAction.IA_PRIMARY)
-    if (toggling && !toggleHeld) {
+    if (toggling && !toggleHeld && comparison) {
+      comparisonIndex = (comparisonIndex + 1) % comparison.length
+      console.log(`[mm-pivot-ab] variant=${comparison[comparisonIndex].id}`)
+    } else if (toggling && !toggleHeld) {
       matching = !matching
       noticeUntil = 0
       console.log(`[mm-arcade] mode=${matching ? 'pivot' : 'loops'}`)
     }
     toggleHeld = toggling
     const ir = inputSystem.isPressed(InputAction.IA_SECONDARY)
-    if (ir && !inertiaHeld) {
+    if (ir && !inertiaHeld && !comparison) {
       reversalMode = reversalMode === 'flow' ? 'brake' : reversalMode === 'brake' ? 'quick' : 'flow'
       activeTurn = undefined
       console.log(`[mm-arcade] reversal=${reversalMode}`)
@@ -131,8 +139,10 @@ export function main(): void {
     let turnRequest: Turn | undefined
     let fallback: Turn | undefined
     let flowRequest = false
+    let pivotRelease: PivotRelease | undefined
     let profile: MovingGait = walk ? 'Walk' : sprint && gait === 'Run' ? 'Run' : 'Jog'
     let angle: TurnAngle | undefined
+    const choice = comparison?.[comparisonIndex]
     if ((changed || curveStep) && moving) {
       const fromRelease = releaseAge < RELEASE_GAP
       const from = fromRelease ? heldBeforeRelease.gait : gait
@@ -141,7 +151,9 @@ export function main(): void {
       const z = fromRelease ? heldBeforeRelease.vz : incomingZ
       const dot = (intent.x * x + intent.z * z) / Math.max(.01, speed)
       angle = dot < -.8 ? 180 : dot < .47 || curveStep ? 90 : undefined
-      const useFlow = angle === 180 && reversalMode === 'flow' && from !== 'Idle'
+      const comparingJog = choice !== undefined && angle === 180 && from === 'Jog' && !walk && !sprint
+      const useFlow = angle === 180 && reversalMode === 'flow' && from !== 'Idle' && (!comparingJog || choice.id !== 'quick')
+      if (comparingJog && useFlow && fromRelease) pivotRelease = { x, z, elapsed: releaseAge }
       const running = from === 'Jog' || from === 'Run'
       const candidates = useFlow && speed >= data.flowTiming[from].minSpeed ? data.flows[from]
         : running && !walk && speed > 3 && angle ? data.turns[from][angle] : undefined
@@ -149,30 +161,36 @@ export function main(): void {
         const headingDelta = wrapAngle(Math.atan2(intent.x, intent.z) - Math.atan2(x, z))
         const side = curveStep ? Math.sign(cameraArc) : Math.sign(headingDelta)
         const pose = fromRelease ? heldBeforeRelease.pose : observed
-        let choice: Turn | undefined
+        let closest: Turn | undefined
         let cost = Infinity
         for (const candidate of candidates) {
           if ((angle === 90 || dot > -.985) && candidate.side !== side) continue
           const candidateCost = transitionCost(pose, candidate.src)
           if (candidateCost >= cost) continue
           cost = candidateCost
-          choice = candidate
+          closest = candidate
         }
-        if (choice && angle === 180) {
-          reverseSide = choice.side
+        if (closest && angle === 180) {
+          reverseSide = closest.side
           if (useFlow) profile = from
         }
-        if (choice && matching) {
-          turnRequest = choice
+        const selected = comparingJog ? choice.clips?.find(turn => turn.side === reverseSide) : closest
+        if (selected && matching) {
+          turnRequest = selected
           flowRequest = useFlow
-          if (useFlow && running) fallback = data.turns[from][180].find(turn => turn.side === choice.side)
+          if (useFlow && running && !comparingJog) fallback = data.turns[from][180].find(turn => turn.side === selected.side)
           gait = from
         }
       }
     }
     if (curveStep) cameraArc = 0
     releaseAge = moving ? RELEASE_GAP : releaseAge + dt
-    advance(motion, intent, dt, reverseSide, reversalMode, data.flowTiming[profile], actual)
+    if (choice && profile === 'Jog' && !walk && !sprint && choice.id !== 'quick') {
+      advanceDclJogPivot(motion, intent, dt, reverseSide, actual, pivotRelease)
+    } else {
+      const mode = choice && profile === 'Jog' && !walk && !sprint ? 'quick' : reversalMode
+      advance(motion, intent, dt, reverseSide, mode, data.flowTiming[profile], actual)
+    }
     if (flowRequest && !motion.flow) turnRequest = fallback
 
     if (changed && !moving && incomingSpeed > 2.6) stopTime = data.lengths.Jog_Stop
@@ -210,7 +228,7 @@ export function main(): void {
     const targetCadence = gait === 'Idle' ? 1 : targetRate / data.lengths[gait]
     cadence += (targetCadence - cadence) * (1 - Math.exp(-dt / .13))
     rate = activeTurn || stopping || gait === 'Idle' ? 1 : Math.min(1.35, Math.max(.55, cadence * data.lengths[gait]))
-    const transitionSeconds = activeTurn ? (src.includes('_Flow_') ? .045 : .075) : stopping ? .09 : .17
+    const transitionSeconds = activeTurn ? (src.includes('_Flow_') || src.includes('DCL_Pivot_') ? .045 : .075) : stopping ? .09 : .17
     if (src !== previousSrc || seek !== undefined) {
       playTime = seek ?? 0
       previousSrc = src
@@ -224,7 +242,9 @@ export function main(): void {
     if (activeTurn) turnTime += dt
     stopTime = Math.max(0, stopTime - dt)
     noticeUntil = Math.max(0, noticeUntil - dt)
-    const status = `Arcade · ${matching ? 'Match' : 'Basic'} · ${reversalMode[0].toUpperCase()}${reversalMode.slice(1)} · ${noticeUntil > 0 ? notice : gait} · E/F`
+    const displayGait = gait === 'Jog' ? 'Run' : gait === 'Run' ? 'Sprint' : gait
+    const status = choice ? `${comparisonIndex + 1}/${comparison?.length} · ${choice.label} · E · ${noticeUntil > 0 ? notice : displayGait}`
+      : `Arcade · ${matching ? 'Match' : 'Basic'} · ${reversalMode[0].toUpperCase()}${reversalMode.slice(1)} · ${noticeUntil > 0 ? notice : gait} · E/F`
     if (status !== shown) UiText.getMutable(banner).value = shown = status
   })
 }

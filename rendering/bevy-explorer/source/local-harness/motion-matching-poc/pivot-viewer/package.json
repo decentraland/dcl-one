@@ -1,0 +1,7 @@
+{
+  "name": "dcl-jog-pivot-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node host.mjs" },
+  "dependencies": { "three": "0.180.0" }
+}
