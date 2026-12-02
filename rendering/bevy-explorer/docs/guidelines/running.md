@@ -599,7 +599,9 @@ State, in every build:
   `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
   `error` (what it writes with `console.error` or throws, and what the engine reports about it),
   so `--severity error` reads every failure of the scene; the client's lines are `warn` or
-  `error`. So `trace`, `debug` and `info` show the same lines.
+  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
+  the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
