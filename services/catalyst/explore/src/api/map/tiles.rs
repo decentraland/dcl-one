@@ -1247,4 +1247,42 @@ mod tests {
         );
         assert_eq!(info_body(&grid, 9, 7)["checkedAt"], json!(9));
     }
+
+    #[test]
+    fn type_names_are_the_served_ones() {
+        for t in [
+            TileType::Owned,
+            TileType::Unowned,
+            TileType::Plaza,
+            TileType::Road,
+            TileType::District,
+        ] {
+            assert_eq!(
+                json!(type_name(t)),
+                serde_json::to_value(t).unwrap(),
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_estate_id_hashes_as_no_estate() {
+        // The atlas prints `estateId ?? ''`, so an empty id and none agree.
+        let tiles = versioned_tiles();
+        let mut empty = tiles.clone();
+        empty.get_mut("10,2").unwrap().estate_id = Some(String::new());
+        let mut none = tiles;
+        none.get_mut("10,2").unwrap().estate_id = None;
+        assert_eq!(land_version(&empty), land_version(&none));
+    }
+
+    #[test]
+    fn prices_print_in_shortest_form_even_past_javascripts_cutoff() {
+        // JavaScript prints 1e21 and above in exponent form; this prints every
+        // digit. The build sets whole-MANA prices, so only a listing of
+        // 1e21 MANA or more would hash differently from the atlas.
+        assert_eq!(1200.0_f64.to_string(), "1200");
+        assert_eq!(1e20_f64.to_string(), "100000000000000000000");
+        assert_eq!(1e21_f64.to_string(), "1000000000000000000000");
+    }
 }
