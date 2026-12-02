@@ -123,8 +123,11 @@ pub fn lease_settings(
         set("JOB_LEASE_NAMESPACE")
             .map(|value| value.trim().to_string())
             .unwrap_or(default.namespace.clone()),
-        millis("JOB_LEASE_KEEPALIVE_MS", 5000)?,
-        millis("JOB_LEASE_POLL_MS", 15000)?,
+        millis(
+            "JOB_LEASE_KEEPALIVE_MS",
+            crate::jobs::DEFAULT_LEASE_KEEPALIVE_MS,
+        )?,
+        millis("JOB_LEASE_POLL_MS", crate::jobs::DEFAULT_LEASE_POLL_MS)?,
     )
     .map_err(anyhow::Error::msg)
 }

@@ -206,7 +206,7 @@ pub struct NodeConfig {
     pub job_lease_namespace: String,
 
     /// How often the lease session is checked, in milliseconds (at least
-    /// 1000). A check that fails or takes longer loses every lease of this
+    /// 3000). A check that fails or takes longer loses every lease of this
     /// process, so this bounds how long a process that lost its session keeps
     /// believing it holds a lease. `catalyst pulse` reads the same variable
     /// for its generation lease.

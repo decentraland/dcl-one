@@ -145,13 +145,22 @@ Invariants:
   `lock_missing`). A pooler that happens to keep the client on one backend
   passes until it moves it.
 - The session sets `statement_timeout` and `lock_timeout` to four fifths of the
-  keepalive and `idle_in_transaction_session_timeout` to the keepalive. A slow
-  statement of a control operation ends with an error and keeps the leases; the
-  client gives the session up, and every lease with it, only when a statement
-  outlasts the keepalive.
+  keepalive and `idle_in_transaction_session_timeout` to three keepalives. A
+  control operation (a job's bounded statements on the session) whose statement
+  the database refuses, a slow one included, fails alone: the session rolls its
+  transaction back at once and keeps the leases. An operation that outlasts the
+  keepalive on the client, or an error that ends the backend, loses every
+  lease. The session's own statements (acquire, release, the keeper's check)
+  drop it on any error.
+- Control operations bound their transactions at 2 s with `SET LOCAL`, which
+  replaces the session's bound inside them, so `JOB_LEASE_KEEPALIVE_MS` is at
+  least 3000.
 - A lock key is 32 bits of `hashtext(name)`. `serve` and `index` refuse to
-  start when two of their leased jobs share a key, and a name taken later is
-  refused when its key belongs to another name the process already asked for.
+  start when two of the leased jobs they spawn share a key. A name a job takes
+  itself (the chain index supervisors' per-index leases, `sync` taken by the
+  deleter repair) is not in that check: it is refused when it is acquired, if
+  its key belongs to another name the process already asked for, and the job
+  reports the collision and stands by.
   Across processes, `ops.job_lease_fence` holds one name per key in a
   namespace, and the second name to claim is refused.
 - Every process on one database uses the same `JOB_LEASE_NAMESPACE`, the Pulse

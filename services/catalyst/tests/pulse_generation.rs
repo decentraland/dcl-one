@@ -967,12 +967,12 @@ fn pulse_reads_the_lease_settings_of_the_deployment_from_its_environment() {
     assert_eq!(blank.unwrap().namespace, "catalyst");
     let set = lease_settings(env(&[
         ("JOB_LEASE_NAMESPACE", "blue"),
-        ("JOB_LEASE_KEEPALIVE_MS", "2000"),
+        ("JOB_LEASE_KEEPALIVE_MS", "3000"),
         ("JOB_LEASE_POLL_MS", "6000"),
     ]))
     .unwrap();
     assert_eq!(set.namespace, "blue");
-    assert_eq!(set.keepalive, std::time::Duration::from_secs(2));
+    assert_eq!(set.keepalive, std::time::Duration::from_secs(3));
     assert_eq!(set.poll, std::time::Duration::from_secs(6));
     for refused in [
         &[("JOB_LEASE_KEEPALIVE_MS", "500")][..],
