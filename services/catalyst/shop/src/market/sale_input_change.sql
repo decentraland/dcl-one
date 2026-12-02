@@ -4,15 +4,19 @@ WITH version AS (
            array_position($6::text[],c.indexer) AS slot
     FROM shop.chain_cursor c WHERE c.indexer=$1 AND c.network=$2
 ), span AS (
-    SELECT v.*,p.base_epoch,p.base_revision,p.through_block,p.through_hash
+    SELECT v.*,p.base_epoch,p.base_revision,p.through_block,p.through_hash,
+           (p.end_epoch,p.end_revision)=(v.previous_epoch,v.revision-1)
+               AND (p.base_epoch,p.base_revision)=(m.input_epochs[v.slot],m.input_revisions[v.slot]) AS linked
     FROM version v JOIN shop.sale_publication m USING(network)
+    -- Keep the earliest observation even across an older writer's revision
+    -- gap. A gap prevents linking versions but cannot erase contrary hashes.
     LEFT JOIN shop.sale_input_change p ON (p.indexer,p.network)=(v.indexer,v.network)
-        AND (p.end_epoch,p.end_revision)=(v.previous_epoch,v.revision-1)
-        AND (p.base_epoch,p.base_revision)=(m.input_epochs[v.slot],m.input_revisions[v.slot])
+        AND (p.end_epoch IS DISTINCT FROM m.input_epochs[v.slot] OR p.end_revision > m.input_revisions[v.slot])
 ), saved AS (
     INSERT INTO shop.sale_input_change AS pending
         (network,indexer,base_epoch,base_revision,end_epoch,end_revision,through_block,through_hash)
-    SELECT network,indexer,coalesce(base_epoch,previous_epoch),coalesce(base_revision,revision-1),
+    SELECT network,indexer,CASE WHEN linked THEN base_epoch ELSE previous_epoch END,
+           CASE WHEN linked THEN base_revision ELSE revision-1 END,
            epoch,revision,least(through_block,$4::bigint),
            CASE WHEN through_block < $4 THEN through_hash
                 WHEN through_block = $4 AND $5 IS NULL THEN through_hash

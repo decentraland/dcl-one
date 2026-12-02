@@ -172,6 +172,8 @@ struct FakeChain {
     fail_headers: std::sync::atomic::AtomicBool,
     missing_headers: Mutex<Vec<u64>>,
     unavailable_http_header: Mutex<Option<u64>>,
+    null_header_envelope: Mutex<Option<(u64, StatusCode, u64)>>,
+    first_header_hash: Mutex<HashMap<u64, String>>,
     /// Refuse every `eth_getLogs` whose first topics include all of these
     /// (a union of two projections' topics), when there are any.
     refuse_topics: Mutex<Vec<String>>,
@@ -267,6 +269,8 @@ impl FakeChain {
             fail_headers: std::sync::atomic::AtomicBool::new(false),
             missing_headers: Mutex::new(Vec::new()),
             unavailable_http_header: Mutex::new(None),
+            null_header_envelope: Mutex::new(None),
+            first_header_hash: Mutex::new(HashMap::new()),
             refuse_topics: Mutex::new(Vec::new()),
             refused: AtomicUsize::new(0),
             refuse_from: Mutex::new(None),
@@ -365,6 +369,16 @@ async fn rpc(
         }))).into_response(),
         200 => return axum::response::Html("<html>gateway response</html>").into_response(),
         _ => {}
+    }
+    if let Some((height, status, id)) = *chain.null_header_envelope.lock()
+        && body["method"] == "eth_getBlockByNumber"
+        && body["params"][0] == format!("0x{height:x}")
+    {
+        return (
+            status,
+            axum::Json(json!({"jsonrpc":"2.0","id":id,"result":null})),
+        )
+            .into_response();
     }
     if let Some(height) = *chain.unavailable_http_header.lock() {
         let fails = |v: &Value| {
@@ -562,7 +576,7 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                 .cloned()
                 .unwrap_or_else(|| chain.hash_of(n.saturating_sub(1)));
             let answered = reply(
-                json!({ "number": format!("0x{n:x}"), "hash": chain.hash_of(n), "parentHash": parent, "timestamp": format!("0x{:x}", time_of(n)) }),
+                json!({ "number": format!("0x{n:x}"), "hash": chain.first_header_hash.lock().remove(&n).unwrap_or_else(||chain.hash_of(n)), "parentHash": parent, "timestamp": format!("0x{:x}", time_of(n)) }),
             );
             let mut gating = chain.gate_after.lock();
             if let Some(g) = gating.as_mut()

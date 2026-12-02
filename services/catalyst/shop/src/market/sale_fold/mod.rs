@@ -112,6 +112,7 @@ impl Inputs {
         &self,
         marker: Option<&Marker>,
         changes: &'a [InputChange],
+        missing: &BTreeSet<i64>,
         anchors: &mut Vec<(i64, &'a str)>,
     ) -> Result<i64, &'static str> {
         let marker = marker.ok_or("missing_publication")?;
@@ -141,18 +142,32 @@ impl Inputs {
             } else {
                 "revision_without_boundary"
             };
-            let linked = changes.iter().find(|c| {
-                c.indexer == row.indexer
-                    && (c.base_epoch, c.base_revision) == previous
+            let witness = changes.iter().find(|c| c.indexer == row.indexer);
+            let linked = witness.is_some_and(|c| {
+                (c.base_epoch, c.base_revision) == previous
                     && (c.end_epoch, c.end_revision) == (row.epoch, row.revision)
             });
-            if let Some(change) = linked {
-                // A contradictory witness cannot attest to either branch.
-                let hash = change.through_hash.as_deref().ok_or(reason)?;
-                anchors.push((change.through_block, hash));
-                prefix = prefix.min(change.through_block);
-            } else if epoch_changed || row.dirty_from.is_none() {
+            let has_dirty_bound = !epoch_changed && row.dirty_from.is_some();
+            if !linked && !has_dirty_bound {
                 return Err(reason);
+            }
+            // The numeric bound bridges ordinary same-epoch legacy writers.
+            // Any still-unacknowledged witness can disprove that prefix.
+            if let Some(change) = witness.filter(|c| {
+                linked
+                    || (c.end_epoch == row.epoch
+                        && c.end_revision > previous.1
+                        && c.end_revision <= row.revision)
+            }) {
+                if missing.contains(&change.through_block) {
+                    if !has_dirty_bound {
+                        return Err("boundary_hash_unavailable");
+                    }
+                } else {
+                    let hash = change.through_hash.as_deref().ok_or(reason)?;
+                    anchors.push((change.through_block, hash));
+                    prefix = prefix.min(change.through_block);
+                }
             }
             // Existing writers record the earliest dirty block for a
             // same-epoch repair, including while upgrading binaries.
@@ -592,57 +607,43 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
     drop(c);
     let initial = casts::to_i64(nft_index::deployments::Deployments::mainnet(net).start)? - 1;
     let mut anchors = Vec::new();
-    let mut prefix = start.reusable_prefix(previous.as_ref(), &pending, &mut anchors);
+    let mut missing = BTreeSet::new();
+    let mut prefix = start.reusable_prefix(previous.as_ref(), &pending, &missing, &mut anchors);
     let mut verified_marker = None;
     if prefix.is_ok() && !anchors.is_empty() {
         let retained_marker = previous.as_ref().filter(|m| prefix == Ok(m.block_number));
         if let Some(marker) = retained_marker {
             anchors.push((marker.block_number, &marker.block_hash));
         }
-        let mut missing = BTreeSet::new();
-        // On a pruned header, still verify the other producers' evidence.
-        // Each retry removes a distinct requested height (at most four).
-        while !anchors.is_empty() {
-            let heights = anchors
-                .iter()
-                .map(|(h, _)| casts::to_u64(*h))
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            match rpc
-                .block_headers(&heights.into_iter().collect::<Vec<_>>())
-                .await
-            {
-                Ok((headers, _)) => {
-                    for (height, hash) in &anchors {
-                        if headers[&casts::to_u64(*height)?].hash != *hash {
-                            prefix = Err("boundary_hash_mismatch");
-                            break;
-                        }
+        // At most three input witnesses and one retained marker. Observe
+        // each distinct height once; a pruned sibling cannot cause a second
+        // provider answer to replace a contradiction already observed.
+        let heights: BTreeSet<_> = anchors.iter().map(|(h, _)| *h).collect();
+        for height in heights {
+            match rpc.block_header(casts::to_u64(height)?).await {
+                Ok(header) => {
+                    if anchors
+                        .iter()
+                        .any(|(h, hash)| *h == height && *hash != header.hash)
+                    {
+                        prefix = Err("boundary_hash_mismatch");
+                        break;
                     }
-                    break;
                 }
-                Err(crate::chain_index::rpc::RpcError::BlockUnavailable(height)) => {
-                    let height = casts::to_i64(height)?;
-                    anchors.retain(|(h, _)| *h != height);
+                Err(error @ crate::chain_index::rpc::RpcError::BlockUnavailable(_)) => {
+                    if retained_marker.is_some_and(|m| m.block_number == height) {
+                        return Err(error.into());
+                    }
                     missing.insert(height);
                 }
                 Err(error) => return Err(error.into()),
             }
         }
         if prefix.is_ok() {
-            verified_marker = retained_marker
-                .map(|m| m.block_number)
-                .filter(|h| !missing.contains(h));
+            verified_marker = retained_marker.map(|m| m.block_number);
             if !missing.is_empty() {
-                // Older writers' accumulated dirty blocks are an independent
-                // same-epoch bound. Recompute it without using any witness.
-                prefix = start
-                    .reusable_prefix(previous.as_ref(), &[], &mut Vec::new())
-                    .map_err(|_| "boundary_hash_unavailable");
-                if previous.as_ref().is_some_and(|m| {
-                    prefix == Ok(m.block_number) && missing.contains(&m.block_number)
-                }) {
-                    prefix = Err("boundary_hash_unavailable");
-                }
+                prefix =
+                    start.reusable_prefix(previous.as_ref(), &pending, &missing, &mut Vec::new());
             }
         }
     }

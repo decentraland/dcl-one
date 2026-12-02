@@ -2893,17 +2893,17 @@ record links the epoch and revision at publication to the latest writer version 
 the last unaffected block and its canonical hash. A null hash records conflicting
 observations at the same predecessor height. This dispute survives later source writes
 until accounting replays. The producer also marks the history dirty from block zero
-so an older accounting binary discards the disputed block. An operator rebuild of a later-deployed
+so consumers using the numeric dirty boundary discard the disputed block. An operator rebuild of a later-deployed
 input can retain sales from before that input's start. Historical repairs spend spare
 RPC budget on the predecessor. Within one epoch, an existing dirty block still bounds
 replay if a writer could not extend the version-linked record. A matching or earlier
 unacknowledged boundary also covers subsequent changes at later heights. The accounting job validates the hashes, rechecks the versions
 and pending records under the publication cursor locks, and consumes the proof in the
-transaction that replaces the affected suffix. Readers continue to use the published marker.
+transaction that replaces the affected suffix. Reads resume when the publication covers the current input versions.
 
 If the provider lacks the optional predecessor, the operator rebuild and historical repair
-can still advance. A null header response leaves the same-epoch dirty boundary
-usable. A cross-epoch gap starts full replay. A transport or provider error retries with
+can still advance. A null predecessor leaves the same-epoch dirty boundary and other verified input
+witnesses usable. An unavailable retained publication header retries. A cross-epoch gap starts full replay. A transport or provider error retries with
 the proof intact. Publication still requires the ordinary canonical input and window
 headers. When the history cannot be linked, accounting also replays from the network start. Its first
 transaction removes the old executions and recomputes affected UTC days and wallet totals.

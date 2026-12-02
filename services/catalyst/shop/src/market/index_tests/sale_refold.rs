@@ -309,6 +309,16 @@ async fn version_linked_refold_matches_a_full_replay_after_a_sale_moves_days() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    for (status, id) in [(StatusCode::SERVICE_UNAVAILABLE, 1), (StatusCode::OK, 97)] {
+        *chain.null_header_envelope.lock() = Some((first - 1, status, id));
+        assert!(
+            sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
+                .await
+                .is_err()
+        );
+        assert_eq!(xmin(candidate.pool.clone()).await, before_missing);
+    }
+    *chain.null_header_envelope.lock() = None;
     *chain.unavailable_http_header.lock() = Some(first - 1);
     assert!(
         sale_fold::pass(&candidate.pool, &rpc, ChainNet::Matic)
@@ -387,7 +397,7 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
             Some("WITH changed AS (UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
                  sale_dirty_from=last_block WHERE indexer IN ('sales','nft') RETURNING *) INSERT INTO shop.sale_input_change
                  SELECT network,indexer,sale_input_epoch,sale_history_revision-1,sale_input_epoch,
-                 sale_history_revision,last_block-CASE indexer WHEN 'nft' THEN 2 ELSE 1 END,'0x'||repeat('f',64) FROM changed"),
+                 sale_history_revision,last_block-CASE indexer WHEN 'nft' THEN 2 ELSE 1 END,'0x'||lpad(to_hex(last_block-1),64,'0') FROM changed"),
             "boundary_hash_mismatch",
         ),
         (
@@ -403,7 +413,9 @@ async fn full_replay_reasons_count_each_committed_restart_once() {
         ),
     ] {
         if reason == "boundary_hash_mismatch" {
-            // Missing NFT evidence cannot hide the contradictory sales header.
+            // The first sales answer contradicts the stored hash. A repeat
+            // would agree, but another input's null must not erase the first.
+            chain.first_header_hash.lock().insert(first, format!("0x{:064x}",0xbad));
             chain.missing_headers.lock().push(first-1);
         }
         if reason == "boundary_hash_unavailable" {
@@ -628,7 +640,12 @@ async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
     sale_fold::pass(&reference.pool, &rpc, net).await.unwrap();
     let canonical = chain.hash_of(disputed);
     let other = format!("0x{:064x}", 0xbad);
-    for another_new_writer in [false, true] {
+    for (gap_before_disagreement, later_window, another_new_writer) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (true, true, true),
+    ] {
         let db = ScratchDb::create().await.unwrap();
         seed(&db.pool, &chain, first, 4).await;
         sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
@@ -636,6 +653,34 @@ async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
         order_receipt(&chain, disputed, 2, ALICE);
         let mut tx = db.pool.begin().await.unwrap();
         for observation in [Some(canonical.as_str()), None, Some(other.as_str())] {
+            if gap_before_disagreement && observation == Some(other.as_str()) {
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
+                     WHERE indexer='nft' AND network='matic'",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                if later_window {
+                    sqlx::query(
+                        "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1
+                         WHERE indexer='nft' AND network='matic'",
+                    )
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                    sale_history::record_change(
+                        &mut tx,
+                        "nft",
+                        net,
+                        None,
+                        disputed as i64 + 1,
+                        Some(&chain.hash_of(disputed + 1)),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
             sqlx::query(
                 "UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,
                  sale_dirty_from=least(sale_dirty_from,$1) WHERE indexer='nft' AND network='matic'",
@@ -710,4 +755,88 @@ async fn a_disputed_blocks_sales_are_replaced_across_writer_handovers() {
         db.drop().await;
     }
     reference.drop().await;
+}
+
+#[tokio::test]
+async fn a_pruned_input_keeps_the_other_epoch_proof_and_a_missing_marker_retries() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Matic;
+    let first = nft_index::deployments::Deployments::mainnet(net).start + 1000;
+    let tip = first + 4;
+    let chain = FakeChain::new(tip + 8, vec![], 1000, 100);
+    let url = serve(chain.clone()).await;
+    let state = state_over(db.pool.clone(), &url, index_settings(100, 100), false);
+    let rpc = Rpc::at(&state.http, &url);
+    seed(&db.pool, &chain, first, 4).await;
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    let oldest = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM shop.sale_execution ORDER BY block_number LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+    };
+    let original = oldest().await.unwrap();
+    for boundary in [tip - 1, tip + 1] {
+        let mut tx = db.pool.begin().await.unwrap();
+        let prior=sqlx::query_scalar("SELECT sale_input_epoch FROM shop.chain_cursor WHERE indexer='trade_events' AND network='matic'")
+            .fetch_one(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET sale_input_epoch=gen_random_uuid(),sale_history_revision=sale_history_revision+1
+            WHERE indexer='trade_events' AND network='matic'").execute(&mut *tx).await.unwrap();
+        sale_history::record_change(
+            &mut tx,
+            "trade_events",
+            net,
+            Some(prior),
+            boundary as i64,
+            Some(&chain.hash_of(boundary)),
+        )
+        .await
+        .unwrap();
+        if boundary < tip {
+            let through = tip - 2;
+            sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision=sale_history_revision+1,sale_dirty_from=$1
+                WHERE indexer='nft' AND network='matic'").bind(through as i64+1).execute(&mut *tx).await.unwrap();
+            sale_history::record_change(
+                &mut tx,
+                "nft",
+                net,
+                None,
+                through as i64,
+                Some(&chain.hash_of(through)),
+            )
+            .await
+            .unwrap();
+            *chain.missing_headers.lock() = vec![through];
+        } else {
+            // The new deployment lies ahead of the old accounting marker.
+            // A lagging provider can temporarily withhold the marker itself.
+            sqlx::query("UPDATE shop.chain_cursor SET last_block=$1,last_block_hash=$2,folded_block=$1,sale_verified_through=$1
+                WHERE network='matic'").bind(tip as i64+2).bind(chain.hash_of(tip+2)).execute(&mut *tx).await.unwrap();
+            *chain.missing_headers.lock() = vec![tip];
+        }
+        tx.commit().await.unwrap();
+        if boundary > tip {
+            assert!(sale_fold::pass(&db.pool, &rpc, net).await.is_err());
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM shop.sale_input_change WHERE indexer='trade_events')"
+                )
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+            );
+            chain.missing_headers.lock().clear();
+        }
+        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+        assert_eq!(oldest().await.unwrap(), original);
+        assert!(
+            sale_fold::snapshot(&db.pool, &[net], chrono::Utc::now())
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    db.drop().await;
 }
