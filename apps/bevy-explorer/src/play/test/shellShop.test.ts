@@ -1065,7 +1065,7 @@ describe('the shell purchase', () => {
 
   // Every answer says its refusals carry a code, signed in or not: the HUD reads busy by SHOP_BUSY alone from it.
   it('tells the HUD what the session can pay with', async () => {
-    expect(await setup().shop.request('shop.capabilities', undefined)).toEqual({ v: 1, buyer: BUYER, wallet: 'managed', credits: true, marketplace: false, codedErrors: true })
+    expect(await setup().shop.request('shop.capabilities', undefined)).toEqual({ v: 1, buyer: BUYER, wallet: 'managed', credits: true, marketplace: false, codedErrors: true, cartReceipts: true })
     // The Marketplace: only a web3 wallet the page vouches for (its recorded sign-in, here to sign).
     const signer = { request: vi.fn() }
     const web3 = (marketplace: boolean) => setup({ wallet: { kind: () => 'web3', provider: () => signer, marketplace: () => marketplace } })

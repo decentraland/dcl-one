@@ -20,11 +20,12 @@ import { createShopClient, type ShopClient } from '@shop/api/shop'
 import { purchaseOfferSource } from '@ui/shop/api/offers'
 import { type ShopSigner } from '@shop/api/signer'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
+import { planCartSplit } from '@shop/cart/splitPlan'
 import type { CartAddInput, CartStore } from '@ui/shop/cart/store'
 import { shopChainReader, type ChainReader } from '@ui/shop/checkout/chain/rpc'
 import { liveResolvers, reviewCart, type SettlementResolvers } from '@ui/shop/checkout/purchase/cart'
 import type { Hex } from 'viem'
-import { releaseAuthorizing, runGroup, splitPriceOf, watchGroup, type CheckoutDeps, type GroupResult, type SplitPlan } from '@ui/shop/checkout/purchase/executor'
+import { releaseAuthorizing, runGroup, splitPriceOf, watchGroup, type AuthorizationDispatch, type CheckoutDeps, type GroupResult, type SplitPlan } from '@ui/shop/checkout/purchase/executor'
 import type { BuiltUseCredits } from '@ui/shop/checkout/purchase/credits'
 import { buildAcceptCalldata, buildAcceptWithCouponCalldata, buildStoreBuyCalldata } from '@ui/shop/checkout/purchase/encoding'
 import { purchaseTargetFor } from '@ui/shop/checkout/purchase/cart'
@@ -55,7 +56,7 @@ import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloo
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
-import { shopStepLeave, type ShopPaymentMethod, type ShopPurchaseItem, type ShopPurchaseStep } from '@dcl/one-ui/apps/shop/ui'
+import { shopStepLeave, type ShopPaymentMethod, type ShopPurchaseItem, type ShopPurchaseStep , type ShopPaymentProgress } from '@dcl/one-ui/apps/shop/ui'
 import { manaGuardedProvider, type ManaPurchaseIntent, type ManaSaleTerms } from './manaGuard'
 import { SEND_MS } from './manaPurchase'
 import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from './manaEvidence'
@@ -81,14 +82,16 @@ import {
   type ShopLine,
   type ShopNamesMode,
   type ShopOperationState,
-  type ShopWalletKind
+  type ShopWalletKind,
+  parseCartAck,
+  type ShopCartReceipt
 } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { withUtm } from '@explorer-core/lib/utm'
 import { trustedCreditsManager, type TrustedManager } from './config'
-import { createLedger, STORAGE_REFUSED, type OperationRecord } from './ledger'
+import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
-import { createManaFlow, MANA_BALANCE_TIMEOUT_MS } from './manaFlow'
-import { seesMana, seesSplit } from './manaGate'
+import { createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
+import { seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@ui/shop/checkout/purchase/splitEvidence'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
 import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
@@ -295,6 +298,8 @@ export interface ShellShopServices {
   manaInWorld(): boolean
   /** `dapps-shop-credits-mana-split`, from the flags file only (no host declares it): Credits and MANA together. */
   creditsManaSplit(): boolean
+  /** `dapps-shop-credits-mana-cart-split`, from the flags file only: Credits and MANA together for a cart (./manaGate). */
+  creditsManaCartSplit(): boolean
   /** This page's Web Locks (null without them): a split and its exact MANA approval run in one window at a time. */
   locks(): LockManager | null
   /** The buyer's MANA on a chain, in wei. */
@@ -333,6 +338,14 @@ const WATCH_FOR_MS = 30 * 60_000
 /** How often a purchase still unsettled after WATCH_FOR_MS is read again. */
 const WATCH_SLOW_MS = 5 * 60_000
 const WATCH_BACKOFF_MS = [5_000, 10_000, 20_000, 40_000, 60_000]
+/**
+ * How long after it was recorded bought a cart's part paid by both may leave the cart on its own (its receipt's `auto`);
+ * past it, only the buyer settles it from the cart. The HUD keeps its markers twice as long.
+ */
+export const RECEIPT_AUTO_MS = 7 * 24 * 60 * 60_000
+/** How many times BUY asks for the buyer's admission lock (another tab admitting or closing a plan) before it gives way. */
+const ADMIT_TRIES = 20
+
 
 /**
  * The operation's Web Lock, held until the returned release, or until the page goes (the browser lets a
@@ -471,6 +484,7 @@ const LIVE: ShellShopServices = {
   namesMode: () => namesModeFor(nameBuild(), { settles: settlementChainId(), ethereum: ethereumChainId() }),
   manaInWorld: () => hostOr('manaInWorld', remoteFlag(REMOTE_FLAG.manaInWorld)) === true,
   creditsManaSplit: () => remoteFlag(REMOTE_FLAG.creditsManaSplit) === true,
+  creditsManaCartSplit: () => remoteFlag(REMOTE_FLAG.creditsManaCartSplit) === true,
   locks: pageLocks,
   manaBalance: (buyer, chainId) => readManaBalanceWei(buyer, chainId, boundedReader(shopChainReader(), MANA_BALANCE_TIMEOUT_MS)),
   manaGuard: manaGuardedProvider,
@@ -587,6 +601,11 @@ export interface Quote {
   creditsUnread?: true
   /** Credits and MANA together, where offered (splitQuoteFor): what the balance pays and what MANA pays of the rest. */
   split?: SplitQuote
+  /**
+   * A cart paid with Credits and MANA together, where offered (`dapps-shop-credits-mana-cart-split`): the lines Credits pay
+   * whole, at most one line both pay, and the lines MANA pays, each part its own purchase (CartSplitQuote).
+   */
+  cartSplit?: CartSplitQuote
   /** Set when the wallet changed account or went away after the terms were shown. */
   stale?: string
 }
@@ -615,6 +634,24 @@ export interface ManaQuote {
   pays: boolean
 }
 
+/**
+ * A cart paid with Credits and MANA together, as the buyer is shown it and as it runs: first the line both pay (`split`:
+ * its group, the whole credits L its Credits part takes and the MANA gap G its sale moves on top, and its MANA price P),
+ * then the groups Credits pay whole (`credits`), then the MANA sales (`mana`, possibly none). Each part is a purchase of
+ * its own, and the next starts only once the one before it is on chain as itself.
+ */
+export interface CartSplitQuote {
+  split: { part: QuotePart; terms: SplitQuote; priceWei: bigint } | null
+  credits: QuotePart[]
+  mana: ManaQuote
+  /** What the plan takes from the Credits balance: every Credits group's charge and the split's L, in cents (whole credits). */
+  creditsCents: UsdCents
+  /** The same, in whole credits, as shown. */
+  creditsTotal: number
+  /** What the plan takes in MANA: every MANA sale and the split's gap G, in wei. */
+  manaTotal: bigint
+}
+
 /** A group's run, as the checkout around it reads it. */
 type PartOutcome =
   | { kind: 'confirmed' }
@@ -624,11 +661,44 @@ type PartOutcome =
    * its own; `part`, as one transaction of a checkout. `retry`: how it may start again. `switchTo`: the
    * network the buyer's own wallet can send it from, once it is moved there.
    */
-  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; switchTo?: number }
+  | { kind: 'failed'; message: string; part: string; retry: 'cancelled' | 'failed' | null; topUp?: number; switchTo?: number; authUnknown?: true }
+
+/**
+ * A Credits or split part of a cart paid with Credits and MANA together, as runPart runs it: its credit asked for under the
+ * plan's id for it (`operationId`), each request about to be posted and the credit issued kept by the plan first (false:
+ * not posted, or released), and, once the part's own record holds its sale's bytes, the plan's word that it may have gone.
+ */
+interface MixedPart {
+  operationId: string
+  /** Which of the checkout's payments it is, as its step says. */
+  progress: ShopPaymentProgress
+  onAuthorizeDispatch: (request: AuthorizationDispatch) => boolean
+  onAuthorized: (credit: { id: string; expiresAt: number }) => boolean
+  onHandedOff: () => boolean
+}
 
 const NOT_BOUGHT = "This purchase didn't go through. Nothing was bought."
 /** A credit asked for whose answer was never read (GroupResult `authUnknown`): nothing went, and the Credits may be held a while. */
 const AUTH_UNKNOWN = "We couldn't confirm whether Credits were reserved for this purchase. Nothing was sent or bought; if Credits were reserved, they come back on their own."
+/** The same, as one transaction of a checkout. */
+const AUTH_UNKNOWN_PART = 'whether Credits were reserved for one of its transactions couldn’t be confirmed; nothing of it was sent or bought.'
+// A cart paid with Credits and MANA together (settleCartSplit).
+const CART_SPLIT_ONE_WINDOW = "This browser can't keep a purchase with Credits and MANA to one window, so nothing was charged."
+const CART_SPLIT_BUSY = 'Another window is starting a purchase with Credits and MANA. Nothing was charged; try again in a moment.'
+const CART_SPLIT_RUNNING = 'A purchase with Credits and MANA is still running in another window. Nothing was charged here.'
+const CART_SPLIT_PENDING = 'An earlier purchase with Credits and MANA is still being confirmed. Check it in your purchases before buying the rest. Nothing was charged.'
+const CART_SPLIT_CART_OWED = 'Your cart still has to take out what an earlier purchase with Credits and MANA bought. Open your cart and confirm it, then buy the rest. Nothing was charged.'
+const CART_SPLIT_UNRESOLVED =
+  "An earlier purchase with Credits and MANA didn't finish, and we couldn't confirm whether Credits were reserved for it. If they were, they come back on their own. Try again to close it and buy what's left in your cart; it can't spend anything more. Nothing was charged."
+/** How a checkout says the rest stopped because the way it pays was turned off, or the sign-in or the wallet changed. */
+const CART_SPLIT_STOPPED_PART = 'the rest wasn’t sent because paying with Credits and MANA together isn’t available right now; it’s still in your cart.'
+/** How a checkout says this page couldn't hold a MANA part's own operation. */
+const MANA_REST_UNHELD = 'this browser couldn’t keep the rest of the purchase to this tab; no MANA was spent for it.'
+/** A part's refusal, as one transaction of a checkout: nothing of it went. */
+const noneSpentPart = (message: string): string => {
+  const said = message.trim()
+  return /nothing was (charged|bought)/i.test(said) ? said : `${said}${/[.!?]$/.test(said) ? '' : '.'} Nothing was charged for it.`
+}
 /** How a checkout says one of its transactions ended. */
 const NEVER_WENT = 'one of its transactions never went out.'
 const PART_FAILED = 'one of its transactions didn’t go through.'
@@ -748,16 +818,33 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   /** Other tabs' operations whose lock this page is queued for. */
   const awaiting = new Set<string>()
 
-  const snapshot = (op: Operation): ShopItemOperation => ({
-    v: SHOP_PROTOCOL,
-    operation: op.id,
-    buyer: op.buyer,
-    state: op.state,
-    items: op.items,
-    ...(op.cart ? { cart: true as const } : {}),
-    ...(op.next ? { next: op.next } : {}),
-    ...(op.txHash !== undefined ? { txHash: op.txHash } : {})
-  })
+  const snapshot = (op: Operation): ShopItemOperation => {
+    const receipt = cartReceiptOf(op)
+    return {
+      v: SHOP_PROTOCOL,
+      operation: op.id,
+      buyer: op.buyer,
+      state: op.state,
+      items: op.items,
+      ...(op.cart ? { cart: true as const } : {}),
+      ...(receipt ? { cartReceipt: receipt } : {}),
+      ...(op.next ? { next: op.next } : {}),
+      ...(op.txHash !== undefined ? { txHash: op.txHash } : {})
+    }
+  }
+  /**
+   * A cart's part paid by both, bought: how it leaves the cart (ShopCartReceipt). It says whether the cart already answered
+   * for it (`acked`), and whether it may still leave the cart on its own (`auto`: within RECEIPT_AUTO_MS of being recorded
+   * bought, on a clock not behind that); past it, the buyer settles it from the cart. Every source says the same: the
+   * operation's events and shop.status alike. It is said for as long as the operation is kept, which is for as long as the
+   * cart owes it an answer (./ledger).
+   */
+  const cartReceiptOf = (op: Operation): ShopCartReceipt | null => {
+    if (op.state !== 'succeeded' || !op.cartSplit || !op.buyer) return null
+    const boughtAt = op.boughtAt ?? op.updatedAt
+    const now = svc.now()
+    return { buyer: op.buyer, operation: op.id, items: op.items, boughtAt, acked: ledger.cartAck(op.buyer, op.id) !== null, auto: now >= boughtAt && now - boughtAt <= RECEIPT_AUTO_MS }
+  }
   const keep = (op: Operation): boolean => {
     // Only the page holding an operation writes it while it is unsettled (its end is anyone's to keep).
     if (!op.release && !TERMINAL_STATES.includes(op.state)) return false
@@ -773,6 +860,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const move = (op: Operation, state: ShopOperationState, extra: Partial<Operation> = {}): void => {
     if (op.foreign || TERMINAL_STATES.includes(op.state)) return
     Object.assign(op, extra, { state })
+    // A cart's part paid by both is recorded bought once, for its receipt's window.
+    if (state === 'succeeded' && op.cartSplit && op.boughtAt === undefined) op.boughtAt = svc.now()
     publish(op)
     if (TERMINAL_STATES.includes(state)) {
       op.release?.()
@@ -1264,6 +1353,15 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
   /** One look at an unsettled operation: true once it settled. Anything it can't read is for the next look. */
+  /**
+   * A cart's part paid by both whose plan says a request for its credit may have gone with no answer read: it never went
+   * (nothing was signed for it), but it isn't said "never sent" either, as Credits may have been reserved for it.
+   */
+  const creditUnknown = (op: Operation & { buyer: string }): boolean => {
+    if (!op.cartSplit) return false
+    const part = ledger.plan(op.buyer, op.cartSplit.planId)?.parts[op.cartSplit.part]
+    return part?.opId === op.id && (part.state === 'authorizing' || part.state === 'authUnknown')
+  }
   const check = async (op: Operation & { buyer: string }, store: CartStore): Promise<boolean> => {
     if (op.mana) return manaFlow.checkMana(op, op.mana)
     if (op.split) {
@@ -1289,7 +1387,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       if (!handedOff) {
         // Provably never sent: a split's hold on the item goes too, so the item can be bought again.
         if (op.split) await releaseSplitHold(op.split)
-        settled(op, 'cancelled')
+        if (creditUnknown(op)) settled(op, 'failed', {}, AUTH_UNKNOWN, AUTH_UNKNOWN_PART)
+        else settled(op, 'cancelled')
         return true
       }
       // A hand-off known only by its hash (the checkpoint is gone): its receipt on its chain decides.
@@ -1315,7 +1414,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       }
       // Provably never sent: a split's hold on the item goes too, so the item can be bought again.
       if (op.split) await releaseSplitHold(op.split)
-      settled(op, 'cancelled')
+      if (progress.creditIds.length === 0 && creditUnknown(op)) settled(op, 'failed', {}, AUTH_UNKNOWN, AUTH_UNKNOWN_PART)
+      else settled(op, 'cancelled')
       return true
     } else {
       const following: GroupProgress =
@@ -1457,8 +1557,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   // ---- Reading the terms and confirming ---------------------------------------------------------
 
   /** A new operation (for `items`: the request's, or one group of it), held by this page before anything of it is stored. */
-  const create = async (req: ShopBuyRequest, buyer: string | null, items: ShopLine[] = req.items): Promise<Operation> => {
-    const id = svc.newId()
+  const create = async (req: ShopBuyRequest, buyer: string | null, items: ShopLine[] = req.items, id: string = svc.newId()): Promise<Operation> => {
     const release = (await svc.claim(id)) ?? undefined
     const at = svc.now()
     const op: Operation = { id, buyer, items, ...(req.cart ? { cart: true as const } : {}), state: 'reviewing', createdAt: at, updatedAt: at, release, input: req.input }
@@ -1595,9 +1694,16 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const creditsBuys = !refused && partition.groups.length > 0 && partition.groups.every((g) => g.key.method === 'credits' && g.total.method === 'credits')
     // Weighed on its own: an item the Credits can't buy may still be bought with MANA.
     const mana = manaBalance != null ? await manaFlow.quoteMana(cartLines, offers, session, buyer, c, balance?.balanceCents ?? null, manaBalance) : null
+    // Credits and MANA together for a cart (CartSplitQuote), weighed before the whole cart is refused: a line only Credits pay
+    // and a line only MANA pays can be bought together where neither way pays the whole cart. Only for a cart, from a HUD
+    // that takes its parts by their receipts, with both balances read.
+    const mixed =
+      req.cart && req.receipts && balance && manaBalance != null && seesCartSplit({ flag: svc.manaInWorld(), split: svc.creditsManaSplit(), cart: svc.creditsManaCartSplit(), wallet: kind })
+        ? await mixedTerms(cartLines, offers, priced, session, buyer, c, balance.balanceCents, manaBalance)
+        : null
     // An unread Credits balance only stands aside for MANA that pays; otherwise the terms couldn't be read, as before.
     if (!balance && !mana?.pays) throw creditsUnread
-    if (!creditsBuys && !mana) {
+    if (!creditsBuys && !mana && !mixed) {
       return single ? "This item can't be bought with Credits. You can still buy it on the website." : `${named(refused?.index ?? 0)} can't be bought with Credits here. You can still buy it on the website.`
     }
     // Each line's unit price, as the partition charges it (whole credits).
@@ -1637,6 +1743,22 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           pays: mana.pays
         }
       : null
+    const cartSplit: CartSplitQuote | null = mixed
+      ? (() => {
+          // Every line as MANA prices it, in the cart's order, so each MANA sale's group finds its lines (partOf).
+          const asMana = cartLines.map((line) => ({ line: { ...line, method: 'mana' as const }, offer: offers[line.id]! }))
+          const manaParts: ManaQuotePart[] = (mixed.mana?.sales ?? []).map((sale) => ({ part: partOf(sale.group, asMana), terms: sale.terms, fingerprint: sale.fingerprint, price: sale.price }))
+          const manaPrice = mixed.mana?.price ?? 0n
+          return {
+            split: mixed.split ? { part: partOf(mixed.split.group, priced), terms: mixed.split.terms, priceWei: mixed.split.priceWei } : null,
+            credits: mixed.credits.map((group) => partOf(group, priced)),
+            mana: { parts: manaParts, price: manaPrice, balance: manaBalance!, pays: manaBalance! >= manaPrice },
+            creditsCents: mixed.creditsCents,
+            creditsTotal: creditsFloor(mixed.creditsCents),
+            manaTotal: manaPrice + (mixed.split?.terms.manaWei ?? 0n)
+          }
+        })()
+      : null
     // One unit of one item, bought on its own (never from the cart: carts come later), that the Credits price but the
     // balance doesn't cover, and that MANA can pay the rest of.
     const only = partition.groups.length === 1 && partition.groups[0].quotes.length === 1 ? partition.groups[0].quotes[0] : null
@@ -1656,8 +1778,61 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       balance: balance?.credits ?? 0,
       ...(balance ? {} : { creditsUnread: true as const }),
       ...(manaQuote ? { mana: manaQuote } : {}),
-      ...(split ? { split } : {})
+      ...(split ? { split } : {}),
+      ...(cartSplit ? { cartSplit } : {})
     }
+  }
+
+  /**
+   * How Credits and MANA pay a cart together, or null where they can't (planCartSplit): the Credits groups, the line both pay
+   * with its terms (the credit `C = floor(P * L / Q)` the node signs and the gap `G = P - C` the buyer's MANA moves, from
+   * the line's MANA price `P`), and the MANA sales, priced as checkout would. Offered only when the buyer's MANA covers
+   * every MANA sale and the gap together, and only where every Credits part settles through a manager this deployment
+   * trusts, in a call the guard reads.
+   */
+  const mixedTerms = async (
+    cartLines: CartLine[],
+    offers: Record<string, PurchaseOffer | null | undefined>,
+    priced: { line: CartLine; offer: PurchaseOffer }[],
+    session: Session,
+    buyer: string,
+    c: ShopClient,
+    balanceCents: UsdCents,
+    manaBalance: bigint
+  ): Promise<{ split: { group: CartGroup; terms: SplitQuote; priceWei: bigint } | null; credits: CartGroup[]; mana: ManaQuoted | null; creditsCents: UsdCents } | null> => {
+    const planned = planCartSplit(priced, session, { creditsBalance: balanceCents, manaBalance: manaBalance as ManaWei })
+    if (!planned.ok) return null
+    const { plan } = planned
+    const byId = new Map(cartLines.map((line) => [line.id, line]))
+    const manaLines = plan.mana.map((id) => byId.get(id)).filter((l): l is CartLine => l != null)
+    const splitLine = plan.split ? (byId.get(plan.split.lineId) ?? null) : null
+    if (manaLines.length !== plan.mana.length || (plan.split && !splitLine)) return null
+    // The MANA sales, and the split line's MANA price alone (a group of its own: never summed with another line's).
+    const [mana, splitMana] = await Promise.all([
+      manaLines.length > 0 ? manaFlow.quoteMana(manaLines, offers, session, buyer, c, balanceCents, manaBalance) : Promise.resolve(null),
+      splitLine ? manaFlow.quoteMana([splitLine], offers, session, buyer, c, balanceCents, manaBalance) : Promise.resolve(null)
+    ])
+    if (manaLines.length > 0 && !mana) return null
+    let split: { group: CartGroup; terms: SplitQuote; priceWei: bigint } | null = null
+    const asCredits = (ids: string[]) => ids.map((id) => priced.find((p) => p.line.id === id)!).map((p) => ({ line: { ...p.line, method: 'credits' as const }, offer: p.offer }))
+    if (plan.split) {
+      if (!splitMana || splitMana.sales.length !== 1) return null
+      const price = splitMana.price
+      const credit = (price * BigInt(plan.split.legCents)) / BigInt(plan.split.priceCents)
+      const gap = price - credit
+      if (credit <= 0n || gap <= 0n) return null
+      const alone = partitionCart(asCredits([plan.split.lineId]), session, { creditsBalance: balanceCents })
+      const group = alone.groups[0]
+      if (alone.refused.length > 0 || alone.groups.length !== 1 || !group) return null
+      split = { group, terms: { creditsCents: plan.split.legCents, credits: creditsFloor(plan.split.legCents), manaWei: gap as ManaWei }, priceWei: price }
+    }
+    const credits = plan.credits.length > 0 ? partitionCart(asCredits(plan.credits), session, { creditsBalance: balanceCents }) : { groups: [], refused: [] }
+    if (credits.refused.length > 0) return null
+    const groups = [...(split ? [split.group] : []), ...credits.groups]
+    if (groups.some((g) => g.key.method !== 'credits' || g.total.method !== 'credits' || !svc.manager(g.key.chainId) || g.key.call.kind === 'one')) return null
+    // The buyer's MANA covers every MANA sale and the split's gap together.
+    if ((mana?.price ?? 0n) + (split?.terms.manaWei ?? 0n) > manaBalance) return null
+    return { split, credits: credits.groups, mana, creditsCents: plan.creditsCents }
   }
 
 
@@ -1686,15 +1861,18 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const mana = quote.mana
     // Choose your payment method, as the web Shop's BuyModal shows it: when the MANA pays, or when the buyer holds some
     // that doesn't while the Credits do (the row then says why it can't). Otherwise the Credits' own steps, as before.
-    if (mana && (mana.pays || (mana.balance > 0n && creditsPay) || quote.split)) {
+    // A cart Credits and MANA pay together is offered beside them, as the one item's split is. Until the cart's own step
+    // shows the plan, where MANA can't pay the whole cart its row stands for the plan's MANA, off.
+    const mixed = quote.cartSplit
+    if ((mana && (mana.pays || (mana.balance > 0n && creditsPay) || quote.split)) || mixed) {
       show(
         op,
         {
           step: 'method',
           items: quote.items,
           credits: { price: quote.parts.length > 0 ? quote.total : null, balance: quote.creditsUnread ? null : quote.balance, pays: creditsPay },
-          mana: { price: mana.price, balance: mana.balance, pays: mana.pays },
-          ...(quote.split ? { split: { credits: quote.split.credits, mana: quote.split.manaWei } } : {}),
+          mana: mana ? { price: mana.price, balance: mana.balance, pays: mana.pays } : { price: mixed!.manaTotal, balance: mixed!.mana.balance, pays: false },
+          ...(quote.split ? { split: { credits: quote.split.credits, mana: quote.split.manaWei } } : mixed ? { split: { credits: mixed.creditsTotal, mana: mixed.manaTotal } } : {}),
           ...(initial ? { initial } : {}),
           ...(refused ? { notice: splitRefusedNotice(refused, quote.split) } : {})
         },
@@ -1737,10 +1915,18 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const settle = async (op: Operation, req: ShopBuyRequest, quote: Quote, method: ShopPaymentMethod = 'credits'): Promise<void> => {
     if (op.state !== 'reviewing' || !slot.holds(op) || running || confirming.has(op)) return
     // Only a way the terms said pays: the dialog holds BUY otherwise.
-    if (method === 'split' ? !quote.split || quote.parts.length !== 1 || quote.creditsUnread : method === 'mana' ? !quote.mana?.pays : quote.parts.length === 0 || quote.total > quote.balance || quote.creditsUnread) return
+    if (
+      method === 'split'
+        ? !(quote.cartSplit || (quote.split && quote.parts.length === 1)) || quote.creditsUnread
+        : method === 'mana'
+          ? !quote.mana?.pays
+          : quote.parts.length === 0 || quote.total > quote.balance || quote.creditsUnread
+    )
+      return
     confirming.add(op)
     try {
       if (method === 'mana') await manaFlow.settleMana(op, req, quote)
+      else if (method === 'split' && quote.cartSplit) await settleCartSplit(op, req, quote)
       else await settleOnce(op, req, quote, method === 'split')
     } finally {
       confirming.delete(op)
@@ -1899,6 +2085,450 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
 
+  // ---- A cart paid with Credits and MANA together --------------------------------------------------
+
+  const admitLock = (buyer: string): string => `dcl-inworld-shop:cart-split-admit:${buyer}`
+  const runLock = (planId: string): string => `dcl-inworld-shop:cart-split-run:${planId}`
+
+  /** Whether a part's own operation shows its sale may have gone: a hand-off kept on its record, whatever its plan says. */
+  const partMayHaveGone = (buyer: string, view: CartSplitPartView): boolean => {
+    if (view.state === 'handedOff') return true
+    const op = ledger.saved(buyer, view.part.opId)
+    if (!op || TERMINAL_STATES.includes(op.state)) return false
+    const progress = op.progress
+    return (
+      op.state === 'pending' ||
+      !!op.txHash ||
+      !!op.sale?.envelope ||
+      !!op.split?.envelope ||
+      !!op.mana?.sends.some((x) => x.stage === 'dispatched') ||
+      (progress != null && (!!progress.txHash || progress.status === 'submitted' || progress.status === 'pending'))
+    )
+  }
+
+  /**
+   * Writes part `index` of the plan with `patch`, read fresh and read back; null when the plan is gone, closed, or the write
+   * didn't stick. Only the page holding the plan's run lock writes it, so nothing else moves it between the read and the
+   * write.
+   */
+  const writePart = (buyer: string, planId: string, patch: (part: CartSplitPart, index: number) => CartSplitPart): CartSplitRecord | null => {
+    const fresh = ledger.plan(buyer, planId)
+    if (!fresh || fresh.closed) return null
+    const next: CartSplitRecord = { ...fresh, parts: fresh.parts.map(patch), updatedAt: svc.now() }
+    return ledger.savePlan(next) ? next : null
+  }
+  const setPart = (buyer: string, planId: string, index: number, fields: Partial<CartSplitPart>): boolean =>
+    writePart(buyer, planId, (part, i) => (i === index ? { ...part, ...fields } : part)) !== null
+  /** Every part from `from` on that never started is cancelled: it never goes, and its lines stay in the cart. */
+  const cancelRest = (buyer: string, planId: string, from: number): void => {
+    writePart(buyer, planId, (part, i) => (i >= from && part.state === 'planned' ? { ...part, state: 'cancelled' } : part))
+  }
+
+  /**
+   * Closes a plan to spending, for good, holding its run lock (its runner gone): no part of it signs, sends or resumes
+   * anything any more. A part that never started is cancelled; one whose approval may have been asked for, but whose credit
+   * wasn't, is cancelled too (no sale and no reservation; an approval may remain); one whose credit request may have gone
+   * with no answer read is unknown. False when the write didn't stick.
+   */
+  const closePlan = (plan: CartSplitRecord, reason: 'replaced' | 'notSent'): boolean => {
+    const fresh = ledger.plan(plan.buyer, plan.planId)
+    if (!fresh) return false
+    if (fresh.closed) return true
+    const parts = fresh.parts.map(
+      (part): CartSplitPart =>
+        part.state === 'planned' || part.state === 'approving' ? { ...part, state: 'cancelled' } : part.state === 'authorizing' ? { ...part, state: 'authUnknown' } : part
+    )
+    return ledger.savePlan({ ...fresh, parts, closed: { at: svc.now(), reason }, updatedAt: svc.now() })
+  }
+
+  /**
+   * The buyer's plan that holds a new one back, and why (under the admission lock), or null. A plan the cart still owes an
+   * answer holds it until the cart answers. A plan whose runner is gone and whose parts never started, or are all over, is
+   * closed here and holds nothing. One whose runner is live holds it. One with a part that may have gone holds it until that
+   * part is found out (CHECK AGAIN). Any other (a credit request with no answer read, a credit kept and never spent) may be
+   * closed to spending by the buyer and replaced (`replace`).
+   */
+  const holdingPlan = async (buyer: string, locks: LockManager): Promise<{ why: string; replace?: CartSplitRecord } | null> => {
+    for (const plan of ledger.plans(buyer)) {
+      const views = ledger.view(plan)
+      if (views.some(cartOwed)) return { why: CART_SPLIT_CART_OWED }
+      if (plan.closed || planOver(views)) continue
+      const run = await webLock(locks, runLock(plan.planId))
+      if (!run) return { why: CART_SPLIT_RUNNING }
+      try {
+        if (views.some((v) => partMayHaveGone(buyer, v))) return { why: CART_SPLIT_PENDING }
+        // Nothing of it started, or nothing of it is left: closed quietly, and it holds nothing.
+        if (views.every((v) => v.state === 'planned' || partOver(v))) {
+          if (!closePlan(plan, 'notSent')) return { why: STORAGE_REFUSED }
+          continue
+        }
+        return { why: CART_SPLIT_UNRESOLVED, replace: plan }
+      } finally {
+        run()
+      }
+    }
+    return null
+  }
+
+  /**
+   * START A NEW PURCHASE on a plan holding the cart back (holdingPlan's `replace`): under the buyer's admission lock and the
+   * plan's run lock, checked again, it is closed to spending (CartSplitRecord.closed, read back) before the buyer is shown
+   * the terms of what is left. Its parts stay as they are, followed by their own records; one still unknown stays so.
+   */
+  const replacePlan = async (plan: CartSplitRecord, locks: LockManager): Promise<string | null> => {
+    const admission = await relock(() => webLock(locks, admitLock(plan.buyer)), (got) => got === null, ADMIT_TRIES)
+    if (!admission) return CART_SPLIT_BUSY
+    try {
+      const run = await webLock(locks, runLock(plan.planId))
+      if (!run) return CART_SPLIT_RUNNING
+      try {
+        const fresh = ledger.plan(plan.buyer, plan.planId)
+        if (!fresh) return null
+        const views = ledger.view(fresh)
+        if (views.some(cartOwed)) return CART_SPLIT_CART_OWED
+        if (views.some((v) => partMayHaveGone(plan.buyer, v))) return CART_SPLIT_PENDING
+        return closePlan(fresh, 'replaced') ? null : STORAGE_REFUSED
+      } finally {
+        run()
+      }
+    } finally {
+      admission()
+    }
+  }
+
+  /**
+   * Admits a plan for the buyer, one at a time: under the buyer's admission lock, with no other plan holding it back
+   * (holdingPlan), the plan is written and read back and its run lock taken, held for as long as it runs. Its release, or
+   * why it isn't admitted.
+   */
+  const admit = async (record: CartSplitRecord, locks: LockManager): Promise<{ release: () => void } | { why: string; replace?: CartSplitRecord }> => {
+    const admission = await relock(() => webLock(locks, admitLock(record.buyer)), (got) => got === null, ADMIT_TRIES)
+    if (!admission) return { why: CART_SPLIT_BUSY }
+    try {
+      const holding = await holdingPlan(record.buyer, locks)
+      if (holding) return holding
+      if (!ledger.savePlan(record)) return { why: STORAGE_REFUSED }
+      const run = await webLock(locks, runLock(record.planId))
+      // Admitted but not held: closed at once, so nothing of it can start.
+      if (!run) {
+        closePlan(record, 'notSent')
+        return { why: CART_SPLIT_BUSY }
+      }
+      return { release: run }
+    } finally {
+      admission()
+    }
+  }
+
+  /** The split part's sale as the chain and the server read it now: its gap exactly as confirmed, or why not. Reads only. */
+  const splitStillConfirmed = async (split: NonNullable<CartSplitQuote['split']>, quote: Quote): Promise<string | null> => {
+    const review = await reviewPart(split.part, quote)
+    if ('why' in review) return review.why
+    const unit = [...review.resolved.values()][0]
+    const price = unit ? splitPriceOf(unit) : null
+    if (!unit || price === null || unit.quote.method !== 'credits') return "This item can't be paid with Credits and MANA together. Nothing was charged."
+    const credit = (price * BigInt(split.terms.creditsCents)) / BigInt(unit.quote.quoted)
+    return credit > 0n && price - credit === split.terms.manaWei ? null : 'The price changed since you confirmed it. Nothing was charged; check it again.'
+  }
+
+  /**
+   * BUY with Credits and MANA together, for a cart (CartSplitQuote): the split part, then each Credits group, then each MANA
+   * sale, each a purchase of its own (its record, lock and watch), one after another under the one confirmation and the
+   * shop-wide hold, the dialog saying which payment it is on. Every part is reviewed before anything is reserved or asked;
+   * then the plan is admitted (one per buyer at a time) and written, each part's progress kept by it before the step it
+   * guards. The next part starts only once the one before it is on chain as itself, and only while the rollout, the sign-in,
+   * the wallet's account and its own terms still stand. A part that doesn't go ends the checkout: what went stands, what
+   * comes after never starts and stays in the cart, and a reload sends nothing.
+   */
+  const settleCartSplit = async (op: Operation, req: ShopBuyRequest, quote: Quote): Promise<void> => {
+    const mixed = quote.cartSplit!
+    op.unwatchWallet?.()
+    const again = (): void => restart(op, req, 'cancelled')
+    const current = (): boolean => {
+      const who = signedIn()
+      return !!who && who.buyer === quote.buyer && loginKey(who.login) === quote.login && deps.wallet?.kind(quote.buyer) === quote.kind && !quote.stale
+    }
+    const rollout = (): boolean => seesCartSplit({ flag: svc.manaInWorld(), split: svc.creditsManaSplit(), cart: svc.creditsManaCartSplit(), wallet: quote.kind })
+    const wallet = deps.wallet?.provider(quote.buyer)
+    if (!wallet || !current()) {
+      fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      return
+    }
+    const locks = svc.locks()
+    if (!locks) {
+      fail(op, CART_SPLIT_ONE_WINDOW)
+      return
+    }
+    try {
+      await assertWalletAccount(wallet, quote.buyer, true)
+    } catch (e) {
+      if (op.state !== 'reviewing' || !slot.holds(op)) return
+      fail(op, e instanceof WalletRefusal ? e.message : "Your wallet didn't answer. Try again.", again)
+      return
+    }
+    if (op.state !== 'reviewing' || !slot.holds(op)) return
+    if (!current()) {
+      fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      return
+    }
+    if (!ledger.writable()) {
+      fail(op, STORAGE_REFUSED, again)
+      return
+    }
+    running = true
+    let releaseRun: (() => void) | null = null
+    let split: SplitRun | undefined
+    const follow: Operation[] = []
+    try {
+      show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
+      // Every part reviewed before anything is reserved or asked: one that changed is refused with nothing spent.
+      const reviewed = new Map<QuotePart, Resolved>()
+      const sold = new Map<ManaQuotePart, ManaSale>()
+      try {
+        for (const part of mixed.credits) {
+          const review = await reviewPart(part, quote)
+          if ('why' in review) return fail(op, review.why, review.retry === 'cancelled' ? again : undefined)
+          reviewed.set(part, review.resolved)
+        }
+        for (const sale of mixed.mana.parts) {
+          const got = await manaFlow.saleOf(sale, quote)
+          if ('why' in got) return fail(op, got.why, got.retry === 'cancelled' ? again : undefined)
+          sold.set(sale, got)
+        }
+        if (mixed.split) {
+          const why = await splitStillConfirmed(mixed.split, quote)
+          if (why) return fail(op, why, again)
+        }
+      } catch (e) {
+        console.warn('[shell/shop] could not review the purchase', e)
+        return fail(op, "We couldn't start this purchase. Nothing was charged.", again)
+      }
+      if (op.state !== 'reviewing' || !slot.holds(op)) return
+      if (!current()) return fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      // The plan, in the order it runs: the first part is the operation the dialog opened with, each later one its own.
+      type Planned = { kind: 'split'; part: QuotePart } | { kind: 'credits'; part: QuotePart } | { kind: 'mana'; sale: ManaQuotePart }
+      const order: Planned[] = [
+        ...(mixed.split ? [{ kind: 'split' as const, part: mixed.split.part }] : []),
+        ...mixed.credits.map((part) => ({ kind: 'credits' as const, part })),
+        ...mixed.mana.parts.map((sale) => ({ kind: 'mana' as const, sale }))
+      ]
+      const termsOf = (planned: Planned): string =>
+        planned.kind === 'mana'
+          ? `mana:${planned.sale.fingerprint}`
+          : planned.kind === 'split'
+            ? `split:${mixed.split!.priceWei}:${mixed.split!.terms.creditsCents}:${mixed.split!.terms.manaWei}`
+            : `credits:${planned.part.group.keyId}:${planned.part.group.quotes.map((q) => (q.method === 'credits' ? q.quoted : 0)).join(',')}`
+      const at = svc.now()
+      const record: CartSplitRecord = {
+        v: 1,
+        planId: svc.newId(),
+        buyer: quote.buyer,
+        credits: mixed.creditsTotal,
+        manaWei: mixed.manaTotal.toString(),
+        parts: order.map((planned, i) => ({
+          kind: planned.kind,
+          opId: i === 0 ? op.id : svc.newId(),
+          ...(planned.kind === 'mana' ? {} : { operationId: svc.newId() }),
+          items: planned.kind === 'mana' ? planned.sale.part.items : planned.part.items,
+          terms: termsOf(planned),
+          state: 'planned' as const
+        })),
+        createdAt: at,
+        updatedAt: at
+      }
+      const admitted = await admit(record, locks)
+      if ('why' in admitted) {
+        const old = admitted.replace
+        return fail(
+          op,
+          admitted.why,
+          old
+            ? () =>
+                void replacePlan(old, locks).then((why) => {
+                  if (why) fail(op, why)
+                  else restart(op, req, 'cancelled')
+                })
+            : undefined
+        )
+      }
+      releaseRun = admitted.release
+      const { planId } = record
+      const buyer = quote.buyer
+      // While the plan runs, every step that could spend reads it still open, as well as the confirmation itself.
+      const live = (): boolean => current() && ledger.plan(buyer, planId)?.closed === undefined
+      const childReq: ShopBuyRequest = { ...req, cart: undefined }
+      const of = order.length
+      const co: Checkout = { ops: [], displays: quote.items, parts: of, cart: true, failures: [] }
+      for (const [i, planned] of order.entries()) {
+        const planPart = record.parts[i]
+        const progress = { at: i + 1, of }
+        if (i > 0) {
+          // An earlier part the watch already found never ran: the checkout ends there.
+          if (co.ops.some((o) => o.state === 'failed' || o.state === 'cancelled')) {
+            cancelRest(buyer, planId, i)
+            break
+          }
+          // Before each later part: the rollout, the sign-in and the wallet's account still stand, and its terms still read
+          // as confirmed. Otherwise it never goes, and neither does anything after it.
+          let stop: string | null = null
+          if (!rollout() || !live()) stop = CART_SPLIT_STOPPED_PART
+          else {
+            try {
+              await assertWalletAccount(wallet, buyer, true)
+              if (planned.kind === 'credits') {
+                const review = await reviewPart(planned.part, quote)
+                if ('why' in review) stop = noneSpentPart(review.why)
+                else reviewed.set(planned.part, review.resolved)
+              } else if (planned.kind === 'mana') {
+                const got = await manaFlow.saleOf(planned.sale, quote)
+                if ('why' in got) stop = noManaSpent(got.why)
+                else sold.set(planned.sale, got)
+              }
+            } catch (e) {
+              stop = e instanceof WalletRefusal ? noneSpentPart(e.message) : CART_SPLIT_STOPPED_PART
+            }
+          }
+          if (stop) {
+            co.failures.push(stop)
+            cancelRest(buyer, planId, i)
+            break
+          }
+        }
+        let run = op
+        if (i > 0) {
+          run = await create(childReq, buyer, planPart.items, planPart.opId)
+          slot.hand(run)
+        } else delete run.cart
+        run.cartSplit = { planId, part: i }
+        run.checkout = co
+        co.ops.push(run)
+        // A later part's own lock (the first one's was checked when it opened).
+        if (i > 0 && !run.release) {
+          co.failures.push(planned.kind === 'mana' ? MANA_REST_UNHELD : "this browser couldn't keep the rest of the purchase to this tab.")
+          move(run, 'cancelled')
+          cancelRest(buyer, planId, i)
+          break
+        }
+        if (!keep(run)) {
+          co.failures.push(noneSpentPart(STORAGE_REFUSED))
+          move(run, 'cancelled')
+          cancelRest(buyer, planId, i)
+          break
+        }
+        if (planned.kind === 'mana') {
+          // A MANA sale may go any time once it starts: the plan keeps that first, and the sale's own record decides.
+          if (!setPart(buyer, planId, i, { state: 'handedOff' })) {
+            co.failures.push(noManaSpent(STORAGE_REFUSED))
+            move(run, 'cancelled')
+            cancelRest(buyer, planId, i)
+            break
+          }
+          const ran = await manaFlow.runCartSale(run, quote, planned.sale, wallet, live, progress, sold.get(planned.sale)!)
+          if (ran.kind === 'went') {
+            if (i === of - 1) break
+            const onChain = ran.confirmed && stillPending(run) && (await manaFlow.included(run))
+            if (run.state === 'succeeded') continue
+            if (!stillPending(run)) {
+              cancelRest(buyer, planId, i + 1)
+              break
+            }
+            if (onChain) continue
+            co.failures.push(MANA_AFTER_PENDING_PART)
+            co.heldBy = run
+            follow.push(run)
+            cancelRest(buyer, planId, i + 1)
+            break
+          }
+          if (ran.kind === 'settled') {
+            if (run.state === 'succeeded') continue
+            cancelRest(buyer, planId, i + 1)
+            break
+          }
+          setPart(buyer, planId, i, { state: ran.kind === 'cancelled' ? 'cancelled' : 'failed' })
+          co.failures.push(ran.kind === 'cancelled' ? MANA_REST_CANCELLED_PART : noManaSpent(ran.message))
+          move(run, ran.kind === 'cancelled' ? 'cancelled' : 'failed')
+          cancelRest(buyer, planId, i + 1)
+          break
+        }
+        // The split part or a Credits group: its credit asked for under the plan's id for it, each step kept by the plan.
+        const hooks: MixedPart = {
+          operationId: planPart.operationId!,
+          progress,
+          onAuthorizeDispatch: (d) =>
+            setPart(buyer, planId, i, { state: 'authorizing', request: { body: d.body, ...(d.session ? { session: d.session } : {}) }, dispatchedAt: svc.now() }),
+          onAuthorized: (credit) => {
+            if (setPart(buyer, planId, i, { state: 'authorized', credit: { id: credit.id, expiresAt: credit.expiresAt } })) return true
+            // Closed meanwhile: the credit is kept with the part, for what it shows, and let go; nothing is signed.
+            const closed = ledger.plan(buyer, planId)
+            if (closed?.closed) ledger.savePlan({ ...closed, parts: closed.parts.map((p, k) => (k === i ? { ...p, credit: { id: credit.id, expiresAt: credit.expiresAt } } : p)), updatedAt: svc.now() })
+            return false
+          },
+          onHandedOff: () => setPart(buyer, planId, i, { state: 'handedOff' })
+        }
+        if (planned.kind === 'split') {
+          let prepared: Awaited<ReturnType<typeof prepareSplit>>
+          try {
+            prepared = await prepareSplit(run, quote, wallet, live, { part: planned.part, terms: mixed.split!.terms, beforeApprove: () => setPart(buyer, planId, i, { state: 'approving' }) })
+          } catch (e) {
+            console.warn('[shell/shop] could not prepare the purchase', e)
+            prepared = { why: "We couldn't start this purchase. Nothing was charged." }
+          }
+          if (prepared === 'stop' || 'why' in prepared) {
+            // The first part: nothing of the checkout was reserved or sent (an approval may remain, never a sale).
+            setPart(buyer, planId, i, { state: 'cancelled' })
+            cancelRest(buyer, planId, i + 1)
+            if (prepared !== 'stop') fail(op, prepared.why, again)
+            return
+          }
+          split = prepared
+        }
+        const outcome = await runPart(run, planned.part, quote, wallet, live, split && planned.kind === 'split' ? split.resolved : reviewed.get(planned.part), planned.kind === 'split' ? split : undefined, hooks)
+        if (planned.kind === 'split' && split) {
+          // The shared hold follows the outcome before its lock goes: kept with the hash while unknown, else cleared.
+          if (outcome.kind === 'pending') {
+            const kept = readSplitHoldRecord(buyer, split.hold.line)
+            if (run.txHash && kept?.attempt === split.hold.attempt) writeSplitHold(buyer, split.hold.line, { ...kept, at: Date.now(), txHash: run.txHash })
+          } else clearSplitHold(buyer, split.hold.line, split.hold.attempt)
+          split.release()
+          split = undefined
+        }
+        if (outcome.kind === 'confirmed') {
+          setPart(buyer, planId, i, { state: 'bought' })
+          continue
+        }
+        if (outcome.kind === 'pending') {
+          follow.push(run)
+          if (i < of - 1) {
+            co.failures.push(AFTER_PENDING_PART)
+            co.heldBy = run
+            cancelRest(buyer, planId, i + 1)
+          }
+          break
+        }
+        // Not bought, and nothing of it went: unknown when a credit may have been reserved with no answer read.
+        setPart(buyer, planId, i, { state: outcome.authUnknown ? 'authUnknown' : 'failed' })
+        cancelRest(buyer, planId, i + 1)
+        if (i > 0) {
+          co.failures.push(outcome.part)
+          move(run, 'failed')
+          break
+        }
+        // The first part: nothing of the checkout went. A balance that fell short, or a split refused, reads the terms anew.
+        if (outcome.authUnknown) fail(op, AUTH_UNKNOWN)
+        else if (outcome.topUp != null) restart(op, req, 'cancelled', mixed.split?.terms)
+        else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
+        else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
+        return
+      }
+      presentCheckout(co)
+    } finally {
+      running = false
+      split?.release()
+      releaseRun?.()
+      for (const pending of follow) void reconcile(pending)
+    }
+  }
+
   /** A checkout's failure after part of it went out: what went stands, the rest didn't. */
   const partly = (why: string, cart: boolean): string => `Part of this purchase went through, but not all of it: ${why}${cart ? ' What wasn’t bought is still in your cart.' : ''}`
 
@@ -1908,9 +2538,19 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * the buyer pays, never above what they confirmed. Short of an allowance for `G`, AUTHORIZE asks for exactly `G`
    * (authorizeGap). 'stop': the buyer left it, and nothing more is said.
    */
-  const prepareSplit = async (op: Operation, quote: Quote, wallet: Eip1193Provider, current: () => boolean): Promise<SplitRun | { why: string } | 'stop'> => {
-    const terms = quote.split!
-    const part = quote.parts[0]!
+  const prepareSplit = async (
+    op: Operation,
+    quote: Quote,
+    wallet: Eip1193Provider,
+    current: () => boolean,
+    /**
+     * A cart's split part (CartSplitQuote): its group and confirmed terms, whose gap must come out exactly as confirmed, and
+     * what keeps that its approval may be asked for, right before it is (false: it isn't).
+     */
+    cart?: { part: QuotePart; terms: SplitQuote; beforeApprove: () => boolean }
+  ): Promise<SplitRun | { why: string } | 'stop'> => {
+    const terms = cart?.terms ?? quote.split!
+    const part = cart?.part ?? quote.parts[0]!
     show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
     let review: Awaited<ReturnType<typeof reviewPart>>
     try {
@@ -1926,7 +2566,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (!unit || price === null || unit.quote.method !== 'credits') return { why: "This item can't be paid with Credits and MANA together. Nothing was charged." }
     const credit = (price * BigInt(terms.creditsCents)) / BigInt(unit.quote.quoted)
     const gap = price - credit
-    if (credit <= 0n || gap <= 0n || gap > terms.manaWei) return { why: 'The price changed since you confirmed it. Nothing was charged; check it again.' }
+    // A cart's split is one part of a plan confirmed whole: its gap is exactly the one confirmed, never a smaller one either.
+    if (credit <= 0n || gap <= 0n || gap > terms.manaWei || (cart && gap !== terms.manaWei)) return { why: 'The price changed since you confirmed it. Nothing was charged; check it again.' }
     const chainId = part.group.key.chainId
     const manager = svc.manager(chainId)
     if (!manager) return { why: "Buying with Credits isn't available here right now." }
@@ -1968,7 +2609,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // unproven, holds this one (blockedNow below). The allowance is read again under it.
     let release: (() => void) | null = null
     if (!ready) {
-      release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock)
+      release = await authorizeGap(op, quote, part, wallet, current, auth, gap, blockedNow, grantLock, cart?.beforeApprove)
       if (!release) return 'stop'
     }
     if (op.state !== 'reviewing' || !slot.holds(op) || !current()) {
@@ -2037,7 +2678,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     auth: ReturnType<typeof getManaSpendingAuthorization>,
     gap: bigint,
     elsewhere: () => string | null,
-    grantLock: string
+    grantLock: string,
+    /** Kept right before the approval may be asked for (a cart's plan): false, and nothing is asked. */
+    beforeApprove?: () => boolean
   ): Promise<(() => void) | null> =>
     new Promise((resolve) => {
       let answered = false
@@ -2118,6 +2761,13 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           draw()
           return
         }
+        if (beforeApprove && !beforeApprove()) {
+          held()
+          state = 'failed'
+          message = STORAGE_REFUSED
+          draw()
+          return
+        }
         approving = true
         try {
           await ensureAuthorization({
@@ -2181,7 +2831,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * One group, as its own operation, through the executor: never resubmitted, and followed if handed off.
    * `reviewed`: its lines as the checkout already reviewed them, before any group ran.
    */
-  const runPart = async (op: Operation, part: QuotePart, quote: Quote, wallet: Eip1193Provider, current: () => boolean, reviewed?: Resolved, split?: SplitRun): Promise<PartOutcome> => {
+  const runPart = async (op: Operation, part: QuotePart, quote: Quote, wallet: Eip1193Provider, current: () => boolean, reviewed?: Resolved, split?: SplitRun, mixed?: MixedPart): Promise<PartOutcome> => {
     const { group } = part
     const chainId = group.key.chainId
     const manager = svc.manager(chainId)
@@ -2208,7 +2858,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     op.chainId = chainId
     move(op, 'processing')
     if (ledger.failed(op.id) || ledger.saved(op.buyer ?? '', op.id)?.state !== 'processing') return refused(STORAGE_REFUSED, 'this browser couldn’t keep a record of the rest of it, so the rest wasn’t sent.', 'cancelled')
-    show(op, { step: 'processing', balance: quote.balance, count: quote.items.length }, { onClose: () => {} })
+    show(op, { step: 'processing', balance: quote.balance, count: quote.items.length, ...(mixed ? { progress: mixed.progress } : {}) }, { onClose: () => {} })
     // The operation's own cart holds its group's lines only (a checkout's first operation read them all).
     const store = (op.store ??= ledger.storeFor(op))
     const lines = part.priced.map((p) => p.line)
@@ -2252,6 +2902,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, wallet, quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },
           store,
           guard: createSpendGuard(),
+          // A part of a cart paid by both: its credit asked for under the plan's id for it, each request and the credit kept
+          // by the plan before anything more happens.
+          ...(mixed ? { operationId: mixed.operationId, onAuthorizeDispatch: mixed.onAuthorizeDispatch, onAuthorized: mixed.onAuthorized } : {}),
           // A group paid by its credits: what its execution must carry to count as this part, kept before it is signed.
           ...(split
             ? {}
@@ -2275,17 +2928,22 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
                   }
                   return keep(op)
                 },
-                // The very bytes about to go, kept before they do: only a revert of these is this group's own.
+                // The very bytes about to go, kept before they do: only a revert of these is this group's own. In a cart paid by
+                // both, the plan then keeps that the part may have gone.
                 onCreditsEnvelope: (bytes: Hex) => {
                   if (!op.sale) return false
                   op.sale = { ...op.sale, envelope: splitEnvelope(bytes) }
-                  return keep(op)
+                  return keep(op) && (mixed?.onHandedOff() ?? true)
                 },
-                // A smart wallet sends it as a call to itself: followed as any Credits purchase, its record back with them.
-                onCreditsUnkept: () => {
-                  op.sale = undefined
-                  return keep(op)
-                }
+                // A smart wallet sends it as a call to itself: followed as any Credits purchase, its record back with them. In a
+                // cart paid by both, such a part couldn't be told as itself, and the MANA after it would wait on it for good:
+                // it doesn't go (the executor lets its credit go).
+                onCreditsUnkept: mixed
+                  ? () => false
+                  : () => {
+                      op.sale = undefined
+                      return keep(op)
+                    }
               }),
           ...(split
             ? {
@@ -2314,7 +2972,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
                     if (!keep(op)) return false
                     const kept = readSplitHoldRecord(quote.buyer, split.hold.line)
                     if (!kept || kept.attempt !== split.hold.attempt || !kept.sale) return false
-                    return writeSplitHold(quote.buyer, split.hold.line, { ...kept, sale: { ...kept.sale, envelope } })
+                    return writeSplitHold(quote.buyer, split.hold.line, { ...kept, sale: { ...kept.sale, envelope } }) && (mixed?.onHandedOff() ?? true)
                   }
                 }
               }
@@ -2405,9 +3063,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       case 'skipped':
         return refused("This purchase couldn't run. Nothing was charged.", 'the rest of it couldn’t run.', 'cancelled')
       case 'authUnknown':
-        // Only a group run with an operationId ends so, and none of these is yet. Nothing was signed or sent for it, and a
+        // Only a group run with an operationId ends so (a cart's part paid by both). Nothing was signed or sent for it, and a
         // credit may have been reserved: the rest doesn't start, and nothing claims the Credits were or weren't held.
-        return refused(AUTH_UNKNOWN, 'whether Credits were reserved for one of its transactions couldn’t be confirmed, so the rest wasn’t sent.', null)
+        return { ...(refused(AUTH_UNKNOWN, 'whether Credits were reserved for one of its transactions couldn’t be confirmed, so the rest wasn’t sent.', null) as Extract<PartOutcome, { kind: 'failed' }>), authUnknown: true }
     }
   }
 
@@ -2462,7 +3120,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       ...(namesMode ? { namesMode } : {}),
       ...(mana ? { mana: true } : {}),
       ...(canPay ? {} : { reason: 'noWallet' as const }),
-      codedErrors: true
+      codedErrors: true,
+      // A cart's parts paid by both are delivered with their receipts, and their acknowledgements taken, whatever the
+      // rollout says now: one bought while it was on still owes the cart an answer.
+      cartReceipts: true
     }
   }
 
@@ -2507,6 +3168,25 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     return op && op.buyer === who.buyer ? snapshot(op) : names.get(id, who.buyer)
   }
 
+  /**
+   * shop.cartApplied (`applied`: the HUD took the part out of the cart on its durable marker) and shop.cartResolved
+   * (`manual`: the buyer settled it from the cart by hand): kept for the signed-in buyer's own part of a cart paid by both,
+   * once it was bought, and said again to the app with its receipt `acked`. Anything else is ignored. Idempotent: an
+   * `applied` is never turned back into a `manual`.
+   */
+  const cartAck = async (params: unknown, ack: 'applied' | 'manual'): Promise<ShopItemOperation | null> => {
+    const id = parseCartAck(params)
+    const who = signedIn()
+    if (!who) return null
+    await restore(who.buyer)
+    const op = operations.get(id)
+    if (!op || op.buyer !== who.buyer || !op.cartSplit || op.state !== 'succeeded') return null
+    if (!ledger.saveCartAck(who.buyer, op.id, ack)) throw new Error('This browser could not keep the cart’s answer for the purchase.')
+    const said = snapshot(op)
+    deps.post({ type: SHOP_EVENT, ...said })
+    return said
+  }
+
   return {
     async request(method, params) {
       switch (method) {
@@ -2525,6 +3205,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           return names.buy(params)
         case SHOP_METHODS.status:
           return status(params)
+        case SHOP_METHODS.cartApplied:
+          return cartAck(params, 'applied')
+        case SHOP_METHODS.cartResolved:
+          return cartAck(params, 'manual')
         default:
           throw new Error(`unknown request ${method}`)
       }

@@ -44,6 +44,13 @@ export const REMOTE_FLAG = {
    */
   creditsManaSplit: "shop-credits-mana-split",
   /**
+   * Credits and MANA paying one in-world cart together (/play): the lines the balance covers in Credits, at most one line
+   * split between both, and the rest in MANA, each part its own purchase, in that order. Read only by the /play shell
+   * (play/shell/shop/purchase.ts), on top of `creditsManaSplit` and `manaInWorld`, and offered only to a HUD that takes the
+   * cart's parts by their receipts. Off, a cart pays all in Credits or all in MANA, as before.
+   */
+  creditsManaCartSplit: "shop-credits-mana-cart-split",
+  /**
    * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. On, the item page asks the
    * wearable-preview iframe for its Unity renderer (`unity`, `mode=marketplace`) where pickRenderer allows the full
    * renderer; off, on a lighter device, or when Unity fails to load, the iframe draws with Babylon.

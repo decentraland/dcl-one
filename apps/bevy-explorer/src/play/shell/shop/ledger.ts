@@ -72,6 +72,13 @@ export interface OperationRecord {
    * says so; never sent again, and its credit never given back. Bought only by evidence of its own terms.
    */
   unverified?: true
+  /**
+   * A part of a cart paid with Credits and MANA together: its plan and its place in it (CartSplitRecord). Such a part never
+   * says `cart`: it leaves the cart by its receipt, once bought.
+   */
+  cartSplit?: { planId: string; part: number }
+  /** When it was first recorded bought (succeeded), for the cart's receipt. */
+  boughtAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -96,6 +103,17 @@ const keysOf = (record: OperationRecord & { buyer: string }): { key: string; oth
   const kind = record.mana ? 'mana' : record.split ? 'split' : record.sale ? 'kept' : 'credits'
   return { key: all[kind], others: Object.entries(all).filter(([k]) => k !== kind).map(([, v]) => v) }
 }
+/**
+ * A cart paid with Credits and MANA together keeps a plan of its own beside its parts' records (one operation each): what
+ * the buyer confirmed and how far each part got. A build that doesn't know such plans never reads one.
+ */
+const planPrefix = (buyer: string): string => `${NS}:record:cart-split-v1:${buyer}:`
+const planKey = (buyer: string, planId: string): string => planPrefix(buyer) + planId
+/**
+ * The cart's word for one part of such a plan (`applied` or `manual`), under a key of its own: any tab answering the HUD
+ * writes it, while only the tab running the plan writes the plan, so neither undoes the other.
+ */
+const ackKey = (buyer: string, opId: string): string => `${NS}:record:cart-ack-v1:${buyer}:${opId}`
 const opPrefix = (id: string): string => `${NS}:operation:v1:${id}:`
 /** Each ledger probes its own key, so two tabs probing at once don't answer for each other. */
 const probeKey = (): string => `${NS}:probe:${Math.random().toString(36).slice(2)}`
@@ -179,10 +197,150 @@ function isRecord(v: unknown, buyer: string): v is OperationRecord {
     (v.split === undefined || isSplitSale(v.split)) &&
     (v.sale === undefined || isSplitSale(v.sale)) &&
     (v.unverified === undefined || v.unverified === true) &&
+    (v.cartSplit === undefined ||
+      (isObject(v.cartSplit) && typeof v.cartSplit.planId === 'string' && /^[0-9a-f-]{36}$/.test(v.cartSplit.planId) && Number.isSafeInteger(v.cartSplit.part) && (v.cartSplit.part as number) >= 0 && v.cart === undefined)) &&
+    (v.boughtAt === undefined || isTime(v.boughtAt)) &&
     isTime(v.createdAt) &&
     isTime(v.updatedAt)
   )
 }
+
+/** How a part of a cart paid with Credits and MANA together pays: the one line paid by both, Credits alone, or MANA alone. */
+export type CartSplitPartKind = 'split' | 'credits' | 'mana'
+
+/**
+ * How far a part of the plan got, each written and read back before the step it guards. `approving`: the split part's exact
+ * MANA approval may have been asked for. `authorizing`: its credit's request may have been posted (`request`). `authorized`:
+ * the node's credit for it is kept (`credit`). `handedOff`: its sale may have gone. `bought`: its own execution says so.
+ * `authUnknown`: a request may have reserved a credit and no answer was read. `failed` and `cancelled`: nothing of it is
+ * on its way.
+ */
+export type CartSplitPartState = 'planned' | 'approving' | 'authorizing' | 'authorized' | 'handedOff' | 'bought' | 'authUnknown' | 'failed' | 'cancelled'
+
+export const CART_SPLIT_PART_STATES: readonly CartSplitPartState[] = ['planned', 'approving', 'authorizing', 'authorized', 'handedOff', 'bought', 'authUnknown', 'failed', 'cancelled']
+
+export interface CartSplitPart {
+  kind: CartSplitPartKind
+  /** The operation that runs it (its own record, lock and watch). */
+  opId: string
+  /** The split and Credits parts' authorization id (a UUID): the same request posted again replays the same credit. */
+  operationId?: string
+  items: ShopLine[]
+  /** The part's terms as the buyer confirmed them: reviewed again before it starts, it must read the same. */
+  terms: string
+  state: CartSplitPartState
+  /** The authorization request last handed to the node for it, as it went: what reproduces it. */
+  request?: { body: unknown; session?: unknown }
+  /** When `authorizing` was written. */
+  dispatchedAt?: number
+  /** The credit the node issued for it, kept before anything was signed. */
+  credit?: { id: string; expiresAt: number }
+}
+
+/**
+ * A part as it stands, from its plan, its operation's own record and the cart's word for it: `bought` once its operation
+ * succeeded (`boughtAt`, when it was recorded so); `cartAck`, the cart's word that its items left it (`applied` on the
+ * HUD's durable marker, `manual` when the buyer settled it from the cart by hand).
+ */
+export interface CartSplitPartView {
+  part: CartSplitPart
+  state: CartSplitPartState
+  boughtAt?: number
+  cartAck: 'applied' | 'manual' | null
+}
+
+export interface CartSplitRecord {
+  v: 1
+  planId: string
+  buyer: string
+  /** What the buyer confirmed: whole credits, and MANA in wei (a decimal string). */
+  credits: number
+  manaWei: string
+  /** In the order they run: the split part first, then the Credits parts, then the MANA ones. */
+  parts: CartSplitPart[]
+  /**
+   * Closed to spending, for good: no part of it signs, sends or resumes anything any more. `replaced`: the buyer started a
+   * new purchase over what it left (`by`, the new plan); `notSent`: its runner went with parts never started.
+   */
+  closed?: { at: number; reason: 'replaced' | 'notSent'; by?: string }
+  createdAt: number
+  updatedAt: number
+}
+
+const isLines = (v: unknown): v is ShopLine[] => {
+  const lines = parseLines(v)
+  return lines !== null && lines.length > 0 && lines.every((l, i) => (v as ShopLine[])[i].contract === l.contract)
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const OP_ID = /^[0-9a-f-]{8,64}$/
+
+function isPlanPart(v: unknown): v is CartSplitPart {
+  if (!isObject(v)) return false
+  const { credit, request } = v
+  return (
+    (v.kind === 'split' || v.kind === 'credits' || v.kind === 'mana') &&
+    typeof v.opId === 'string' &&
+    OP_ID.test(v.opId) &&
+    (v.kind === 'mana' ? v.operationId === undefined : typeof v.operationId === 'string' && UUID.test(v.operationId)) &&
+    isLines(v.items) &&
+    typeof v.terms === 'string' &&
+    CART_SPLIT_PART_STATES.includes(v.state as CartSplitPartState) &&
+    (request === undefined || (isObject(request) && isObject(request.body) && (request.session === undefined || isObject(request.session)))) &&
+    (v.dispatchedAt === undefined || isTime(v.dispatchedAt)) &&
+    (credit === undefined || (isObject(credit) && typeof credit.id === 'string' && credit.id.length > 0 && isTime(credit.expiresAt)))
+  )
+}
+
+/** A stored plan of `buyer`'s, every field the shape this page writes. */
+export function isCartSplitRecord(v: unknown, buyer: string): v is CartSplitRecord {
+  if (!isObject(v)) return false
+  const { closed } = v
+  return (
+    v.v === 1 &&
+    typeof v.planId === 'string' &&
+    UUID.test(v.planId) &&
+    v.buyer === buyer &&
+    typeof v.credits === 'number' &&
+    Number.isSafeInteger(v.credits) &&
+    v.credits >= 0 &&
+    typeof v.manaWei === 'string' &&
+    /^(0|[1-9][0-9]*)$/.test(v.manaWei) &&
+    Array.isArray(v.parts) &&
+    v.parts.length > 0 &&
+    v.parts.every(isPlanPart) &&
+    new Set((v.parts as CartSplitPart[]).map((p) => p.opId)).size === v.parts.length &&
+    (closed === undefined || (isObject(closed) && isTime(closed.at) && (closed.reason === 'replaced' || closed.reason === 'notSent') && (closed.by === undefined || (typeof closed.by === 'string' && UUID.test(closed.by))))) &&
+    isTime(v.createdAt) &&
+    isTime(v.updatedAt)
+  )
+}
+
+/**
+ * A part as it stands (CartSplitPartView). Its operation's end outranks the plan's last word: bought once it succeeded;
+ * failed or cancelled once it ended so, unless a credit may have been reserved for it with no answer read (`authorizing`,
+ * `authUnknown`), which stays unknown whatever became of the sale (it never went: nothing was signed for it).
+ */
+export function partView(part: CartSplitPart, op: Pick<OperationRecord, 'state' | 'boughtAt' | 'updatedAt'> | null, cartAck: 'applied' | 'manual' | null): CartSplitPartView {
+  if (op?.state === 'succeeded') return { part, state: 'bought', boughtAt: op.boughtAt ?? op.updatedAt, cartAck }
+  if (op && (op.state === 'failed' || op.state === 'cancelled')) {
+    const state: CartSplitPartState =
+      part.state === 'authorizing' || part.state === 'authUnknown' ? 'authUnknown' : part.state === 'planned' || part.state === 'approving' ? 'cancelled' : part.state === 'bought' ? 'bought' : 'failed'
+    return { part, state, cartAck }
+  }
+  return { part, state: part.state, cartAck }
+}
+
+/** Whether a part is over: nothing of it on its way, nothing left to learn of it, and its cart's word kept if bought. */
+export const partOver = (v: CartSplitPartView): boolean => (v.state === 'bought' ? v.cartAck !== null : v.state === 'failed' || v.state === 'cancelled')
+
+/** Whether a part was bought and the cart hasn't said yet that its items left it. */
+export const cartOwed = (v: CartSplitPartView): boolean => v.state === 'bought' && v.cartAck === null
+
+/** Whether a plan is over: every part of it is. */
+export const planOver = (views: CartSplitPartView[]): boolean => views.every(partOver)
+
+/** How long a plan closed with a part still unknown is kept for what it shows, once nothing is owed to the cart. */
+const CLOSED_KEEP_MS = 30 * 24 * 60 * 60_000
 
 export interface Ledger {
   load(buyer: string): OperationRecord[]
@@ -196,6 +354,21 @@ export interface Ledger {
   failed(id: string): boolean
   /** The operation's own cart and checkout, persisted with it. */
   storeFor(record: Pick<OperationRecord, 'id' | 'buyer'>): CartStore
+  /** `buyer`'s plans of carts paid with Credits and MANA together, oldest first, each read from storage now. */
+  plans(buyer: string): CartSplitRecord[]
+  /** One plan as storage holds it now, read back. */
+  plan(buyer: string, planId: string): CartSplitRecord | null
+  /** Writes a plan and reads it back; false unless storage holds exactly it. */
+  savePlan(record: CartSplitRecord): boolean
+  /** Each part of a plan as it stands now: the plan, each part's operation and the cart's word for it (partView). */
+  view(plan: CartSplitRecord): CartSplitPartView[]
+  /** The cart's word for one part, as storage holds it now. */
+  cartAck(buyer: string, opId: string): 'applied' | 'manual' | null
+  /**
+   * Keeps the cart's word for one part and reads it back: `applied` replaces `manual` (proof of the cart's own subtraction
+   * outranks a buyer's), never the reverse. False when it didn't stick.
+   */
+  saveCartAck(buyer: string, opId: string, ack: 'applied' | 'manual'): boolean
 }
 
 export function createLedger(storage: () => Storage | null): Ledger {
@@ -255,6 +428,42 @@ export function createLedger(storage: () => Storage | null): Ledger {
       return []
     }
   }
+  /** `buyer`'s plans as storage holds them, oldest first; one that doesn't match is skipped. */
+  const readPlans = (s: Storage, buyer: string): CartSplitRecord[] => {
+    const plans: CartSplitRecord[] = []
+    const prefix = planPrefix(buyer)
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i)
+      if (!key?.startsWith(prefix)) continue
+      const plan = parsePlan(s, buyer, key.slice(prefix.length))
+      if (plan) plans.push(plan)
+    }
+    return plans.sort((a, b) => a.createdAt - b.createdAt)
+  }
+  const parsePlan = (s: Storage, buyer: string, planId: string): CartSplitRecord | null => {
+    try {
+      const raw = s.getItem(planKey(buyer, planId))
+      const v = raw ? (JSON.parse(raw) as unknown) : null
+      return isCartSplitRecord(v, buyer) && v.planId === planId ? v : null
+    } catch {
+      return null
+    }
+  }
+  /**
+   * The parts' operations a plan still needs (a plan not over, or one with a cart obligation open): never pruned, as the
+   * plan is followed and the cart answered through them.
+   */
+  const needed = (s: Storage, buyer: string): Set<string> => {
+    const ids = new Set<string>()
+    for (const plan of readPlans(s, buyer)) if (!planOver(viewOf(s, plan))) for (const part of plan.parts) ids.add(part.opId)
+    return ids
+  }
+  /** Each part of a plan as it stands now (partView), from storage. */
+  const viewOf = (s: Storage, plan: CartSplitRecord): CartSplitPartView[] =>
+    plan.parts.map((part) => {
+      const raw = s.getItem(ackKey(plan.buyer, part.opId))
+      return partView(part, pick(s, plan.buyer, part.opId), raw === 'applied' || raw === 'manual' ? raw : null)
+    })
   const forget = (s: Storage, record: OperationRecord): void => {
     const p = opPrefix(record.id)
     for (const key of [CART_KEY_PREFIX + record.buyer, CHECKOUT_KEY_PREFIX + record.buyer]) s.removeItem(p + key)
@@ -324,7 +533,9 @@ export function createLedger(storage: () => Storage | null): Ledger {
       // Settled operations beyond KEEP go, oldest first; an unsettled one, or this one, is never dropped.
       try {
         const list = read(record.buyer)
-        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state)).sort((a, b) => a.updatedAt - b.updatedAt)
+        // A part of a plan still followed (or still owed the cart's word) stays, settled or not.
+        const kept = needed(s, record.buyer)
+        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state) && !kept.has(r.id)).sort((a, b) => a.updatedAt - b.updatedAt)
         for (let count = list.length; count > KEEP && settled.length > 0; count--) forget(s, settled.shift()!)
       } catch {
         // A record left over is no harm.
@@ -359,6 +570,74 @@ export function createLedger(storage: () => Storage | null): Ledger {
       })
       store.scopeTo(record.buyer)
       return store
+    },
+    view(plan) {
+      try {
+        const s = storage()
+        return s ? viewOf(s, plan) : plan.parts.map((part) => partView(part, null, null))
+      } catch {
+        return plan.parts.map((part) => partView(part, null, null))
+      }
+    },
+    cartAck(buyer, opId) {
+      try {
+        const v = storage()?.getItem(ackKey(buyer, opId))
+        return v === 'applied' || v === 'manual' ? v : null
+      } catch {
+        return null
+      }
+    },
+    saveCartAck(buyer, opId, ack) {
+      const s = storage()
+      if (!s) return false
+      try {
+        const was = s.getItem(ackKey(buyer, opId))
+        const next = was === 'applied' ? 'applied' : ack
+        if (was !== next) s.setItem(ackKey(buyer, opId), next)
+        return s.getItem(ackKey(buyer, opId)) === next
+      } catch {
+        return false
+      }
+    },
+    plans(buyer) {
+      try {
+        const s = storage()
+        return s ? readPlans(s, buyer) : []
+      } catch {
+        return []
+      }
+    },
+    plan(buyer, planId) {
+      const s = storage()
+      return s ? parsePlan(s, buyer, planId) : null
+    },
+    savePlan(record) {
+      const s = storage()
+      if (!s || !isCartSplitRecord(record, record.buyer)) return false
+      const raw = JSON.stringify(record)
+      try {
+        s.setItem(planKey(record.buyer, record.planId), raw)
+        if (s.getItem(planKey(record.buyer, record.planId)) !== raw) return false
+      } catch (e) {
+        console.warn('[shell/shop] could not keep the purchase plan', e)
+        return false
+      }
+      // Plans that are over go once their parts may (KEEP), oldest first; a closed one with a part still unknown goes after
+      // CLOSED_KEEP_MS with nothing owed to the cart. One not over, and this one, are never dropped.
+      try {
+        const now = Date.now()
+        const old = readPlans(s, record.buyer).filter(
+          (p) => {
+            if (p.planId === record.planId) return false
+            const views = viewOf(s, p)
+            return planOver(views) || (p.closed !== undefined && !views.some(cartOwed) && now - p.updatedAt > CLOSED_KEEP_MS)
+          }
+        )
+        for (let count = old.length; count > KEEP; count--) s.removeItem(planKey(record.buyer, old.shift()!.planId))
+      } catch {
+        // A plan left over is no harm.
+      }
+      return true
     }
   }
 }
