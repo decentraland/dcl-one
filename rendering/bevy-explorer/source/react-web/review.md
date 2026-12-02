@@ -839,6 +839,9 @@ Expectations:
   (`features/rewards/arrivalPopups.ts`), none with the HUD hidden (`?hud=0`).
   Its row in the notifications panel and its toast open the popup too, except for a gift on screen or waiting
   (`test/hosted/giftReceived.session.test.tsx`).
+  In the notifications panel and the toast it shows unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
+  unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
+  `features/notifications/summary.ts`).
 - **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
   (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
   carries its block's time and is stored minutes later, after newer ones may have arrived
