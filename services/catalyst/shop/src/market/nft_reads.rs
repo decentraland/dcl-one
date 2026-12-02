@@ -1849,6 +1849,90 @@ pub fn build_nfts_total(
     (b.sql, b.args)
 }
 
+/// [`build_nfts_page`] and [`build_nfts_total`] of a read that keeps only
+/// the listed tokens ([`on_sale_only`]) in one statement, so that the
+/// listings and the `on_sale` rows they hang on ([`on_sale_ctes_sql`]) are
+/// built once for both. Such a page never walks ([`walks_sold`]), so it does
+/// not wait for the total. The page keeps its per-source tops, latest sales,
+/// sort and window, the total its legs and cap. Each output row carries the
+/// capped total (`on_sale_capped_total`); an empty page is one row whose
+/// page columns are NULL (`contract_address` among them), so the total
+/// survives a window past the last row.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "build_nfts_page's inputs without the routing"
+)]
+pub fn build_nfts_on_sale(
+    f: &NftFilters,
+    sources: Sources,
+    land: Option<LandNetwork>,
+    first: i64,
+    skip: i64,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+    last_sale: LastSale,
+) -> (String, sqlx::postgres::PgArguments) {
+    debug_assert!(on_sale_only(f));
+    let mut b = Builder::new();
+    let mut wheres = Vec::new();
+    push_filters(&mut b, f, &mut wheres);
+    let window = b.bind_i64(first + skip);
+    let from = Candidates::ListedWhenFiltered;
+    let whole = SoldPart::Whole;
+    let (prefix, legs, _) = candidate_legs(
+        &mut b,
+        f,
+        sources,
+        land,
+        now_ms,
+        since,
+        from,
+        needs_orders(f),
+        last_sale,
+        whole,
+    );
+    // The total's legs read the same prefix: an on-sale read needs the
+    // order legs in both.
+    let (_, counted, _) = candidate_legs(
+        &mut b,
+        f,
+        sources,
+        land,
+        now_ms,
+        since,
+        from,
+        filters_on_orders(f),
+        LastSale::default(),
+        whole,
+    );
+    let cap = b.bind_i64(MAX_WINDOW + 1);
+    let lim = b.bind_i64(first);
+    let off = b.bind_i64(skip);
+    let where_sql = if wheres.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", wheres.join(" AND "))
+    };
+    let sort = sort_sql(f.sort_by);
+    let tops: Vec<String> = legs
+        .iter()
+        .map(|leg| format!("(SELECT c.* FROM ({leg}) c {where_sql} {sort} LIMIT {window})"))
+        .collect();
+    // The page's sort again outside the lateral: it orders at most `first`
+    // rows.
+    b.push(&format!(
+        "WITH {prefix}listed AS ({}), counted AS ({}), \
+         capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM counted c {where_sql} LIMIT {cap}) x) \
+         SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ( \
+           SELECT c.*, c.token_id::text AS token_text, c.issued_id::text AS issued_text, \
+                  c.item_blockchain_id::text AS item_text, c.legacy_price::text AS legacy_price_text \
+           FROM listed c {sort} LIMIT {lim} OFFSET {off}) c ON true {sort}",
+        tops.join(" UNION ALL "),
+        counted.join(" UNION ALL "),
+    ));
+    (b.sql, b.args)
+}
+
 /// The recently sold page of `total` candidates (capped) read by walking
 /// its sources, when [`walks_sold`] and [`enough_to_walk`] allow it and the
 /// walk fills its window within a budget of half of `total` index rows per
@@ -2291,38 +2375,59 @@ pub(super) async fn list_page_at(
         _ => false,
     };
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
-    // The capped total first: the recently sold page walks its sources only
-    // when it says the walk may pay. All read one snapshot.
-    let (total_sql, total_args) = build_nfts_total(f, sources, land, now_ms, since);
-    let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total_sql), total_args)
-        .fetch_one(&mut *conn)
+    let (rows, total) = if on_sale_only(f) {
+        // Page and total in one statement, each row with the total; an
+        // empty page is one row without a token.
+        let (sql, args) =
+            build_nfts_on_sale(f, sources, land, first, skip, now_ms, since, last_sale);
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(index_read_error)?;
+        let total: i64 = rows
+            .first()
+            .map(|r| r.get("on_sale_capped_total"))
+            .unwrap_or_default();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
+            .collect();
+        (rows, total)
+    } else {
+        // The capped total first: the recently sold page walks its sources
+        // only when it says the walk may pay. All read one snapshot.
+        let (total_sql, total_args) = build_nfts_total(f, sources, land, now_ms, since);
+        let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total_sql), total_args)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(index_read_error)?;
+        let walked = walked_page(
+            conn, f, sources, land, first, skip, now_ms, since, last_sale, total,
+        )
         .await
         .map_err(index_read_error)?;
-    let walked = walked_page(
-        conn, f, sources, land, first, skip, now_ms, since, last_sale, total,
-    )
-    .await
-    .map_err(index_read_error)?;
-    let rows = match walked {
-        Some(rows) => rows,
-        None => {
-            let (page_sql, page_args) = build_nfts_page(
-                f,
-                sources,
-                land,
-                first,
-                skip,
-                now_ms,
-                since,
-                large_owner,
-                last_sale,
-                None,
-            );
-            sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(index_read_error)?
-        }
+        let rows = match walked {
+            Some(rows) => rows,
+            None => {
+                let (page_sql, page_args) = build_nfts_page(
+                    f,
+                    sources,
+                    land,
+                    first,
+                    skip,
+                    now_ms,
+                    since,
+                    large_owner,
+                    last_sale,
+                    None,
+                );
+                sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(index_read_error)?
+            }
+        };
+        (rows, total)
     };
     let estates: Vec<String> = rows
         .iter()
@@ -2884,6 +2989,26 @@ mod tests {
                 "{sql}"
             );
         }
+        // The route's on-sale statement: page and total over one build.
+        let f = parse_filters(&pairs(&[("network", "MATIC"), ("isOnSale", "true")])).unwrap();
+        let (one, _) = build_nfts_on_sale(
+            &f,
+            sources_for(&f),
+            None,
+            24,
+            0,
+            1,
+            None,
+            LastSale::default(),
+        );
+        assert!(
+            one.matches("v3_listed AS MATERIALIZED (").count() == 1
+                && one.matches("on_sale AS MATERIALIZED (").count() == 1
+                && one.matches(ON_SALE_JOIN).count() >= 2
+                && one.contains("SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL (")
+                && !one.contains(LOOKUP),
+            "{one}"
+        );
         // A split sort: the listed half reads the row, the unlisted half in
         // the same statement looks the listing up in `unified_trades`.
         let (page, _) = query(&[("network", "MATIC"), ("sortBy", "cheapest")]);
@@ -3215,6 +3340,7 @@ mod tests {
             out
         };
         let mut compared = 0;
+        let mut on_sale_cases = 0;
         for filters in [
             vec![],
             vec![("category", "wearable")],
@@ -3222,6 +3348,7 @@ mod tests {
             // 12 wei, in MANA as the route reads it.
             vec![("minPrice", "0.000000000000000012")],
             vec![("owner", a)],
+            vec![("owner", a), ("isOnSale", "true")],
             vec![("emoteOutcomeType", "so")],
             vec![("isOnSale", "false")],
             vec![("isLand", "true")],
@@ -3348,6 +3475,53 @@ mod tests {
                         priced(&want),
                         "{q:?} first={first} skip={skip}"
                     );
+                    if on_sale_only(&f) {
+                        // The page and the capped total in one statement:
+                        // the same ordered page, prices and total.
+                        let combined = || {
+                            build_nfts_on_sale(
+                                &f,
+                                s,
+                                land,
+                                first,
+                                skip,
+                                now,
+                                None,
+                                LastSale::default(),
+                            )
+                        };
+                        let (sql, args) = combined();
+                        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                            .fetch_all(&pool)
+                            .await
+                            .unwrap();
+                        let capped: i64 = rows[0].get("on_sale_capped_total");
+                        let page: Vec<_> = rows
+                            .into_iter()
+                            .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
+                            .collect();
+                        assert_eq!(ids(&page), ids(&got), "{q:?} first={first} skip={skip}");
+                        let (sql, args) = combined();
+                        let page = sqlx::query_with(
+                            sqlx::AssertSqlSafe(format!(
+                                "SELECT p.contract_address, p.token_text, {} FROM ({sql}) p \
+                                 WHERE p.contract_address IS NOT NULL",
+                                PRICED.replace("c.", "p.")
+                            )),
+                            args,
+                        )
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap();
+                        assert_eq!(priced(&page), priced(&got), "{q:?} first={first} skip={skip}");
+                        let (total, args) = build_nfts_total(&f, s, land, now, None);
+                        let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total), args)
+                            .fetch_one(&pool)
+                            .await
+                            .unwrap();
+                        assert_eq!(capped, total, "{q:?} first={first} skip={skip}");
+                        on_sale_cases += 1;
+                    }
                     if let Some(large) = &large {
                         assert_eq!(
                             ids(large),
@@ -3360,6 +3534,7 @@ mod tests {
             }
         }
         assert!(compared > 200, "the cases read rows: {compared}");
+        assert!(on_sale_cases >= 150, "on-sale cases: {on_sale_cases}");
         // The listed rows, cheapest first: a v3 listing by the token's owner
         // (its latest one, 9), the legacy orders (one over a v3 listing of
         // the same token) and the parcel's. Token 6 is listed, and token 3
@@ -3989,6 +4164,121 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 5);
+        // Through the route: the page and its total, a window past the last
+        // row (no rows, the same total) and a filter nothing matches.
+        let state = MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        );
+        let route = |q: &'static [(&'static str, &'static str)], first: i64, skip: i64| {
+            let (state, pool) = (&state, pool.clone());
+            async move {
+                let f = parse_filters(&pairs(q)).unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                let (page, total) = list_page_at(
+                    state,
+                    &f,
+                    first,
+                    skip,
+                    sources_for(&f),
+                    &mut tx,
+                    chrono::DateTime::from_timestamp_millis(now).unwrap(),
+                    LastSale::default(),
+                )
+                .await
+                .unwrap();
+                (page.len(), total)
+            }
+        };
+        let on_sale = &[("isOnSale", "true"), ("sortBy", "cheapest")];
+        assert_eq!(route(on_sale, 50, 0).await, (5, 5));
+        assert_eq!(route(on_sale, 2, 4).await, (1, 5));
+        assert_eq!(route(on_sale, 2, 5).await, (0, 5));
+        assert_eq!(route(on_sale, 24, 100).await, (0, 5));
+        let nobody = &[("isOnSale", "true"), ("owner", "0x00000000000000000000000000000000000000bb")];
+        assert_eq!(route(nobody, 24, 0).await, (0, 0));
+        own.drop().await;
+    }
+
+    /// An on-sale read's total in one statement with its page is capped
+    /// as the separate count is: one past [`MAX_WINDOW`] in SQL, the
+    /// window itself through the route, and exact at the window.
+    #[tokio::test]
+    async fn an_on_sale_total_is_capped_like_the_separate_count() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("nftsalecap").await else {
+            return;
+        };
+        let pool = own.pool.clone();
+        let now = 1_700_000_000_000;
+        let c = "0x00000000000000000000000000000000000000c9";
+        let a = "0x00000000000000000000000000000000000000aa";
+        let listed = MAX_WINDOW + 1;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c}', 137, 'Many', '{a}', '{a}', 'urn:decentraland:matic:collections-v2:{c}', true, true, false, 1, 1, 1, now()); \
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c}', 0, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:{c}:0', '{a}', 'rare', 1, {listed}, 1, 5, 'i', 'Hat', 'hat', ARRAY['BaseMale'], true, 1, 1, 1, now()); \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             SELECT 'matic', '{c}', g, '{a}', 0, g, 1, 100, 1, 0, 100 FROM generate_series(1, {listed}) g; \
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'matic', '{c}', g, 'o' || g, '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', g, 4000000000000, 10, 10, 1, 0 FROM generate_series(1, {listed}) g; \
+             ANALYZE shop.nft, shop.nft_order;"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        );
+        let f = parse_filters(&pairs(&[
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("sortBy", "cheapest"),
+        ]))
+        .unwrap();
+        let s = sources_for(&f);
+        let read = |first: i64, skip: i64| {
+            let (state, pool, f) = (&state, pool.clone(), f.clone());
+            async move {
+                let (sql, args) =
+                    build_nfts_on_sale(&f, s, None, first, skip, now, None, LastSale::default());
+                let capped: i64 = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap()[0]
+                    .get("on_sale_capped_total");
+                let (total, args) = build_nfts_total(&f, s, None, now, None);
+                let separate: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total), args)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                let (page, total) = list_page_at(
+                    state,
+                    &f,
+                    first,
+                    skip,
+                    s,
+                    &mut tx,
+                    chrono::DateTime::from_timestamp_millis(now).unwrap(),
+                    LastSale::default(),
+                )
+                .await
+                .unwrap();
+                (capped, separate, page.len(), total)
+            }
+        };
+        assert_eq!(read(24, 0).await, (MAX_WINDOW + 1, MAX_WINDOW + 1, 24, MAX_WINDOW));
+        sqlx::query("DELETE FROM shop.nft_order WHERE order_id = 'o1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read(24, 0).await, (MAX_WINDOW, MAX_WINDOW, 24, MAX_WINDOW));
+        assert_eq!(read(24, MAX_WINDOW - 1).await, (MAX_WINDOW, MAX_WINDOW, 1, MAX_WINDOW));
+        assert_eq!(read(24, MAX_WINDOW).await, (MAX_WINDOW, MAX_WINDOW, 0, MAX_WINDOW));
         own.drop().await;
     }
 
