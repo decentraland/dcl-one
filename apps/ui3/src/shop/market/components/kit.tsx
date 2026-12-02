@@ -3,12 +3,12 @@
 // exact MANA amounts, the outage explanation for a route whose index has not caught up, the wrong-network
 // notice (switching only on the owner's click), and the progress of a wallet write.
 
+import type { ReviewToken } from "@shop/model/review";
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 
-import { Button, Spinner } from "@dcl/one-ui";
-import ManaMark from "../../../atoms/ManaMark";
-import EmptyState from "../../../components/EmptyState";
+import { Button, EmptyState, ShopManaMark, Spinner } from "@dcl/one-ui";
 import type { Eip1193Provider } from "../../../data/auth/wallet";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
@@ -52,10 +52,12 @@ export function SignInGate({ title, body }: { title: string; body: string }) {
   const { host } = useShopWallet();
   return (
     <EmptyState
+      appearance="shop"
+      titleAs="h2"
       variant="screen"
       title={title}
       subtitle={body}
-      actions={host?.onSignIn ? [{ label: "Sign in", onClick: () => host.onSignIn?.() }] : []}
+      actions={host?.onSignIn && <Button size="md" onClick={() => host.onSignIn?.()}>Sign in</Button>}
       data-testid="shop-signin-gate"
     />
   );
@@ -113,7 +115,7 @@ export function useWalletBlock(what: string): ReactNode | null {
 export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
   return (
     <span className={`mk-mana${className ? ` ${className}` : ""}`}>
-      <ManaMark size={14} network={network} />
+      <ShopManaMark size={14} network={network} />
       <span>{formatMana(wei as ManaWei, { group: true, decimals })}</span>
       <span className="u-sr-only"> MANA</span>
     </span>
@@ -211,12 +213,18 @@ export function WriteStatus({ state }: { state: WriteState }) {
 }
 
 /** A write's lifecycle as one state value, with the owner's click as the only trigger. */
+/**
+ * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
+ * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
+ * still holds then goes no further.
+ */
 export function useWrite() {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
-  const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void) => Promise<string | null | void>) => {
+  const attempts = useReviewAttempts();
+  const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {
-      const hash = await action((next) => setState({ kind: "working", label: next }));
+      const hash = await action((next) => setState({ kind: "working", label: next }), attempts.begin());
       setState({ kind: "done", hash: hash ?? null, label: doneLabel });
       return true;
     } catch (error) {

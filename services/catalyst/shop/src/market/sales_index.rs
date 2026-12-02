@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
+use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_SALES, LogGroup};
 use super::chain_walk::{topic_address, topic_u256};
 use super::nft_index::{self, DecodeError};
@@ -60,6 +61,7 @@ pub const BID_V2_MATIC_START_BLOCK: u64 = 22_514_900;
 pub struct SalesIndex {
     chain: i64,
     polygon: Option<CollectionVenues>,
+    check_catalogue: bool,
     bid: &'static str,
     bid_start: u64,
 }
@@ -71,6 +73,7 @@ struct CollectionVenues {
 
 pub const POLYGON: SalesIndex = SalesIndex {
     chain: 137,
+    check_catalogue: false,
     polygon: Some(CollectionVenues {
         store: STORE_MATIC,
         market_v2: "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
@@ -81,6 +84,7 @@ pub const POLYGON: SalesIndex = SalesIndex {
 
 pub const AMOY: SalesIndex = SalesIndex {
     chain: 80_002,
+    check_catalogue: false,
     polygon: Some(CollectionVenues {
         store: "0xe36abc9ec616c83caaa386541380829106149d68",
         market_v2: "0x0c8ad1f6aadf89d2eb19f01a100a6143108fe2b0",
@@ -95,12 +99,24 @@ pub const AMOY: SalesIndex = SalesIndex {
 /// Creation receipt 0x44be8623150396ab165f8d1d5bd80e073c32deb0a3b485bcc75f7e8bca360a1f.
 pub const SEPOLIA: SalesIndex = SalesIndex {
     chain: 11_155_111,
+    check_catalogue: false,
     polygon: None,
     bid: "0x2c2835b95852fd975e087b3b25297322728792e2",
     bid_start: 3_831_237,
 };
 
 impl SalesIndex {
+    /// The ERC721BidV2 contract this deployment walks: a legacy bid's
+    /// `bidAddress`.
+    pub fn bid_contract(self) -> &'static str {
+        self.bid
+    }
+
+    pub(super) fn with_catalogue_gate(mut self) -> Self {
+        self.check_catalogue = true;
+        self
+    }
+
     pub fn for_chain(chain: i64) -> Option<Self> {
         match chain {
             137 => Some(POLYGON),
@@ -141,7 +157,7 @@ pub struct SaleEvent {
 
 fn seconds(v: U256) -> i64 {
     let v: u128 = v.try_into().unwrap_or(u128::MAX);
-    v.min(i64::MAX as u128) as i64
+    i64::try_from(v).unwrap_or(i64::MAX)
 }
 
 /// One log as a row; `Ok(None)` for a topic this index does not model and
@@ -157,7 +173,8 @@ fn decode_sale(
 ) -> Result<Option<SaleEvent>, DecodeError> {
     let store = index.polygon.map(|venues| venues.store);
     let (block, index) = chain_walk::log_position(log);
-    let index = index as i32;
+    // A missing index (`log_position`'s `i64::MAX`) reads -1.
+    let index = i32::try_from(index).unwrap_or(-1);
     let err = |what: &'static str, why: String| DecodeError {
         block,
         index,
@@ -284,7 +301,8 @@ pub(super) fn bought_at(
     let (block, index) = chain_walk::log_position(log);
     let err = |why: String| DecodeError {
         block,
-        index: index as i32,
+        // A missing index (`log_position`'s `i64::MAX`) reads -1.
+        index: i32::try_from(index).unwrap_or(-1),
         what: "Bought",
         why,
     };
@@ -372,7 +390,7 @@ pub async fn insert_events(
         .bind(chunk.iter().map(|r| r.fingerprint.clone()).collect::<Vec<_>>())
         .execute(&mut *conn)
         .await?;
-        written += r.rows_affected() as usize;
+        written += r.rows_usize();
     }
     Ok(written)
 }
@@ -400,11 +418,7 @@ pub async fn insert_events(
 /// key sets: the planner estimates `created` at one row, and as a join it
 /// rescanned every key per key, which a full fold of Polygon's history
 /// (about 66k bids) did not finish within the hour.
-const FOLD_BIDS_SQL: &str = "
-WITH nft AS (
-    SELECT COALESCE(max(last_block), -1) AS indexed FROM shop.chain_cursor
-    WHERE indexer = $4 AND network = $1 AND chain_id = $3 AND quarantined_at IS NULL AND diverged_at IS NULL
-), touched AS (
+const FOLD_BIDS_SQL: &str = concat!(include_str!("bid_fold_nft.sql"), "touched AS (
     SELECT contract_address, token_id, buyer AS bidder FROM shop.sale_event
     WHERE network = $1 AND block_number > $2 AND kind <> 'mint'
     UNION
@@ -431,44 +445,7 @@ WITH nft AS (
         AND e.token_id = t.token_id AND e.buyer = t.bidder AND e.kind = 'bid_created'
     ORDER BY e.contract_address, e.token_id, e.buyer, e.block_number DESC, e.log_index DESC
 )
-INSERT INTO shop.nft_bid (network, contract_address, token_id, bidder, bid_id, seller, price, expires_at, status,
-    created_block, created_log_index, created_at, updated_block, updated_log_index, updated_at, fingerprint)
-SELECT $1, c.contract_address, c.token_id, c.bidder, c.bid_id,
-    COALESCE(l.seller, (
-        SELECT n.to_address FROM shop.nft_event n
-        WHERE n.network = $1 AND n.contract_address = c.contract_address AND n.token_id = c.token_id
-          AND n.kind = 'transfer' AND (n.block_number, n.log_index) < (c.block_number, c.log_index)
-          AND c.block_number <= (SELECT indexed FROM nft)
-          AND NOT EXISTS (
-            SELECT 1 FROM shop.nft_contract k
-            WHERE k.network = $1 AND k.contract_address = c.contract_address AND k.backfill_from_block IS NOT NULL
-              AND COALESCE(k.backfilled_to_block, k.backfill_from_block - 1) < k.walked_from_block - 1)
-        ORDER BY n.block_number DESC, n.log_index DESC LIMIT 1)),
-    c.price, c.expires_at,
-    CASE WHEN l.kind = 'bid_accepted' THEN 'accepted' WHEN l.kind = 'bid_cancelled' THEN 'cancelled'
-         WHEN EXISTS (
-            SELECT 1 FROM shop.sale_event a
-            WHERE a.network = $1 AND a.contract_address = c.contract_address AND a.token_id = c.token_id
-              AND a.kind = 'bid_accepted' AND (a.block_number, a.log_index) > (c.block_number, c.log_index)) THEN 'invalidated'
-         ELSE 'open' END,
-    c.block_number, c.log_index, c.block_time, l.block_number, l.log_index, l.block_time, c.fingerprint
-FROM created c
-CROSS JOIN LATERAL (
-    SELECT e.kind, e.seller, e.block_number, e.log_index, e.block_time
-    FROM shop.sale_event e
-    WHERE e.network = $1 AND e.contract_address = c.contract_address
-      AND e.token_id = c.token_id AND e.buyer = c.bidder AND e.kind <> 'mint'
-      AND (e.block_number, e.log_index) >= (c.block_number, c.log_index)
-    ORDER BY e.block_number DESC, e.log_index DESC
-    LIMIT 1
-) l
-ON CONFLICT (network, contract_address, token_id, bidder) DO UPDATE SET
-    bid_id = EXCLUDED.bid_id, seller = EXCLUDED.seller, price = EXCLUDED.price, expires_at = EXCLUDED.expires_at,
-    status = EXCLUDED.status, created_block = EXCLUDED.created_block, created_log_index = EXCLUDED.created_log_index,
-    created_at = EXCLUDED.created_at, updated_block = EXCLUDED.updated_block,
-    updated_log_index = EXCLUDED.updated_log_index, updated_at = EXCLUDED.updated_at, fingerprint = EXCLUDED.fingerprint
-WHERE (nft_bid.bid_id, nft_bid.seller, nft_bid.status, nft_bid.updated_block, nft_bid.updated_log_index, nft_bid.fingerprint)
-    IS DISTINCT FROM (EXCLUDED.bid_id, EXCLUDED.seller, EXCLUDED.status, EXCLUDED.updated_block, EXCLUDED.updated_log_index, EXCLUDED.fingerprint)";
+", include_str!("bid_fold_rows.sql"));
 
 /// The fold in one transaction: the keys a bid event past `since` touched
 /// (`None`: every key), each over its whole history; the rows written.
@@ -479,19 +456,18 @@ pub async fn fold(
 ) -> anyhow::Result<u64> {
     let mut tx = pool.begin().await?;
     let bids = fold_in(&mut tx, since, owner).await?;
-    owner.check(&mut tx).await?;
     tx.commit().await?;
     Ok(bids)
 }
 
-/// [`fold`]'s statements in the caller's transaction, which ends with
-/// `owner.check`: the Ethereum bid history repair refolds every key in the
-/// transaction that completes it.
+/// [`fold`]'s statements in the caller's transaction. Fence the cursor
+/// before the bid write takes its publication lock.
 pub async fn fold_in(
     tx: &mut PgConnection,
     since: Option<i64>,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<u64> {
+    owner.check(tx).await?;
     let since = since.unwrap_or(-1);
     // The nft walk's rewinds since the last fold, read before the fold's own
     // statement (whose newer snapshot sees each one's rows); only these are
@@ -564,15 +540,21 @@ impl ChainIndex for SalesIndex {
         let mut groups = Vec::new();
         if let Some(venues) = self.polygon {
             let bound = chain_walk::time_at_most(ChainNet::Matic, anchor, to);
+            let mut tx =
+                nft_index::catalogue_snapshot(pool, self.net(), self.chain, self.check_catalogue)
+                    .await?;
             let collections: Vec<String> = sqlx::query_scalar(
-            "SELECT contract_address FROM shop.collections WHERE network = $1 AND created_at <= $2 AND chain_id = $3 AND ($4 OR testnet_verified) ORDER BY contract_address",
-        )
-        .bind(ChainNet::Matic.db_name())
-        .bind(bound)
-        .bind(self.chain as i32)
-        .bind(self.chain == ChainNet::Matic.chain_id())
-        .fetch_all(pool)
-        .await?;
+                "SELECT contract_address FROM shop.collections
+                 WHERE network = $1 AND created_at <= $2 AND chain_id = $3 AND ($4 OR testnet_verified)
+                 ORDER BY contract_address",
+            )
+            .bind(self.net().db_name())
+            .bind(bound)
+            .bind(casts::to_i32(self.chain)?)
+            .bind(self.chain == ChainNet::Matic.chain_id())
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
             if !collections.is_empty() {
                 groups.push(LogGroup {
                     addresses: collections,
@@ -890,7 +872,10 @@ pub(crate) mod tests {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per event log field"
+    )]
     pub(crate) fn bid_created_log(
         collection: &str,
         token: U256,
@@ -921,7 +906,10 @@ pub(crate) mod tests {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per event log field"
+    )]
     pub(crate) fn bid_accepted_log(
         collection: &str,
         token: U256,
