@@ -746,7 +746,7 @@ One section per Figma section, in the file's order, and one block per component 
 | `smat-item` | `smart-item` | Component Icons |
 | `Property 1` | the property it varies: `variant`, `state` or `size` | every set that keeps Figma's default property name |
 | `ColourPanel` | `ColorPanel`, opened from a field by `ColorPanelPopover` (`components/ui/ColorPanel`) | Every colour picker in the inspector: `ColorPicker`, `ColorField`'s Custom mode, `RgbaColorField` in the UI Designer, the AvatarShape colours. The opacity slider and percentage show only for a colour that has an alpha |
-| `switch` (size sm) | `SwitchField` (`components/ui/SwitchField`) | AvatarShape "Show only wearables" and "Show talking bubble" |
+| `switch` (size sm) | `SwitchField` (`components/ui/SwitchField`) | AvatarShape "Show only wearables" |
 | `toggle-tabs` (Body shape) | `BodyShapeToggle` (`components/BodyShapeToggle`) | The AvatarShape panel and the wearable preview in Local Assets |
 | `wearable-slot-row`, `assets-flyout`, `editor-item-tile` | `WearableSlotRow`, `Flyout` (with `WearableFlyout` and `AnimationFlyout`), `ItemTile` (`EntityInspector/AvatarShapeInspector`) | The AvatarShape panel (Figma file "Avatar Shape Component · Creator Tools") |
 

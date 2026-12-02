@@ -557,21 +557,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             checked={!!value.showOnlyWearables}
             onChange={checked => update({ showOnlyWearables: checked })}
           />
-          {!isPlayer && (
-            <SwitchField
-              label={
-                <>
-                  Show talking bubble
-                  <InfoTooltip
-                    text="Shows the voice chat icon over the avatar, as if it were talking."
-                    type="help"
-                  />
-                </>
-              }
-              checked={!!value.talking}
-              onChange={checked => update({ talking: checked })}
-            />
-          )}
 
           {!isPlayer && (
             <>
