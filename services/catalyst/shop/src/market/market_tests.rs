@@ -3066,7 +3066,7 @@ async fn a_first_wear_item_is_buyable_as_the_routes_read_it() {
     own.drop().await;
 }
 
-async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
+pub(super) async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
              total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
@@ -14403,3 +14403,6 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     }
     own.drop().await;
 }
+
+#[path = "trade_listing_checks/fixture_routes.rs"]
+mod fixture_routes;

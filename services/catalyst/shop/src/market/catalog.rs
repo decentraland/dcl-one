@@ -3737,3 +3737,18 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) async fn fixture_catalog_page(
+    state: &MarketplaceState,
+    filters: &CatalogFilters,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<CatalogItem>, i64), Response> {
+    let mut read = catalogue::begin_unchecked(state).await;
+    read.now = now;
+    let mut scope = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
+    scope.reads_book = true;
+    scope.v3_mints = scope.nets.clone();
+    scope.v3_resales = scope.nets.clone();
+    fetch_page(state, &mut read, filters, false, Some(&scope)).await
+}

@@ -2231,7 +2231,7 @@ async fn admitted_last_sales(
     clippy::too_many_arguments,
     reason = "the page's inputs, its clock and its admitted latest sales"
 )]
-async fn list_page_at(
+pub(super) async fn list_page_at(
     state: &MarketplaceState,
     f: &NftFilters,
     first: i64,
