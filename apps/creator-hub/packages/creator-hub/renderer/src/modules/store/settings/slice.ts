@@ -30,6 +30,8 @@ export type UpdateStatus = {
   lastDownloadedVersion: string | null;
   openNewUpdateModal: boolean;
   openAppSettingsModal: boolean;
+  /** Set from the install click until the app quits, or until the updater reports an error. */
+  installingUpdate: boolean;
   downloadingUpdate: {
     isDownloading: boolean;
     progress: number;
@@ -52,6 +54,7 @@ const initialState: UpdateStatus = {
   lastDownloadedVersion: null,
   openNewUpdateModal: false,
   openAppSettingsModal: false,
+  installingUpdate: false,
   downloadingUpdate: {
     isDownloading: false,
     progress: 0,
@@ -92,6 +95,9 @@ const slice = createSlice({
     setReleaseNotes: (state, action: PayloadAction<ReleaseNotes | null>) => {
       state.releaseNotes = action.payload;
     },
+    setInstallingUpdate: (state, action: PayloadAction<boolean>) => {
+      state.installingUpdate = action.payload;
+    },
   },
   extraReducers: builder => {
     builder
@@ -106,6 +112,23 @@ const slice = createSlice({
       .addCase(checkForUpdates.rejected, state => {
         state.checkForUpdates.status = 'failed';
         state.updateInfo = initialState.updateInfo;
+      })
+      // The first progress event can take a few seconds; show the download as started at once.
+      .addCase(downloadUpdate.pending, state => {
+        state.downloadingUpdate.isDownloading = true;
+        state.downloadingUpdate.error = null;
+      })
+      .addCase(downloadUpdate.fulfilled, state => {
+        state.downloadingUpdate.isDownloading = false;
+      })
+      .addCase(downloadUpdate.rejected, state => {
+        state.downloadingUpdate.isDownloading = false;
+      })
+      .addCase(installUpdate.pending, state => {
+        state.installingUpdate = true;
+      })
+      .addCase(installUpdate.rejected, state => {
+        state.installingUpdate = false;
       });
   },
 });
@@ -210,6 +233,7 @@ export const subscribeToDownloadingStatus = createAsyncThunk(
         },
       ) => {
         if (progress.error) {
+          dispatch(actions.setInstallingUpdate(false));
           return dispatch(
             snackbarActions.pushSnackbar({
               id: 'download-update-error',
@@ -258,13 +282,15 @@ export const downloadUpdate = createAsyncThunk(
       throw error;
     }
   },
+  { condition: (_, { getState }) => !getState().settings.downloadingUpdate.isDownloading },
 );
 
 export const installUpdate = createAsyncThunk(
   'settings/installUpdate',
   async (_, { dispatch, getState }) => {
     try {
-      settingsPreload.quitAndInstall(getState().settings.downloadingUpdate.version ?? '');
+      // Main closes every scene and process before the installer starts, which takes seconds.
+      await settingsPreload.quitAndInstall(getState().settings.downloadingUpdate.version ?? '');
     } catch (error) {
       dispatch(
         snackbarActions.pushSnackbar({
@@ -277,6 +303,7 @@ export const installUpdate = createAsyncThunk(
       throw error;
     }
   },
+  { condition: (_, { getState }) => !getState().settings.installingUpdate },
 );
 
 // exports

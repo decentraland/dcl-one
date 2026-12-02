@@ -819,6 +819,7 @@
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
         "downloading": "Descargando... {progress}%",
         "install": "Instalar ahora",
+        "installing": "Instalando…",
         "update": "Actualizar ahora",
         "check": "Buscar actualizaciones",
         "checking": "Buscando actualizaciones...",
