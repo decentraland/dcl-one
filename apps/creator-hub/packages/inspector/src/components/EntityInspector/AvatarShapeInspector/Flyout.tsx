@@ -1,8 +1,8 @@
 import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { MdBlock as NoneIcon } from 'react-icons/md';
-import { VscClose as ClearIcon, VscSearch as SearchIcon } from 'react-icons/vsc';
+
+import { Close, FillNone, Search } from './designIcons';
 
 import styles from './Flyout.module.css';
 
@@ -108,10 +108,7 @@ export function Flyout({
         {headerExtra && <div className={styles.headerExtra}>{headerExtra}</div>}
       </header>
       <div className={styles.search}>
-        <SearchIcon
-          className={styles.searchIcon}
-          aria-hidden="true"
-        />
+        <Search className={styles.searchIcon} />
         <input
           className={styles.searchInput}
           aria-label={placeholder}
@@ -129,7 +126,7 @@ export function Flyout({
             aria-label="Clear the search"
             onClick={() => onSearch('')}
           >
-            <ClearIcon aria-hidden="true" />
+            <Close />
           </button>
         )}
       </div>
@@ -139,7 +136,7 @@ export function Flyout({
           role="status"
         >
           <span className={styles.noMatchesIcon}>
-            <SearchIcon aria-hidden="true" />
+            <Search />
           </span>
           No matches for your search
         </div>
@@ -279,7 +276,7 @@ export function NoneTile({
   return (
     <ItemTile
       name={label}
-      icon={<NoneIcon className={styles.noneIcon} />}
+      icon={<FillNone className={styles.noneIcon} />}
       selected={selected}
       onClick={onClick}
     />

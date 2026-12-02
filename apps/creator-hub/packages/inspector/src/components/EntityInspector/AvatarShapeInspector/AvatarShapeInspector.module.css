@@ -3,6 +3,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* the design's 10px inset, inside the inspector card's 12px padding */
+  margin: 0 -2px;
 }
 
 .preview {
@@ -46,12 +48,12 @@
 }
 
 /* The panel's fields are Figma `editor/input`: Onix, 26px, radius 6. */
-.nameTag :global(.InputContainer) {
+:global(.Text.Field).nameTag :global(.InputContainer) {
   background-color: var(--palette-neutral-onyx);
   border-color: var(--palette-neutral-onyx);
 }
 
-.nameTag :global(.InputContainer .input) {
+:global(.Text.Field).nameTag :global(.InputContainer .input) {
   color: var(--palette-neutral-gray4);
   font-size: 14px;
   font-weight: 400;
@@ -244,6 +246,7 @@
   height: 22px;
   border-radius: var(--r-control);
   background: transparent;
+  color: var(--palette-neutral-gray3);
   font-size: 16px;
 }
 
@@ -343,16 +346,27 @@
   gap: 4px;
 }
 
+/* Figma `button-icon` xxs: a 16px round hit area around the 10px System/Orange glyph. */
 .slotWarning {
   display: inline-flex;
   flex: 0 0 auto;
-  color: var(--palette-warning-light);
-  font-size: 10px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: var(--warning);
 }
 
-.slotWarning svg {
-  width: 12px;
-  height: 12px;
+.slotWarningIcon {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+
+/* InfoTooltip greys and whitens its trigger's svg; this one stays System/Orange. */
+.slotWarning :global(.InfoTooltipTrigger) > svg.slotWarningIcon {
+  color: var(--warning);
 }
 
 .slotAction {
@@ -373,6 +387,7 @@
   height: 16px;
   border-radius: 50%;
   background: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-gray3);
   font-size: 12px;
 }
 
@@ -407,16 +422,17 @@
   margin: 0;
   padding: 8px;
   list-style: none;
-  border: 1px solid var(--white-10);
+  border: 1px solid var(--palette-whiteTransparent-faint);
   border-radius: var(--shape-borderRadiusLarge);
   background: var(--palette-neutral-onyxDark1);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(12.5px);
 }
 
 .menuItem {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   height: 36px;
   padding: 0 8px;
@@ -437,7 +453,6 @@
 }
 
 .menuIcon {
-  width: 18px;
-  height: 18px;
   color: var(--palette-neutral-gray3);
+  font-size: 20px;
 }

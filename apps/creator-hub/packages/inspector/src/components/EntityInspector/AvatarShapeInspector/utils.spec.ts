@@ -9,6 +9,8 @@ import {
   getNametagSuffix,
   getPreviewUrns,
   getSlotGroups,
+  isOtherCreatorsEmote,
+  isOtherCreatorsWearable,
   getSlotFileName,
   getWornBySlot,
   nextExpressionTimestamp,
@@ -232,6 +234,26 @@ describe('fitsBodyShape', () => {
   it("should keep every item for a player's own body, and an item that names none", () => {
     expect(fitsBodyShape({ bodyShapes: ['BaseMale'] }, '')).toBe(true);
     expect(fitsBodyShape({}, BODY_SHAPE_B)).toBe(true);
+  });
+});
+
+describe('the other-creator warning', () => {
+  it('should flag a wearable URN outside the base avatars', () => {
+    expect(isOtherCreatorsWearable(HAT)).toBe(true);
+    expect(isOtherCreatorsWearable(TROUSERS)).toBe(false);
+    expect(isOtherCreatorsWearable('assets/wearables/cap_hat.glb')).toBe(false);
+  });
+
+  it('should flag an emote URN outside the base collections', () => {
+    expect(isOtherCreatorsEmote('urn:decentraland:matic:collections-v2:0xabc:0')).toBe(true);
+    expect(isOtherCreatorsEmote('urn:decentraland:off-chain:base-emotes:wave')).toBe(false);
+    expect(isOtherCreatorsEmote('urn:decentraland:off-chain:base-scene-emotes:punch')).toBe(false);
+  });
+
+  it('should not flag a built-in name or a scene animation file', () => {
+    expect(isOtherCreatorsEmote('wave')).toBe(false);
+    expect(isOtherCreatorsEmote('assets/emotes/dance_emote.glb')).toBe(false);
+    expect(isOtherCreatorsEmote(undefined)).toBe(false);
   });
 });
 

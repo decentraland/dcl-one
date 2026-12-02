@@ -1,57 +1,41 @@
-import type { IconType } from 'react-icons';
-import {
-  GiBeard,
-  GiBodySwapping,
-  GiConverseShoe,
-  GiCrestedHelmet,
-  GiDominoMask,
-  GiDropEarrings,
-  GiEyeball,
-  GiEyelashes,
-  GiFeather,
-  GiGloves,
-  GiHairStrands,
-  GiLips,
-  GiShirt,
-  GiSunglasses,
-  GiTiara,
-  GiTopHat,
-  GiTrousers,
-} from 'react-icons/gi';
+import type { CSSProperties } from 'react';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
+import { CATEGORY_ICON_ART } from './categoryIconArt';
 
-const ICONS: Record<WearableCategory, IconType> = {
-  helmet: GiCrestedHelmet,
-  hat: GiTopHat,
-  mask: GiDominoMask,
-  eyewear: GiSunglasses,
-  earring: GiDropEarrings,
-  tiara: GiTiara,
-  top_head: GiFeather,
-  hair: GiHairStrands,
-  eyes: GiEyeball,
-  eyebrows: GiEyelashes,
-  mouth: GiLips,
-  facial_hair: GiBeard,
-  upper_body: GiShirt,
-  hands_wear: GiGloves,
-  lower_body: GiTrousers,
-  feet: GiConverseShoe,
-  skin: GiBodySwapping,
-};
-
+/**
+ * A wearable slot's icon: the explorer's backpack art (Figma `backpack/*`), drawn in
+ * `currentColor` so it takes the colour of the text around it. 1em square unless `size` says.
+ */
 export function CategoryIcon({
   category,
   className,
+  size = '1em',
 }: {
   category?: WearableCategory;
   className?: string;
+  size?: number | string;
 }) {
-  const Icon = category ? ICONS[category] : GiShirt;
+  const art = `url(${CATEGORY_ICON_ART[category ?? 'upper_body']})`;
+  const style: CSSProperties = {
+    display: 'inline-block',
+    flex: '0 0 auto',
+    width: size,
+    height: size,
+    backgroundColor: 'currentColor',
+    maskImage: art,
+    WebkitMaskImage: art,
+    maskRepeat: 'no-repeat',
+    WebkitMaskRepeat: 'no-repeat',
+    maskPosition: 'center',
+    WebkitMaskPosition: 'center',
+    maskSize: 'contain',
+    WebkitMaskSize: 'contain',
+  };
   return (
-    <Icon
+    <span
       className={className}
+      style={style}
       aria-hidden="true"
     />
   );

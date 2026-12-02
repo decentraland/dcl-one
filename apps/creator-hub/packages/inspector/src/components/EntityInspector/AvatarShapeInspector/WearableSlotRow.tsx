@@ -1,15 +1,16 @@
 import type { ReactNode } from 'react';
 import { forwardRef } from 'react';
-import { VscClose as RemoveIcon } from 'react-icons/vsc';
 
 import type { WearableCategory } from '../../../lib/logic/wearables';
 import { InfoTooltip } from '../../ui';
 import { CategoryIcon } from './CategoryIcon';
+import { Close, WarningError } from './designIcons';
 
 import styles from './AvatarShapeInspector.module.css';
 
-export const OTHER_CREATOR_WARNING =
-  "You may experience conflicts with the creator of this wearable if it isn't your creation.";
+/** Shown on a wearable or emote another creator published (a URN outside the base collections). */
+export const otherCreatorWarning = (kind: 'wearable' | 'emote') =>
+  `Make sure you have the creator's permission to use this ${kind} on your scene if it isn't your creation.`;
 
 type Props = {
   /** The slot, for the icon when there is no thumbnail. */
@@ -87,8 +88,8 @@ export const WearableSlotRow = forwardRef<HTMLDivElement, Props>(function Wearab
               <span className={styles.slotWarning}>
                 <InfoTooltip
                   text={warning}
-                  type="warning"
                   position="top center"
+                  trigger={<WarningError className={styles.slotWarningIcon} />}
                 />
               </span>
             )}
@@ -106,7 +107,7 @@ export const WearableSlotRow = forwardRef<HTMLDivElement, Props>(function Wearab
           title={removeLabel ?? 'Remove'}
           onClick={onRemove}
         >
-          <RemoveIcon aria-hidden="true" />
+          <Close />
         </button>
       )}
     </div>

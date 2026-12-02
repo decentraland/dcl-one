@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
 
 import { BUILT_IN_EMOTES } from '../../../lib/logic/emotes';
 import { isWearableUrn } from '../../../lib/logic/wearables';
 import type { AnimationItem } from './catalog';
 import { fetchBuiltInAnimations, searchCatalogEmotes } from './catalog';
+import { Emotes } from './designIcons';
 import { Flyout, FlyoutSection, ItemTile, NoneTile } from './Flyout';
 
 const SEARCH_DEBOUNCE_MS = 300;
@@ -90,7 +90,7 @@ export function AnimationFlyout({
       key={item.id}
       name={item.name}
       thumbnail={item.thumbnail}
-      icon={<EmoteIcon />}
+      icon={<Emotes />}
       rarity={item.rarity}
       meta={meta}
       title={item.id}

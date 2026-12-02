@@ -1,10 +1,10 @@
 import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AiOutlinePlus as AddIcon } from 'react-icons/ai';
 
 import type { WearableCategory, WearableCategoryInfo } from '../../../lib/logic/wearables';
 import { usePopoverPosition } from '../../ui/usePopoverPosition';
 import { CategoryIcon } from './CategoryIcon';
+import { Add } from './designIcons';
 
 import styles from './AvatarShapeInspector.module.css';
 
@@ -42,7 +42,7 @@ export function CategoryMenu({ groupLabel, categories, onAdd }: Props) {
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}
       >
-        <AddIcon aria-hidden="true" />
+        <Add />
       </button>
       {open &&
         createPortal(

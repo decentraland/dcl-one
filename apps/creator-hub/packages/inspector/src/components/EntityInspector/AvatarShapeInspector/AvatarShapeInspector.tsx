@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PBAvatarShape } from '@dcl/ecs';
 import { useDrop } from 'react-dnd';
-import { AiOutlinePlus as AddIcon } from 'react-icons/ai';
-import { MdOutlineEmojiPeople as EmoteIcon, MdReplay as ReplayIcon } from 'react-icons/md';
 
 import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -41,11 +39,12 @@ import { fetchBaseWearables, fitsBodyShape, resolveWearables } from './catalog';
 import { AnimationFlyout } from './AnimationFlyout';
 import { CategoryMenu } from './CategoryMenu';
 import { ColorSwatch } from './ColorSwatch';
+import { Add, Emotes, Reload } from './designIcons';
 import { useAnimation } from './useAnimation';
 import { useCopyToSlotName } from './useCopyToSlotName';
 import { useSceneThumbnails } from './useSceneThumbnails';
 import { WearableFlyout } from './WearableFlyout';
-import { OTHER_CREATOR_WARNING, WearableSlotRow } from './WearableSlotRow';
+import { WearableSlotRow, otherCreatorWarning } from './WearableSlotRow';
 import type { Color3, WearItem } from './utils';
 import {
   DEFAULT_EYE_COLOR,
@@ -56,6 +55,7 @@ import {
   getNametagSuffix,
   getPreviewUrns,
   getSlotGroups,
+  isOtherCreatorsEmote,
   isOtherCreatorsWearable,
   nextExpressionTimestamp,
   removeCategory,
@@ -478,7 +478,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                     name={worn?.name ?? base?.name ?? (slot.mandatory ? 'Default' : 'Choose one')}
                     thumbnail={worn?.thumbnail ?? base?.thumbnail}
                     warning={
-                      worn && isOtherCreatorsWearable(worn) ? OTHER_CREATOR_WARNING : undefined
+                      worn && isOtherCreatorsWearable(worn.value)
+                        ? otherCreatorWarning('wearable')
+                        : undefined
                     }
                     active={flyoutCategory === slot.category}
                     swatch={
@@ -577,7 +579,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                   data-flyout-anchor
                   onClick={event => setFlyout({ kind: 'animation', anchor: event.currentTarget })}
                 >
-                  <AddIcon aria-hidden="true" />
+                  <Add />
                 </button>
               </div>
               {value.expressionTriggerId && (
@@ -585,7 +587,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                   label="Plays"
                   name={animation?.name ?? value.expressionTriggerId}
                   thumbnail={animation?.thumbnail}
-                  icon={<EmoteIcon aria-hidden="true" />}
+                  icon={<Emotes />}
+                  warning={
+                    isOtherCreatorsEmote(value.expressionTriggerId)
+                      ? otherCreatorWarning('emote')
+                      : undefined
+                  }
                   active={flyout?.kind === 'animation'}
                   actions={
                     <button
@@ -601,7 +608,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                         })
                       }
                     >
-                      <ReplayIcon aria-hidden="true" />
+                      <Reload />
                     </button>
                   }
                   onOpen={event => setFlyout({ kind: 'animation', anchor: event.currentTarget })}

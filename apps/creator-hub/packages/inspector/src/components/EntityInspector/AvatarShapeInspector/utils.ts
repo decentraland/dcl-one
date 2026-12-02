@@ -195,9 +195,22 @@ export function isMandatorySlot(category: WearableCategory): boolean {
   return FACE_SLOTS.includes(category);
 }
 
-/** A published wearable from the catalog (another creator's), not a base or scene one. */
-export function isOtherCreatorsWearable(row: Pick<WearableRow, 'value' | 'source'>): boolean {
-  return isWearableUrn(row.value) && row.source !== 'base';
+const BASE_WEARABLES = 'urn:decentraland:off-chain:base-avatars:';
+const BASE_EMOTES = [
+  'urn:decentraland:off-chain:base-emotes:',
+  'urn:decentraland:off-chain:base-scene-emotes:',
+];
+
+/** A wearable given by URN that isn't a base one: another creator may have published it. */
+export function isOtherCreatorsWearable(value: string): boolean {
+  return isWearableUrn(value) && !value.toLowerCase().startsWith(BASE_WEARABLES);
+}
+
+/** An emote given by URN that isn't from the base collections (a built-in name is no URN). */
+export function isOtherCreatorsEmote(value: string | undefined): boolean {
+  if (!value || !isWearableUrn(value)) return false;
+  const urn = value.toLowerCase();
+  return !BASE_EMOTES.some($ => urn.startsWith($));
 }
 
 export type SlotRow = {
