@@ -155,7 +155,8 @@ pub struct Settings {
     /// Without an external origin, image URLs redirect to this service's protected
     /// `/api/files` route, which resolves names to immutable hashes internally.
     pub bucket_url: Option<String>,
-    /// Old `MAX_IMAGES_PER_USER` (1000).
+    /// Old `MAX_IMAGES_PER_USER` (500 there); defaults to
+    /// `DEFAULT_MAX_IMAGES_PER_USER`.
     pub max_images_per_user: u64,
     /// Old `CATALYRST_CAMERA_REEL_ADMIN_TOKEN`; unset refuses the admin routes.
     pub admin_token: Option<String>,

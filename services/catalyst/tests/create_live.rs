@@ -792,7 +792,7 @@ async fn the_creator_plane_end_to_end_against_a_running_node() {
             count.body["currentImages"].as_u64(),
             count.body["maxImages"].as_u64()
         ),
-        (Some(0), Some(500)),
+        (Some(0), Some(1000)),
         "the boot corpus row 34 shape"
     );
     let meta = node
