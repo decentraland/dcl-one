@@ -18,7 +18,7 @@ use super::{ethereum_sales, listings, nft_index, sale_history, sales_index, trad
 use crate::chain_index::rpc::Rpc;
 
 // The input decoder version is independent of how public sales are derived.
-pub(super) const PUBLICATION_VERSION: i32 = 5;
+pub(super) const PUBLICATION_VERSION: i32 = 6;
 
 fn venue_query(
     net: ChainNet,
@@ -315,7 +315,8 @@ async fn valid(
     let Some(at) = marker.published_at else {
         return Ok(None);
     };
-    if marker.input_version != PUBLICATION_VERSION
+    // Version 6 changes only a diagnostic; version 5 has the same public rows.
+    if !(5..=PUBLICATION_VERSION).contains(&marker.input_version)
         || inputs.factory.is_some()
         || !inputs.covers(&marker)
         || at > now.naive_utc()
@@ -693,6 +694,20 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         .bind(net.db_name()).bind(&days).bind(&["0xed038688ecf1193f8d9717eb3930f0bf0d745cb4","0xea749fd6ba492dbc14c24fe8a3d08769229b896c"][..])
         .bind(from).fetch_one(&mut *tx).await?;
     rollups(&mut tx, net, &days).await?;
+    if previous.as_ref().is_some_and(|old| old.input_version < 6) {
+        // Old writers stored a constant zero. Only the diagnostic needs a
+        // historical backfill; account and item rollups are already correct.
+        sqlx::query(concat!(
+            "WITH execution AS MATERIALIZED (SELECT *, block_time/86400*86400 AS day FROM shop.sale_execution
+             WHERE network=$1 AND block_number<=$2)",
+            include_str!("allocated_money.sql"),
+            "INSERT INTO shop.sale_analytics_day AS d
+                (network,day,currency,sales,volume,name_fees,creator_earnings,venue_fees,store_fees,burn_fees,unknown_splits,unallocated_executions)
+             SELECT $1,day,currency,0,0,0,0,0,0,0,0,executions FROM unallocated_by_day
+             ON CONFLICT(network,day,currency) DO UPDATE SET unallocated_executions=excluded.unallocated_executions
+             WHERE d.unallocated_executions<>excluded.unallocated_executions"
+        )).bind(net.db_name()).bind(to).execute(&mut *tx).await?;
+    }
     // After every write of the window, the token repairs included. A table
     // behind the ledger (an upgrade, a rebuild) catches up a window a pass.
     let last_sale_to = to.min(last_sale_through.saturating_add(last_sale::WINDOW_BLOCKS));
