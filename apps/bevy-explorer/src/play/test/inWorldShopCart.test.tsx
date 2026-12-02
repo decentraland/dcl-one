@@ -485,6 +485,21 @@ describe('the in-world Shop’s cart', () => {
       expect(shell.request.mock.calls.find(([method]) => method === 'shop.buy')![1]).not.toHaveProperty('receipts')
     })
 
+    it('takes nothing out, and tells the shell nothing, when it acknowledged the part while the delivery waited for the lock', async () => {
+      renderShop()
+      await addFromPanel(2)
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+      let open!: () => void
+      const gate = new Promise<void>((resolve) => (open = resolve))
+      Object.defineProperty(navigator, 'locks', { value: { request: <T,>(_n: string, fn: () => T): Promise<T> => gate.then(fn) }, configurable: true })
+      emit({ operation: OP(10), state: 'succeeded', cartReceipt: receipt(OP(10)) })
+      emit({ operation: OP(10), state: 'succeeded', cartReceipt: receipt(OP(10), { acked: true }) })
+      open()
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(cartButton()).toHaveAccessibleName('Cart, 2 items')
+      expect(acks()).toHaveLength(0)
+    })
+
     it('never asks the buyer to settle by hand a part the shell acknowledged while an earlier delivery was being taken', async () => {
       renderShop()
       await addFromPanel(2)

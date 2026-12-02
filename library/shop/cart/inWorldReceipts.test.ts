@@ -269,6 +269,59 @@ describe("a mixed checkout's part leaving the cart through its receipt", () => {
     expect(units(tab(s))).toBe(1);
   });
 
+  it("takes nothing out when the shell acknowledged the part while the delivery waited for the lock", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const lock: CartLock = (fn) => gate.then(() => origin(fn));
+    let acked = false;
+    const pending = tab(s, lock).applyReceipt(receipt(), { stillWanted: () => !acked });
+    acked = true;
+    open();
+    expect(await pending).toBe("superseded");
+    expect(units(tab(s))).toBe(2);
+    expect(s.data.get(RECEIPTS_KEY)).toBeUndefined();
+  });
+
+  it("makes a reconciliation edit against the cart as storage holds it: a refused read keeps both tabs' items and the row open", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.applyReceipt(receipt())).toBe("reconcile");
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("unkept");
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    await tab(s).add(item("2"));
+    s.failReadOnce.add(CART_KEY);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("unread");
+    expect([units(tab(s), "1"), units(tab(s), "2")]).toEqual([2, 1]);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("edited");
+    expect([units(tab(s), "1"), units(tab(s), "2")]).toEqual([1, 1]);
+    expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("resolved");
+    expect(units(tab(s), "2")).toBe(1);
+  });
+
+  it("drops a reconciliation edit storage refuses to write, never replaying it later", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.beginReconcile(receipt())).toBe("ready");
+    s.failWrite.set(CART_KEY, 1);
+    expect(await c.reconcileEdit(receipt(), { contract: CONTRACT, itemId: "1" }, 1)).toBe("unkept");
+    await c.add(item("2"));
+    expect(units(tab(s), "1")).toBe(2);
+  });
+
+  it("confirms a part the cart's own record proves taken out as taken out, never as settled by hand", async () => {
+    clock = T0 + RECEIPT_AUTO_MS + DAY;
+    expect(await c.applyReceipt(receipt())).toBe("reconcile");
+    clock = T0 + DAY;
+    let writes = 0;
+    const setItem = s.storage.setItem;
+    s.storage.setItem = (key, value) => {
+      if (key === RECEIPTS_KEY && ++writes === 2) throw new Error("quota");
+      setItem(key, value);
+    };
+    expect(await tab(s).applyReceipt(receipt())).toBe("unkept");
+    s.storage.setItem = setItem;
+    expect(await c.resolveReceipt(receipt(), [{ contract: CONTRACT, itemId: "1", quantity: 1 }])).toBe("already");
+    expect(JSON.parse(s.data.get(RECEIPTS_KEY)!).markers[PART].state).toBe("applied");
+  });
+
   it("finds a start the cart's own record proves taken out when a row begins, and marks it", async () => {
     let writes = 0;
     const setItem = s.storage.setItem;

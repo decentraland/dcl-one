@@ -37,7 +37,7 @@ import {
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
 import { readBalance } from './balance'
 import { inWorldCart } from './cartStore'
-import type { ReconcileStart } from '@shop/cart/inWorld'
+import type { ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
 
 /** The shell loads its purchase code on the first shop request; give BUY that long too. */
@@ -183,10 +183,12 @@ function receive(receipt: ShopCartReceipt): void {
   if (acknowledged.has(receipt.operation) || receiving.has(receipt.operation)) return
   receiving.add(receipt.operation)
   void inWorldCart
-    .applyReceipt(receipt)
+    .applyReceipt(receipt, { stillWanted: () => !acknowledged.has(receipt.operation) })
     .then(async (outcome) => {
       if (outcome === 'applied' || outcome === 'already' || outcome === 'resolved') {
         reconciled(receipt.operation)
+        // The shell may have acknowledged it meanwhile: nothing more to tell it.
+        if (acknowledged.has(receipt.operation)) return
         await acknowledge(outcome === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
       } else if (outcome === 'reconcile' && !acknowledged.has(receipt.operation) && !toReconcile.has(receipt.operation)) {
         toReconcile.set(receipt.operation, receipt)
@@ -220,6 +222,19 @@ export async function beginCartReconcile(receipt: ShopCartReceipt): Promise<Reco
     await acknowledge(start === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
   }
   return start
+}
+
+/**
+ * A change of one of a part's items from its reconciliation row, made against the cart as storage holds it now
+ * (InWorldCart.reconcileEdit): `applied` or `resolved`, the part is settled already, and the row goes.
+ */
+export async function editCartReconcile(receipt: ShopCartReceipt, item: { contract: string; itemId: string }, quantity: number): Promise<ReconcileEdit> {
+  const edit = await inWorldCart.reconcileEdit(receipt, item, quantity)
+  if (edit === 'applied' || edit === 'resolved') {
+    reconciled(receipt.operation)
+    await acknowledge(edit === 'resolved' ? SHOP_METHODS.cartResolved : SHOP_METHODS.cartApplied, receipt.operation)
+  }
+  return edit
 }
 
 /**
