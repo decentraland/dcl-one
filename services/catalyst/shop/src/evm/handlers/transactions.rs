@@ -669,6 +669,20 @@ async fn forward_upstream(
         Err(err) => return Err(failed_send(state, session_id, sender, claim, err).await),
     };
 
+    // An approval request's call the upstream reports relayed, with a valid hash: its quota
+    // confirmation, the claim and the app's outcome commit together, retried as a local send's
+    // are ([`settle_named_sent`]).
+    if let (Some(claim), Some(hash)) = (
+        claim,
+        forwarded
+            .relayed_hash()
+            .as_deref()
+            .and_then(auth_relays::tx_hash),
+    ) {
+        settle_named_sent(&state.pool, session_id, claim, &hash).await;
+        return Ok(forwarded.into_response());
+    }
+
     if forwarded.is_success() {
         match forwarded.tx_hash() {
             Some(hash) => {

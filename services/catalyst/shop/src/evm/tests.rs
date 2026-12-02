@@ -8519,6 +8519,145 @@ async fn an_upstream_forward_settles_the_claim_only_on_a_reported_hash() {
     }
 }
 
+/// An upstream relay at `/v1/transactions` that answers every forward `body` (a 200) and counts
+/// the forwards it received.
+async fn spawn_counting_upstream(
+    body: &'static str,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    let app = axum::Router::new().route(
+        "/v1/transactions",
+        post(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { (StatusCode::OK, [("content-type", "application/json")], body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind counting upstream");
+    let addr = listener.local_addr().expect("counting upstream addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), count)
+}
+
+/// An approval request's call the upstream relay reports relayed (a 200 with a valid hash), whose
+/// recording then fails for a while: the quota confirmation and the claim's settlement fail and
+/// are retried together, as a local send's are. The post is answered the upstream's 200, the app's
+/// outcome becomes the hash, another device's post is answered that hash as deduplicated, and the
+/// upstream received one forward.
+#[tokio::test]
+async fn an_upstream_forward_whose_recording_fails_for_a_while_reaches_the_app() {
+    use super::handlers::transactions::failpoint;
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let hash = "0x00000000000000000000000000000000000000000000000000000000000000ab";
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            transactions_upstream_timeout: Duration::from_secs(5),
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    failpoint::fail_settlements(&id, usize::MAX);
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(&user, COLLECTION, &signed_split_calldata(&key, FS))),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    assert_eq!(code, 200, "{text}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("in_flight".into(), None))
+    );
+    assert_eq!(
+        confirmed_hash(&pool, &user).await,
+        None,
+        "the confirmation did not commit alone"
+    );
+
+    failpoint::fail_settlements(&id, 0);
+    for _ in 0..200 {
+        if relay_claim_row(&pool, &id)
+            .await
+            .is_some_and(|(state, _)| state == "sent")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash.into())))
+    );
+    let result: Option<String> = sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM explore_api.auth_requests WHERE request_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(result.as_deref(), Some(hash), "the app's outcome");
+    assert_eq!(confirmed_hash(&pool, &user).await.as_deref(), Some(hash));
+
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+        )),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text).unwrap_or_default();
+    assert_eq!(code, 200, "{text}");
+    assert_eq!(body["txHash"], hash, "{text}");
+    assert_eq!(body["deduplicated"], true, "{text}");
+    assert_eq!(forwards.load(Ordering::SeqCst), 1, "one forward");
+    let retries = failpoint::retry_results(&id);
+    assert_eq!(retries.last(), Some(&"settled"), "{retries:?}");
+    cleanup_user(&pool, &user).await;
+}
+
 /// A relayer that answers a submission with a hash that is not 32 bytes names no transaction:
 /// the claim is left unknown, never sent with it.
 #[tokio::test]
