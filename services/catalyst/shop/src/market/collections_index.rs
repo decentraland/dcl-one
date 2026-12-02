@@ -5616,6 +5616,8 @@ mod tests {
         poison: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose `eth_getLogs` stalls 5 s, then fails the request.
         stalled: std::sync::Mutex<BTreeSet<u64>>,
+        /// Observed stalled requests held until the client cancels its read.
+        stall_observed: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
         /// Blocks whose transaction reads stall 5 s, then fail the request.
         tx_stalled: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose transaction reads answer a JSON-RPC error.
@@ -5816,6 +5818,11 @@ mod tests {
                             .contains(&number(&r["params"][0])))
             });
             if stalled {
+                let observed = chain.stall_observed.lock().unwrap().clone();
+                if let Some(observed) = observed {
+                    observed.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
             if poisoned || stalled {
@@ -5964,6 +5971,76 @@ mod tests {
         .fetch_all(pool)
         .await
         .unwrap()
+    }
+
+    /// The fixture's unresolved events, with their current save fences.
+    async fn pending_curations(pool: &PgPool, fixture: &Value) -> Vec<Pending> {
+        let mut pending = Vec::new();
+        for event in curation_rows(fixture) {
+            let row: Option<(String, Option<i32>)> = sqlx::query_as(
+                "SELECT xmin::text, tx_index FROM shop.collection_event_tx \
+                 WHERE network = 'matic' AND block_number = $1 AND log_index = $2 \
+                   AND NOT resolved",
+            )
+            .bind(event.block_number)
+            .bind(event.log_index)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some((version, tx_index)) = row {
+                pending.push(Pending {
+                    block: event.block_number,
+                    log_index: event.log_index,
+                    collection: event.contract_address,
+                    kind: event.kind,
+                    tx_hash: event.tx_hash.unwrap(),
+                    tx_index,
+                    version,
+                    waiting: false,
+                });
+            }
+        }
+        pending
+    }
+
+    /// Expire each request cap only after the endpoint has received that
+    /// request. Keep the paused clock from advancing while real sockets wait.
+    async fn read_with_observed_stalls(
+        rpc: &Rpc<'_>,
+        pending: &[Pending],
+        cap: std::time::Duration,
+        observed: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) -> (Vec<Outcome>, usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        tokio::time::pause();
+        let mut awake = tokio::spawn(async move {
+            loop {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the chunk read stalled"
+                );
+                tokio::task::yield_now().await;
+            }
+        });
+        let read = read_chunk(rpc, pending, deadline, cap);
+        tokio::pin!(read);
+        let mut stalls = 0;
+        loop {
+            tokio::select! {
+                outcomes = &mut read => {
+                    awake.abort();
+                    tokio::time::resume();
+                    return (outcomes, stalls);
+                },
+                stopped = &mut awake => panic!("the clock driver stopped: {stopped:?}"),
+                entered = observed.recv() => {
+                    entered.expect("the endpoint still observes requests");
+                    stalls += 1;
+                    // Tokio rounds timer deadlines to milliseconds.
+                    tokio::time::advance(cap + std::time::Duration::from_millis(1)).await;
+                }
+            }
+        }
     }
 
     /// On the real logs and transactions, the newest curation of `CREATED`
@@ -6492,9 +6569,9 @@ mod tests {
         assert!((2..12).contains(&passes[0]), "{passes:?}");
     }
 
-    /// An endpoint that stalls (each answer longer than the whole budget)
-    /// holds the gate for the budget only: the reads that timed out are
-    /// deferred, the others are left as they were, and nothing resolves.
+    /// An endpoint that stalls holds the gate for the budget only and
+    /// resolves nothing. Once requests enter, their individual caps expire
+    /// and their rows are deferred.
     #[tokio::test]
     async fn a_stalling_endpoint_holds_the_gate_for_the_budget_only() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -6528,9 +6605,63 @@ mod tests {
         );
         let rows = tx_rows(&pool).await;
         assert!(
-            rows.iter().all(|r| !r.3) && rows.iter().any(|r| r.4 == 1),
-            "the stalled reads deferred, nothing resolved: {rows:?}"
+            rows.iter().all(|r| !r.3),
+            "nothing resolved within the gate budget: {rows:?}"
         );
+
+        retry_now(&pool).await;
+        let pending = pending_curations(&pool, &fixture).await;
+        let (url, chain) =
+            curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+        chain
+            .stalled
+            .lock()
+            .unwrap()
+            .extend(pending.iter().map(|p| u64::try_from(p.block).unwrap()));
+        let (observed, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        *chain.stall_observed.lock().unwrap() = Some(observed);
+        let (outcomes, stalls) =
+            read_with_observed_stalls(&Rpc::at(&http, &url), &pending, budget / 3, &mut requests)
+                .await;
+        assert_eq!(
+            stalls, 5,
+            "the batch and each block's plain request timed out"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|o| *o == Outcome::Failed(None, Unsettled::Rpc))
+        );
+        let save_budget = std::time::Duration::from_secs(60);
+        assert_eq!(
+            save_chunk(
+                &pool,
+                &pending,
+                &outcomes,
+                std::time::Instant::now() + save_budget,
+                save_budget,
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        let after = tx_rows(&pool).await;
+        for p in &pending {
+            let before = rows
+                .iter()
+                .find(|r| (r.0, r.1) == (p.block, p.log_index))
+                .unwrap();
+            let after = after
+                .iter()
+                .find(|r| (r.0, r.1) == (p.block, p.log_index))
+                .unwrap();
+            assert!(!after.3);
+            assert_eq!(
+                after.4,
+                before.4 + 1,
+                "each observed timeout defers its row"
+            );
+        }
     }
 
     /// A read names the chain the collections index walks on `matic`: any
@@ -6590,10 +6721,9 @@ mod tests {
         assert_eq!(read[CREATED], newest);
     }
 
-    /// At the gate's page and chunk sizes, a block whose `eth_getLogs`
-    /// stalls (5 s, then fails) past a short budget fails only its own
-    /// event: the events read with it in the same chunk resolve within the
-    /// budget, so the other collection's read is answered.
+    /// A block whose `eth_getLogs` exceeds its request cap fails only its
+    /// own event: the other events in the same chunk resolve while that
+    /// endpoint request remains held, and the other collection is answered.
     #[tokio::test]
     async fn a_stalled_block_does_not_withhold_its_chunk_mates() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -6608,15 +6738,29 @@ mod tests {
         let (url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
         chain.stalled.lock().unwrap().insert(97_163_148);
+        let (observed, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        *chain.stall_observed.lock().unwrap() = Some(observed);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         let budget = std::time::Duration::from_millis(300);
         let mut passes = Vec::new();
-        for _ in 0..3 {
+        for attempt in 0..3 {
+            let pending = pending_curations(&pool, &fixture).await;
+            assert!(pending.len() <= TXS_PER_CHUNK);
+            let (outcomes, stalls) =
+                read_with_observed_stalls(&rpc, &pending, budget / 3, &mut requests).await;
+            assert_eq!(stalls, if attempt == 0 { 2 } else { 1 });
+            let save_budget = std::time::Duration::from_secs(60);
             passes.push(
-                resolve_curators_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget)
-                    .await
-                    .unwrap(),
+                save_chunk(
+                    &pool,
+                    &pending,
+                    &outcomes,
+                    std::time::Instant::now() + save_budget,
+                    save_budget,
+                )
+                .await
+                .unwrap(),
             );
             retry_now(&pool).await;
         }

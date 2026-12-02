@@ -204,11 +204,13 @@ mod tests {
         tx
     }
 
-    async fn db_now_ms(pool: &PgPool) -> i64 {
-        sqlx::query_scalar("SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint")
-            .fetch_one(pool)
-            .await
-            .unwrap()
+    async fn transaction_start_ms(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> i64 {
+        sqlx::query_scalar(
+            "SELECT floor(EXTRACT(EPOCH FROM transaction_timestamp()) * 1000)::bigint",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
     }
 
     /// Needs Postgres (an isolated database, so no other test's transaction
@@ -227,11 +229,11 @@ mod tests {
             max_lag: Duration::from_secs(max_lag_secs),
         };
 
-        let before = db_now_ms(&pool).await;
-        let unrelated = open(&pool).await;
+        let mut unrelated = open(&pool).await;
+        let started = transaction_start_ms(&mut unrelated).await;
         tokio::time::sleep(Duration::from_millis(800)).await;
         let any = read_horizon(&pool, Scope::AnyTransaction).await.unwrap();
-        assert!(any.ms < before + 200, "{any:?} from {before}");
+        assert_eq!(any.ms, started - 1, "the unrelated transaction holds it");
         assert!(any.lag_ms >= 750, "{any:?}");
         assert!(!any.clamped);
         let writers = read_horizon(&pool, scope(60)).await.unwrap();
@@ -241,17 +243,15 @@ mod tests {
         );
         assert!(!writers.clamped);
 
-        let started = db_now_ms(&pool).await;
         let mut writer = open(&pool).await;
+        let started = transaction_start_ms(&mut writer).await;
         crate::storage::gc::lock_store_shared(&mut writer)
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
         let held = read_horizon(&pool, scope(60)).await.unwrap();
-        assert!(
-            held.ms < started + 200 && held.lag_ms >= 750,
-            "the store lock holder holds it: {held:?} from {started}"
-        );
+        assert_eq!(held.ms, started - 1, "the store lock holder holds it");
+        assert!(held.lag_ms >= 750, "{held:?}");
         assert!(!held.clamped);
 
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -306,14 +306,12 @@ mod tests {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;
         };
-        let before = db_now_ms(&pool).await;
-        let young = open(&pool).await;
+        let mut young = open(&pool).await;
+        let started = transaction_start_ms(&mut young).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         let held = read_horizon(&pool, WRITERS).await.unwrap();
-        assert!(
-            held.ms < before + 200 && held.lag_ms >= 350,
-            "{held:?} from {before}"
-        );
+        assert_eq!(held.ms, started - 1, "the young transaction holds it");
+        assert!(held.lag_ms >= 350, "{held:?}");
         assert!(!held.clamped);
         young.rollback().await.unwrap();
     }
@@ -331,8 +329,8 @@ mod tests {
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let started = db_now_ms(&pool).await;
         let mut writer = open(&pool).await;
+        let started = transaction_start_ms(&mut writer).await;
         let waiting = tokio::spawn(async move {
             crate::storage::gc::lock_store_shared(&mut writer)
                 .await
@@ -365,10 +363,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            held.ms > started - 150 && held.ms < started + 200 && held.lag_ms >= 750,
-            "the waiting writer holds it, the batch does not: {held:?} from {started}"
+        assert_eq!(
+            held.ms,
+            started - 1,
+            "the waiting writer holds it, the batch does not"
         );
+        assert!(held.lag_ms >= 750, "{held:?}");
+        assert!(!held.clamped);
 
         batch.rollback().await.unwrap();
         waiting.await.unwrap().rollback().await.unwrap();
