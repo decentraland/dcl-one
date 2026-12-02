@@ -43,11 +43,23 @@ A place keeps its id for as long as the rule continues it. Ids that exist are
 not rewritten: a place created under an earlier scheme keeps its id until the
 rule creates a new place in its stead.
 
-An id that already names a retired place is never bound to a deployment again.
-When the derived id is taken by a retired place (the creating entity left and
-came back), the new place gets a random UUID. That case is the one in which
-the two services can disagree, and they then reconcile as they do for the ids
-that predate this decision.
+An id that is already on record is not given out again. The row holding a
+derived id was created by the same deployment earlier, and what follows depends
+on the row:
+
+- It is retired (replaced, undeployed, moderated): a retired place is never
+  bound to a deployment again, so the new place gets a random UUID.
+- It is an active world scene place: world deployments are serialized per
+  world, and a repeated delivery whose place still stands on its parcels
+  updates that place. An active row holding the id is therefore the place
+  after it moved to other parcels; the scene gets a random UUID.
+- It is an active Genesis place in Places: nothing serializes Genesis
+  deliveries there, so this is a repeated or concurrent delivery, and nothing
+  is written. A node derives Genesis places in one pass per catalogue and
+  gives an id to one scene only.
+
+A random id is the case in which the two services can disagree, and they then
+reconcile as they do for the ids that predate this decision.
 
 ## Consequences
 

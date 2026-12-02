@@ -85,9 +85,11 @@ pub async fn assign(
     .execute(&mut *conn)
     .await?;
     // A new identity is the one Places derives for the same deployment. An
-    // identity already on record under that id is a retired incarnation of
-    // this entity in this world (it left and came back): a retired identity is
-    // never bound to a deployment again, so that scene gets a random one.
+    // identity already on record under that id was created by this entity in
+    // this world earlier: it moved to other parcels and is still active, or it
+    // was retired. Neither is bound to this deployment (a retired identity
+    // never is again), so the scene gets a random one, as Places does for a
+    // world place whose derived id is taken.
     let derived = super::world_deployment_place_id(world, entity_id);
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM explore.world_scene_place WHERE identity = $1)",
