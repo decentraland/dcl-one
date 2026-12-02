@@ -163,11 +163,14 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
               if (latest) return display(latest)
             }).catch(() => say('Reopen the Shop to check your pending NAME purchase.'))
           }
-          const msg = saved.handoffs.at(-1)?.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
-          ctx.slot.show(op, { step: 'pending', message: msg, check: 'ready' }, { onClose: close, onCheckAgain: check })
+          const last = saved.handoffs.at(-1)!
+          const msg = last.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
+          const view = last.hash ? { step: 'pending' as const, message: msg, nameTransaction: { step: last.step, hash: last.hash } }
+            : { step: 'pending' as const, message: msg, check: 'ready' as const }
+          ctx.slot.show(op, view, { onClose: close, onCheckAgain: check })
         } else if (op.state === 'reviewing') {
           try { await review() } catch {
-            if (active()) ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { onClose: close, onConfirm: cancel })
+            if (active()) ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { onClose: close, onEndCheckout: endCheckout })
           }
         } else if (op.state === 'succeeded') {
           const hash = saved.handoffs.at(-1)!.hash!
@@ -178,24 +181,27 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.' : 'Registration cancelled. Any previous MANA approval may still be active.')
         }
       }
-      function cancel() {
-        if (record && nameState(record) === 'reviewing') {
-          void journal.endApproval(buyer, id).then(publish).then(close).catch(() => say('Reopen the NAME to check the approval.'))
-        } else close()
+      function endCheckout() {
+        if (!active() || confirming || !record || nameState(record) !== 'reviewing') return
+        void journal.endApproval(buyer, id).then(publish).then(close).catch(() => say('Reopen the NAME to check the approval.'))
       }
       async function review() {
         await allowed()
         const [{ balance }, chain] = await Promise.all([terms(buyer, name), readChainId(provider!)])
         if (!active()) return
+        const approved = record && nameState(record) === 'reviewing'
+        const handlers = { onClose: close, ...(approved ? { onEndCheckout: endCheckout } : {}) }
         if (chain !== 1) {
-          ctx.slot.show(op, { step: 'failed', message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }, {
-            onClose: cancel, onSwitchNetwork: () => {
+          const view = approved ? { step: 'nameApproved' as const, name, buyer }
+            : { step: 'failed' as const, message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }
+          ctx.slot.show(op, view, {
+            ...handlers, onSwitchNetwork: () => {
               if (active() && ctx.sender(buyer) === provider) void requestChainSwitch(provider!, 1).then(review).catch(() => say('Switch to Ethereum Mainnet to continue.'))
             }
           })
           return
         }
-        ctx.slot.show(op, { step: 'nameMana', name, buyer, balance }, { onClose: cancel, onConfirm: () => void confirm() })
+        ctx.slot.show(op, { step: 'nameMana', name, buyer, balance }, { ...handlers, onConfirm: () => void confirm() })
       }
       async function report(saved: NameRecord) {
         publish(saved)
@@ -233,8 +239,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           bindings.set(attempt, answer)
           const saved = await bind(answer)
           if (saved) {
+            handed = saved
             publish(saved)
-            await display(await reconcile(saved))
+            await display(saved)
+            const updated = await reconcile(saved)
+            if (updated !== saved) await display(updated)
           }
         } catch (e) {
           if (handed) await display(handed)

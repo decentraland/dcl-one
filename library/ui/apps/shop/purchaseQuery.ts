@@ -33,6 +33,7 @@ import {
   type ShopItemOperation,
   type ShopLine,
   type ShopNamesMode,
+  type ShopNameOperation,
   type ShopOperation
 } from './shopProtocol'
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
@@ -41,29 +42,52 @@ import { inWorldCart } from './cartStore'
 import type { ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
 
+/** Keep terminal evidence if an older status snapshot arrives after an event. */
+export class ObservedNamePurchases {
+  private buyers = new Map<string, Map<string, ShopNameOperation>>()
+
+  observe(op: ShopNameOperation): void {
+    if (op.mode !== 'live' || !op.buyer) return
+    const operations = this.buyers.get(op.buyer) ?? new Map<string, ShopNameOperation>()
+    const previous = operations.get(op.operation)
+    if (!previous || !isTerminal(previous.state)) operations.set(op.operation, op)
+    this.buyers.set(op.buyer, operations)
+  }
+
+  forBuyer(buyer: string | null) {
+    return buyer ? this.buyers.get(buyer)?.values() ?? [] : []
+  }
+}
+
 /**
  * A fresh, buyer-scoped receipt of a durable journal read. A v1 shop.status list from a shell
  * predating the journal cannot answer whether another tab handed a NAME to the wallet.
  */
-export async function nameFallbackStatus(buyer: string | null, label: string, known: Set<string>): Promise<'clear' | 'held' | 'unreadable' | 'registered'> {
+export async function nameFallbackStatus(buyer: string | null, label: string, known: ObservedNamePurchases): Promise<'clear' | 'held' | 'unreadable' | 'registered'> {
   try {
     const reply = await shellRequest<{ v: number; buyer: string | null; operations: unknown[] }>(SHOP_METHODS.nameStatus, {})
     if (reply?.v !== SHOP_PROTOCOL || reply.buyer !== buyer || !Array.isArray(reply.operations)) return 'unreadable'
-    const missing = new Set(known)
-    const active: string[] = []
-    let registered = false
+    const present = new Set<string>()
+    const journal: ShopNameOperation[] = []
     for (const raw of reply.operations) {
       if (raw === null || typeof raw !== 'object') return 'unreadable'
       const op = parseOperationEvent({ ...raw, type: SHOP_EVENT })
       if (!op || op.buyer !== buyer || !op.name || op.mode !== 'live') return 'unreadable'
-      missing.delete(op.operation)
-      if (!isTerminal(op.state)) active.push(op.operation)
+      if (!buyer || present.has(op.operation)) return 'unreadable'
+      journal.push(op)
+      present.add(op.operation)
+    }
+    for (const op of journal) known.observe(op)
+    let active = false
+    let registered = false
+    for (const op of known.forBuyer(buyer)) {
+      if (!isTerminal(op.state)) {
+        if (!present.has(op.operation)) return 'unreadable'
+        active = true
+      }
       if (op.state === 'succeeded' && op.name.toLowerCase() === label.toLowerCase()) registered = true
     }
-    if (missing.size) return 'unreadable'
-    known.clear()
-    active.forEach(id => known.add(id))
-    if (active.length) return 'held'
+    if (active) return 'held'
     return registered ? 'registered' : 'clear'
   } catch {
     return 'unreadable'
@@ -165,6 +189,7 @@ function failedOpening(e: unknown, what: string, capabilities: ShopCapabilities 
 
 /** What the page does as a NAME's purchase ends. */
 export interface ShopNameActions {
+  observed?: ObservedNamePurchases
   /** A simulated NAME's PREVIEW ON AVATAR, by `buyer`: show it over the avatar here, saving nothing. */
   onPreviewName?(name: string, buyer: string | null): void
 }
@@ -312,6 +337,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     }
     const act = (op: ShopOperation): void => {
       if (op.name !== undefined) {
+        nameActions.current.observed?.observe(op)
         // A NAME's: no items left the cart or the listings, and a simulation spent nothing.
         if (op.mode === 'live' && op.state === 'succeeded' && once(`${op.operation}:succeeded`)) {
           void queryClient.invalidateQueries({ queryKey: ['shop', 'names', 'availability', 1, op.name.toLowerCase()] })
@@ -339,6 +365,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
           if (!parsed) continue
           for (const key of outcomes(parsed)) done.add(key)
           if (parsed.name === undefined) leaveCart(parsed)
+          else nameActions.current.observed?.observe(parsed)
         }
       })
       .catch(() => {})

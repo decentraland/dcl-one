@@ -91,7 +91,7 @@ import { createManaFlow, MANA_BALANCE_TIMEOUT_MS } from './manaFlow'
 import { seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@ui/shop/checkout/purchase/splitEvidence'
 import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
-import { nameSnapshot } from './nameManaJournal'
+import { nameSnapshot, type NameStep } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
 import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
 import { hostApiOptions } from '@ui/shop/api/host'
@@ -117,11 +117,13 @@ type WithItems<S> = S extends { items: ShopPurchaseItem[] } ? Omit<S, 'items'> &
 export type ShellPurchaseView = WithItems<ShopPurchaseStep>
   | { step: 'nameMana'; name: string; buyer: string; balance: bigint; result?: undefined }
   | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
+  | { step: 'pending'; message: string; nameTransaction: { step: NameStep; hash: string } }
   | { step: 'nameApproved'; name: string; buyer: string }
 
 export interface ShellPurchaseHandlers {
   onClose: () => void
   onConfirm?: () => void
+  onEndCheckout?: () => void
   onBuyCredits?: () => void
   onBackpack?: () => void
   /** A simulated NAME's success: see it over the avatar. */

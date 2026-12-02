@@ -43,7 +43,7 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { tryOnUrn, webNameOfferUrl, webNameTokenUrl, webNameUrl, webOutfitUrl, webShopUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
-import { nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, SelectedItemPanel, ShopCard } from './ShopItems'
 import { Button, EmptyState, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
@@ -206,10 +206,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The answer is the login's: another login (a logout, then another account) asks again, so neither its buyer nor
   // its Marketplace answer outlives the account it was for.
   const loginAddress = profile.data?.address?.toLowerCase() ?? null
-  const nameClaimSession = useRef({ buyer: loginAddress, known: new Set<string>() })
-  if (nameClaimSession.current.buyer !== loginAddress) {
-    nameClaimSession.current = { buyer: loginAddress, known: new Set<string>() }
-  }
+  const journalBuyer = profile.data?.isGuest === true ? null : loginAddress ?? undefined
+  const [observedNames] = useState(() => new ObservedNamePurchases())
+  const nameClaimSession = useRef({ buyer: journalBuyer })
+  if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
   useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
@@ -269,7 +269,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName })
+  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName, observed: observedNames })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
   const cart = useInWorldCart(capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null))
   // Escape or the cart's X closes it, the focus back on the cart button; a press anywhere else closes it
@@ -558,7 +558,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const session = nameClaimSession.current
     const clear = async (): Promise<boolean> => {
       if (nameClaimSession.current !== session) return false
-      const status = await nameFallbackStatus(session.buyer, name, session.known)
+      const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
       if (nameClaimSession.current !== session) return false
       if (status === 'clear') return true
       if (status === 'held') {

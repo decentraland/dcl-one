@@ -27,6 +27,7 @@ import { webNameUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import type { Profile } from '@explorer-core/engine/protocol'
+import * as hudDesign from '@hud/design'
 import { PopupHost, resetPopups, ToastHost } from '@hud/design'
 import { fakeProfileState } from '@hud/test/harness'
 
@@ -81,10 +82,10 @@ function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: n
   })
 }
 
-function renderShop() {
+function renderShop(profile: Profile = ME) {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
-    profile: fakeProfileState({ data: ME }),
+    profile: fakeProfileState({ data: profile }),
     onNavigate: vi.fn(),
     setEngineViewport: vi.fn(),
     equipped: [],
@@ -164,6 +165,81 @@ describe('CLAIM NAME in the web shell', () => {
       expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
       expect(open).not.toHaveBeenCalled()
     } finally { localStorage.clear() }
+  })
+
+  const pending = { v: 1, buyer: BUYER, name: 'Carolo', mode: 'live', items: [], state: 'pending', operation: 'n1' }
+  const refreshMessage = 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
+
+  it.each(['shop.status', 'event', 'event during journal read'])('keeps a missing pending NAME from %s until that operation is terminal', async source => {
+    serve()
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    let resolve!: (reply: unknown) => void
+    const read = vi.fn(() => Promise.resolve<unknown>({ v: 1, buyer: BUYER, operations: [] }))
+    if (source === 'event during journal read') read.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    answerShell(undefined, { status: source === 'shop.status' ? [pending] : [], readJournal: read })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await waitFor(() => expect(shell.handlers.has(SHOP_EVENT)).toBe(true))
+    if (source === 'event') nameEvent(pending)
+    await claimName()
+    if (source === 'event during journal read') {
+      await waitFor(() => expect(read).toHaveBeenCalled())
+      nameEvent(pending)
+      await act(async () => resolve({ v: 1, buyer: BUYER, operations: [] }))
+    }
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(refreshMessage))
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    expect(buyNameCalls()).toHaveLength(0)
+    notice.mockClear()
+    nameEvent({ ...pending, operation: 'different', state: 'failed' })
+    nameEvent({ ...pending, buyer: CONTRACT, state: 'cancelled' })
+    await userEvent.click(claim())
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(refreshMessage))
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+    nameEvent({ ...pending, state: 'cancelled' })
+    // An older pending snapshot cannot undo affirmative terminal evidence.
+    nameEvent(pending)
+    await userEvent.click(claim())
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CANCEL' }))
+  })
+
+  it('blocks Continue if the HUD learns of a pending NAME after opening the fallback dialog', async () => {
+    serve()
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    answerShell()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await claimName()
+    const dialog = await screen.findByRole('dialog')
+    nameEvent(pending)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    await waitFor(() => expect(notice).toHaveBeenCalledWith(refreshMessage))
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { guest: true, legacyJournal: false, allowed: true },
+    { guest: false, legacyJournal: false, allowed: false },
+    { guest: true, legacyJournal: true, allowed: false }
+  ])('checks the null-buyer response for an addressed profile (guest $guest, legacy reader $legacyJournal)', async ({ guest, legacyJournal, allowed }) => {
+    serve()
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    answerShell(undefined, { legacyJournal, readJournal: async () => ({ v: 1, buyer: null, operations: [] }) })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop({ ...ME, isGuest: guest })
+    await claimName()
+    if (allowed) {
+      const dialog = await screen.findByRole('dialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+      expect(open).toHaveBeenCalledWith(webNameUrl('Carolo'), '_blank', 'noopener')
+    } else {
+      await waitFor(() => expect(notice).toHaveBeenCalledWith(refreshMessage))
+      expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+      expect(open).not.toHaveBeenCalled()
+    }
   })
 
   it('discards the preceding buyer’s journal response if they switch accounts during Claim', async () => {

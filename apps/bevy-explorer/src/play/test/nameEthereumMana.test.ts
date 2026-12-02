@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { createShopOverlay } from '../shell/shop/overlay'
 import { encodeAbiParameters, encodeEventTopics, parseAbiItem, toHex } from 'viem'
 import { fetchBannedNames } from '@shop/names/api'
 import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_WEI, nameTokenIdOf } from '@shop/names/name'
 import { nameManaCalls } from '@shop/names/mana'
-import { createDialogSlot } from '../shell/shop/purchase'
+import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
 import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
 import { nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
-import { nameManaJournal, type NameRecord } from '../shell/shop/nameManaJournal'
+import { nameManaJournal, nameSnapshot, type NameRecord } from '../shell/shop/nameManaJournal'
 
 const buyer = '0x1111111111111111111111111111111111111111'
 const other = '0x2222222222222222222222222222222222222222'
@@ -118,7 +120,7 @@ describe('mainnet NAME registration', () => {
     await expect(fetchBannedNames({ base: '', strict: true, transport: async () => ({ status: 200, body: JSON.stringify({ data }) }) })).rejects.toThrow()
   })
 
-  const setup = (kind: 'direct' | 'safe' | 'bundler' | 'generic', code = '0x') => {
+  const setup = (kind: 'direct' | 'safe' | 'bundler' | 'generic', code = '0x', ui: ShellShopUi = { show: vi.fn(), hide: vi.fn() }) => {
     const provider = { request: vi.fn(async ({ method }: { method: string }) => {
       if (method === 'eth_accounts') return [buyer]
       if (method === 'eth_chainId') return '0x1'
@@ -126,7 +128,7 @@ describe('mainnet NAME registration', () => {
       throw Error(method)
     }) }
     const db = storage(), locks = lockManager()
-    const slot = createDialogSlot({ show: vi.fn(), hide: vi.fn() })
+    const slot = createDialogSlot(ui)
     const ctx = { session: () => session, sender: () => kind === 'direct' ? provider : null,
       enabled: () => true, balance: async () => 0n, code: async () => code, refresh: async () => {}, locks: () => locks,
       storage: () => db, slot, busy: () => false, post: vi.fn(), id: () => crypto.randomUUID(), now: Date.now }
@@ -140,6 +142,79 @@ describe('mainnet NAME registration', () => {
     expect(await rail.eligible()).toBe(false)
     await expect(rail.buy(request)).rejects.toThrow()
     expect(provider.request).not.toHaveBeenCalled()
+  })
+
+  it.each(['review', 'switch network', 'unavailable'])('preserves the approved allowance on Escape from %s and resumes the same NAME', async view => {
+    const ui = createShopOverlay(vi.fn())
+    const { rail, ctx, slot, provider, terms } = setup('direct', '0x', ui)
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const approved = input(request.name)
+    await journal.handoff(approved, async () => 'approve')
+    await journal.update(buyer, approved.id, approved.attempt, { hash })
+    await journal.update(buyer, approved.id, approved.attempt, { hash, outcome: 'confirmed' })
+    const direct = provider.request.getMockImplementation()!
+    if (view === 'switch network') provider.request.mockImplementation(req => req.method === 'eth_chainId' ? Promise.resolve('0x89') : direct(req))
+    ctx.enabled = () => view !== 'unavailable'
+    terms.mockResolvedValue({ allowance: NAME_PRICE_WEI, balance: NAME_PRICE_WEI })
+    try {
+      await act(async () => { await rail.buy(request) })
+      const dialog = screen.getByRole('dialog')
+      if (view === 'switch network') expect(within(dialog).getByRole('button', { name: 'Switch to Ethereum Mainnet' })).toBeVisible()
+      expect(within(dialog).getByText(/approval may remain active/)).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'End checkout' })).toBeVisible()
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(slot.open()).toBe(false)
+      expect((await journal.read(buyer))[0].ended).toBe(false)
+      await expect(journal.handoff(input('Another'), async () => 'register')).rejects.toThrow()
+      ctx.enabled = () => true
+      provider.request.mockImplementation(direct)
+      await act(async () => { expect((await rail.buy({ ...request, name: 'Another' })).operation).toBe(approved.id) })
+      expect(screen.getByText('Register MiXed.dcl.eth')).toBeVisible()
+      await act(async () => { slot.shown()!.handlers.onConfirm!() })
+      await waitFor(() => expect(provider.request).toHaveBeenCalledWith({ method: 'eth_sendTransaction', params: [{ from: buyer, ...nameManaCalls(1, request.name, buyer).register }] }))
+      expect((await journal.read(buyer))[0].handoffs.map(h => h.step)).toEqual(['approve', 'register'])
+      expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+    } finally { await act(async () => ui.hide()) }
+  })
+
+  it('releases the shared allowance hold through the explicit End checkout action', async () => {
+    const ui = createShopOverlay(vi.fn())
+    const { rail, ctx } = setup('direct', '0x', ui)
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const approved = input(request.name)
+    await journal.handoff(approved, async () => 'approve')
+    await journal.update(buyer, approved.id, approved.attempt, { hash })
+    await journal.update(buyer, approved.id, approved.attempt, { hash, outcome: 'confirmed' })
+    try {
+      await act(async () => { await rail.buy(request) })
+      const end = screen.getByRole('button', { name: 'End checkout' })
+      await waitFor(() => expect(end).not.toHaveAttribute('aria-disabled', 'true'))
+      await act(async () => { fireEvent.click(end) })
+      expect((await journal.read(buyer))[0].ended).toBe(true)
+      await expect(journal.handoff(input('Another'), async () => 'register')).resolves.toMatchObject({ name: 'Another' })
+    } finally { await act(async () => ui.hide()) }
+  })
+
+  it.each(['approve', 'register'] as const)('shows a phase-labelled %s link only when the original wallet answer binds a hash', async step => {
+    const ui = createShopOverlay(vi.fn())
+    const { rail, slot, provider, terms } = setup('direct', '0x', ui)
+    terms.mockResolvedValue({ allowance: step === 'approve' ? 0n : NAME_PRICE_WEI, balance: NAME_PRICE_WEI })
+    const direct = provider.request.getMockImplementation()!
+    let bind!: (value: string) => void
+    const wallet = new Promise<string>(resolve => { bind = resolve })
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? wallet : direct(req))
+    try {
+      await act(async () => { await rail.buy(request); slot.shown()!.handlers.onConfirm!() })
+      expect(within(screen.getByRole('dialog')).queryByRole('link')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeVisible()
+      await act(async () => bind(hash))
+      const label = step === 'approve' ? /approval transaction on etherscan/i : /registration transaction on etherscan/i
+      expect(within(screen.getByRole('dialog')).getByRole('link', { name: label })).toHaveAttribute('href', 'https://etherscan.io/tx/' + hash)
+      await act(async () => { slot.shown()!.handlers.onClose(); await rail.buy(request) })
+      expect(within(screen.getByRole('dialog')).getByRole('link', { name: label })).toHaveAttribute('href', 'https://etherscan.io/tx/' + hash)
+      const [record] = await rail.status(session)
+      expect(nameSnapshot(record).txHash).toBe(step === 'approve' ? undefined : hash)
+    } finally { await act(async () => ui.hide()) }
   })
 
   it('keeps the original approval handler alive after close, a change of buyer, and a flag rollback', async () => {
