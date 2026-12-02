@@ -1,8 +1,9 @@
-//! The stored relayer nonce (`shop.relayer_nonces`): a node answering a stale `pending` count
-//! does not hand out a nonce already sent, a gap a lost send left is filled once the window
-//! passes (unless the node still holds the stored transaction), what is not sent takes no nonce,
-//! a send outlives its dropped caller, and a signer without a pool reads the `pending` count
-//! alone.
+//! The stored relayer nonce (`shop.relayer_nonces`, `shop.relayer_sent_nonces`): a node
+//! answering a stale `pending` count does not hand out a nonce already sent, a gap a lost send
+//! left is filled once the window passes (only at a nonce whose stored transaction the node
+//! answers it does not know), what is not sent takes no nonce, a send outlives its dropped
+//! caller, stored sends below the finalized count are pruned, and a signer without a pool reads
+//! the `pending` count alone.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -36,13 +37,15 @@ enum Lookups {
 /// with its hash but reaches no node; while `refuse` is set the node refuses it for funds; while
 /// `fail` is set the send answers an error that says nothing, and the node takes nothing. While
 /// `hold_sends` (or `hold_fees`) is set, a send (or the fee lookup inside signing) waits, and
-/// `held_sends` (or `held_fees`) counts it. Nothing mines.
+/// `held_sends` (or `held_fees`) counts it. Nothing mines, but `finalized` is the count the node
+/// answers for the `finalized` block.
 #[derive(Default)]
 struct Node {
     signed: Mutex<Vec<u64>>,
     accepted: Mutex<BTreeSet<u64>>,
     hashes: Mutex<HashSet<String>>,
     stale: Mutex<Option<u64>>,
+    finalized: Mutex<u64>,
     lookups: Mutex<Lookups>,
     lose: AtomicBool,
     refuse: AtomicBool,
@@ -125,13 +128,11 @@ async fn spawn_node() -> (String, Arc<Node>) {
                     ok(Value::Null)
                 }
             }
-            "eth_getTransactionCount" => {
-                if req["params"][1].as_str() == Some("pending") {
-                    ok(json!(format!("{:#x}", node.pending())))
-                } else {
-                    ok(json!("0x0"))
-                }
-            }
+            "eth_getTransactionCount" => match req["params"][1].as_str() {
+                Some("pending") => ok(json!(format!("{:#x}", node.pending()))),
+                Some("finalized") => ok(json!(format!("{:#x}", *node.finalized.lock().unwrap()))),
+                _ => ok(json!("0x0")),
+            },
             "eth_sendRawTransaction" => {
                 if node.hold_sends.load(SeqCst) {
                     node.held_sends.fetch_add(1, SeqCst);
@@ -249,6 +250,16 @@ async fn age_past_the_window(pool: &PgPool, signer: &DirectSigner) {
     assert_eq!(aged.rows_affected(), 1);
 }
 
+/// Runs `sql` on `signer`'s wallet's stored sends (`$1` the chain, `$2` the address).
+async fn on_the_sends(pool: &PgPool, signer: &DirectSigner, sql: &'static str) {
+    sqlx::query(sql)
+        .bind(i64::try_from(signer.chain_id()).unwrap())
+        .bind(format!("{:#x}", signer.relayer_address()))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// Ends the session holding `signer`'s nonce lock, as the server does to a session idle in a
 /// transaction past its bound; answers how many sessions it ended.
 async fn end_the_nonce_lock_session(pool: &PgPool, signer: &DirectSigner) -> i64 {
@@ -360,39 +371,133 @@ async fn a_count_that_rises_but_stays_below_the_stored_nonce_is_lag() {
     assert_eq!(node.signed(), vec![0, 1, 2, 3]);
 }
 
-/// Past the window, a `pending` count equal to the stored nonce is not filled while the node finds
-/// the stored transaction: it is only slow to mine, or the count came from a backend that has not
-/// seen it. Signing at that nonce would replace a transaction its caller was told went out.
+/// Past the window, a nonce whose stored transaction the node finds is never filled, however
+/// many sends in a row a backend lagging past the window answers the old `pending` count to: the
+/// transaction is only slow to mine, or the count came from a backend that has not seen it.
+/// Signing at that nonce would replace a transaction its caller was told went out. Sends held
+/// past the alert are still passed over.
 #[tokio::test]
 async fn a_stored_transaction_the_node_holds_is_never_filled() {
     let Some((pool, node, a, b)) = twins().await else {
         return;
     };
     send(&a).await.unwrap();
-    age_past_the_window(&pool, &a).await;
     node.stale(Some(0));
-    send(&b).await.unwrap();
-    assert_eq!(node.signed(), vec![0, 1]);
-    assert_eq!(last_nonce(&pool, &a).await, Some(1));
+    for signer in [&b, &a, &b] {
+        age_past_the_window(&pool, &a).await;
+        send(signer).await.unwrap();
+        on_the_sends(
+            &pool,
+            &a,
+            "UPDATE shop.relayer_sent_nonces SET sent_at = sent_at - interval '1 hour' \
+              WHERE chain_id = $1 AND address = $2",
+        )
+        .await;
+    }
+    assert_eq!(node.signed(), vec![0, 1, 2, 3], "no nonce signed twice");
+    assert_eq!(last_nonce(&pool, &a).await, Some(3));
 }
 
-/// Past the window, a stored transaction the node answers an explicit null for, or a lookup that
-/// fails, does not stop the gap fill: the window is the fallback either way, since a lagging
-/// backend answers null too.
+/// A send lost behind one the node holds is still filled once the window passes: the held nonce
+/// is passed over, and the fill goes to the first nonce whose transaction the node does not know.
 #[tokio::test]
-async fn an_absent_or_unclear_stored_transaction_is_filled_after_the_window() {
-    for lookups in [Lookups::Null, Lookups::Error] {
-        let Some((pool, node, a, b)) = twins().await else {
-            return;
-        };
-        *node.lookups.lock().unwrap() = lookups;
-        node.lose.store(true, SeqCst);
+async fn a_gap_behind_a_held_transaction_is_still_filled() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    send(&a).await.unwrap();
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    node.lose.store(false, SeqCst);
+    send(&b).await.unwrap();
+    node.stale(Some(0));
+    age_past_the_window(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(
+        node.signed(),
+        vec![0, 1, 2, 1],
+        "nonce 1 filled, nonce 0 kept"
+    );
+    assert_eq!(last_nonce(&pool, &a).await, Some(2));
+}
+
+/// Past the window, a stored transaction the node answers an explicit null for is filled.
+#[tokio::test]
+async fn an_absent_stored_transaction_is_filled_after_the_window() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    *node.lookups.lock().unwrap() = Lookups::Null;
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    node.lose.store(false, SeqCst);
+    age_past_the_window(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(node.signed(), vec![0, 0]);
+}
+
+/// Past the window, a lookup of the stored transaction that fails fills nothing: the send signs
+/// past the stored nonce, as it does while the window runs.
+#[tokio::test]
+async fn an_unclear_stored_transaction_is_not_filled() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    *node.lookups.lock().unwrap() = Lookups::Error;
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    node.lose.store(false, SeqCst);
+    age_past_the_window(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(node.signed(), vec![0, 1]);
+    *node.lookups.lock().unwrap() = Lookups::Truthful;
+    age_past_the_window(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(node.signed(), vec![0, 1, 0], "filled once the node answers");
+}
+
+/// Past the window, a nonce with no stored send (pruned, or taken by a send this signer did not
+/// make) is not filled: nothing says the node does not hold it.
+#[tokio::test]
+async fn a_nonce_with_no_stored_send_is_not_filled() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    node.lose.store(false, SeqCst);
+    on_the_sends(
+        &pool,
+        &a,
+        "DELETE FROM shop.relayer_sent_nonces WHERE chain_id = $1 AND address = $2",
+    )
+    .await;
+    age_past_the_window(&pool, &a).await;
+    send(&b).await.unwrap();
+    assert_eq!(node.signed(), vec![0, 1]);
+}
+
+/// Every 64 nonces a send reads the finalized count and prunes the wallet's stored sends below
+/// it; the others are kept.
+#[tokio::test]
+async fn stored_sends_below_the_finalized_count_are_pruned() {
+    let Some((pool, node, a, _)) = twins().await else {
+        return;
+    };
+    *node.finalized.lock().unwrap() = 50;
+    for _ in 0..65 {
         send(&a).await.unwrap();
-        node.lose.store(false, SeqCst);
-        age_past_the_window(&pool, &a).await;
-        send(&b).await.unwrap();
-        assert_eq!(node.signed(), vec![0, 0]);
     }
+    let kept: Vec<i64> = sqlx::query_scalar(
+        "SELECT nonce FROM shop.relayer_sent_nonces WHERE chain_id = $1 AND address = $2 \
+         ORDER BY nonce",
+    )
+    .bind(i64::try_from(a.chain_id()).unwrap())
+    .bind(format!("{:#x}", a.relayer_address()))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (50..=64).collect::<Vec<i64>>());
 }
 
 /// A transaction the node refused and does not hold answers not-sent and takes no nonce: the next

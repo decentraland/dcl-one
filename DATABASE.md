@@ -2249,33 +2249,43 @@ address>', 0))`. The lock is held in a transaction of its own, on one connection
 of the shared pool, from the `pending` nonce read through signing, the caller's
 `record` step and `eth_sendRawTransaction`. The transaction sets
 `idle_in_transaction_session_timeout` to 5 minutes, above the critical
-section's worst case, and touches only the wallet's `shop.relayer_nonces` row
-(below). See the [ADR](docs/adr/2026-12-01-relayer-nonce-lock.md).
+section's worst case, and touches only the wallet's `shop.relayer_nonces` and
+`shop.relayer_sent_nonces` rows (below). See the
+[ADR](docs/adr/2026-12-01-relayer-nonce-lock.md).
 
 `shop.relayer_nonces` holds one row per chain and lowercase relayer address
 (primary key `(chain_id, address)`, checked lowercase): `last_nonce`, the
-highest nonce a send was attempted with; `last_tx_hash`, the transaction sent
-at it; `max_pending`, the highest `pending` count read; and `pending_rose_at`,
-the database clock (`clock_timestamp()`) when that count last rose or a send
-was last signed at it. Under the lock the signer reads the `pending` count `p`
-and runs one statement that raises `max_pending`/`pending_rose_at` when
-`p > max_pending` and returns the row. The nonce is `p` with no row or when
-`p > last_nonce`. Otherwise it is `last_nonce + 1` while `pending_rose_at` is
-within `NONCE_GAP_SECS` (120 s) of the database clock. After that, when
-`p = last_nonce` and the node finds `last_tx_hash`, it is still
-`last_nonce + 1`, because that nonce is held. In every other case it is `p`,
-which fills a gap left by a send that reached no node and is logged. An explicit
-null or a failed lookup does not veto the fill, since a lagging backend answers
-null too. After `eth_sendRawTransaction` was attempted, one upsert sets
-`last_nonce` to `GREATEST(last_nonce, nonce)`, with `last_tx_hash` only when
-the nonce is not below it. When the nonce was the `pending` count (a gap fill
-included), it also sets `pending_rose_at` to the clock. A definite not-sent
-answer (an error before the send, a lock session that ended, a node refusal
-answered as not sent) does not advance it. `rebroadcast` writes nothing. Both
-statements run on the lock's transaction, so they commit when the lock is
-released, and a session that ends early loses them with it. The send, the
-upsert and the commit run in a task of their own, so a dropped caller cannot
-roll back a nonce already sent. See the
+highest nonce a send was attempted with; `max_pending`, the highest `pending`
+count read; and `pending_rose_at`, the database clock (`clock_timestamp()`)
+when that count last rose or a send was last signed at it or filled a gap.
+`shop.relayer_sent_nonces` holds, per chain, lowercase relayer address and
+nonce (primary key `(chain_id, address, nonce)`), the transaction a send was
+attempted with there (`tx_hash`) and when (`sent_at`). Under the lock the signer
+reads the `pending` count `p` and runs one statement that raises
+`max_pending`/`pending_rose_at` when `p > max_pending` and returns the row. The
+nonce is `p` with no row or when `p > last_nonce`. Otherwise it is
+`last_nonce + 1` while `pending_rose_at` is within `NONCE_GAP_SECS` (120 s) of
+the database clock. After that the signer reads up to four
+`shop.relayer_sent_nonces` rows from `p` up (one primary-key range read) and
+looks up each transaction in nonce order. It fills the first nonce whose
+transaction the node answers an explicit null for, both the transaction and its
+receipt. It passes over a nonce whose transaction the node finds, and logs an
+error when that transaction was sent more than ten minutes before. It signs
+`last_nonce + 1` when a lookup fails, when a nonce has no row, or when the rows
+it read are all held. After `eth_sendRawTransaction` was attempted, one statement
+upserts the transaction at its nonce in `shop.relayer_sent_nonces` and upserts
+`shop.relayer_nonces`, setting `last_nonce` to `GREATEST(last_nonce, nonce)`.
+When the nonce was the `pending` count or a gap fill, it also sets
+`pending_rose_at` to the clock. Every 64 nonces the same statement deletes the
+wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
+count read just before it. A definite not-sent answer (an error before the
+send, a lock session that ended, a node refusal answered as not sent) writes
+nothing. `rebroadcast` writes nothing. Both statements run on the lock's
+transaction, so they commit when the lock is released, and a session that ends
+early loses them with it. The send, the write and the commit run in a task of
+their own, so a dropped caller cannot roll back a nonce already sent. An
+operator clears a nonce held by a transaction that never mines by sending a
+replacement at that nonce with a higher fee. See the
 [stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
@@ -2283,19 +2293,23 @@ around its send. Under the lock it does not send the recorded bytes when the
 `pending` count has passed their nonce and the node does not know them.
 
 Workload: one lock transaction per relayed, signed or re-sent transaction, with
-one primary-key read-and-update and one upsert of `shop.relayer_nonces` per
-signed send (and, for a fill past the window, one hash lookup of two RPCs); the table holds one row per relayer wallet and chain. Each
+one primary-key read-and-update of `shop.relayer_nonces` and one statement
+writing both tables per signed send. Past the window, a send also reads up to
+four `shop.relayer_sent_nonces` rows and looks up each, two RPCs per lookup. One
+send in 64 also reads the finalized count, one RPC. `shop.relayer_nonces` holds
+one row per relayer wallet and chain. `shop.relayer_sent_nonces` holds the
+wallet's nonces from its finalized count up, plus up to 64 sent since the last
+prune; while the `finalized` read fails it grows by one row per send. Each
 signer has at most one transaction open or waiting per process, because the
 signer's process mutex is taken first. Invariant: processes that share a key and
 read one consistent RPC endpoint never sign two transactions with one nonce on
 one chain, and never re-send a recorded transaction beside another one at its
 nonce. With a load-balanced endpoint whose backends lag one another, the stored
 nonce keeps that invariant while the lag stays under `NONCE_GAP_SECS`, or longer
-when the node finds the stored transaction. It can still fail when a backend
-lags longer and does not find it, or when a process crashes after a send and
-before the lock transaction commits. The
-bootstrap defines `shop.relayer_nonces`; an existing database gains it from
-the object pass, so no step exists. No importer reads or writes it. The
+when the node finds the stored transaction at that nonce. It can still fail when
+a backend lags longer and does not find it, or when a process crashes after a
+send and before the lock transaction commits. The bootstrap defines both tables;
+an existing database gains them from the object pass, so no step exists. No importer reads or writes it. The
 `record` step of any `send_direct_call_recorded` caller runs under the lock and
 writes its claim row through the pool, on a second connection. It must wait on
 no other send of the same signer, so it cannot deadlock against the lock.

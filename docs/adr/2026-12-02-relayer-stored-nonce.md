@@ -31,14 +31,17 @@ one.
 `shop.relayer_nonces` keeps one row per chain and lowercase relayer address:
 
 - `last_nonce`, the highest nonce a send was attempted with;
-- `last_tx_hash`, the transaction sent at `last_nonce`;
 - `max_pending`, the highest `pending` count read for the wallet;
 - `pending_rose_at`, the database clock (`clock_timestamp()`) when that count
   last rose or a send was last signed at it.
 
-The row is read and written only in the nonce lock's transaction, so its writes
-commit when the lock is released. A session that ends early loses them with the
-lock.
+`shop.relayer_sent_nonces` keeps, per chain, relayer address and nonce, the
+transaction a send was attempted with at that nonce (`tx_hash`) and when
+(`sent_at`). A gap fill replaces the row at its nonce.
+
+The rows are read and written only in the nonce lock's transaction, so their
+writes commit when the lock is released. A session that ends early loses them
+with the lock.
 
 Under the lock, with `p` the `pending` count:
 
@@ -47,19 +50,42 @@ Under the lock, with `p` the `pending` count:
 - otherwise, while `pending_rose_at` is within `NONCE_GAP_SECS` (120 s) of the
   database clock, the node is taken as lagging and the nonce is
   `last_nonce + 1`;
-- otherwise, when `p` equals `last_nonce`, the node is asked for
-  `last_tx_hash`. If it finds the transaction (pending or mined), the nonce is
-  held, whether the transaction is slow to mine or the count came from another
-  backend, and the nonce is `last_nonce + 1`;
-- otherwise, the count has not risen for the whole window. The stored nonce is
-  taken as a send that reached no node, and the nonce is `p`, which fills the
-  gap. A warning is logged.
+- otherwise the count has not risen for the whole window, and a gap may be
+  filled. The stored transactions from `p` up are looked up in nonce order, at
+  most four of them (`NONCE_PROBES`, two RPCs each). For each nonce `n`:
+  - when the node answers an explicit null for both the transaction and its
+    receipt (`Lookup::Absent`), `n` is taken as a send that reached no node.
+    The nonce is `n`, which fills the gap, and a warning is logged;
+  - when the node finds the transaction (pending or mined), `n` is held,
+    whether the transaction is slow to mine or the count came from another
+    backend, and the next nonce is tried;
+  - when the lookup fails or its answer is not explicit (`Lookup::Unclear`),
+    or no transaction is stored at `n`, nothing is known, and the nonce is
+    `last_nonce + 1`. A nonce has no stored transaction when its row was
+    pruned below the finalized count, or when a send this signer did not
+    make took it.
+- when every nonce up to `last_nonce` is held, or the four lookups all found
+  their transactions, the nonce is `last_nonce + 1`.
 
-The lookup only vetoes a fill and never makes one sooner. An explicit null or a
-failed lookup leaves the window as the only rule, because a lagging backend
-answers null too. The veto applies only when `p` equals `last_nonce`. With `p`
-below it, the stored transaction waits behind a gap, and vetoing would stall the
-wallet behind it for good.
+A fill therefore needs both the window to pass and the node to answer that it
+does not know the transaction at that nonce. A nonce whose transaction the node
+holds is never filled, however many sends past the window read a stale count,
+so a gap behind it is still filled and only a real conflict blocks. The lookup
+never makes a fill sooner, because a lagging backend answers null too.
+
+A transaction the node holds but never mines keeps the count at or below its
+nonce, and every later transaction waits behind it. When the transaction a send
+passes over was sent more than ten minutes ago (`NONCE_HELD_ALERT_SECS`), the
+signer logs an error naming the nonce and the hash. It also logs an error when,
+ten minutes after the window started, a lookup still fails or a nonce still has
+no stored transaction. The signer never bumps a fee on its own. An operator
+clears a held nonce by sending a replacement transaction at that nonce, with a
+higher fee, from the relayer key. A nonce whose transaction no node holds needs
+nothing: the node answers null for it, and the next send past the window fills
+it. While lookups keep failing, the remedy is a working RPC endpoint; nothing is
+filled until one answers. Deleting a `shop.relayer_sent_nonces` row does not
+make the nonce fillable, because a nonce with no stored transaction is never
+filled.
 
 `last_nonce` advances (`GREATEST`, never back) once `eth_sendRawTransaction`
 was attempted, whatever it answered, including an indeterminate failure. It does
@@ -67,8 +93,14 @@ not advance when the send definitely did not go out: an error before the send,
 a lock session that ended before the send, or a node refusal of a transaction it
 does not hold (answered as not sent). A recorded send advances it once its
 recorded bytes were sent, because a resume re-sends those bytes at that nonce.
-`last_tx_hash` changes only with `last_nonce`; a gap fill below it keeps the
-hash. `rebroadcast` allocates no nonce and writes nothing.
+The same statement stores the transaction at its nonce in
+`shop.relayer_sent_nonces`. Every 64 nonces, a send also reads the wallet's
+`finalized` transaction count and deletes the wallet's rows below it in that
+statement: a finalized nonce cannot be taken again, so its row is never needed.
+A backend that lags answers a lower count and prunes less. The table then holds
+the wallet's nonces from the finalized count up, plus up to 64 sent since the
+last prune. While the `finalized` read fails, nothing is pruned and the rows
+grow by one per send. `rebroadcast` allocates no nonce and writes nothing.
 
 A send signed at the `pending` count also sets `pending_rose_at` to the database
 clock. This includes a gap fill. The window then always runs from the last
@@ -94,9 +126,9 @@ at the `pending` count, as before.
 This narrows the window in which two transactions share a nonce. It does not
 close it. Two transactions can still be signed with one nonce:
 
-- when a backend lags by more than `NONCE_GAP_SECS` and the node also does not
-  find the stored transaction, or the gap fill is below `last_nonce`, so a fill
-  signs a nonce that a send the backend has not seen already holds;
+- when a backend lags by more than `NONCE_GAP_SECS` and the backend asked for
+  the stored transaction has not seen it either, so a fill signs a nonce that a
+  send the backend has not seen already holds;
 - when a process crashes after `eth_sendRawTransaction` and before the lock
   transaction commits. The advanced nonce is then lost and the next send reads
   `pending` alone;
@@ -108,13 +140,18 @@ gap takes one more window, and a gap is filled only by a later send. A shorter
 `NONCE_GAP_SECS` recovers sooner and tolerates less lag. The lookup cannot
 shorten it safely.
 
-Each send runs one more statement under the lock to read the row and one upsert
-after the send, both on the lock's connection and by primary key. A fill past the
-window also looks up one hash, which is two RPCs under the lock. The lock's
-transaction now writes a row. It needs no extra connection. Each send that
-reaches `eth_sendRawTransaction` spawns one task.
+Each send runs one more statement under the lock to read the row and one
+statement after the send that writes both tables, both on the lock's connection
+and by primary key. A send past the window also reads up to four stored
+transactions and looks up each, two RPCs per lookup, under the lock. One send in
+64 also reads the finalized count, one RPC, between the send and the write. The
+table of sent transactions holds the wallet's nonces from its finalized count
+up, plus those sent since the last prune. The lock's transaction needs no
+extra connection. Each send that reaches `eth_sendRawTransaction` spawns one
+task.
 
 New tables reach an existing database through the object pass of
 `catalyst schema migrate`. `db::bootstrap` refuses to start on a database
-without `shop.relayer_nonces`, so the deployment runs `schema migrate` before
-the new binary, as `infra/containers/README.md` requires.
+without `shop.relayer_nonces` or `shop.relayer_sent_nonces`, so the deployment
+runs `schema migrate` before the new binary, as `infra/containers/README.md`
+requires.
