@@ -922,6 +922,38 @@ class SceneExportTests(unittest.TestCase):
              'BevyExplorerUI', '--baseUrl', 'https://cdn.example/pkg/1.0.0/bridge-scene/static/', '--commsAdapter', comms]])
         self.assertTrue((self.source / 'deploy/web/bridge-scene/static/BevyExplorerUI/about').is_file())
 
+    def test_the_bridge_scenes_package_scripts_export_through_this_script(self):
+        # The desktop bundle's export too: its content at /bridge-scene/, checked and cleaned up as
+        # the web's is. `bundle` lints, then runs export-web.
+        tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source/react-web/bridge-scene'
+        scripts = json.loads((tree / 'package.json').read_text())['scripts']
+        comms = 'ws-room:ws-room-service.decentraland.org/rooms/bevy-explorer-ui'
+        self.assertEqual(scripts['bundle'], 'oxlint --deny-warnings src && pnpm run export-web')
+        self.assertEqual(sorted(name for name, script in scripts.items() if comms in script),
+                         ['export-native', 'export-static', 'export-web'])
+        environment = {key: value for key, value in os.environ.items() if key != 'SCENE_BASE_URL'}
+        # pnpm runs these with cmd.exe on Windows; Git Bash's sh would rewrite /bridge-scene/ as a path
+        environment['MSYS2_ARG_CONV_EXCL'] = '*'
+        run = lambda name, **env: subprocess.run(['sh', '-c', scripts[name]], cwd=self.source / 'react-web/bridge-scene',
+                                                 capture_output=True, text=True,
+                                                 env={**environment, 'SDK_CALLS': str(self.calls), **env})
+        for name, destination, base in (('export-native', 'assets/bridge-scene', '/bridge-scene/'),
+                                         ('export-web', 'deploy/web/bridge-scene/static', '../')):
+            with self.subTest(script=name):
+                if self.calls.exists():
+                    self.calls.unlink()
+                result = run(name)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.sdk_calls(), [
+                    ['build', '--production', '--skip-install'],
+                    ['export-static', '--destination', str(self.source / destination), '--realmName', 'BevyExplorerUI',
+                     '--baseUrl', base, '--commsAdapter', comms]])
+                self.assertTrue((self.source / destination / 'BevyExplorerUI/about').is_file())
+        # a realm that names the scene by another content url leaves no native export
+        result = run('export-native', SDK_URN='urn:decentraland:entity:bafkreiscene?=&baseUrl=../')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse((self.source / 'assets/bridge-scene').exists())
+
     def test_an_export_fails_on_lfs_pointers_and_leaves_no_earlier_export(self):
         # The engine would load the earlier export as this build's scene.
         clip = self.source / 'movement-scene/assets/clip.glb'

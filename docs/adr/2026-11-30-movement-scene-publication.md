@@ -24,7 +24,7 @@ same relation to the engine and already ships inside the web and desktop builds:
 
 **The scene ships in the web and desktop builds, as the bridge scene does.** The build exports it
 with `rendering/bevy-explorer/source/scripts/scene-export.mjs` (the scene's `export-web` and
-`export-native` scripts), the script that exports the bridge scene for the web, so the two exports
+`export-native` scripts), the script that exports the bridge scene, so the two scenes' exports
 are made the same way: a production build, then a static realm `MovementScene` whose scene
 content url is relative (`../`), so it resolves beside the realm wherever the realm is served or
 read from. The export fails on a Git LFS pointer anywhere in the scene outside `node_modules` and

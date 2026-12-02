@@ -1,7 +1,7 @@
 // The in-tree scenes' static exports, the one way both are made: a production build of the scene,
 // then a static realm (`sdk-commands export-static`) that a build ships and the engine loads. The
-// bridge scene's `export-static`, `export-web` and `bundle` package scripts and the movement scene's
-// `export-web` and `export-native` run it. In node so they run under any host shell: pnpm runs
+// bridge scene's `export-static`, `export-web` and `export-native` package scripts and the movement
+// scene's `export-web` and `export-native` run it. In node so they run under any host shell: pnpm runs
 // package scripts with cmd.exe on Windows, which has no `rm -rf` or `${SCENE_BASE_URL:-../}`. Lives
 // outside the scenes so their exports never pack it.
 //
