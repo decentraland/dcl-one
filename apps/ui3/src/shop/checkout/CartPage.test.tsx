@@ -8,7 +8,7 @@ import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
-import { batchAuthorization, creatorTrade } from "./fakes";
+import { batchAuthorization, creatorTrade, resaleTrade } from "./fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript, PRIORITY_LINE_COUNT } from "../cart/pictures";
 import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
@@ -282,7 +282,77 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
       expect(demo.wallet.sent).toHaveLength(0);
     });
+
+    /**
+     * MIXED (a store mint and a resale), paid from Confirm or Resume, with the resale's listing replaced at settlement:
+     * the mint's group runs alone and the wallet holds its signature. Only then does the price check that settlement
+     * asked for land, and it finds the resale gone.
+     */
+    async function mintHeldWhileTheStaleResaleRequotes(start: "confirm" | "resume") {
+      onTestFinished(marketplaceOn());
+      let settledStale = false;
+      let landRequote = () => {};
+      const requote = new Promise<void>((r) => (landRequote = r));
+      const { demo } = renderCart(
+        {
+          session: "web3",
+          lines: MIXED,
+          ...(start === "resume" ? { checkout: seededMixed() } : {}),
+          resolvers: {
+            trade: async (line) => {
+              if (line.listing.tradeId !== "trade-resale-1") return null;
+              settledStale = true;
+              return resaleTrade({ id: "trade-resale-2" });
+            },
+          },
+        },
+        (d) => {
+          const read = d.services.fetchOffers!;
+          d.services.fetchOffers = async (ls, signal) => {
+            const offers = await read(ls, signal);
+            if (!settledStale) return offers;
+            await requote;
+            return Object.fromEntries(Object.entries(offers).map(([id, o]) => [id, o && o.asset.token.kind === "item" ? o : null]));
+          };
+        },
+      );
+      demo.wallet.next = "hold";
+      await clickWhenEnabled(start === "resume" ? () => screen.getByTestId("resume-checkout") : confirmButton);
+      await waitFor(() => expect(demo.wallet.requests.some((r) => r.method === "eth_signTypedData_v4")).toBe(true), { timeout: 5000 });
+      await act(async () => landRequote());
+      await within(screen.getByRole("article", { name: "Vintage Jacket" })).findByText("No longer available: sold or removed.");
+      const mint = demo.cart.getSnapshot().lines.find((l) => l.display.name === "Rainbow Hat")!;
+      return { demo, mintId: mint.id };
+    }
+
+    it.each(["confirm", "resume"] as const)("a line settlement leaves out doesn't end the groups that run (%s): the mint is relayed and bought", async (start) => {
+      const { demo } = await mintHeldWhileTheStaleResaleRequotes(start);
+      await release(demo);
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+      await waitFor(() => expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Vintage Jacket"]), { timeout: 5000 });
+    });
+
+    it("a change to the line that still runs ends the confirmation as before: nothing is relayed, and the credit goes back", async () => {
+      const { demo, mintId } = await mintHeldWhileTheStaleResaleRequotes("confirm");
+      act(() => demo.cart.setQuantity(mintId, 2));
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
   });
+
+  /** MIXED's two groups, left failed by an earlier checkout. */
+  function seededMixed(): DemoScenario["checkout"] {
+    return (_lines, cart) => {
+      const session = { kind: "web3", wallet: BOOK.buyer } as const;
+      const offers = [storeMint(session), wearableResale(session)];
+      const part = partitionCart(cart.getSnapshot().lines.map((line, i) => ({ line, offer: offers[i]! })), session);
+      const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+      state.groups = state.groups.map((g) => ({ ...g, status: "failed", attempts: 1, failure: { kind: "rejected", message: "You cancelled the request in your wallet." } }));
+      return state;
+    };
+  }
 
   it("a covered credits cart pays from one Checkout button, and the line has no chooser", async () => {
     renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });

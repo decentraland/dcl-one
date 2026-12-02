@@ -90,6 +90,17 @@ type ReviewedCart = {
   lines: Map<string, { cart: string; priced: string; method: PaymentMethod }>;
 };
 
+/**
+ * Narrows a review to the groups its run buys, keeping the terms recorded at confirmation. A line settlement left out
+ * (stale, sold) is no longer what the buyer is buying: the fresh quote its revalidation brings must not end the groups
+ * that run. Called right after settlement, before the run awaits anything else, so no new quote can land in between.
+ */
+function narrowReview(reviewed: ReviewedCart | null, runnable: CartGroup[]): void {
+  if (!reviewed) return;
+  const kept = new Set(runnable.flatMap((g) => g.lineIds));
+  for (const id of [...reviewed.lines.keys()]) if (!kept.has(id)) reviewed.lines.delete(id);
+}
+
 /** The lines of groups already sent: no longer the review's, followed to the end and removed by the checkout once bought. */
 function sentLines(state: PurchaseState | null): Set<string> {
   return new Set((state?.groups ?? []).filter((g) => g.status === "submitted" || g.status === "pending" || g.status === "confirmed").flatMap((g) => g.lineIds));
@@ -530,6 +541,7 @@ export function useCheckout(
       const resolved = await settle(payableGroups);
       if (!resolved) return;
       const runnable = payableGroups.filter((g) => g.lineIds.every((id) => resolved.has(id)));
+      narrowReview(reviewedCart.current, runnable);
       if (runnable.length === 0) return;
       let existing = services.cart.getSnapshot().checkout;
       if (existing && inProgress(existing)) existing = await releaseAuthorizing(d, existing);
@@ -598,6 +610,8 @@ export function useCheckout(
       const groups = (partition?.groups ?? []).filter((g) => unfinished.some((u) => u.keyId === g.keyId));
       reviewedCart.current = reviewOf(groups);
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
+      // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
+      narrowReview(reviewedCart.current, groups.filter((g) => g.lineIds.every((id) => resolved.has(id))));
       const out = await resumeCheckout(d, state, groups, resolved);
       setResults((prev) => ({ ...prev, ...out }));
       finish(partition?.groups ?? [], out, resolved);
