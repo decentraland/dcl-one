@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::tests::support::{
-    FakeCommittee, FakeRegistry, address, call, registry_index, temp_storage,
+    FakeCommittee, FakeRegistry, address, call, committee_index, temp_storage,
 };
 
 const MANAGER_KEY: &str = "0x9101010101010101010101010101010101010101010101010101010101010101";
@@ -45,7 +45,7 @@ async fn node_with(own: bool) -> Option<Node> {
         denylist.clone(),
         dcl_http::Outbound::for_tests(),
         dcl_http::Outbound::for_tests(),
-        Some(registry_index(&committee, &registry).await),
+        Some(committee_index(&committee).await),
         None,
         std::sync::Arc::default(),
         crate::Settings {
