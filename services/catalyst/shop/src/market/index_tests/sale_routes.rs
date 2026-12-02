@@ -2381,7 +2381,7 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
             ChainNet::Ethereum,
             eth - 1,
             1,
-            recent,
+            day - 2 * 86400,
             "order",
             "order",
             LAND_REGISTRY_MAINNET,
@@ -2394,7 +2394,7 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
             ChainNet::Ethereum,
             eth - 1,
             2,
-            recent,
+            day - 2 * 86400,
             "trade",
             "mint",
             FIRST_COLLECTION,
@@ -2442,6 +2442,12 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
     let count_path = format!("{week}?sortBy=most_sales");
     let alice = json!({"id":ALICE,"sales":4,"earned":"130","uniqueCollectors":2,"collections":3});
     let bob = json!({"id":BOB,"sales":2,"earned":"250","uniqueCollectors":1,"collections":2});
+    // The Ethereum mint counts for the week. The daily result still credits
+    // ALICE and BOB for the Polygon mints CARL signed for them.
+    let (code, daily) = get_json(&app, "/v1/rankings/creators/day?sortBy=most_sales").await;
+    assert_eq!(code, StatusCode::OK, "{daily}");
+    let alice_daily = json!({"id":ALICE,"sales":3,"earned":"120","uniqueCollectors":2,"collections":3});
+    assert_eq!(daily["data"], json!([alice_daily, bob]));
     let (code, counts) = get_json(&app, &count_path).await;
     assert_eq!(code, StatusCode::OK, "{counts}");
     assert_eq!(counts["data"], json!([alice, bob]));
@@ -2522,7 +2528,7 @@ async fn creator_rankings_attribute_delegated_mints_at_the_execution_position() 
         sale_fold::rollups(&mut conn, ChainNet::Matic, &[older, day - 86400])
             .await
             .unwrap();
-        sale_fold::rollups(&mut conn, ChainNet::Ethereum, &[day - 86400])
+        sale_fold::rollups(&mut conn, ChainNet::Ethereum, &[day - 2 * 86400])
             .await
             .unwrap();
     }
