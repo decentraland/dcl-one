@@ -1418,6 +1418,14 @@ async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
         .unwrap();
     let checked = storage.check(HASH).await.unwrap().unwrap();
     assert_eq!(storage.denylist().authority_statement_count(), 1);
+    assert!(
+        !checked.belongs_to(storage.item_files().unwrap()),
+        "a check cannot authorize the other tree"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        storage.denylist(),
+        storage.item_files().unwrap().denylist()
+    ));
     assert_eq!(checked.hash(), HASH);
     assert!(checked.open().await.unwrap().is_some());
     assert_eq!(
