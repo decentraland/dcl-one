@@ -4,7 +4,12 @@ export type LocomotionKey = keyof PBAvatarLocomotionSettings;
 
 type Field = { key: LocomotionKey; label: string; fallback: number };
 
-/** The settings by group, with the explorer defaults the docs list for each. */
+/**
+ * The settings by group, with the default each takes when the scene leaves it unset. Walk, jog,
+ * run, jump and run jump are the Bevy explorer's (`PrimaryUser::default` in
+ * `rendering/bevy-explorer/source/crates/common/src/structs.rs`; `utils.spec.ts` checks they stay
+ * the same); the rest, which that explorer doesn't set, are the documented ones.
+ */
 export const LOCOMOTION_GROUPS: { label: string; unit: string; fields: Field[] }[] = [
   {
     label: 'Speed',

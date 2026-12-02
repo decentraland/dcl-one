@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { WearableCategory } from '../../../lib/logic/wearables';
 import { isSceneWearableCategory } from '../../../lib/logic/wearables';
 import type { WearableItem } from './catalog';
-import { fetchBaseWearables, searchCatalogWearables } from './catalog';
+import { fetchBaseWearables, fitsBodyShape, searchCatalogWearables } from './catalog';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -30,13 +30,16 @@ function errorMessage(error: unknown): string {
 
 /**
  * The wearables of one slot whose name matches `search`, from the scene's files, the base avatars
- * and the published catalog. The catalog is searched on the server, after a pause in typing.
+ * and, once there is something to search for, the published catalog (searched on the server,
+ * after a pause in typing). Base and catalog items keep to those made for `bodyShape`; an empty
+ * `bodyShape` (a player's own) takes every item.
  */
 export function useWearableSearch(
   enabled: boolean,
   category: WearableCategory,
   search: string,
   sceneWearables: readonly WearableItem[],
+  bodyShape: string,
 ): WearableSearch {
   const [allBase, setAllBase] = useState<Remote>({ items: [], loading: true });
   const [catalog, setCatalog] = useState<Remote>({ items: [], loading: true });
@@ -55,13 +58,19 @@ export function useWearableSearch(
     };
   }, [enabled]);
 
+  const term = search.trim();
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !term) {
+      setCatalog({ items: [], loading: false });
+      return;
+    }
     const controller = new AbortController();
     setCatalog(previous => ({ ...previous, loading: true, error: undefined }));
     const timer = setTimeout(() => {
-      searchCatalogWearables(category, search, controller.signal)
-        .then(items => setCatalog({ items, loading: false }))
+      searchCatalogWearables(category, term, controller.signal)
+        .then(items =>
+          setCatalog({ items: items.filter($ => fitsBodyShape($, bodyShape)), loading: false }),
+        )
         .catch(error => {
           if (controller.signal.aborted) return;
           setCatalog({ items: [], loading: false, error: errorMessage(error) });
@@ -71,7 +80,7 @@ export function useWearableSearch(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [enabled, category, search]);
+  }, [enabled, category, term, bodyShape]);
 
   const scene = useMemo(
     () =>
@@ -85,9 +94,11 @@ export function useWearableSearch(
   const base = useMemo(
     () => ({
       ...allBase,
-      items: allBase.items.filter($ => $.category === category && matchesName($, search)),
+      items: allBase.items.filter(
+        $ => $.category === category && fitsBodyShape($, bodyShape) && matchesName($, search),
+      ),
     }),
-    [allBase, category, search],
+    [allBase, category, search, bodyShape],
   );
 
   return { scene, base, catalog };

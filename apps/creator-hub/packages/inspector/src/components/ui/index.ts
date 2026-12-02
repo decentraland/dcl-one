@@ -7,6 +7,7 @@ export { EntityField } from './EntityField';
 export { RangeField } from './RangeField';
 export { HybridField } from './HybridField';
 export { ColorPicker } from './ColorPicker';
+export { ColorPanel, ColorPanelPopover } from './ColorPanel';
 export { ColorField } from './ColorField';
 export { RgbaColorField } from './RgbaColorField';
 export { TextArea } from './TextArea';

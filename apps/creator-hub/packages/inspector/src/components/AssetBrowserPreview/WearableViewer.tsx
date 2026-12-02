@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import type { WearableCategory as SchemaWearableCategory } from '@dcl/schemas';
 
 import type { WearableCategory } from '../../lib/logic/wearables';
-import { BODY_SHAPE_A, BODY_SHAPE_B, getCategoryLabel } from '../../lib/logic/wearables';
+import { BODY_SHAPE_B, getCategoryLabel } from '../../lib/logic/wearables';
+import { BodyShapeToggle } from '../BodyShapeToggle';
 import { toWearableWithBlobs } from '../AssetPreview/utils';
 import { WearablePreview } from '../WearablePreview';
 
@@ -15,11 +16,6 @@ type Props = {
   /** The slot the model's mesh names suggest, for a file whose name gives none. */
   suggestedCategory?: WearableCategory;
 };
-
-const BODY_SHAPES = [
-  { urn: BODY_SHAPE_A, label: 'Body A' },
-  { urn: BODY_SHAPE_B, label: 'Body B' },
-] as const;
 
 /** A wearable file on the default avatar, on either body shape. */
 export function WearableViewer({ file, category, suggestedCategory }: Props) {
@@ -40,23 +36,11 @@ export function WearableViewer({ file, category, suggestedCategory }: Props) {
         disableBackground
         wheelZoom={2}
       />
-      <div
+      <BodyShapeToggle
         className={styles.bodies}
-        role="group"
-        aria-label="Body shape"
-      >
-        {BODY_SHAPES.map(option => (
-          <button
-            key={option.urn}
-            type="button"
-            className={styles.body}
-            aria-pressed={bodyShape === option.urn}
-            onClick={() => setBodyShape(option.urn)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+        value={bodyShape}
+        onChange={setBodyShape}
+      />
       <span className={styles.badge}>
         {category
           ? `Wearable · ${getCategoryLabel(category)}`

@@ -134,6 +134,11 @@ const SingleEntityInspector = withSdk<{ entity: Entity | null }>(({ sdk, entity 
     () => [
       { name: sdk.components.GltfContainer.componentName, component: GltfInspector },
       { name: sdk.components.Placeholder.componentName, component: PlaceholderInspector },
+      // What the entity looks like comes first: an NPC smart item shows its avatar before its script.
+      {
+        name: sdk.components.AvatarShape.componentName,
+        component: AvatarShapeInspector,
+      },
       { name: sdk.components.Script.componentName, component: ScriptInspector },
       {
         name: sdk.components.VisibilityComponent.componentName,
@@ -219,10 +224,6 @@ const SingleEntityInspector = withSdk<{ entity: Entity | null }>(({ sdk, entity 
       {
         name: sdk.components.VirtualCamera.componentName,
         component: VirtualCameraInspector,
-      },
-      {
-        name: sdk.components.AvatarShape.componentName,
-        component: AvatarShapeInspector,
       },
       {
         name: sdk.components.AvatarModifierArea.componentName,

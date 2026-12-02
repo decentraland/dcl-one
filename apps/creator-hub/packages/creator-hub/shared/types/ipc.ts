@@ -96,7 +96,11 @@ export type BevyRealmSupervisionEvent =
 // project arrive; filter by `path`. Shared for the same reason as the events above.
 export const PROJECT_ASSETS_CHANGED_EVENT = 'project.assetsChanged';
 
-export type ProjectAssetsChangedEvent = { path: string };
+export type ProjectAssetsChangedEvent = {
+  path: string;
+  /** The changed catalog files since the last event, relative to `path` and `/`-separated. */
+  files?: string[];
+};
 
 // Scene-graph mutation ops (AI assistant, Phase 2) run in the inspector iframe via its
 // SceneRpc. Main pushes an op request over this channel; the renderer routes it to the

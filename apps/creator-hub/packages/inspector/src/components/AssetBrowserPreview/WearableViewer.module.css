@@ -12,38 +12,7 @@
   position: absolute;
   top: 8px;
   left: 8px;
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--shape-borderRadiusMedium);
-  background: var(--palette-blackTransparent-blurry);
-}
-
-.body {
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--r-control);
-  background: transparent;
-  color: var(--sub-text);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.body:hover {
-  background: var(--hover-row);
-}
-
-.body[aria-pressed="true"] {
-  background: var(--selected-item);
-  color: var(--title);
-  font-weight: 600;
-}
-
-.body:focus-visible {
-  outline: 1px solid var(--focus-ring-color);
-  outline-offset: -1px;
+  width: 72px;
 }
 
 .badge {

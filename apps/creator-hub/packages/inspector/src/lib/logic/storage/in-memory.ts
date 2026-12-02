@@ -21,6 +21,13 @@ export function createInMemoryStorage(initialFs: Record<string, Buffer> = {}): S
       }
       return content;
     },
+    async readFileRange(path: string, offset: number, length: number) {
+      const content = storage.get(path);
+      if (!content) {
+        throw new Error(`File ${path} doesn't exists`);
+      }
+      return content.subarray(offset, offset + length);
+    },
     async delete(path: string) {
       storage.delete(path);
     },

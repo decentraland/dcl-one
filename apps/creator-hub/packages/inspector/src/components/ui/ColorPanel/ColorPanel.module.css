@@ -1,0 +1,136 @@
+/* Figma `ColourPanel`: Onix, a White 10 border, radius 12, the overlay elevation. The panel is
+   193 wide; the square takes what the sliders and the values leave of its 296px. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 193px;
+  padding: 12px 11px;
+  box-sizing: border-box;
+  background: var(--palette-neutral-onyx);
+  border: 1px solid var(--white-10);
+  border-radius: var(--shape-borderRadiusLarge);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(12.5px);
+  user-select: none;
+}
+
+.panel :global(.react-colorful) {
+  width: 100%;
+  height: 202px;
+  gap: 12px;
+}
+
+.panel[data-alpha] :global(.react-colorful) {
+  height: 234px;
+}
+
+.panel :global(.react-colorful__saturation) {
+  border-bottom: none;
+  border-radius: var(--r-control);
+}
+
+.panel :global(.react-colorful__hue),
+.panel :global(.react-colorful__alpha),
+.panel :global(.react-colorful__last-control) {
+  height: 20px;
+  border-radius: var(--r-pill);
+}
+
+.panel :global(.react-colorful__alpha-gradient) {
+  border-radius: var(--r-pill);
+}
+
+/* The handle: a Snow ring around the colour it points at. */
+.panel :global(.react-colorful__pointer) {
+  width: 24px;
+  height: 24px;
+  border: 3px solid var(--palette-neutral-softWhite);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
+}
+
+.panel :global(.react-colorful__saturation-pointer) {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+}
+
+.panel :global(.react-colorful__interactive):focus-visible :global(.react-colorful__pointer) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* The values: hex and opacity on Pale Black, side by side with a 1px seam. */
+.values {
+  display: flex;
+  gap: 1px;
+  border-radius: var(--r-control);
+  overflow: hidden;
+}
+
+.hex,
+.alpha {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  background: var(--gray-0);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.hex {
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.alpha {
+  flex: 0 0 auto;
+  padding: 0 4px 0 8px;
+  color: var(--palette-neutral-gray4);
+}
+
+.values input {
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--palette-neutral-softWhite);
+  font: inherit;
+  text-transform: uppercase;
+}
+
+.alpha input {
+  width: 3ch;
+  text-align: right;
+  color: inherit;
+}
+
+.values label:focus-within {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+}
+
+.swatch {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--palette-whiteTransparent-soft);
+  border-radius: 4px;
+}
+
+.popover {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}

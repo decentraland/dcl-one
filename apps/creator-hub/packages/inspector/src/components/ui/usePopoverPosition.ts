@@ -9,6 +9,11 @@ interface PopoverPositionOptions {
   width?: number;
   /** Which popover edge lines up with the same edge of the anchor. */
   align?: 'left' | 'right';
+  /**
+   * `bottom` (the default) opens below the anchor, or above it when clipped. `left` opens beside
+   * it, on its left (on its right when there is no room), centred on it vertically.
+   */
+  side?: 'bottom' | 'left';
   gap?: number;
 }
 
@@ -24,6 +29,7 @@ export function usePopoverPosition({
   onDismiss,
   width,
   align = 'left',
+  side = 'bottom',
   gap = 4,
 }: PopoverPositionOptions): { top: number; left: number } {
   const [pos, setPos] = useState({ top: 0, left: 0 });
@@ -42,6 +48,15 @@ export function usePopoverPosition({
       const box = popover?.getBoundingClientRect();
 
       const w = width ?? box?.width ?? 0;
+      if (side === 'left') {
+        const height = box?.height ?? 0;
+        const onLeft = a.left - gap - w;
+        const left = onLeft >= gap ? onLeft : Math.min(a.right + gap, window.innerWidth - w - gap);
+        const centred = a.top + a.height / 2 - height / 2;
+        const top = Math.max(gap, Math.min(centred, window.innerHeight - height - gap));
+        setPos({ top, left: Math.max(gap, left) });
+        return;
+      }
       const anchored = align === 'right' ? a.right - w : a.left;
       const left = Math.max(gap, Math.min(anchored, window.innerWidth - w - gap));
 
@@ -75,7 +90,7 @@ export function usePopoverPosition({
       window.removeEventListener('resize', place);
       document.removeEventListener('mousedown', onDoc);
     };
-  }, [open, anchorRef, popoverRef, width, align, gap]);
+  }, [open, anchorRef, popoverRef, width, align, side, gap]);
 
   return pos;
 }

@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { FileSystemInterface } from '../types';
 import { createInMemoryStorage } from '../../logic/storage/in-memory';
 import { createFileSystemInterface } from '../../logic/file-system-interface';
-import { getFilesInDirectory } from './fs-utils';
+import { getFilesInDirectory, readFileRange } from './fs-utils';
 
 describe('fs-utils', () => {
   describe('shouldIgnore patterns', () => {
@@ -455,6 +455,47 @@ describe('fs-utils', () => {
       const result = await getFilesInDirectory(fs, '', accumulator, true, []);
       expect(result).toBe(accumulator);
       expect(accumulator).toHaveLength(6);
+    });
+  });
+});
+
+describe('readFileRange', () => {
+  const file = Buffer.from('0123456789');
+
+  describe('when the file system reads ranges', () => {
+    it('should read only the range, not the whole file', async () => {
+      const range = vi.fn(async () => Buffer.from('234'));
+      const fs: FileSystemInterface = {
+        ...createFileSystemInterface(createInMemoryStorage({ 'model.glb': file })),
+        readFileRange: range,
+      };
+      const readFile = vi.spyOn(fs, 'readFile');
+
+      expect(await readFileRange(fs, 'model.glb', 2, 3)).toEqual(Buffer.from('234'));
+      expect(range).toHaveBeenCalledWith('model.glb', 2, 3);
+      expect(readFile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the file system has no range read', () => {
+    it('should read the whole file and return the range', async () => {
+      const fs: FileSystemInterface = {
+        ...createFileSystemInterface(createInMemoryStorage({ 'model.glb': file })),
+        readFileRange: undefined,
+      };
+
+      expect(await readFileRange(fs, 'model.glb', 8, 100)).toEqual(Buffer.from('89'));
+    });
+  });
+
+  describe('when the range read fails, as with a storage bridge that predates it', () => {
+    it('should fall back to reading the whole file', async () => {
+      const fs: FileSystemInterface = {
+        ...createFileSystemInterface(createInMemoryStorage({ 'model.glb': file })),
+        readFileRange: () => Promise.reject(new Error('Method "read_file_range" not implemented')),
+      };
+
+      expect(await readFileRange(fs, 'model.glb', 0, 4)).toEqual(Buffer.from('0123'));
     });
   });
 });

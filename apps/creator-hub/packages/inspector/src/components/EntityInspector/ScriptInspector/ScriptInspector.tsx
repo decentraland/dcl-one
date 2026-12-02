@@ -54,6 +54,7 @@ const EVENT_LABEL: Record<string, string> = {
   enter: 'When a player enters…',
   exit: 'When a player leaves…',
   click: 'When clicked…',
+  approach: 'When approaching…',
   open: 'When it opens…',
   close: 'When it closes…',
   activate: 'When activated…',
@@ -65,6 +66,7 @@ const EVENT_CLAUSE: Record<string, (name: string) => string> = {
   enter: n => `when a player enters ${n}`,
   exit: n => `when a player leaves ${n}`,
   click: n => `when ${n} is clicked`,
+  approach: n => `when a player approaches ${n}`,
   open: n => `when ${n} opens`,
   close: n => `when ${n} closes`,
   activate: n => `when ${n} is activated`,
@@ -72,7 +74,7 @@ const EVENT_CLAUSE: Record<string, (name: string) => string> = {
   toggle: n => `when ${n} is toggled`,
   unlock: n => `when ${n} is unlocked`,
 };
-const ACTION_CHIPS = ['Play a sound', 'Show a message', 'Score points'];
+const ACTION_CHIPS = ['Play a sound', 'Show a message', 'Start quest'];
 
 const eventLabel = (event: string): string => EVENT_LABEL[event] ?? `When ${event}…`;
 const eventClause = (event: string, name: string): string =>

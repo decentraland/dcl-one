@@ -25,7 +25,7 @@ export type WearableCategory =
   | 'feet'
   | 'skin';
 
-export type WearableCategoryGroup = 'head' | 'face' | 'body';
+export type WearableCategoryGroup = 'head' | 'body' | 'accessories';
 
 export type WearableCategoryInfo = {
   id: WearableCategory;
@@ -33,31 +33,31 @@ export type WearableCategoryInfo = {
   group: WearableCategoryGroup;
 };
 
-/** Every slot, in the order the avatar editor shows them. */
+/** Every slot, grouped and in the order the AvatarShape panel lists them. */
 export const WEARABLE_CATEGORIES: readonly WearableCategoryInfo[] = [
-  { id: 'helmet', label: 'Helmet', group: 'head' },
-  { id: 'hat', label: 'Hat', group: 'head' },
-  { id: 'mask', label: 'Mask', group: 'head' },
-  { id: 'eyewear', label: 'Eyewear', group: 'head' },
-  { id: 'earring', label: 'Earring', group: 'head' },
-  { id: 'tiara', label: 'Tiara', group: 'head' },
-  { id: 'top_head', label: 'Top head', group: 'head' },
   { id: 'hair', label: 'Hair', group: 'head' },
-  { id: 'eyes', label: 'Eyes', group: 'face' },
-  { id: 'eyebrows', label: 'Eyebrows', group: 'face' },
-  { id: 'mouth', label: 'Mouth', group: 'face' },
-  { id: 'facial_hair', label: 'Facial hair', group: 'face' },
-  { id: 'upper_body', label: 'Upper body', group: 'body' },
-  { id: 'hands_wear', label: 'Hands', group: 'body' },
-  { id: 'lower_body', label: 'Lower body', group: 'body' },
+  { id: 'eyebrows', label: 'Eyebrows', group: 'head' },
+  { id: 'eyes', label: 'Eyes', group: 'head' },
+  { id: 'mouth', label: 'Mouth', group: 'head' },
+  { id: 'facial_hair', label: 'Facial Hair', group: 'head' },
+  { id: 'upper_body', label: 'Upper Body', group: 'body' },
+  { id: 'lower_body', label: 'Lower Body', group: 'body' },
   { id: 'feet', label: 'Feet', group: 'body' },
+  { id: 'hands_wear', label: 'Hands', group: 'body' },
   { id: 'skin', label: 'Skin', group: 'body' },
+  { id: 'hat', label: 'Hat', group: 'accessories' },
+  { id: 'eyewear', label: 'Eyewear', group: 'accessories' },
+  { id: 'earring', label: 'Earring', group: 'accessories' },
+  { id: 'mask', label: 'Mask', group: 'accessories' },
+  { id: 'tiara', label: 'Tiara', group: 'accessories' },
+  { id: 'helmet', label: 'Helmet', group: 'accessories' },
+  { id: 'top_head', label: 'Top Head', group: 'accessories' },
 ];
 
 export const WEARABLE_CATEGORY_GROUPS: readonly { id: WearableCategoryGroup; label: string }[] = [
   { id: 'head', label: 'Head' },
-  { id: 'face', label: 'Face' },
   { id: 'body', label: 'Body' },
+  { id: 'accessories', label: 'Accessories' },
 ];
 
 const CATEGORY_IDS = new Set<string>(WEARABLE_CATEGORIES.map($ => $.id));
@@ -126,8 +126,11 @@ const BASE = 'urn:decentraland:off-chain:base-avatars:';
 
 /**
  * The base outfit of each body shape, slot by slot: the one `avatar_shape.proto` documents for
- * Body B, and the Bevy explorer's Body A list. A new NPC is dressed in it, because explorers do not
- * all fill an empty slot: the Bevy explorer fills only the eyes, eyebrows and mouth.
+ * Body B, and the Bevy explorer's `default_wearables` for both bodies
+ * (`rendering/bevy-explorer/source/crates/collectibles/src/base_wearables.rs`, where the items past
+ * the face are commented out; `wearables.spec.ts` checks the two stay the same). A new NPC is
+ * dressed in it, because explorers do not all fill an empty slot: the Bevy explorer fills only the
+ * eyes, eyebrows and mouth.
  */
 export const BASE_OUTFITS: Record<string, Partial<Record<WearableCategory, string>>> = {
   [BODY_SHAPE_B]: {

@@ -1,8 +1,11 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
   BODY_SHAPE_A,
   BODY_SHAPE_B,
+  BASE_OUTFITS,
   getBaseOutfitUrns,
   getSceneWearableCategory,
   getSceneWearableName,
@@ -79,5 +82,36 @@ describe('swapBaseOutfit', () => {
         hat,
       ]);
     });
+  });
+});
+
+/** The Bevy explorer's source, when this package is built inside the dcl-one tree. */
+function findExplorerFile(relative: string): string | undefined {
+  for (let dir = process.cwd(); dir !== dirname(dir); dir = dirname(dir)) {
+    const file = join(dir, 'rendering/bevy-explorer/source', relative);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+const BASE_WEARABLES_RS = findExplorerFile('crates/collectibles/src/base_wearables.rs');
+
+describe.skipIf(!BASE_WEARABLES_RS)('BASE_OUTFITS', () => {
+  // The Bevy explorer lists each body's default outfit in `default_wearables`, with the items past
+  // the face commented out. The NPC base outfit copies that list, so the two must not drift.
+  const source = BASE_WEARABLES_RS ? readFileSync(BASE_WEARABLES_RS, 'utf8') : '';
+  const body = source.slice(source.indexOf('pub fn default_wearables'));
+  const listFor = (bodyShape: string) => {
+    const head = `"${bodyShape.toLowerCase()}" =>`;
+    const arm = body.slice(body.indexOf(head) + head.length);
+    const list = arm.slice(0, arm.indexOf(']'));
+    return [...list.matchAll(/"(urn:decentraland:off-chain:base-avatars:[^"]+)"/g)].map($ =>
+      $[1].toLowerCase(),
+    );
+  };
+
+  it.each([BODY_SHAPE_A, BODY_SHAPE_B])('should match the explorer outfit of %s', bodyShape => {
+    const ours = Object.values(BASE_OUTFITS[bodyShape]).map($ => $!.toLowerCase());
+    expect(new Set(ours)).toEqual(new Set(listFor(bodyShape)));
   });
 });

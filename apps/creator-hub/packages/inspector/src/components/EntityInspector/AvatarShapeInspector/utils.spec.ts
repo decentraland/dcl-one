@@ -1,18 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { getSceneWearableCategory } from '../../../lib/logic/wearables';
 import type { WearableItem } from './catalog';
+import { fitsBodyShape } from './catalog';
 import { BODY_SHAPE_B } from '../../../lib/logic/wearables';
 import {
   addWearable,
   getNametagSuffix,
   getPreviewUrns,
+  getSlotGroups,
   getSlotFileName,
   getWornBySlot,
   nextExpressionTimestamp,
   removeWearableAt,
   toPreviewColor,
   toWearableRows,
+  wearItem,
 } from './utils';
 
 const HELMET = 'urn:decentraland:matic:collections-v2:0xabc:1';
@@ -36,7 +39,7 @@ describe('toWearableRows', () => {
         rows.map(({ name, categoryLabel, source }) => ({ name, categoryLabel, source })),
       ).toEqual([
         { name: 'Space Helmet', categoryLabel: 'Helmet', source: 'catalog' },
-        { name: 'apron', categoryLabel: 'Upper body', source: 'scene' },
+        { name: 'apron', categoryLabel: 'Upper Body', source: 'scene' },
       ]);
     });
   });
@@ -82,6 +85,153 @@ describe('addWearable', () => {
         HAT,
       ]);
     });
+  });
+});
+
+describe('addWearable with a typed URN', () => {
+  // A URN typed into the picker of one slot used to take that slot, and replace the shirt with a
+  // hat. Its own slot comes from the catalog; until it does, it replaces nothing.
+  describe('when the URN resolves to another slot than the one the picker is on', () => {
+    it('should replace only what is in its own slot', () => {
+      const SHIRT = 'urn:decentraland:off-chain:base-avatars:f_simple_yellow_tshirt';
+      const of = (v: string) => (v === SHIRT ? 'upper_body' : categoryOf(v));
+      expect(addWearable([SHIRT, HAT], { id: HELMET, category: 'helmet' }, of)).toEqual([
+        SHIRT,
+        HAT,
+        HELMET,
+      ]);
+    });
+  });
+
+  describe('when no catalog knows the URN', () => {
+    it('should add it without replacing anything', () => {
+      const unknown = 'urn:decentraland:matic:collections-v2:0xdef:7';
+      expect(addWearable([HAT, TROUSERS], { id: unknown }, categoryOf)).toEqual([
+        HAT,
+        TROUSERS,
+        unknown,
+      ]);
+    });
+  });
+});
+
+describe('wearItem', () => {
+  describe('when the model has no slot in its name', () => {
+    it('should put a copy named for the slot on, and leave the original file out of the list', async () => {
+      const copyToSlotName = vi.fn(async () => 'models/jetpack_suit_upper_body.glb');
+      const write = vi.fn();
+      await wearItem(
+        { id: 'models/jetpack_suit.glb', category: 'upper_body', needsSlotName: true },
+        { copyToSlotName, read: () => [TROUSERS], write, categoryOf },
+      );
+      expect(copyToSlotName).toHaveBeenCalledWith('models/jetpack_suit.glb', 'upper_body');
+      expect(write).toHaveBeenCalledWith([TROUSERS, 'models/jetpack_suit_upper_body.glb']);
+    });
+
+    it('should keep an edit made to the list while the copy was written', async () => {
+      let list: string[] = [TROUSERS];
+      const write = vi.fn();
+      await wearItem(
+        { id: 'models/jetpack_suit.glb', category: 'upper_body', needsSlotName: true },
+        {
+          copyToSlotName: async () => {
+            list = [TROUSERS, HAT]; // another edit lands during the copy
+            return 'models/jetpack_suit_upper_body.glb';
+          },
+          read: () => list,
+          write,
+          categoryOf,
+        },
+      );
+      expect(write).toHaveBeenCalledWith([TROUSERS, HAT, 'models/jetpack_suit_upper_body.glb']);
+    });
+
+    it('should change nothing when the copy fails', async () => {
+      const write = vi.fn();
+      await wearItem(
+        { id: 'models/jetpack_suit.glb', category: 'upper_body', needsSlotName: true },
+        { copyToSlotName: async () => undefined, read: () => [TROUSERS], write, categoryOf },
+      );
+      expect(write).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('getSlotGroups', () => {
+  const groupsOf = (wearables: string[], showFaceSlots: boolean, pending = new Set<never>()) =>
+    getSlotGroups(toWearableRows(wearables, resolved), { showFaceSlots, pending });
+
+  describe('when an NPC wears trousers and a hat', () => {
+    const { groups } = groupsOf([TROUSERS, HAT], true);
+    const slotsOf = (id: string) => groups.find($ => $.id === id)!.slots.map($ => $.category);
+
+    it('should show the face slots, which it always has, under Head', () => {
+      expect(slotsOf('head')).toEqual(['eyebrows', 'eyes', 'mouth']);
+    });
+
+    it('should show each worn item under its group', () => {
+      expect(slotsOf('body')).toEqual(['lower_body']);
+      expect(slotsOf('accessories')).toEqual(['hat']);
+    });
+
+    it("should offer the group's other slots in its + menu", () => {
+      const accessories = groups.find($ => $.id === 'accessories')!;
+      expect(accessories.addable.map($ => $.id)).not.toContain('hat');
+      expect(accessories.addable.map($ => $.id)).toContain('helmet');
+    });
+
+    it('should mark the face slots as mandatory', () => {
+      const head = groups.find($ => $.id === 'head')!;
+      expect(head.slots.every($ => $.mandatory)).toBe(true);
+    });
+  });
+
+  describe('when the list is on a player', () => {
+    it('should show no face slots the list leaves out', () => {
+      const { groups } = groupsOf([TROUSERS], false);
+      expect(groups.find($ => $.id === 'head')!.slots).toEqual([]);
+    });
+  });
+
+  describe('when a slot was just added and has no item yet', () => {
+    it('should show its row', () => {
+      const { groups } = getSlotGroups(toWearableRows([], resolved), {
+        showFaceSlots: false,
+        pending: new Set(['tiara'] as const),
+      });
+      expect(groups.find($ => $.id === 'accessories')!.slots.map($ => $.category)).toEqual([
+        'tiara',
+      ]);
+    });
+  });
+
+  describe('when the list has items no row shows', () => {
+    it('should list them apart: not wearables, and replaced ones', () => {
+      const { other } = groupsOf(['models/chair.glb', 'old_hat.glb', HAT], true);
+      expect(other.map($ => $.value)).toEqual(['models/chair.glb', 'old_hat.glb']);
+    });
+  });
+});
+
+describe('fitsBodyShape', () => {
+  it('should keep an item made for the body, whether it names the body by URN or by name', () => {
+    expect(fitsBodyShape({ bodyShapes: [BODY_SHAPE_B] }, BODY_SHAPE_B)).toBe(true);
+    expect(fitsBodyShape({ bodyShapes: ['BaseFemale'] }, BODY_SHAPE_B)).toBe(true);
+  });
+
+  it('should drop an item made only for the other body', () => {
+    expect(fitsBodyShape({ bodyShapes: ['BaseMale'] }, BODY_SHAPE_B)).toBe(false);
+    expect(
+      fitsBodyShape(
+        { bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'] },
+        BODY_SHAPE_B,
+      ),
+    ).toBe(false);
+  });
+
+  it("should keep every item for a player's own body, and an item that names none", () => {
+    expect(fitsBodyShape({ bodyShapes: ['BaseMale'] }, '')).toBe(true);
+    expect(fitsBodyShape({}, BODY_SHAPE_B)).toBe(true);
   });
 });
 

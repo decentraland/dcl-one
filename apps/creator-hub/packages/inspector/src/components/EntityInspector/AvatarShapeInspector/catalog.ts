@@ -1,5 +1,5 @@
 import { fetchLatestCatalog, getBuiltInEmote, getContentsUrl } from '../../../lib/logic/catalog';
-import { CATALYST_BASE_URL, MARKETPLACE_API_URL } from '../../../lib/logic/config';
+import { CATALYST_BASE_URL, getConfig } from '../../../lib/logic/config';
 import type { WearableCategory } from '../../../lib/logic/wearables';
 import { isWearableCategory } from '../../../lib/logic/wearables';
 
@@ -20,7 +20,23 @@ export type WearableItem = {
   needsSlotName?: boolean;
   /** A rigged model whose meshes suggest no slot: it is offered for every slot. */
   fitsAnySlot?: boolean;
+  /** The body shapes the item has a model for; unknown when absent. */
+  bodyShapes?: string[];
 };
+
+// The base-avatars collection names a body by its URN, the catalog by its name (`BaseFemale`).
+const bodyName = (bodyShape: string) => (bodyShape.split(':').pop() ?? bodyShape).toLowerCase();
+
+/** Whether `item` has a model for `bodyShape`. An item that doesn't say fits every body. */
+export function fitsBodyShape(item: Pick<WearableItem, 'bodyShapes'>, bodyShape: string): boolean {
+  if (!item.bodyShapes?.length || !bodyShape) return true;
+  return item.bodyShapes.some($ => bodyName($) === bodyName(bodyShape));
+}
+
+function toBodyShapes(representations?: { bodyShapes?: string[] }[]): string[] | undefined {
+  const shapes = representations?.flatMap($ => $.bodyShapes ?? []);
+  return shapes?.length ? shapes : undefined;
+}
 
 export type AnimationSource = 'builtin' | 'scene' | 'catalog';
 
@@ -33,6 +49,11 @@ export type AnimationItem = {
   rarity?: string;
 };
 
+/** The catalog host this session uses (see `InspectorConfig.marketplaceApiUrl`). */
+function marketplaceApiUrl(): string {
+  return getConfig().marketplaceApiUrl.replace(/\/+$/, '');
+}
+
 const BASE_AVATARS_COLLECTION = 'urn:decentraland:off-chain:base-avatars';
 const REQUEST_TIMEOUT_MS = 15_000;
 export const CATALOG_PAGE_SIZE = 24;
@@ -42,7 +63,7 @@ type BaseWearable = {
   name: string;
   thumbnail?: string;
   i18n?: { code: string; text: string }[];
-  data?: { category?: string };
+  data?: { category?: string; representations?: { bodyShapes?: string[] }[] };
 };
 
 type CatalogItem = {
@@ -50,7 +71,7 @@ type CatalogItem = {
   name: string;
   thumbnail?: string;
   rarity?: string;
-  data?: { wearable?: { category?: string }; emote?: unknown };
+  data?: { wearable?: { category?: string; bodyShapes?: string[] }; emote?: unknown };
 };
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -72,6 +93,7 @@ export function toBaseItem(wearable: BaseWearable): WearableItem | undefined {
     category,
     source: 'base',
     thumbnail: wearable.thumbnail || undefined,
+    bodyShapes: toBodyShapes(wearable.data?.representations),
   };
 }
 
@@ -85,6 +107,7 @@ export function toCatalogItem(item: CatalogItem): WearableItem | undefined {
     source: 'catalog',
     thumbnail: item.thumbnail,
     rarity: item.rarity,
+    bodyShapes: item.data?.wearable?.bodyShapes?.length ? item.data.wearable.bodyShapes : undefined,
   };
 }
 
@@ -121,7 +144,7 @@ export async function searchCatalogWearables(
   const term = search.trim();
   if (term) params.set('search', term);
   const { data } = await getJson<{ data: CatalogItem[] }>(
-    `${MARKETPLACE_API_URL}/v1/catalog?${params}`,
+    `${marketplaceApiUrl()}/v1/catalog?${params}`,
     signal,
   );
   return data.map(toCatalogItem).filter((item): item is WearableItem => !!item);
@@ -154,7 +177,7 @@ export function resolveWearables(urns: string[]): Promise<(WearableItem | undefi
   if (otherUrns.length) {
     const params = new URLSearchParams({ first: String(otherUrns.length) });
     for (const urn of otherUrns) params.append('urn', urn);
-    const request = getJson<{ data: CatalogItem[] }>(`${MARKETPLACE_API_URL}/v1/catalog?${params}`)
+    const request = getJson<{ data: CatalogItem[] }>(`${marketplaceApiUrl()}/v1/catalog?${params}`)
       .then(({ data }) => data.map(toCatalogItem).filter((item): item is WearableItem => !!item))
       .catch(() => {
         for (const urn of otherUrns) resolved.delete(urn);
@@ -191,7 +214,7 @@ export async function searchCatalogEmotes(
   const term = search.trim();
   if (term) params.set('search', term);
   const { data } = await getJson<{ data: CatalogItem[] }>(
-    `${MARKETPLACE_API_URL}/v1/catalog?${params}`,
+    `${marketplaceApiUrl()}/v1/catalog?${params}`,
     signal,
   );
   return data.map(toCatalogEmote).filter((item): item is AnimationItem => !!item);
@@ -204,7 +227,7 @@ export function resolveCatalogEmote(urn: string): Promise<AnimationItem | undefi
   let result = resolvedEmotes.get(urn);
   if (!result) {
     const params = new URLSearchParams({ first: '1', urn });
-    result = getJson<{ data: CatalogItem[] }>(`${MARKETPLACE_API_URL}/v1/catalog?${params}`)
+    result = getJson<{ data: CatalogItem[] }>(`${marketplaceApiUrl()}/v1/catalog?${params}`)
       .then(({ data }) =>
         data.map(toCatalogEmote).find($ => $?.id.toLowerCase() === urn.toLowerCase()),
       )

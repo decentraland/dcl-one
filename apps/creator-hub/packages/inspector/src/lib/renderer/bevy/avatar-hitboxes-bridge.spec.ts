@@ -66,6 +66,40 @@ describe('createAvatarHitboxesBridge', () => {
     ]);
   });
 
+  describe('when the NPC is under a scaled and turned parent', () => {
+    it('should post the world pose, with the parent scale in the position and the size', async () => {
+      const parent = ctx.engine.addEntity();
+      ctx.Transform.create(parent, {
+        position: { x: 8, y: 0, z: 8 },
+        // A quarter turn about Y: local +X becomes world -Z.
+        rotation: { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 },
+        scale: { x: 3, y: 3, z: 3 },
+        parent: ctx.engine.RootEntity,
+      });
+      const entity = ctx.engine.addEntity();
+      ctx.Transform.create(entity, {
+        position: { x: 1, y: 0, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        scale: { x: 1, y: 2, z: 1 },
+        parent,
+      });
+      components.AvatarShape(ctx.engine).create(entity, { id: '', wearables: [], emotes: [] });
+      await ctx.engine.update(1);
+
+      const [hitbox] = lastHitboxes() as {
+        position: { x: number; y: number; z: number };
+        rotation: { x: number; y: number; z: number; w: number };
+        scale: { x: number; y: number; z: number };
+      }[];
+      expect(hitbox.position.x).toBeCloseTo(8);
+      expect(hitbox.position.y).toBeCloseTo(0);
+      expect(hitbox.position.z).toBeCloseTo(5);
+      expect(hitbox.rotation.y).toBeCloseTo(Math.SQRT1_2);
+      expect(hitbox.rotation.w).toBeCloseTo(Math.SQRT1_2);
+      expect(hitbox.scale).toEqual({ x: 3, y: 6, z: 3 });
+    });
+  });
+
   it('should follow an NPC that moves', async () => {
     const entity = await addNpc();
     ctx.Transform.getMutable(entity).position = { x: 1, y: 2, z: 3 };
