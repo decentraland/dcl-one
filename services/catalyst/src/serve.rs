@@ -390,6 +390,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
+    if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
+        tracing::warn!("{warning}");
+    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -440,6 +443,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .collect(),
         places_base_url: config.explore.places_base_url.trim().to_string(),
         places_moderation_webhook: config.explore.places_moderation_webhook.clone(),
+        places_ingestion_webhook: config.explore.places_ingestion_webhook.clone(),
         snapshot_score_url: Some(config.explore.snapshot_score_url.trim().to_string())
             .filter(|u| !u.is_empty()),
         events_base_url: config

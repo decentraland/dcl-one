@@ -102,6 +102,10 @@ pub enum IndexError {
     Rpc(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode a log at block {block} index {index}: {source}")]
     Decode {
         block: i64,
@@ -851,21 +855,28 @@ pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor,
 /// hash was `hash` when its logs were read (`None`: not known; the next pass
 /// records the chain's). A cursor rebound to other registries meanwhile is
 /// not this pass's: no row matches, and the range's transaction rolls back.
+/// The same holds for a cursor that no longer stands at `previous`, the block
+/// the range was read on top of: a rewind for a replay or a reorg, or another
+/// pass's advance, moved it, and committing this range would skip the replay
+/// or leave a gap. `None` moves the cursor wherever it stands.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     settings: &Settings,
+    previous: Option<i64>,
     block: i64,
     hash: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE land_authz.index_cursor SET last_block = $2, last_block_hash = $5, updated_at = timezone('UTC', now()) \
-         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4",
+         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4 \
+           AND ($6::bigint IS NULL OR last_block = $6)",
     )
     .bind(&settings.network)
     .bind(block)
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
     .bind(hash)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -1098,8 +1109,8 @@ pub(crate) fn shared_database(network: &str, other: &str) -> anyhow::Error {
 /// `last_block` is the block the fold covered and whose history was
 /// replayed in full. A failed or interrupted fold leaves the previous marker
 /// (or none) behind.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     settings: &Settings,
     head: u64,
 ) -> Result<bool, sqlx::Error> {
@@ -1364,6 +1375,15 @@ pub(crate) async fn fold_in_tx(
     if bound.is_none() {
         return Err(sqlx::Error::RowNotFound);
     }
+    // One fold of a network at a time. Two could only meet when a pass left
+    // running by a lost lease overlaps its successor's, and both would write
+    // the same rights rows from different reads of the log. The wait is under
+    // the pool's statement timeout; a fold that cannot start fails its pass,
+    // which retries.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
+        .bind(&settings.network)
+        .execute(&mut **tx)
+        .await?;
     // A job, not a request: the pool's 60 s statement_timeout is for the
     // routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
@@ -1591,7 +1611,19 @@ pub async fn sync_range(
         let mut tx = state.pool.begin().await?;
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
-        set_cursor(&mut tx, &state.settings, reached_row, Some(&header.hash)).await?;
+        set_cursor(
+            &mut tx,
+            &state.settings,
+            Some(row_block(next) - 1),
+            reached_row,
+            Some(&header.hash),
+        )
+        .await?;
+        // Last before the commit: a pass whose lease another process took
+        // commits nothing ([`crate::jobs::Fence::check`]).
+        if let Some(ctx) = ctx {
+            ctx.check_fence(&mut tx).await?;
+        }
         tx.commit().await?;
         outcome.events_written += written;
         outcome.indexed_to = reached_row;
@@ -1931,9 +1963,15 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         }
     }
     let since = row.folded_block;
-    let counts = fold(pool, settings, since)
-        .await
-        .context("folding the log")?;
+    let counts = async {
+        let mut tx = pool.begin().await?;
+        let counts = fold_in_tx(&mut tx, settings, since).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(counts)
+    }
+    .await
+    .context("folding the log")?;
     outcome.folded = Some(counts);
     let latest = rpc
         .head_block()
@@ -1951,9 +1989,17 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         ));
         return Ok(outcome);
     }
-    outcome.published = mark_folded(pool, settings, target)
-        .await
-        .context("publishing the fold")?;
+    // The publication commits under the fence too: a pass that lost its
+    // lease does not publish LAND rights on its own reading.
+    outcome.published = async {
+        let mut tx = pool.begin().await?;
+        let published = mark_folded(&mut *tx, settings, target).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(published)
+    }
+    .await
+    .context("publishing the fold")?;
     if !outcome.published {
         tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or no full replay recorded)");
     }
