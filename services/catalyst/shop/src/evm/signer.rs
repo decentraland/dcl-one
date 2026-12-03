@@ -386,11 +386,15 @@ impl DirectSigner {
         let sent = finish_in_task(&tx_hash, async move {
             let _guard = guard;
             let mut lock = lock;
-            let sent = wallet.send_signed(&signed).await;
+            let (sent, refused) = wallet.send_signed(&signed).await;
             match &sent {
-                // A gap fill the node did not take may have been refused because the node holds
-                // the transaction already stored at that nonce: that one is kept.
-                Err(_) if allocation.fill => wallet.keep_fill(&mut lock, allocation).await,
+                // A gap fill the node refused ("replacement transaction underpriced", "nonce too
+                // low") may have been refused because it holds the transaction already stored at
+                // that nonce: that one is kept. A fill that got no answer may have been taken, so
+                // it is stored below like any send that may have gone out.
+                Err(_) if allocation.fill && refused => {
+                    wallet.keep_fill(&mut lock, allocation).await;
+                }
                 // `send_signed` answers `RelayerFailed` only when the node refused the
                 // transaction and holds no copy of it: the one attempted send that took no nonce.
                 Err(ApiError::RelayerFailed(_)) => {}
@@ -470,9 +474,9 @@ impl DirectSigner {
             let mut lock = lock;
             let tx_hash = task_hash;
             let sent = wallet.send_raw(&raw).await;
-            if sent.is_err() && allocation.fill {
-                // As for a plain send, a failed gap fill keeps the transaction stored at its
-                // nonce; a resume still re-sends these recorded bytes.
+            if allocation.fill && sent.as_ref().is_err_and(refuses_a_fill) {
+                // As for a plain send, a gap fill the node refused keeps the transaction stored
+                // at its nonce; a resume still re-sends these recorded bytes.
                 wallet.keep_fill(&mut lock, allocation).await;
             } else {
                 // Recorded bytes keep their nonce whatever the send answered: a resume re-sends
@@ -1106,17 +1110,20 @@ impl Wallet {
 
     /// Sends a just-signed, unrecorded transaction; a failure is read by [`send_failure`]. When
     /// the node refused it in a way that could still be about a copy of it the node took first,
-    /// the hash is looked up before the refusal is believed.
-    async fn send_signed(&self, signed: &SignedTx) -> Result<String, ApiError> {
+    /// the hash is looked up before the refusal is believed. Also answers whether the node
+    /// refused it with an answer that keeps a gap fill's stored transaction
+    /// ([`refuses_a_fill`]).
+    async fn send_signed(&self, signed: &SignedTx) -> (Result<String, ApiError>, bool) {
         let e = match self.send_raw(&signed.raw).await {
-            Ok(hash) => return Ok(hash),
+            Ok(hash) => return (Ok(hash), false),
             Err(e) => e,
         };
+        let refused = refuses_a_fill(&e);
         let lookup = match read_send_error(&e) {
             SendAnswer::Refused => Some(self.look_up(&signed.hash).await),
             SendAnswer::Held | SendAnswer::Unclear => None,
         };
-        send_failure(&signed.hash, e, lookup)
+        (send_failure(&signed.hash, e, lookup), refused)
     }
 
     /// Whether the node knows `tx_hash`, pending or mined. [`Lookup::Absent`] needs an explicit
@@ -1226,12 +1233,13 @@ impl Wallet {
         }
     }
 
-    /// After a gap fill the node did not take, in the nonce lock's
-    /// transaction: keeps the transaction stored at the fill's nonce, which a
-    /// refusal ("replacement transaction underpriced", "nonce too low") says
-    /// a node may still hold or have mined, and restarts that send's age, so
-    /// the nonce is not tried again within the window. A failure changes no
-    /// answer.
+    /// After a gap fill the node refused ([`refuses_a_fill`]), in the nonce
+    /// lock's transaction: keeps the transaction stored at the fill's nonce,
+    /// which a refusal such as "replacement transaction underpriced" or
+    /// "nonce too low" says a node may still hold or have mined, and restarts
+    /// that send's age, so the nonce is not tried again within the window. A
+    /// fill that got no answer is stored instead ([`Wallet::advance_nonce`]).
+    /// A failure changes no answer.
     async fn keep_fill(
         &self,
         lock: &mut Option<Transaction<'static, Postgres>>,
@@ -1424,6 +1432,23 @@ const REFUSALS: [&str; 4] = [
     "exceeds block gas limit",
     "invalid sender",
 ];
+
+/// Whether a failed gap fill's send was refused by the node, so the transaction already stored
+/// at its nonce is kept ([`Wallet::keep_fill`]): a JSON-RPC error object with the wording of
+/// [`REFUSALS`], "nonce too low", or "underpriced" ("transaction underpriced", "replacement
+/// transaction underpriced"). Anything else (no answer, a transport error or HTTP status, a
+/// gateway or rate-limit error object such as "upstream request timeout", any other message) may
+/// mean the node took the fill, which is then stored like any send that may have gone out: keeping
+/// the old hash there would let a later fill sign a third transaction at that nonce.
+fn refuses_a_fill(e: &RpcError) -> bool {
+    let RpcError::Response { message, .. } = e else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("nonce too low")
+        || message.contains("underpriced")
+        || REFUSALS.iter().any(|refusal| message.contains(refusal))
+}
 
 /// The answers that mean the node already holds this exact transaction, lowercased: geth and Bor
 /// ("already known", and "known transaction: <hash>" from older versions), Nethermind

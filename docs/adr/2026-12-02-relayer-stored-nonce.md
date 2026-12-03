@@ -105,14 +105,18 @@ a lock session that ended before the send, or a node refusal of a transaction it
 does not hold (answered as not sent). A recorded send advances it once its
 recorded bytes were sent, because a resume re-sends those bytes at that nonce.
 The same statement stores the transaction at its nonce in
-`shop.relayer_sent_nonces`. A gap fill is stored only when the node took it.
-When its send fails, whatever the error, the transaction already stored at
-that nonce is kept and only its `sent_at` is set to the clock. A refusal such
-as "replacement transaction underpriced" or "nonce too low" means that a node
-still holds that transaction or mined it, so overwriting its hash would leave
-nothing to find it by. Setting `sent_at` keeps the nonce from being tried
-again within the window. A recorded fill whose send failed is still re-sent
-by a resume. Every 64 nonces, a send also reads the wallet's
+`shop.relayer_sent_nonces`. A gap fill the node refused, with a JSON-RPC
+error such as "replacement transaction underpriced" or "nonce too low" (or the
+refusals the relay already believes), is not stored: the transaction already
+stored at that nonce is kept and only its `sent_at` is set to the clock. Such a
+refusal can mean that a node still holds that transaction or mined it, so
+overwriting its hash would leave nothing to find it by, and setting `sent_at`
+keeps the nonce from being tried again within the window. A fill that got no
+answer (a timeout, an HTTP or transport error, a gateway or rate-limit error
+object, any other message) may have been taken, so it is stored like any send
+that may have gone out. Keeping the old hash then would let a later fill sign
+a third transaction at that nonce once the old one is gone. A recorded fill
+whose send failed is still re-sent by a resume. Every 64 nonces, a send also reads the wallet's
 `finalized` transaction count and deletes the wallet's rows below it in that
 statement: a finalized nonce cannot be taken again, so its row is never needed.
 A backend that lags answers a lower count and prunes less. The table then holds

@@ -49,6 +49,7 @@ struct Node {
     lookups: Mutex<Lookups>,
     lose: AtomicBool,
     refuse: AtomicBool,
+    underprice: AtomicBool,
     fail: AtomicBool,
     hold_sends: AtomicBool,
     held_sends: AtomicUsize,
@@ -150,6 +151,9 @@ async fn spawn_node() -> (String, Arc<Node>) {
                 node.signed.lock().unwrap().push(nonce);
                 if node.refuse.load(SeqCst) {
                     return error("insufficient funds for gas * price + value");
+                }
+                if node.underprice.load(SeqCst) {
+                    return error("replacement transaction underpriced");
                 }
                 if node.fail.load(SeqCst) {
                     return error("upstream request timeout");
@@ -308,6 +312,12 @@ const TO: Address = Address::repeat_byte(0x11);
 
 async fn send(signer: &DirectSigner) -> Result<String, ApiError> {
     signer.send_direct_call(TO, Bytes::new()).await
+}
+
+/// A send of other call data than [`send`], so a fill at a nonce `send` used signs another
+/// transaction there.
+async fn another_call(signer: &DirectSigner) -> Result<String, ApiError> {
+    signer.send_direct_call(TO, Bytes::from_static(&[1])).await
 }
 
 /// After one process sent, a backend that has not seen it answers the old `pending` count to the
@@ -523,12 +533,11 @@ async fn a_recent_send_the_node_answers_null_for_is_not_filled() {
     );
 }
 
-/// An unrecorded send whose broadcast fails with an error that says nothing may have gone out, so
-/// its nonce is stored. A gap fill that fails so, though, keeps the transaction already stored at
-/// its nonce (a refusal such as "replacement transaction underpriced" says a node may still hold
-/// it) and restarts that send's age, so the next send does not try the nonce again at once.
+/// An unrecorded send whose broadcast gets no answer (an error that says nothing) may have gone
+/// out, so its nonce is stored, and so is a gap fill that gets no answer: its transaction is
+/// stored at the nonce in place of the old one, and the next send does not fill the nonce again.
 #[tokio::test]
-async fn an_unclear_failure_advances_a_send_but_not_a_fill() {
+async fn a_send_or_fill_with_no_answer_is_stored() {
     let Some((pool, node, a, b)) = twins().await else {
         return;
     };
@@ -542,16 +551,46 @@ async fn an_unclear_failure_advances_a_send_but_not_a_fill() {
     age_past_the_window(&pool, &a).await;
     age_the_sends(&pool, &a).await;
     node.fail.store(true, SeqCst);
-    let err = send(&b).await.unwrap_err();
+    let err = another_call(&b).await.unwrap_err();
     assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
     node.fail.store(false, SeqCst);
+    assert_eq!(node.signed(), vec![0, 0], "the fill was tried");
+    assert_ne!(
+        stored_hash(&pool, &a, 0).await,
+        stored,
+        "the fill may have gone out: its hash is stored"
+    );
+    assert_eq!(last_nonce(&pool, &a).await, Some(0));
+
+    send(&b).await.unwrap();
+    assert_eq!(node.signed(), vec![0, 0, 1], "nonce 0 not filled again");
+}
+
+/// A gap fill the node refuses ("replacement transaction underpriced": it may hold the
+/// transaction already stored at that nonce) keeps that transaction stored, restarts its age, and
+/// the next send does not try the nonce again at once.
+#[tokio::test]
+async fn a_fill_the_node_refuses_keeps_the_stored_transaction() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    node.lose.store(false, SeqCst);
+    let stored = stored_hash(&pool, &a, 0).await;
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+
+    node.underprice.store(true, SeqCst);
+    let err = another_call(&b).await.unwrap_err();
+    assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
+    node.underprice.store(false, SeqCst);
     assert_eq!(node.signed(), vec![0, 0], "the fill was tried");
     assert_eq!(
         stored_hash(&pool, &a, 0).await,
         stored,
         "the stored hash is kept"
     );
-    assert_eq!(last_nonce(&pool, &a).await, Some(0));
 
     send(&b).await.unwrap();
     assert_eq!(

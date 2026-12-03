@@ -2281,10 +2281,12 @@ upserts the transaction at its nonce in `shop.relayer_sent_nonces` and upserts
 When the nonce was the `pending` count above `last_nonce`, it also sets
 `pending_rose_at` to the clock. A gap fill leaves the window running and sets
 `max_pending` to at least its nonce plus one, so several aged gaps are filled
-on consecutive sends. A gap fill whose send fails, whatever the error, stores
+on consecutive sends. A gap fill the node refuses ("replacement transaction
+underpriced", "nonce too low", or a refusal the relay already believes) stores
 nothing new: one statement sets the existing row's `sent_at` to the clock and
-keeps its `tx_hash`, since a refusal such as "replacement
-transaction underpriced" says a node holds that transaction. Every 64 nonces the same statement deletes the
+keeps its `tx_hash`, since the refusal may mean a node holds that transaction.
+A fill that gets no answer is stored like any other send that may have gone
+out. Every 64 nonces the same statement deletes the
 wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
 count read just before it. A definite not-sent answer (an error before the
 send, a lock session that ended, a node refusal answered as not sent) writes
