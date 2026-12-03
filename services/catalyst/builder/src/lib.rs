@@ -36,7 +36,7 @@
 //! item (owner, on-chain manager, current committee member, third-party
 //! manager, as builder-server defines them; 503 when a source it needs can't
 //! tell), and the store functions take the grant it returns. The committee is
-//! [`committee`]'s read of the Polygon collections subgraph.
+//! [`committee`]'s read of the shop's published committee index.
 //! The curation routes need the admin bearer (`CATALYRST_BUILDER_ADMIN_TOKEN`,
 //! constant-time, fails closed) or a `BUILDER_ADMIN_ADDRESSES` signer. Chain
 //! writes are prepared here and signed and submitted by the client, the
