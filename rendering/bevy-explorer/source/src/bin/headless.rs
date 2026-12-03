@@ -1437,10 +1437,9 @@ fn emit_scene_status(
     // Without this the orchestrator's remove+re-add recovery works only once per scene
     // per engine lifetime — a re-broken scene would silently stay broken while the
     // orchestrator still believes it is live.
-    let current: std::collections::HashSet<String> =
-        scenes.iter().map(|ctx| ctx.hash.to_string()).collect();
-    live.retain(|hash| current.contains(hash));
-    broken.retain(|hash| current.contains(hash));
+    let exists = |hash: &String| scenes.iter().any(|ctx| *ctx.hash == **hash);
+    live.retain(exists);
+    broken.retain(exists);
 
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {
