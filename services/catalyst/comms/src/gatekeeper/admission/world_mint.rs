@@ -9,8 +9,9 @@
 //! `w1:<base36 key length>:<key><scene id>`, resolved by `SceneIdentity`),
 //! the decision the ONE permission core's (`AccessPolicy::world_admission`:
 //! an unknown world or one blocked past its grace is 404;
-//! `AccessPolicy::is_banned`, `AccessPolicy::can_access`), the capacity the
-//! live presence's (`crate::presence`, `MAX_USERS_PER_WORLD`, 100), and a
+//! `AccessPolicy::is_banned`, `AccessPolicy::can_access`). Capacity counts
+//! observed participants and unexpired player reservations together
+//! (`MAX_USERS_PER_WORLD`, 100). A
 //! shared-secret world's wrong secrets are throttled per world and caller
 //! (`SHARED_SECRET_MAX_ATTEMPTS_PER_MINUTE`, 3) in Postgres, so every replica
 //! shares one count. The old explorer-api shim proxied the two `/worlds/...`
@@ -639,16 +640,6 @@ async fn mint(
     .await?;
     let by_secret = refusal(access, world_name, explorer_handshake)?;
 
-    let participants = state
-        .presence
-        .admission_occupancy(state, world.display(), scene_id.is_some())
-        .await
-        .map_err(undetermined)?;
-    if participants >= state.world_mint.max_users_per_world {
-        return Err(ApiError::service_unavailable(format!(
-            "World \"{world_name}\" has reached its maximum capacity."
-        )));
-    }
     let proof = authorization_proof(
         &state.livekit.api_secret,
         world,
@@ -665,9 +656,18 @@ async fn mint(
     .with_attribute(
         AUTHORIZATION_ATTRIBUTE,
         json!({AUTHORIZATION_FIELD: proof}).to_string(),
-    )
-    .to_jwt()
-    .map_err(|e| ApiError::internal(format!("token mint failed: {e}")))?;
+    );
+    let issued_at = super::world_capacity::reserve(state, world, scene_id.is_some(), &token)
+        .await
+        .map_err(undetermined)?
+        .ok_or_else(|| {
+            ApiError::service_unavailable(format!(
+                "World \"{world_name}\" has reached its maximum capacity."
+            ))
+        })?;
+    let token = token
+        .to_jwt_at(issued_at)
+        .map_err(|e| ApiError::internal(format!("token mint failed: {e}")))?;
     if by_secret {
         attempts.clear().await;
     }

@@ -652,6 +652,19 @@ CREATE TABLE social.world_secret_attempts (
 -- The expiry sweep.
 CREATE INDEX world_secret_attempts_window_idx ON social.world_secret_attempts (window_start);
 
+-- Comms charges each original player token to its World lobby or to the
+-- aggregate of the World's scenes. LiveKit identities are unique within a room.
+CREATE TABLE social.world_admission_reservations (
+    world_name text NOT NULL,
+    scenes boolean NOT NULL,
+    room text NOT NULL,
+    identity text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    PRIMARY KEY (world_name, scenes, room, identity)
+);
+CREATE INDEX world_admission_reservations_scope_idx ON social.world_admission_reservations (world_name, scenes, expires_at);
+CREATE INDEX world_admission_reservations_expiry_idx ON social.world_admission_reservations (expires_at);
+
 -- Keep the latest edit cutoff even after successful enforcement: refreshed tokens can reconnect.
 CREATE TABLE social.world_access_rechecks (
     world_name text PRIMARY KEY,

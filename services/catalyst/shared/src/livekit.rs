@@ -169,7 +169,7 @@ fn decode_body_digest(claim: &str) -> Option<Vec<u8>> {
 }
 
 /// LiveKit's leeway on `exp` and `nbf`.
-const TOKEN_LEEWAY: u64 = 60;
+pub const TOKEN_LEEWAY: u64 = 60;
 
 /// The claims of a LiveKit JWT that LiveKit itself would accept from this
 /// key: HS256 by `api_secret`, `iss` = `api_key`, unexpired at `now` (unix

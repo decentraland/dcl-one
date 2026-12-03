@@ -209,6 +209,116 @@ async fn canonical_stored_state(worlds: &[&str]) -> Option<CommsState> {
     Some(state)
 }
 
+#[tokio::test]
+async fn world_scene_mints_share_the_last_slot_across_replicas() {
+    use super::super::admission::world_mint;
+
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('mixed.dcl.eth')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Both replicas read the same empty provider inventory, including after a token is issued.
+    let fixture = axum::Router::new().route(
+        "/twirp/livekit.RoomService/ListRooms",
+        axum::routing::post(|| async { Json(serde_json::json!({"rooms": []})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let replica = || async {
+        let independent_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let mut state = comms_state(independent_pool, settings.clone()).with_max_users_per_world(1);
+        state.scenes = Arc::new(Catalogue);
+        let state = Arc::new(state);
+        assert_eq!(
+            state
+                .presence
+                .admission_occupancy(&state, "mixed.dcl.eth", true)
+                .await
+                .unwrap(),
+            0
+        );
+        super::super::router(state.clone()).merge(world_mint::router(state))
+    };
+    let (first, second) = tokio::join!(replica(), replica());
+    async fn request(key: &str, path: &str, metadata: &str) -> Request<Body> {
+        let mut req = Request::post(path).body(Body::empty()).unwrap();
+        req.headers_mut()
+            .extend(signed(key, "post", path, metadata).await);
+        req
+    }
+
+    let a = request(KEY, "/worlds/mixed.dcl.eth/scenes/SceneA/comms", "{}").await;
+    let b = request(
+        OUTSIDER_KEY,
+        "/worlds/mixed.dcl.eth/scenes/SceneB/comms",
+        "{}",
+    )
+    .await;
+    let (a, b) = tokio::join!(first.oneshot(a), second.oneshot(b));
+    let a = a.unwrap();
+    let b = b.unwrap();
+    let (winner, loser, scene, key) = if a.status() == StatusCode::OK {
+        (a, b, "SceneA", KEY)
+    } else {
+        (b, a, "SceneB", OUTSIDER_KEY)
+    };
+    let (status, body) = body_json(winner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claims = jwt_claims(body["fixedAdapter"].as_str().unwrap());
+    assert_eq!(
+        claims["video"]["room"],
+        format!("w1:d:mixed.dcl.eth{scene}")
+    );
+    assert_eq!(claims["sub"], address_of(key));
+    assert_eq!(loser.headers().get("retry-after").unwrap(), "1");
+    let (status, body) = body_json(loser).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let full = r#"World "mixed.dcl.eth" has reached its maximum capacity."#;
+    assert_eq!(body, serde_json::json!({"error": full, "message": full}));
+
+    // A new process reads the reservation even if the winner has never reached LiveKit.
+    let restarted = replica().await;
+    let reissue = request(
+        key,
+        "/get-scene-adapter",
+        &meta("mixed.dcl.eth", scene, None),
+    )
+    .await;
+    let (status, body) = body_json(restarted.clone().oneshot(reissue).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let replacement = jwt_claims(body["adapter"].as_str().unwrap());
+    assert_eq!(replacement["sub"], claims["sub"]);
+    assert_eq!(replacement["video"]["room"], claims["video"]["room"]);
+
+    let scene_request = request(
+        AUTHORITATIVE_KEY,
+        "/get-scene-adapter",
+        &meta("mixed.dcl.eth", "SceneA", None),
+    )
+    .await;
+    let (status, body) = body_json(restarted.clone().oneshot(scene_request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.to_string().contains("maximum capacity"), "{body}");
+
+    let lobby = request(AUTHORITATIVE_KEY, "/worlds/mixed.dcl.eth/comms", "{}").await;
+    let (status, body) = body_json(restarted.oneshot(lobby).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        jwt_claims(body["fixedAdapter"].as_str().unwrap())["video"]["room"],
+        "world-mixed.dcl.eth"
+    );
+    server.abort();
+}
+
 fn jwt_claims(adapter: &str) -> serde_json::Value {
     super::super::livekit::decode_jwt_payload(adapter.split("access_token=").nth(1).unwrap())
 }

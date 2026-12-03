@@ -3599,6 +3599,34 @@ cursor visits at least 32 positions and overlapping selections are checked once.
 Repeated hints preserve progress through each world's clients. Production cost
 is not yet measured. The optional scene sweep retains reload and idle-unload work.
 
+### World player token reservations
+
+A wallet requests one place in a World lobby or scene room. Every issuing
+replica must account for outstanding player grants while LiveKit is still
+reporting the previous population. Lobby and scene budgets are independent.
+Within each budget the unit is a physical room and participant identity.
+Public occupancy reads continue to use observed membership.
+
+The gatekeeper writes `social.world_admission_reservations`. The primary key
+`(world_name, scenes, room, identity)` gives retries the same grant. A
+transaction-scoped advisory lock serializes grants for a canonical world and
+budget. The transaction reads unexpired rows after taking that lock and counts
+the union with a fresh LiveKit observation. Media requests run outside the
+transaction. The scope and expiry index supports that read, and the global
+expiry index supports bounded cleanup of expired rows across inactive worlds.
+
+PostgreSQL supplies the issue time for the JWT and its reservation. Expiry
+allows for the original token lifetime, the provider's 60-second verification
+leeway, the final whole second, and the five-second occupancy sample. The
+grant stays charged if the caller disconnects before receiving its response.
+Ending a media session leaves its original grant to expire.
+
+The additive object pass installs the table and indexes on existing databases.
+Run `catalyst schema migrate` before upgrading all player-token issuers. Allow
+outstanding grants from the last old issuer to age out as described in the
+[World capacity decision](docs/adr/2026-12-03-world-player-capacity.md). This
+table has no TS import source.
+
 ### World admission SQL and completed access checks
 
 `worlds.scene_host_access_revision` reads the retained revision with a

@@ -7,6 +7,17 @@
 //! assertions, and run against the lib's scratch database
 //! (`CATALYST_TEST_DATABASE_URL`; skipped without it) with uuid-scoped rows.
 
+async fn serve_livekit_fixture(app: axum::Router) -> String {
+    let app = app.route(
+        "/twirp/livekit.RoomService/ListRooms",
+        axum::routing::post(|| async { axum::Json(serde_json::json!({"rooms": []})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
 /// From the gatekeeper's contract tests (`gatekeeper/tests.rs`): scene
 /// ownership and admin decisions, world access and scene resolution.
 mod tests {
@@ -390,7 +401,9 @@ mod tests {
     #[tokio::test]
     async fn a_world_realm_resolves_its_scene_from_the_active_deployment_and_needs_world_access() {
         let Some(pool) = scratch().await else { return };
-        let state = state_with(pool.clone(), Settings::for_tests());
+        let mut settings = Settings::for_tests();
+        settings.livekit.api_url = super::serve_livekit_fixture(axum::Router::new()).await;
+        let state = state_with(pool.clone(), settings);
         let world = format!("{}.dcl.eth", tag());
         seed_world_scene(&pool, &world, "bafkreiolder", &["0,0"]).await;
         seed_world_scene(&pool, &world, "bafkreinewest12", &["0,0", "1,0"]).await;
@@ -1126,10 +1139,7 @@ mod stream_access {
                     }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        (format!("http://{addr}"), log)
+        (super::serve_livekit_fixture(app).await, log)
     }
 
     async fn call(

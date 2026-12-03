@@ -22,7 +22,7 @@ pub use recovery::RecoveryFailure;
 mod recovery_tests;
 
 pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
-const ADMISSION_TTL: Duration = Duration::from_secs(5);
+pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
 const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +108,18 @@ struct RecoveredRoom {
     generation: u64,
 }
 impl RecoveredRoom {
+    fn decoded_bytes(&self) -> usize {
+        self.name.len()
+            + self.sid.len()
+            + self.realm.len()
+            + self.scene.as_ref().map_or(0, String::len)
+            + self
+                .participants
+                .iter()
+                .map(|p| p.identity.len() + p.sid.len())
+                .sum::<usize>()
+    }
+
     fn count(&self) -> i64 {
         crate::casts::len_i64(
             self.participants
@@ -134,9 +146,39 @@ impl Complete {
                 .any(|room| room.legacy && scope.may_hold(&room.name))
     }
 }
-struct AdmissionSample {
-    count: i64,
+/// Complete observations share the recovered view. A scoped observation retains
+/// only its own rooms. The host's per-room count needs no membership.
+pub(crate) struct AdmissionRoster {
+    pub(crate) count: i64,
+    members: AdmissionMembers,
     observed: Observation,
+}
+
+enum AdmissionMembers {
+    Complete(Arc<Complete>, Scope),
+    Scoped(Vec<RecoveredRoom>),
+}
+
+impl AdmissionRoster {
+    pub(crate) fn occupants(&self) -> impl Iterator<Item = (&str, &str)> {
+        let (rooms, scope) = match &self.members {
+            AdmissionMembers::Complete(view, scope) => (&view.rooms, Some(scope)),
+            AdmissionMembers::Scoped(rooms) => (rooms, None),
+        };
+        rooms
+            .iter()
+            .filter(move |room| scope.is_none_or(|scope| scope.includes(room)))
+            .flat_map(|room| {
+                room.participants
+                    .iter()
+                    .filter(|p| counts_as_player(&p.identity))
+                    .map(move |p| (room.name.as_str(), p.identity.as_str()))
+            })
+    }
+}
+
+struct AdmissionSample {
+    roster: Arc<AdmissionRoster>,
     unknown_generation: u64,
     generations: HashMap<String, u64>,
 }
@@ -390,25 +432,28 @@ impl Presence {
         .then_some(roster.observed.utc)
     }
 
+    #[cfg(test)]
     fn admission_count(&self, scope: &Scope) -> Option<i64> {
+        self.cached_admission(scope).map(|roster| roster.count)
+    }
+
+    pub(crate) fn cached_admission(&self, scope: &Scope) -> Option<Arc<AdmissionRoster>> {
         let state = self.state.lock();
         if let Some(sample) = state.admission.get(scope).filter(|sample| {
-            sample.observed.fresh(ADMISSION_TTL)
+            sample.roster.observed.fresh(ADMISSION_TTL)
                 && sample.unknown_generation == state.unknown_generation
                 && sample
                     .generations
                     .iter()
                     .all(|(name, generation)| state.generations.get(name) == Some(generation))
         }) {
-            return Some(sample.count);
+            return Some(sample.roster.clone());
         }
         let complete = &state.complete;
+        let observed = complete.observed.as_ref()?;
         if complete.unknown_generation != state.unknown_generation
             || complete.uncertain_for(scope)
-            || !complete
-                .observed
-                .as_ref()
-                .is_some_and(|o| o.fresh(ADMISSION_TTL))
+            || !observed.fresh(ADMISSION_TTL)
         {
             return None;
         }
@@ -420,7 +465,13 @@ impl Presence {
         selected
             .iter()
             .all(|r| state.generations.get(&r.name) == Some(&r.generation))
-            .then(|| selected.iter().map(|r| r.count()).sum())
+            .then(|| {
+                Arc::new(AdmissionRoster {
+                    count: selected.iter().map(|room| room.count()).sum(),
+                    members: AdmissionMembers::Complete(complete.clone(), scope.clone()),
+                    observed: observed.clone(),
+                })
+            })
     }
 
     // Compatibility fixtures for cross-crate route tests. Production webhooks

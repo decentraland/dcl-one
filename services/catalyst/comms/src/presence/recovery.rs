@@ -308,16 +308,7 @@ impl Presence {
             {
                 return Err(RecoveryFailure::Source);
             }
-            let bytes = room.name.len()
-                + room.sid.len()
-                + room.realm.len()
-                + room.scene.as_ref().map_or(0, String::len)
-                + room
-                    .participants
-                    .iter()
-                    .map(|p| p.identity.len() + p.sid.len())
-                    .sum::<usize>();
-            budget.include(room.participants.len(), bytes)?;
+            budget.include(room.participants.len(), room.decoded_bytes())?;
             if background
                 && room.is_world
                 && !room.legacy
@@ -446,6 +437,15 @@ impl Presence {
         world: &str,
         scenes: bool,
     ) -> Result<i64, RecoveryFailure> {
+        Ok(self.admission_roster(state, world, scenes).await?.count)
+    }
+
+    pub(crate) async fn admission_roster(
+        &self,
+        state: &CommsState,
+        world: &str,
+        scenes: bool,
+    ) -> Result<Arc<AdmissionRoster>, RecoveryFailure> {
         if world.len() > 512 {
             return Err(RecoveryFailure::Budget);
         }
@@ -467,19 +467,21 @@ impl Presence {
         if room.len() > 512 {
             return Err(RecoveryFailure::Budget);
         }
-        self.refresh_scope(state, Scope::Room(room.to_owned()))
-            .await
+        Ok(self
+            .refresh_scope(state, Scope::Room(room.to_owned()))
+            .await?
+            .count)
     }
 
     async fn refresh_scope(
         &self,
         state: &CommsState,
         scope: Scope,
-    ) -> Result<i64, RecoveryFailure> {
+    ) -> Result<Arc<AdmissionRoster>, RecoveryFailure> {
         if !matches!(&scope, Scope::Room(_))
-            && let Some(count) = self.admission_count(&scope)
+            && let Some(roster) = self.cached_admission(&scope)
         {
-            return Ok(count);
+            return Ok(roster);
         }
         let _waiter = self
             .waiters
@@ -505,8 +507,8 @@ impl Presence {
                     _ => return Err(RecoveryFailure::Unresolved),
                 }
             }
-            if let Some(count) = self.admission_count(&scope) {
-                return Ok(count);
+            if let Some(roster) = self.cached_admission(&scope) {
+                return Ok(roster);
             }
             let Candidate {
                 rooms,
@@ -519,10 +521,18 @@ impl Presence {
                 return Err(RecoveryFailure::Deadline);
             }
             let count = rooms.iter().map(RecoveredRoom::count).sum();
+            let rooms = if matches!(scope, Scope::Room(_)) {
+                Vec::new()
+            } else {
+                rooms
+            };
             let mut current = self.state.lock();
             if !Self::clean(&current, unknown, &generations) {
                 return Err(RecoveryFailure::Changed);
             }
+            current
+                .admission
+                .retain(|_, sample| sample.roster.observed.fresh(ADMISSION_TTL));
             let additional = generations
                 .keys()
                 .filter(|k| !current.generations.contains_key(*k))
@@ -543,21 +553,27 @@ impl Presence {
             if references + generations.len() > MAX_ROOMS {
                 return Err(RecoveryFailure::Budget);
             }
-            let membership_bytes: usize = current
+            // Every retained scoped roster shares one record/byte budget with the complete view.
+            let retained_rooms = current
+                .admission
+                .iter()
+                .filter(|(key, _)| *key != &scope)
+                .flat_map(|(_, sample)| match &sample.roster.members {
+                    AdmissionMembers::Scoped(rooms) => rooms.as_slice(),
+                    AdmissionMembers::Complete(_, _) => &[],
+                });
+            let mut membership_bytes = 0;
+            let mut records = 0;
+            for room in current
                 .complete
                 .rooms
                 .iter()
-                .map(|r| {
-                    r.name.len()
-                        + r.sid.len()
-                        + r.realm.len()
-                        + r.scene.as_ref().map_or(0, String::len)
-                        + r.participants
-                            .iter()
-                            .map(|p| p.identity.len() + p.sid.len())
-                            .sum::<usize>()
-                })
-                .sum();
+                .chain(retained_rooms)
+                .chain(&rooms)
+            {
+                membership_bytes += room.decoded_bytes();
+                records += room.participants.len();
+            }
             let cache_bytes: usize = current
                 .admission
                 .iter()
@@ -572,25 +588,30 @@ impl Presence {
             let scope_bytes = match &scope {
                 Scope::Lobby(s) | Scope::Scenes(s) | Scope::Room(s) => s.len(),
             };
-            if membership_bytes
-                + cache_bytes
-                + scope_bytes
-                + generations.keys().map(String::len).sum::<usize>()
-                > MAX_BYTES
+            if records > MAX_RECORDS
+                || membership_bytes
+                    + cache_bytes
+                    + scope_bytes
+                    + generations.keys().map(String::len).sum::<usize>()
+                    > MAX_BYTES
             {
                 return Err(RecoveryFailure::Budget);
             }
+            let roster = Arc::new(AdmissionRoster {
+                count,
+                members: AdmissionMembers::Scoped(rooms),
+                observed,
+            });
             current.generations.extend(generations.clone());
             current.admission.insert(
                 scope,
                 AdmissionSample {
-                    count,
-                    observed,
+                    roster: roster.clone(),
                     unknown_generation: unknown,
                     generations,
                 },
             );
-            Ok(count)
+            Ok(roster)
         })
         .await
         .map_err(|_| RecoveryFailure::Deadline)?

@@ -182,9 +182,11 @@ A difference not listed here is a gap, not a decision.
   to the stored owner. The owner-gated permission edits answer the same
   503 (upstream: 500). Publishes of one world are serialized, so a publish
   by a new holder always sees the owner it replaces.
-- **Capacity check fails closed.** When the live occupancy of a world cannot
-  be recovered, the comms mint answers 503 instead of counting zero
-  participants and admitting the user.
+- **Capacity check fails closed.** World player token mints, including
+  `/get-scene-adapter` for a World scene, reserve capacity across replicas.
+  The lobby and the combined scene rooms have separate budgets. Full scope,
+  unavailable occupancy and reservation store failures return 503. See the
+  [World capacity decision](../../../docs/adr/2026-12-03-world-player-capacity.md).
 - **Presence from LiveKit.** `/live-data` and
   `/wallet/{wallet}/connected-world` read the occupancy recovered from
   LiveKit every 30 seconds. A webhook can bring the next observation on

@@ -11,4 +11,5 @@ pub mod island_kick;
 pub mod island_refresh;
 pub mod relay_authority;
 pub mod scene;
+mod world_capacity;
 pub mod world_mint;
