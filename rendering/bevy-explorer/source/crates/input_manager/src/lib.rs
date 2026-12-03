@@ -852,7 +852,7 @@ fn handle_set_bindings(
             config.inputs.1.clone(),
         );
 
-        platform::write_config_file(&*config);
+        config.save();
 
         sender.send(());
     }
@@ -910,6 +910,11 @@ pub struct SystemActionStreams(Vec<RpcStreamSender<SystemActionEvent>>);
 impl SystemActionStreams {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// How many consumers are listening.
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
     /// Send a press + release edge pair for `action` to every consumer.
@@ -1024,7 +1029,7 @@ fn reset_controls_command(
         map.inputs = InputMap::default().inputs;
         config.inputs.0 = map.inputs.clone().into_iter().collect();
         config.inputs_generation = common::structs::INPUTS_GENERATION;
-        platform::write_config_file(&*config);
+        config.save();
         input.reply_ok("Controls reset to default");
     }
 }
