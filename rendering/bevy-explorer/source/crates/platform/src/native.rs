@@ -128,103 +128,6 @@ pub fn write_config_file<T: Serialize>(config: &T) {
     }
 }
 
-/// The contents of `name` in the config directory, empty when they are not text (a damaged file,
-/// for the caller's parser to reject); `None` when there is no such file. Also removes
-/// the temporary files that killed writes of `name` by other processes left behind
-/// (`write_state_file`), once they are a minute old: no live write takes that long.
-pub async fn read_state_file(name: &str) -> std::io::Result<Option<String>> {
-    let dirs = project_directories().ok_or(std::io::ErrorKind::NotFound)?;
-    remove_stale_temporaries(dirs.config_dir(), name);
-    read_text(&dirs.config_dir().join(name))
-}
-
-fn read_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(String::from_utf8(bytes).unwrap_or_default())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Removes `name` from the config directory.
-pub async fn remove_state_file(name: &str) -> std::io::Result<()> {
-    let dirs = project_directories().ok_or(std::io::ErrorKind::NotFound)?;
-    match std::fs::remove_file(dirs.config_dir().join(name)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-/// Whether `write_state_file_at_exit` writes: natively, yes.
-pub const STATE_FILE_WRITTEN_AT_EXIT: bool = true;
-
-/// How long the exit write may hold up the quit.
-const EXIT_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// At exit: waits for `pending`, an earlier write of `name`, then writes `contents` over it, both
-/// within [`EXIT_WRITE_LIMIT`], so that a stuck disk cannot hang the quit. Past it, `TimedOut`;
-/// the write goes on until the process ends, and the file keeps a whole earlier version.
-pub fn write_state_file_at_exit(
-    name: &str,
-    contents: Option<Vec<u8>>,
-    pending: Option<bevy::tasks::Task<std::io::Result<()>>>,
-) -> std::io::Result<()> {
-    let name = name.to_owned();
-    let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let pending = match pending {
-            Some(pending) => bevy::tasks::block_on(pending),
-            None => Ok(()),
-        };
-        let written = contents.map_or(Ok(()), |contents| {
-            bevy::tasks::block_on(write_state_file(&name, &contents))
-        });
-        let _ = done.send(written.and(pending));
-    });
-    wait.recv_timeout(EXIT_WRITE_LIMIT)
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
-}
-
-/// Replaces `name` in the config directory, whole or not at all (`write_atomically_through`).
-/// The temporary file is named for this process, so another instance writing the same file never
-/// removes or renames this one's partial write: the last whole write wins.
-pub async fn write_state_file(name: &str, contents: &[u8]) -> std::io::Result<()> {
-    let dirs = project_directories().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(dirs.config_dir())?;
-    let path = dirs.config_dir().join(name);
-    let temporary = dirs
-        .config_dir()
-        .join(format!("{name}.{}.tmp", std::process::id()));
-    write_atomically_through(&path, &temporary, contents)
-}
-
-fn remove_stale_temporaries(dir: &std::path::Path, name: &str) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let own = format!("{name}.{}.tmp", std::process::id());
-    let prefix = format!("{name}.");
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        let is_temporary = file_name
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(".tmp"))
-            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
-        let stale = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > std::time::Duration::from_secs(60));
-        if is_temporary && file_name != own && stale {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
 mod client_logins;
 
 fn login_queue_now() -> u64 {
@@ -251,22 +154,14 @@ pub async fn client_logins_write(json: String) -> Result<String, String> {
 /// the platform has such modes (0600 on unix); on Windows it takes the user profile's access
 /// rules, which exclude other users.
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    write_atomically_through(path, std::path::Path::new(&temporary), bytes)
-}
-
-/// [`write_atomically`] through the given temporary file.
-fn write_atomically_through(
-    path: &std::path::Path,
-    temporary: &std::path::Path,
-    bytes: &[u8],
-) -> std::io::Result<()> {
     use std::io::Write;
 
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
     // a leftover of a killed write; `create_new` below never writes through a file or link
     // that is already there
-    let _ = std::fs::remove_file(temporary);
+    let _ = std::fs::remove_file(&temporary);
 
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -275,12 +170,12 @@ fn write_atomically_through(
 
     // closed before the rename
     let written = options
-        .open(temporary)
+        .open(&temporary)
         .and_then(|mut file| file.write_all(bytes));
-    match written.and_then(|()| std::fs::rename(temporary, path)) {
+    match written.and_then(|()| std::fs::rename(&temporary, path)) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let _ = std::fs::remove_file(temporary);
+            let _ = std::fs::remove_file(&temporary);
             Err(e)
         }
     }
@@ -406,19 +301,6 @@ pub async fn write_scene_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // A state file cut inside a multi-byte character reads back empty, for its parser to reject,
-    // rather than as an error.
-    #[test]
-    fn a_state_file_that_is_not_text_reads_back_empty() {
-        let dir = std::env::temp_dir().join(format!("state_file_lossy_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("queue.json");
-        std::fs::write(&path, &"[\"café\"]".as_bytes()[..6]).unwrap();
-        assert_eq!(read_text(&path).unwrap().unwrap(), "");
-        assert_eq!(read_text(&dir.join("missing.json")).unwrap(), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn an_isolated_profile_contains_every_persistent_directory() {

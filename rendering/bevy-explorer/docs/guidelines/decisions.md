@@ -1505,22 +1505,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
-- **The analytics queue is a state file, not the client-login store.** `platform`'s client-login
-  store gives cross-instance safety (IndexedDB transactions on the web, a lock natively) that a
-  best-effort analytics queue does not need: two instances sharing a profile each save their own
-  queue over the other's (with two web tabs, either tab's can be the one read back), and Segment
-  deduplicates what both send. A state file
-  (`platform::{read,write}_state_file`) replaces the whole queue, up to 2000 events, in one write,
-  where the store's per-entry records would need a schema and a migration for a queue that only
-  ever holds what is still unsent (`crates/analytics/README.md`).
-
-- **A desktop quit waits up to 2 s for the analytics queue.** The queue's exit write
-  (`platform::write_state_file_at_exit`) blocks the `Last` system that sees `AppExit` until the
-  pending write and the final one finish, for 2 s at most; with `ffmpeg`, `join_av_threads` in
-  `main.rs` then waits up to 2 s more, so a quit can take 4 s. Without the wait, events from the
-  last second before a quit are lost on every quit, not only on a crash. The web has no such wait
-  (`crates/analytics/README.md`).
-
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

@@ -27,38 +27,16 @@ the host page hands over at launch as host-only web params:
   a visit that lands on the explorer without a landing page before it.
 
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
-welcome page). Events queue meanwhile (2000, the oldest dropped) and go out on the first tick
-after, a batch at a time; each carries the time it was queued, so a held event keeps its place. A
-run that never shows the terms (a throwaway `--guest` on a fresh install) never sends. A send has
-15 s to answer. A batch whose send failed (transport, timeout, 408, 429, 5xx) goes out again as it
-was, after 10 s, then twice as long each time up to 10 min, until all of it is older than 36 h;
-one Segment refused (another 4xx) is dropped and the start of Segment's answer logged, for the
-first and then every 30th. An event held longer than 36 h, past what the warehouse reads, is
-dropped rather than sent late, when its batch is built.
-
-Once the terms are accepted, the queue and the batch in flight are also saved to
-`analytics-queue.json` (`platform::write_state_file`), at most once a second while they change, so
-what a crash or a quit leaves unsent goes out on the next run. Each write replaces the file whole:
-natively in the config directory by an atomic rename; on the web in the origin's private file
-system, which has no atomic replace, as two framed slots written in turn, the newest whole one read
-back, so a write cut short by a closing tab leaves the previous one. Natively a quit waits for the
-pending write and writes what is left, for 2 s at most; the web has no last frame to rely on, so
-there the latest write is what the next run reads. A run reads the file in a task (on a background
-thread natively; between frames on the web's engine thread) before it sends or saves anything; its events go ahead of the run's own, under the same 2000 cap, without
-those already older than 36 h, and a batch that was in flight goes out again under its `messageId`s.
-A file left with nothing younger than 36 h is removed on that read, terms accepted or not, so an
-expired file stays on disk only until the client runs again; before the terms are accepted nothing new is saved. A read
-that fails three times, or has not answered in 5 s, turns saving off for that run rather than
-overwriting the file; a write that fails is tried again after a wait that doubles with each failure
-in a row, up to a minute; a file cut short, damaged or not text is read as empty and overwritten. The
-debug panel's Analytics section shows the events restored, whether saving is `on`, `waiting` (for
-the read or the terms) or `off`, and the failed writes. Client events keep their
-`context.auth_chain` in the file: the public delegation, no key, so the node still accepts them on
-the next run while it is valid. A sign-out leaves the file alone: saved events keep the identity
-they were queued under, whoever signs in next. Two instances running at once each save their own
-queue over the other's; with two web tabs, the file read back can be either tab's, not necessarily
-the latest write. Segment drops a resent `messageId` only within its deduplication window (about a
-day), so an event resent later than that, within the 36 h, can count twice.
+welcome page). Events are held meanwhile (2000, the oldest dropped), each with the time it was
+queued, so a held event keeps its place. A run that never shows the terms (a throwaway `--guest` on
+a fresh install) never sends. After that, every 10 s the held events go as batches into
+[`decentraland/segment`](https://github.com/decentraland/segment)'s queue, whose daemon sends them
+(15 s per send natively), retries a failed one with a wait that doubles up to 60 s and drops one
+Segment can never take. The queue survives a crash or a quit: natively a SQLite file in the config
+directory (`analytics-queue.sqlite3`; a second instance on the same profile keeps its queue in
+memory), on the web two slot files in the origin's private file system (`analytics-queue.a`/`.b`),
+written after each hand-over. A native quit queues what is still held. An event older than 36 h,
+past what the warehouse reads, is dropped rather than sent late, whether held or queued.
 
 A scene being developed still reports, flagged `is_local_scene` on every event as the desktop
 client does, so the warehouse filters previews out of visits while keeping their crashes and
