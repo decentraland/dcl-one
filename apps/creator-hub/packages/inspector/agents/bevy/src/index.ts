@@ -25,7 +25,7 @@ import {
 } from './gizmo';
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
-import { resolveSceneOriginParcel, sceneOffsetOf } from './scene-origin';
+import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
 
@@ -67,13 +67,11 @@ let inspectedBase: ParcelCoords | null = null;
  * one. The base and the parcels arrive separately and in either order.
  */
 function applySceneOrigin(): void {
-  const origin = resolveSceneOriginParcel(inspectedParcels, inspectedBase);
-  if (!origin) return;
-  const previous = getSceneOffset();
-  const offset = sceneOffsetOf(origin);
-  setSceneOffset(offset);
-  setCameraSceneOffset(offset);
-  if (previous.x === offset.x && previous.z === offset.z) return;
+  const next = nextSceneOffset(inspectedParcels, inspectedBase, getSceneOffset());
+  if (!next) return;
+  setSceneOffset(next.offset);
+  setCameraSceneOffset(next.offset);
+  if (!next.changed) return;
   redrawSpawnAreas();
   redrawBrokenAssets();
 }
@@ -295,7 +293,7 @@ async function boot(): Promise<void> {
   // failed.
   void sceneUi.reassert();
   await autoLogin();
-  const sceneLocalCenter = await pinInspectedScene();
+  await pinInspectedScene();
   // Freeze the day/night clock at noon so the skybox doesn't drift into night
   // while the scene sits open (the day/night clock advances with the wall clock
   // even while the scene is frozen — freezing the SCENE doesn't freeze TIME).
@@ -322,7 +320,6 @@ async function boot(): Promise<void> {
   // re-triggers the input-disable regression). In avatar mode the native camera
   // follows the player, so no framing is needed; resetCamera is used by the F /
   // toolbar "reset view" action once the user is in the fly camera.
-  void sceneLocalCenter;
   // Editor default: the inspected scene is FROZEN (static — no SDK7 systems /
   // timers / onUpdate run), so it's a stable subject to edit. The engine's editor
   // auto-freeze (#1015) owns this now, so the agent stays out of its way and only
@@ -609,13 +606,10 @@ async function autoLogin(): Promise<void> {
  * whatever scene is pinned — WITHOUT this the ray hits nothing. Picks the
  * non-portable, non-super scene (the project scene; the agent itself is the
  * super/portable one). Retries: liveSceneInfo can be empty right after boot.
- *
- * Returns the scene's SCENE-LOCAL center (parcel span midpoint, in the origin
- * frame the inspector uses) so boot can frame it, or null if no scene was found.
  */
-async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } | null> {
+async function pinInspectedScene(): Promise<void> {
   const api = getBevyApi();
-  if (!api) return null;
+  if (!api) return;
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
       const scenes = (await api.liveSceneInfo()) ?? [];
@@ -627,20 +621,11 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
         // the focus camera and the markers need to place things where the scene
         // actually is (until the inspector's `set-scene-base` names the base).
         const ps = target.parcels ?? [];
-        if (ps.length === 0) return null;
-        inspectedParcels = ps.map(p => ({ x: p.x, y: p.y }));
-        applySceneOrigin();
-        const origin = resolveSceneOriginParcel(inspectedParcels, inspectedBase)!;
-        const xs = ps.map(p => p.x);
-        const ys = ps.map(p => p.y);
-        // Scene-LOCAL center: the parcel span's midpoint relative to the origin
-        // parcel, in metres (16m/parcel). The offset is re-added by resetCamera, so
-        // this stays in the inspector's origin frame.
-        const minX = (Math.min(...xs) - origin.x) * 16;
-        const minY = (Math.min(...ys) - origin.y) * 16;
-        const maxX = (Math.max(...xs) - origin.x) * 16 + 16;
-        const maxY = (Math.max(...ys) - origin.y) * 16 + 16;
-        return { x: (minX + maxX) / 2, y: 0, z: (minY + maxY) / 2 };
+        if (ps.length > 0) {
+          inspectedParcels = ps.map(p => ({ x: p.x, y: p.y }));
+          applySceneOrigin();
+        }
+        return;
       }
     } catch (e) {
       console.error('[bevy-agent] pin attempt failed:', e);
@@ -648,5 +633,4 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
     await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
   }
   console.error('[bevy-agent] no inspectable scene found to pin — picking will not work');
-  return null;
 }

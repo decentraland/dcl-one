@@ -35,6 +35,7 @@ import {
 import type { ActivityHit } from './activity';
 import { bus } from './bus';
 import { isGizmoActive } from './gizmo-visibility';
+import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
 
 /**
@@ -521,11 +522,14 @@ export function isGizmoDragging(): boolean {
  * inspector sends the scene base after the selection on boot. */
 export function setSceneOffset(offset: { x: number; y: number; z: number }): void {
   const next = Vector3.create(offset.x, offset.y, offset.z);
-  const delta = Vector3.subtract(next, sceneOffset);
+  const shifted = shiftSelectionToOffset(
+    { entities: selectedEntities, pos: selectedPos },
+    sceneOffset,
+    next,
+  );
   sceneOffset = next;
-  if (Vector3.equals(delta, Vector3.Zero())) return;
-  selectedEntities = selectedEntities.map(e => ({ ...e, pos: Vector3.add(e.pos, delta) }));
-  if (selectedPos !== null) selectedPos = Vector3.add(selectedPos, delta);
+  selectedEntities = shifted.entities;
+  selectedPos = shifted.pos;
 }
 
 /** The current scene-local → engine-world offset (see setSceneOffset). Other

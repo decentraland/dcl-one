@@ -68,7 +68,7 @@ function parcelsKey(parcels: Coords[] | undefined): string {
 }
 
 /** The part of a layout the engine reads at boot: its parcel set and its base. */
-export function layoutKey(layout: { base?: Coords; parcels?: Coords[] } | undefined): string {
+function layoutKey(layout: { base?: Coords; parcels?: Coords[] } | undefined): string {
   const base = layout?.base ? `${layout.base.x},${layout.base.y}` : '';
   return `${parcelsKey(layout?.parcels)}|${base}`;
 }
@@ -85,8 +85,8 @@ export function createLayoutReloadBridge(options: LayoutReloadBridgeOptions): ()
   const readLayoutKey = () => layoutKey(Scene.getOrNull(RootEntity)?.layout);
 
   // Baseline = the layout the engine already loaded. A reload fires only when the
-  // parcels differ from this, and the baseline advances on each reload — so a
-  // Scene PUT that only touched name/description (same parcels) is a no-op.
+  // parcels or the base differ from this, and the baseline advances on each reload
+  // — so a Scene PUT that only touched name/description is a no-op.
   let lastLayout = readLayoutKey();
   let timer: ReturnType<typeof setTimeout> | null = null;
 
