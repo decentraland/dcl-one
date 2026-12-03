@@ -117,22 +117,21 @@ pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
             let state = state.clone();
             async move {
                 if let Some(state) = state.upgrade() {
-                    let now = Utc::now();
-                    let mut conn = state.pool.acquire().await?;
-                    sweep_expired_identities(&mut conn, now).await?;
-                    sweep_identity_tombstones(&mut conn, now).await?;
-                    sweep_expired_requests(&mut conn, now).await?;
-                    drop(conn);
-                    // A relayed call whose session stopped past its ceiling ends as unknown, with
-                    // the node's indeterminate outcome for the app. A failure is left to the next
-                    // sweep (or the request's next claim or outcome), not to the sweeps after it.
+                    // First, so no other sweep's failure skips it: a relayed call whose session
+                    // stopped past its ceiling ends as unknown, with the node's indeterminate
+                    // outcome for the app. A failure is left to the next sweep (or the request's
+                    // next claim or outcome), not to the sweeps after it.
                     if let Err(err) = auth_relays::expire_stale(&state.pool).await {
                         tracing::warn!(
                             error = %err,
                             "auth sweep: could not end stale relay claims; the next sweep retries"
                         );
                     }
+                    let now = Utc::now();
                     let mut conn = state.pool.acquire().await?;
+                    sweep_expired_identities(&mut conn, now).await?;
+                    sweep_identity_tombstones(&mut conn, now).await?;
+                    sweep_expired_requests(&mut conn, now).await?;
                     if state.settings.magic_deletion.is_some() {
                         accounts::sweep_attempts(&mut conn).await?;
                     }
@@ -626,16 +625,43 @@ async fn health_live() -> impl IntoResponse {
     })
 }
 
-/// Drops requests past their expiry.
+/// Drops requests past their expiry, but keeps one whose call was relayed (it has a claim) for
+/// [`auth_relays::CLAIM_RETENTION`] past it, so a later post of that call is answered from the
+/// claim. Like every writer of a claim, it locks a request's row before reading whether it has
+/// one: a claim being taken has committed by then, and a row another transaction holds is left
+/// to the next sweep.
 pub async fn sweep_expired_requests(
     conn: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
-    sqlx::query("DELETE FROM explore_api.auth_requests WHERE expiration < $1")
-        .bind(naive(now))
-        .execute(conn)
-        .await
-        .map(|done| done.rows_affected())
+    const UNCLAIMED_OR_PAST_RETENTION: &str = "(r.expiration < $2 OR NOT EXISTS ( \
+         SELECT 1 FROM explore_api.auth_request_relays c WHERE c.request_id = r.request_id))";
+    let retained = naive(now - auth_relays::CLAIM_RETENTION);
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r.request_id FROM explore_api.auth_requests r \
+         WHERE r.expiration < $1 AND {UNCLAIMED_OR_PAST_RETENTION} \
+         FOR UPDATE OF r SKIP LOCKED"
+    )))
+    .bind(naive(now))
+    .bind(retained)
+    .fetch_all(&mut *tx)
+    .await?;
+    if expired.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    let removed = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM explore_api.auth_requests r \
+         WHERE r.request_id = ANY($1) AND {UNCLAIMED_OR_PAST_RETENTION}"
+    )))
+    .bind(&expired)
+    .bind(retained)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(removed)
 }
 
 /// The network a request comes from, for the pending caps, IPv6 by its /64:
@@ -737,13 +763,18 @@ async fn request_capacity_refusal(
     if counts.0 >= max {
         sweep_expired_requests(conn, now).await?;
         // Delivered records only answer 410; under pressure the oldest go,
-        // just enough to admit one more.
+        // just enough to admit one more. One whose call was relayed stays: a
+        // later post of that call is answered from its claim (a delivered
+        // request never takes a new claim, so no lock is needed to read it).
         let (len, ..) = request_counts(conn, source, now).await?;
         if len >= max {
             sqlx::query(
                 "DELETE FROM explore_api.auth_requests WHERE request_id IN ( \
-                     SELECT request_id FROM explore_api.auth_requests \
-                     WHERE status = 'fulfilled' ORDER BY created_at LIMIT $1)",
+                     SELECT r.request_id FROM explore_api.auth_requests r \
+                     WHERE r.status = 'fulfilled' AND NOT EXISTS ( \
+                         SELECT 1 FROM explore_api.auth_request_relays c \
+                         WHERE c.request_id = r.request_id) \
+                     ORDER BY r.created_at LIMIT $1)",
             )
             .bind(len + 1 - max)
             .execute(&mut *conn)
@@ -3736,6 +3767,234 @@ mod tests {
         assert_eq!(claim_state(id.clone()).await, None, "released");
         let (status, body) = call(&app, outcome_post(&id, declined())).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A claim of `id` for the call `relayed_request` reviews, by the relay session `token`, as
+    /// the relay asks for it: what it answers.
+    async fn relay_claim(state: &AppState, id: &str, token: &str) -> auth_relays::Claim {
+        auth_relays::claim(
+            &state.pool,
+            &auth_relays::CallClaim {
+                request_id: id,
+                sender: RELAY_SENDER,
+                call: auth_relays::RelayedCall {
+                    contract: RELAY_CONTRACT,
+                    inner: &[2],
+                    chain_id: 137,
+                },
+                call_hash: "0x00",
+                token,
+                verified_as: "0:0x00:s",
+                ceiling: Duration::minutes(3),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Sets the expiration of the requests `ids`.
+    async fn expire_requests(state: &AppState, ids: &[&str], expiration: DateTime<Utc>) {
+        sqlx::query(
+            "UPDATE explore_api.auth_requests SET expiration = $2 WHERE request_id = ANY($1)",
+        )
+        .bind(ids)
+        .bind(naive(expiration))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    }
+
+    /// A claim taken late can outlive its request, and its call may land after the request
+    /// expired: the claim answers that call's posts past the expiry (a claim, or the relay's
+    /// recovery read), and the sweep keeps the request with its claim for `CLAIM_RETENTION`.
+    /// An expired request without a claim is refused and swept at once, as before.
+    #[tokio::test]
+    async fn a_claimed_request_answers_its_posts_past_expiry_until_its_retention() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let claimed = relayed_request(&state, None).await;
+        claim_relayed(&state, &claimed, Duration::minutes(3)).await;
+        let unclaimed = relayed_request(&state, None).await;
+        let expiry = now_micros() - Duration::seconds(1);
+        expire_requests(&state, &[&claimed, &unclaimed], expiry).await;
+
+        let held = relay_claim(&state, &claimed, "late").await;
+        assert!(
+            matches!(&held, auth_relays::Claim::Held(c) if c.state == auth_relays::RelayState::InFlight),
+            "{held:?}"
+        );
+        assert!(
+            auth_relays::recover(&state.pool, &claimed)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            auth_relays::recover_settled(&state.pool, &claimed)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            relay_claim(&state, &unclaimed, "late").await,
+            auth_relays::Claim::Refused(auth_relays::Refusal::NoRequest)
+        );
+
+        let mut conn = state.pool.acquire().await.unwrap();
+        let now = now_micros();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, now).await.unwrap(),
+            1,
+            "the unclaimed request goes"
+        );
+        let retention = auth_relays::CLAIM_RETENTION;
+        assert_eq!(
+            sweep_expired_requests(&mut conn, expiry + retention - Duration::seconds(1))
+                .await
+                .unwrap(),
+            0,
+            "the claimed one stays within its retention"
+        );
+        assert!(matches!(
+            relay_claim(&state, &claimed, "late").await,
+            auth_relays::Claim::Held(_)
+        ));
+        assert_eq!(
+            sweep_expired_requests(&mut conn, expiry + retention + Duration::seconds(1))
+                .await
+                .unwrap(),
+            1,
+            "past its retention it goes"
+        );
+        drop(conn);
+        assert_eq!(
+            relay_claim(&state, &claimed, "late").await,
+            auth_relays::Claim::Refused(auth_relays::Refusal::NoRequest)
+        );
+    }
+
+    /// The sweep never deletes a request whose claim is being taken: it locks the expired rows
+    /// before it reads whether they have a claim, and leaves a row another transaction holds to
+    /// the next sweep, which then reads the committed claim.
+    #[tokio::test]
+    async fn the_sweep_never_takes_a_claim_being_taken() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        let id = relayed_request(&state, None).await;
+        let mut claiming = auth_relays::begin(&state.pool).await.unwrap();
+        sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
+            .bind(&id)
+            .execute(&mut *claiming)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+              in_flight_until) \
+             VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', 'in_flight', $2, $3)",
+        )
+        .bind(&id)
+        .bind(naive(now_micros()))
+        .bind(naive(now_micros() + Duration::minutes(3)))
+        .execute(&mut *claiming)
+        .await
+        .unwrap();
+        // A sweep at a time past the request's expiry, while the claim is uncommitted.
+        let past_expiry = now_micros() + Duration::minutes(10);
+        let sweep = tokio::spawn({
+            let pool = state.pool.clone();
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                sweep_expired_requests(&mut conn, past_expiry)
+                    .await
+                    .unwrap()
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        claiming.commit().await.unwrap();
+        assert_eq!(sweep.await.unwrap(), 0, "the held row is left alone");
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, past_expiry)
+                .await
+                .unwrap(),
+            0,
+            "the next sweep reads the claim and keeps the request"
+        );
+        drop(conn);
+        assert!(
+            auth_relays::recover(&state.pool, &id)
+                .await
+                .unwrap()
+                .is_some(),
+            "the claim stands"
+        );
+    }
+
+    /// Under pressure the eviction of delivered requests skips one whose call was relayed: a
+    /// later post of that call is still answered from its claim. The next oldest goes instead.
+    #[tokio::test]
+    async fn the_eviction_keeps_a_delivered_request_whose_call_was_relayed() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        let live = now + Duration::seconds(REQUEST_TTL_SECONDS);
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS,
+            ChallengeStatus::Fulfilled,
+            live,
+            now,
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, tx_hash, \
+              claimed_at, in_flight_until) \
+             VALUES ('r0', '0x00', '0x00', '0:0x00:s', 'session', 'sent', $1, $2, $2)",
+        )
+        .bind(format!("0x{:064x}", 0xe1))
+        .bind(naive(now))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+        assert_eq!(refusal(&state, Some("new"), now).await, None);
+        let ids = request_ids(&state).await;
+        assert_eq!(ids.len(), MAX_PENDING_REQUESTS - 1);
+        assert!(ids.iter().any(|id| id == "r0"), "the relayed one stays");
+        assert!(
+            !ids.iter().any(|id| id == "r1"),
+            "the next oldest goes instead"
+        );
+        db.teardown().await;
+    }
+
+    /// Two posts claiming one request at the same moment contend for its row lock: one takes it,
+    /// and the other is answered the claim it holds. Neither fails.
+    #[tokio::test]
+    async fn two_claims_at_once_take_a_request_once() {
+        let Some((_db, state)) = replica().await else {
+            return;
+        };
+        for _ in 0..20 {
+            let id = relayed_request(&state, None).await;
+            let (a, b) = tokio::join!(
+                relay_claim(&state, &id, "computer"),
+                relay_claim(&state, &id, "phone")
+            );
+            let taken = [&a, &b]
+                .iter()
+                .filter(|c| matches!(c, auth_relays::Claim::Taken { .. }))
+                .count();
+            let held = [&a, &b]
+                .iter()
+                .filter(|c| matches!(c, auth_relays::Claim::Held(_)))
+                .count();
+            assert_eq!((taken, held), (1, 1), "{a:?} {b:?}");
+        }
     }
 
     /// Past its ceiling a claim in flight ends as unknown (the sweeper, or the next outcome

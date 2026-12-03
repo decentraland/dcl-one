@@ -7049,13 +7049,18 @@ identities (100 per network). No production rate is measured.
   clears `outcome`, `params` and `challenge`, so a concurrent poller on any
   replica waits on the row, finds it fulfilled and answers 410. A request
   expires 5 minutes after its creation. Reads answer 404 after expiry, and
-  the periodic sweep deletes expired rows.
+  the periodic sweep deletes expired rows (a request whose call was relayed,
+  an hour later: below).
 - `auth_request_relays`: the one relayed call of a request whose call goes
   through the node's transactions relay, keyed by the request (a foreign key,
-  `ON DELETE CASCADE`: it goes with the request, swept or evicted). Only
-  `catalyst_shared::auth_relays` writes it; the auth API also reads a
+  `ON DELETE CASCADE`: it goes with the request). A request with this row is
+  kept an hour past its expiry (`auth_relays::CLAIM_RETENTION`): the sweep
+  deletes it only then, and the capacity eviction of delivered requests
+  skips it. An operator's revoke deletes the request with its row at once.
+  Only `catalyst_shared::auth_relays` writes it; the auth API also reads a
   request's claim with the request, in one statement of its own, for
-  `GET /v2/requests/{id}` (`load_request_with_relay`). It is one state machine on
+  `GET /v2/requests/{id}` (`load_request_with_relay`), and its sweep and
+  eviction read whether a request has one. It is one state machine on
   the request row: the claim, its settlement, a page's outcome and the end of
   a stale claim each run in a READ COMMITTED transaction (set first, whatever
   the database's default), lock the request row (`FOR UPDATE`), then read the
@@ -7091,7 +7096,12 @@ identities (100 per network). No production rate is measured.
     claim again once the request row's lock is held, so a claim being taken
     has committed, and is answered from that claim when it authenticates as
     above. A post that cannot read or write the claim (a database error) is
-    never told `not_sent`: another post's claim may stand.
+    never told `not_sent`: another post's claim may stand. A claim answers
+    its posts whether or not its request has expired (a claim taken late
+    can outlive its request by up to the ceiling, and its call may land
+    after it), for as long as the request is kept, an hour past its expiry.
+    Past that hour, or once an operator revoked the request, a post naming
+    it finds no request and is told `not_sent`.
   - **Settlement.** The relay settles the row as it settles the call's quota
     slot, fenced by its session's `token`: `sent` only with a 32-byte hash
     from an answer that reports success (an upstream 2xx not `ok: false`),
@@ -7112,7 +7122,8 @@ identities (100 per network). No production rate is measured.
     the page's indeterminate error (code 999). While no outcome is stored, a
     page's outcome is refused with 409 `outcome_owned_by_relay`, which no
     page reads as an answered request; once the node stored one, a page's
-    post meets an answered request ("already has a response", 410).
+    post meets an answered request (400 "already has a response" while
+    `signed`, 410 once fulfilled).
   - **Ceiling.** A claim still `in_flight` past `in_flight_until` (the claim
     time plus the relay's send ceiling, from its OZ and upstream settings)
     ends as `unknown`, in the auth API's 30-second sweep or in the next claim
@@ -7213,16 +7224,22 @@ per call it makes.
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
 `auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-deletes expired requests, expired identities, tombstones older than 14
-days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The expiry indexes
+first ends stale relay claims, then deletes expired requests (a relayed one
+an hour later), expired identities, tombstones older than 14 days and, when
+Magic deletion is configured, Magic deletion attempts older than a day.
+Each row is deleted once across replicas. The request sweep first locks the
+expired rows it would delete (`FOR UPDATE SKIP LOCKED`), then reads in a
+second statement whether each has a relay row (by primary key), so a claim
+being taken has committed before that read; a row another transaction
+holds waits for the next sweep. The expiry indexes
 (`auth_requests_expiration_idx`, `auth_identities_expiration_idx`,
 `auth_identity_tombstones_created_idx`,
 `magic_deletion_attempts_requested_idx`) serve those deletes. The Magic
 admission's hourly count reads that last index too. The sweep's end of stale
 relay claims (`state = 'in_flight' AND in_flight_until < now`) scans
-`auth_request_relays` without an index: it holds at most one row per open
-request, which the request cap bounds to about 10,000. Every other read and
+`auth_request_relays` without an index: it holds one row per relayed
+request, at most about 10,000 open ones (the request cap) plus those that
+expired within the hour. Every other read and
 write is by primary key. Only `auth_request_relays` references another row
 (its request's, `ON DELETE CASCADE`); nothing else here has a foreign key. The bootstrap defines the tables; an existing
 database gains them from the object pass, so no step exists. A restart of

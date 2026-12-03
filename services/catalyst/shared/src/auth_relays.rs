@@ -280,10 +280,15 @@ pub struct CallClaim<'a> {
     pub ceiling: TimeDelta,
 }
 
+/// How long a request whose call was relayed (it has a claim) is kept past its expiry: until
+/// then a later post of the call is answered from the claim, never told nothing was sent. The
+/// auth API's sweep deletes such a request only once it is past this.
+pub const CLAIM_RETENTION: TimeDelta = TimeDelta::hours(1);
+
 /// Why a call cannot claim a request: nothing is claimed, and nothing is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// No unexpired request has this id.
+    /// No request has this id, or it expired without a claim.
     NoRequest,
     /// The call is signed by someone other than the request's sender.
     NotTheSender,
@@ -500,16 +505,14 @@ async fn expire_if_stale(
 ///
 /// Only the request's sender can claim it, with the call it reviewed ([`reviews`]). A request
 /// already claimed answers its claim to its sender for the same reviewed call, whatever its
-/// state (a stale claim first ends as unknown); one answered without a claim, or expired, is
-/// refused.
+/// state (a stale claim first ends as unknown) and whether or not the request has expired (it
+/// is kept [`CLAIM_RETENTION`] past then); one answered without a claim, or expired without one,
+/// is refused.
 pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
     let mut tx = begin(pool).await?;
     let Some(mut locked) = lock(&mut tx, call.request_id).await? else {
         return Ok(Claim::Refused(Refusal::NoRequest));
     };
-    if locked.expired {
-        return Ok(Claim::Refused(Refusal::NoRequest));
-    }
     if !locked
         .sender
         .as_deref()
@@ -526,6 +529,9 @@ pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
             Some(held) if held.reviewed_call == reviewed => Claim::Held(held),
             _ => Claim::Refused(Refusal::NotTheReviewedCall),
         });
+    }
+    if locked.expired {
+        return Ok(Claim::Refused(Refusal::NoRequest));
     }
     if locked.status != "pending" {
         return Ok(Claim::Refused(Refusal::Answered));
@@ -570,7 +576,8 @@ pub struct Recovery {
     pub verified_as: String,
 }
 
-/// The claim on an unexpired `request_id`, with its request's sender, read in one statement;
+/// The claim on `request_id`, with its request's sender, read in one statement, whether or not
+/// the request has expired (a claimed request is kept [`CLAIM_RETENTION`] past its expiry);
 /// `None` when it is not claimed. It writes nothing.
 pub async fn recover(pool: &PgPool, request_id: &str) -> sqlx::Result<Option<Recovery>> {
     read_recovery(pool, request_id).await
@@ -596,7 +603,6 @@ async fn read_recovery<'e>(
 ) -> sqlx::Result<Option<Recovery>> {
     type Row = (
         Option<String>,
-        NaiveDateTime,
         String,
         Option<String>,
         String,
@@ -605,8 +611,8 @@ async fn read_recovery<'e>(
         NaiveDateTime,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT r.sender, r.expiration, c.state, c.tx_hash, c.call_hash, c.reviewed_call, \
-                c.verified_as, c.in_flight_until \
+        "SELECT r.sender, c.state, c.tx_hash, c.call_hash, c.reviewed_call, c.verified_as, \
+                c.in_flight_until \
          FROM explore_api.auth_requests r \
          JOIN explore_api.auth_request_relays c ON c.request_id = r.request_id \
          WHERE r.request_id = $1",
@@ -615,13 +621,11 @@ async fn read_recovery<'e>(
     .fetch_optional(executor)
     .await?;
     let now = Utc::now();
-    Ok(row.and_then(
-        |(sender, expiration, state, tx_hash, call_hash, reviewed_call, verified_as, until)| {
-            (expiration >= naive(now)).then(|| Recovery {
-                sender,
-                claim: RelayClaim::read_at(&state, tx_hash, call_hash, reviewed_call, until, now),
-                verified_as,
-            })
+    Ok(row.map(
+        |(sender, state, tx_hash, call_hash, reviewed_call, verified_as, until)| Recovery {
+            sender,
+            claim: RelayClaim::read_at(&state, tx_hash, call_hash, reviewed_call, until, now),
+            verified_as,
         },
     ))
 }
@@ -790,7 +794,8 @@ pub async fn store_outcome(
 
 /// Ends every claim still in flight past its ceiling as unknown, storing the node's
 /// indeterminate outcome for its pending request (the auth API's sweeper runs it): the app gets
-/// an outcome although the session that took the claim stopped. How many it ended.
+/// an outcome although the session that took the claim stopped. How many it ended. A claim that
+/// cannot be ended is logged and left to the next sweep; the others are still ended.
 pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
     let stale: Vec<String> = sqlx::query_scalar(
         "SELECT request_id FROM explore_api.auth_request_relays \
@@ -801,18 +806,30 @@ pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
     .await?;
     let mut ended = 0;
     for request_id in stale {
-        let mut tx = begin(pool).await?;
-        if let Some(mut locked) = lock(&mut tx, &request_id).await? {
-            let was = locked.claim.as_ref().map(|c| c.state.clone());
-            expire_if_stale(&mut tx, &request_id, &mut locked).await?;
-            if was.as_deref() == Some("in_flight")
-                && locked.claim.as_ref().is_some_and(|c| c.state == "unknown")
-            {
-                ended += 1;
-            }
+        match expire_one(pool, &request_id).await {
+            Ok(true) => ended += 1,
+            Ok(false) => {}
+            Err(err) => tracing::warn!(
+                request_id = %request_id,
+                error = %err,
+                "auth relay: could not end a stale claim; the next sweep retries"
+            ),
         }
-        tx.commit().await?;
     }
+    Ok(ended)
+}
+
+/// [`expire_if_stale`] for one request, in its own transaction: whether it ended the claim.
+async fn expire_one(pool: &PgPool, request_id: &str) -> sqlx::Result<bool> {
+    let mut tx = begin(pool).await?;
+    let mut ended = false;
+    if let Some(mut locked) = lock(&mut tx, request_id).await? {
+        let was = locked.claim.as_ref().map(|c| c.state.clone());
+        expire_if_stale(&mut tx, request_id, &mut locked).await?;
+        ended = was.as_deref() == Some("in_flight")
+            && locked.claim.as_ref().is_some_and(|c| c.state == "unknown");
+    }
+    tx.commit().await?;
     Ok(ended)
 }
 

@@ -8038,6 +8038,89 @@ async fn two_devices_posting_one_request_reach_the_relayer_once() {
     cleanup_user(&pool, &user).await;
 }
 
+/// A claim taken late outlives its request: the request expires while its call is with the
+/// relayer, and the call is then sent and mined. Another device's post after the expiry is
+/// answered from the claim (in flight, then the hash once its nonce is spent), never `not_sent`.
+/// One submission.
+#[tokio::test]
+async fn a_post_after_its_request_expired_is_answered_from_the_claim() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (relayer, submissions) = spawn_oz_gated(release.clone()).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (computer, phone) = (
+        signed_split_calldata(&key, FS),
+        signed_combined_calldata(&key, FS),
+    );
+
+    let first = tokio::spawn({
+        let (app, user, call, id) = (app.clone(), user.clone(), computer.clone(), id.clone());
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if submissions.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        1,
+        "the call is with the relayer"
+    );
+    sqlx::query("UPDATE explore_api.auth_requests SET expiration = $2 WHERE request_id = $1")
+        .bind(&id)
+        .bind(now() - chrono::TimeDelta::seconds(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_in_flight", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+
+    release.add_permits(1);
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+    // Mined: the phone's checks now fail on the spent nonce.
+    nonce.store(1, Ordering::SeqCst);
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(body["deduplicated"], true, "{body}");
+
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+    assert_eq!(row_count(&pool, &user).await, 1, "one quota slot");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash)))
+    );
+    cleanup_user(&pool, &user).await;
+}
+
 /// A first call the relayer proves it never sent (`not_sent`) lets go of the request, and
 /// another device's call is then relayed.
 #[tokio::test]
