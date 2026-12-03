@@ -1,24 +1,46 @@
-# ADR: Tool versions are written in one manifest
+# ADR: Windows checks its tools against one version manifest (windoctor)
 
 - Status: Accepted
 - Date: 2026-12-01
+
+## Who this affects
+
+- **Linux and macOS: nothing changes.** Tools come from the Nix development shell
+  (`nix develop`, [development](../development.md)). Nix does not read the manifest, and
+  windoctor refuses to run off Windows. One rule applies: a change to a tool version also changes
+  it in `tooling/versions.toml`.
+- **Windows:** `make windoctor` checks this machine against the manifest,
+  `make windoctor-install DEPS=<tool>` installs or sets up a tool, and
+  `make windoctor-uninstall DEPS=<tool>` undoes what windoctor did.
 
 ## Context
 
 The repository builds and tests with top-level tools: the Rust toolchains (a stable release for
 native builds and the backend, a nightly for the web Explorer), Python, Node, pnpm, protoc, CEF,
-wasm-bindgen, wasm-opt, Chrome and the like. Each version is repeated wherever a consumer needs
-it: workflow steps, the Explorer's justfile, build and install scripts, `packageManager` fields,
-`rust-toolchain.toml`, `.node-version`, `.nvmrc` and the setup guides. A version change has to find
-every copy by hand, and a tool missing on a machine shows up only when the step that runs it
-fails.
+wasm-bindgen, wasm-opt, Chrome and the like. Each version is copied by hand into every file that
+needs it. The stable Rust release, 1.99.1, is written in more than ten files, among them seven
+workflows, `services/catalyst/rust-toolchain.toml` and the Explorer's README; raising it means
+finding every one, and a copy that is missed keeps its workflow on the old release.
+
+Linux and macOS get every tool from the Nix shell. Windows has no such shell: a contributor finds
+out that a tool is missing, or at the wrong version, only when the build step that runs it fails,
+sometimes well into a long build.
 
 ## Decision
 
-**`tooling/versions.toml` is the single place where top-level tool versions are written.** Each
-tool has one entry, keyed by name, so two toolchains of one kind sit side by side: its version,
-how a found version is compared, the areas that need it, the command that prints its version,
-and its Windows install command.
+**`tooling/versions.toml` lists each top-level tool and the version it is pinned to, and windoctor
+reads it on Windows.** Other files still keep their own hand-written copies (Consequences). Until
+they read the manifest (#3106), a version change updates the manifest and every copy in the same
+change.
+
+Each tool has one entry, keyed by name, so two toolchains of one kind (stable and nightly Rust) sit
+side by side. An entry holds:
+
+- the version, and how a found version is compared with it (exact, at least, same major);
+- the areas that need the tool;
+- the command that prints the installed version;
+- on Windows, the commands that install and uninstall it, and the directories its installer
+  puts it in.
 
 **Scope: top-level tools only.**
 
@@ -28,7 +50,7 @@ and its Windows install command.
 | Library dependencies (crates, npm packages, Python packages) | each project's or workspace's own manifest and lockfile (`Cargo.toml` and `Cargo.lock`, `package.json` and `pnpm-lock.yaml`, ...) |
 | Component source pins | beside their components: `upstream.lock.json`, `abgen-release.lock`, `livekit-release.lock`, the UUAV lock, and the toolchain files of UUAV and of vendored code (`library/uuav/rust-toolchain.toml`, `library/vendor/rusty_enet/rust-toolchain`) |
 
-**Each platform gets its tools from the manifest's versions in its own way.**
+**Each platform gets its tools in its own way.**
 
 - Linux, macOS and the Linux CI lanes take their tools from the Nix development shells
   (`nix develop`, [development](../development.md)); the flake does not read the manifest, and

@@ -1,7 +1,7 @@
 # The versions of the top-level tools this repository builds and tests with: toolchains and
-# system tools. This file is their single source
-# (docs/adr/2026-12-01-tool-versions-manifest.md). Library dependencies stay in each workspace's
-# own manifest and lockfile; component source pins stay beside their components.
+# system tools, pinned here (docs/adr/2026-12-01-windows-tool-versions.md); windoctor reads them
+# on Windows. Library dependencies stay in each workspace's own manifest and lockfile; component
+# source pins stay beside their components.
 #
 # Workflows, build scripts, Nix files and guides still repeat some of these versions; a version
 # change updates them in the same change.
