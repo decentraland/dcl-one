@@ -151,9 +151,10 @@ export interface RaycastStats {
   uncappedSpentMs: number
 }
 
-/** A `/media_state` player row; the retry fields are the web backend's. */
+/** A `/media_state` player row; the retry fields are the web backend's. An `engine video` is one the
+ *  engine plays for itself (an NFT frame's), under its own cap and never reported to its scene. */
 export interface MediaPlayerRow {
-  type: 'video' | 'audio'
+  type: 'video' | 'engine video' | 'audio'
   entity: string
   scene: string | null
   source: string

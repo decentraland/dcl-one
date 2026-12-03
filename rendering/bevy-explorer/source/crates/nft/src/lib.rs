@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod asset_source;
+mod diagnostics;
 mod extended_image_loader;
+pub mod media;
 
 use std::{
     f32::consts::{FRAC_PI_2, PI},
@@ -9,17 +11,24 @@ use std::{
 };
 
 use asset_source::{Nft, NftLoader};
+use av::{EngineVideo, VideoPlayer};
 use bevy::{
-    asset::LoadState,
+    asset::{LoadState, RenderAssetUsages},
     gltf::{Gltf, GltfMaterialName},
     platform::collections::{hash_map::Entry, HashMap, HashSet},
     prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     scene::InstanceId,
+    tasks::{IoTaskPool, Task},
 };
-use common::{sets::SceneSets, structs::AppConfig, util::TryPushChildrenEx};
+use common::{
+    sets::SceneSets,
+    structs::AppConfig,
+    util::{reqwest_client, TaskCompat, TaskExt, TryPushChildrenEx},
+};
 use dcl_component::{
     proto_components::{
-        sdk::components::{NftFrameType, PbNftShape},
+        sdk::components::{NftFrameType, PbNftShape, PbVideoPlayer},
         Color3DclToBevy,
     },
     SceneComponentId,
@@ -27,10 +36,13 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use extended_image_loader::ExtendedImageLoader;
 use ipfs::ipfs_path::IpfsPath;
+use media::{AnimatedFrames, AnimationBudget, AnimationReservation, NftMedia};
 use once_cell::sync::Lazy;
 use scene_material::{SceneBound, SceneMaterial};
 use scene_runner::{
-    renderer_context::RendererSceneContext, update_world::AddCrdtInterfaceExt, SceneEntity,
+    renderer_context::RendererSceneContext,
+    update_world::{material::VideoTextureOutput, AddCrdtInterfaceExt},
+    ContainerEntity, SceneEntity,
 };
 
 const NFT_SHAPE_DEFAULT_COLOR: Color = Color::srgb(0.6404918, 0.611472, 0.8584906);
@@ -42,6 +54,8 @@ impl Plugin for NftShapePlugin {
         app.register_asset_loader(NftLoader);
         app.preregister_asset_loader::<ExtendedImageLoader>(extended_image_loader::EXTENSIONS);
         app.init_asset::<Nft>();
+        app.init_resource::<AnimationBudget>();
+        app.add_plugins(diagnostics::NftDiagnosticsPlugin);
         app.add_crdt_lww_component::<PbNftShape, NftShape>(
             SceneComponentId::NFT_SHAPE,
             ComponentPosition::EntityOnly,
@@ -53,6 +67,9 @@ impl Plugin for NftShapePlugin {
                 load_frame,
                 process_frame,
                 load_nft,
+                apply_nft_media,
+                bind_nft_video,
+                animate_nft_images,
                 resize_nft,
             )
                 .in_set(SceneSets::PostLoop),
@@ -256,18 +273,39 @@ fn process_frame(
 #[derive(Component)]
 pub struct NftLoading(Handle<Nft>);
 
+/// The probe of an NFT's `image_url`, and that URL.
+#[derive(Component)]
+pub struct NftProbe(Task<NftMedia>, String);
+
+/// What an NFT's `image_url` turned out to hold.
+#[derive(Component, Clone, Copy)]
+pub enum NftMediaKind {
+    Image,
+    Animated,
+    Video,
+}
+
+/// An NFT whose `image_url` is a video, played by an engine video player on this entity.
+#[derive(Component)]
+pub struct NftVideo;
+
+/// An animated GIF's frames, the image they are drawn into, and the bytes they hold.
+#[derive(Component)]
+pub struct NftAnimation {
+    frames: AnimatedFrames,
+    image: Handle<Image>,
+    index: usize,
+    shown_for: std::time::Duration,
+    _reservation: AnimationReservation,
+}
+
 fn load_nft(
     mut commands: Commands,
-    q: Query<(Entity, &SceneEntity, &NftLoading)>,
+    q: Query<(Entity, &NftLoading)>,
     asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<SceneMaterial>>,
-    mut mesh: Local<Option<Handle<Mesh>>>,
-    scenes: Query<&RendererSceneContext>,
     nfts: Res<Assets<Nft>>,
-    config: Res<AppConfig>,
 ) {
-    for (ent, scene_ent, nft) in q.iter() {
+    for (ent, nft) in q.iter() {
         let Some(nft) = nfts.get(nft.0.id()) else {
             if let LoadState::Failed(_) = asset_server.load_state(nft.0.id()) {
                 debug!("nft failed");
@@ -278,12 +316,35 @@ fn load_nft(
             continue;
         };
 
-        // get image
-        let url = &nft.image_url;
-        let ipfs_path = IpfsPath::new_from_url(url, "image");
-        let h_image = asset_server.load(PathBuf::from(&ipfs_path));
+        // what the image url holds decides how it is drawn
+        let url = nft.image_url.clone();
+        let task = IoTaskPool::get().spawn_compat(media::probe(reqwest_client(), url.clone()));
+        commands
+            .entity(ent)
+            .try_insert(NftProbe(task, url))
+            .remove::<NftLoading>();
+    }
+}
 
-        // get bounds
+#[allow(clippy::too_many_arguments)]
+fn apply_nft_media(
+    mut commands: Commands,
+    mut q: Query<(Entity, &SceneEntity, &mut NftProbe)>,
+    asset_server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mesh: Local<Option<Handle<Mesh>>>,
+    scenes: Query<&RendererSceneContext>,
+    config: Res<AppConfig>,
+    animation_budget: Res<AnimationBudget>,
+) {
+    for (ent, scene_ent, mut probe) in q.iter_mut() {
+        let Some(media) = probe.0.complete() else {
+            continue;
+        };
+        commands.entity(ent).remove::<NftProbe>();
+
         let Ok(bounds) = scenes
             .get(scene_ent.root)
             .map(|ctx| ctx.scene_bounds.clone())
@@ -291,25 +352,157 @@ fn load_nft(
             continue;
         };
 
-        commands
-            .entity(ent)
-            .try_insert((
-                Transform::from_translation(Vec3::Z * 0.03),
-                Mesh3d(
-                    mesh.get_or_insert_with(|| meshes.add(Rectangle::default()))
-                        .clone(),
-                ),
-                MeshMaterial3d(materials.add(SceneMaterial {
-                    base: StandardMaterial {
-                        base_color_texture: Some(h_image.clone()),
-                        alpha_mode: AlphaMode::Blend,
+        let (texture, base_color) = match media {
+            NftMedia::Image => {
+                commands.entity(ent).try_insert(NftMediaKind::Image);
+                let ipfs_path = IpfsPath::new_from_url(&probe.1, "image");
+                let h_image: Handle<Image> = asset_server.load(PathBuf::from(&ipfs_path));
+                commands.entity(ent).try_insert(NftResize(h_image.clone()));
+                (Some(h_image), Color::WHITE)
+            }
+            NftMedia::Animated(frames) => {
+                commands.entity(ent).try_insert(NftMediaKind::Animated);
+                // past the total budget an animation shows its first frame
+                let reservation = (frames.frames.len() > 1)
+                    .then(|| animation_budget.reserve(frames.bytes()))
+                    .flatten();
+                let frames = if reservation.is_some() {
+                    frames
+                } else {
+                    frames.still()
+                };
+                let h_image = images.add(animation_image(&frames));
+                commands.entity(ent).try_insert(NftResize(h_image.clone()));
+                if let Some(reservation) = reservation {
+                    commands.entity(ent).try_insert(NftAnimation {
+                        frames,
+                        image: h_image.clone(),
+                        index: 0,
+                        shown_for: Default::default(),
+                        _reservation: reservation,
+                    });
+                }
+                (Some(h_image), Color::WHITE)
+            }
+            NftMedia::Video(url) => {
+                // an NFT plays looped at full volume; the player keeps it silent outside its scene
+                commands.entity(ent).try_insert((
+                    NftMediaKind::Video,
+                    VideoPlayer::from(PbVideoPlayer {
+                        src: url,
+                        playing: Some(true),
+                        r#loop: Some(true),
+                        volume: Some(1.0),
                         ..Default::default()
+                    }),
+                    ContainerEntity {
+                        container: ent,
+                        root: scene_ent.root,
+                        container_id: scene_ent.id,
                     },
-                    extension: SceneBound::new(&bounds, config.graphics.oob),
-                })),
-                NftResize(h_image),
-            ))
-            .remove::<NftLoading>();
+                    EngineVideo,
+                    NftVideo,
+                ));
+                (None, Color::BLACK)
+            }
+        };
+
+        commands.entity(ent).try_insert((
+            Transform::from_translation(Vec3::Z * 0.03),
+            Mesh3d(
+                mesh.get_or_insert_with(|| meshes.add(Rectangle::default()))
+                    .clone(),
+            ),
+            MeshMaterial3d(materials.add(SceneMaterial {
+                base: StandardMaterial {
+                    base_color,
+                    base_color_texture: texture,
+                    alpha_mode: AlphaMode::Blend,
+                    ..Default::default()
+                },
+                extension: SceneBound::new(&bounds, config.graphics.oob),
+            })),
+        ));
+    }
+}
+
+/// The first frame of a GIF, in an image its later frames are copied into.
+fn animation_image(frames: &AnimatedFrames) -> Image {
+    let first = frames
+        .frames
+        .first()
+        .map(|(pixels, _)| pixels.clone())
+        .unwrap_or_else(|| vec![0; (frames.width * frames.height * 4) as usize]);
+    Image::new(
+        Extent3d {
+            width: frames.width,
+            height: frames.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        first,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::all(),
+    )
+}
+
+/// Draws a video NFT's player output once the video has told its size, and sizes the frame each
+/// time that changes. Until then the frame stays black rather than showing the player's
+/// placeholder.
+fn bind_nft_video(
+    mut commands: Commands,
+    q: Query<
+        (Entity, &VideoTextureOutput, &MeshMaterial3d<SceneMaterial>),
+        (With<NftVideo>, Changed<VideoTextureOutput>),
+    >,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    images: Res<Assets<Image>>,
+) {
+    for (ent, output, material) in q.iter() {
+        // the player's placeholder is 8x8; a video is never drawn smaller than 16x16
+        if images
+            .get(output.0.id())
+            .is_none_or(|image| image.width() < 16 || image.height() < 16)
+        {
+            continue;
+        }
+        if let Some(material) = materials.get_mut(material.id()) {
+            material.base.base_color = Color::WHITE;
+            material.base.base_color_texture = Some(output.0.clone());
+        }
+        commands.entity(ent).try_insert(NftResize(output.0.clone()));
+    }
+}
+
+/// Shows each frame of an animated GIF or WebP for its delay, looping.
+fn animate_nft_images(
+    mut q: Query<&mut NftAnimation>,
+    mut images: ResMut<Assets<Image>>,
+    time: Res<Time>,
+) {
+    for mut animation in q.iter_mut() {
+        let animation = &mut *animation;
+        let count = animation.frames.frames.len();
+        if count < 2 {
+            continue;
+        }
+        animation.shown_for += time.delta();
+        let start = animation.index;
+        // a long hitch skips frames rather than replaying each of them
+        let mut steps = 0;
+        while animation.shown_for >= animation.frames.frames[animation.index].1 && steps < count {
+            animation.shown_for -= animation.frames.frames[animation.index].1;
+            animation.index = (animation.index + 1) % count;
+            steps += 1;
+        }
+        if steps == count {
+            animation.shown_for = Default::default();
+        }
+        if animation.index != start {
+            if let Some(image) = images.get_mut(animation.image.id()) {
+                image.data = Some(animation.frames.frames[animation.index].0.clone());
+            }
+        }
     }
 }
 

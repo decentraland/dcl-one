@@ -28,7 +28,8 @@ use scene_runner::{
 use crate::{
     plugin::push_state_to_crdt,
     video_stream::{av_sinks, noop_sinks},
-    AVPlayer, AVPlayerConfig, AVSinks, AudioStream, ShouldBePlaying, Stream, VideoPlayer,
+    AVPlayer, AVPlayerConfig, AVSinks, AudioStream, EngineVideo, ShouldBePlaying, Stream,
+    VideoPlayer,
 };
 
 pub struct VideoPlayerPlugin;
@@ -451,13 +452,13 @@ fn play_videos(
 const EVENT_REPORT_FREQUENCY: f64 = 1.0;
 
 fn publish_av_player_state<T: AVPlayer>(
-    mut q: Query<(&mut AVSinks<T>, &ContainerEntity)>,
+    mut q: Query<(&mut AVSinks<T>, &ContainerEntity, Has<EngineVideo>)>,
     mut scenes: Query<&mut RendererSceneContext>,
     time: Res<Time>,
     audio_timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
     video_timestamp: Res<MonotonicTimestamp<PbVideoEvent>>,
 ) {
-    for (mut video_player_sinks, container) in q.iter_mut() {
+    for (mut video_player_sinks, container, is_engine_video) in q.iter_mut() {
         let AVSinks {
             #[cfg(feature = "ffmpeg")]
                 audio: _,
@@ -483,6 +484,10 @@ fn publish_av_player_state<T: AVPlayer>(
         {
             *sent_event = time.elapsed_secs_f64();
             *sent_state = new_state;
+            // the scene never asked for an engine video, so it never hears of one
+            if is_engine_video {
+                continue;
+            }
             push_state_to_crdt::<T>(
                 &mut context,
                 container,

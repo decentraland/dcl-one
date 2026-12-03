@@ -1550,6 +1550,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **An NFT frame animates a GIF or WebP.** Unity tells an NFT's `image_url` apart by its
+  `Content-Type` and plays a video, but has no GIF decoder of its own. The engine decodes an
+  animated GIF or WebP (OpenSea's image CDN serves a GIF token as an animated WebP), on desktop
+  and on the web, and shows each frame for its delay (100 ms for 10 ms or less, as browsers do).
+  The frames are downscaled under a memory budget; past it the token shows a still
+  ([NFT frames play their media](../../../../docs/adr/2026-12-03-nft-frames-play-their-media.md)).
+- **An NFT's video never takes a scene screen's slot.** Unity plays every NFT video it finds. Here
+  NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
+  never report state to the scene. As in Unity, they loop at full volume and are silent outside
+  their scene.
+- **A failed NFT media probe draws the image.** When the `HEAD` request for `image_url` fails or
+  names neither an image nor a video, the image loader reads the URL as it did before the probe;
+  Unity shows the frame empty. Unity's 8 MiB limit on a still NFT image, which applies only with
+  its texture converter off, is not applied.
 
 ## Deliberate choices that look like mistakes
 

@@ -1,0 +1,56 @@
+# NFT frames play their media
+
+- Status: Proposed
+- Date: 2026-12-03
+
+## Decision
+
+An `NftShape` shows what its token's `image_url` holds, told by the `Content-Type` of a `HEAD`
+request to that URL:
+
+1. `video/*` plays on an engine video player: a `VideoPlayer` the `nft` crate puts on the
+   frame's own entity, marked `av::EngineVideo`. It plays looped, at full volume under the
+   user's streaming volume, silent outside its scene.
+   An engine video never reports state to its scene (`PbVideoEvent`), and it plays under its
+   own cap (`av::MAX_ENGINE_VIDEOS`, nearest first), so an NFT never takes the slot of a
+   scene's own screen (`AppConfig::max_videos`).
+2. `image/gif` and `image/webp` are fetched, and the bytes decide: an animated GIF or WebP is
+   decoded in the engine (the `image` crate's decoders), on desktop and on the web alike.
+   OpenSea's image CDN serves a GIF token's `.gif` URL as an animated WebP whatever the request
+   accepts, so both formats must animate. Each frame shows for its own delay; a delay of 10 ms
+   or less shows for 100 ms, as browsers do. Frames are composited to the full canvas and kept
+   as RGBA, their longest side at most 512 px and halved while one animation's frames pass
+   48 MiB. Below 64 px the animation is drawn as a still image, and while every animation
+   together would pass 256 MiB it shows its first frame. A source over 32 MiB is not fetched.
+3. A still GIF or WebP, any other image, a type that is neither image nor video, and a probe
+   that fails (no `http` or `https` URL, a refused `HEAD`, a timeout) keep the image loader's
+   read of `image_url`.
+
+`animation_url` is never read: a token whose `image_url` is a still shows that still.
+
+## Why
+
+- `nft` depends on `av` and not the reverse, so no crate moves. Reusing `VideoPlayer` keeps one
+  playback path (ffmpeg on desktop, the page's `<video>` on the web) with its existing `http(s)`
+  restriction, reopen policy and volume rules; the marker removes only what belongs to a
+  scene's own player.
+- The node's media converter never turns a GIF into a video, and a `<video>` element can't play
+  a GIF or an animated WebP, so an animation that plays on both platforms has to be decoded in
+  the engine. The 600-frame GIF token of a published scene (100 ms frames) decodes to a 60 s
+  loop at 128 px within the per-animation budget.
+- A video slot shared with scene screens would let an NFT nearer than a scene's screen stop it,
+  with the default of one slot.
+- Decoded frames grow with frame count times size; the per-animation halving and the total
+  budget bound that memory, and a still is the fallback past either.
+
+## Consequences
+
+- Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`
+  and a fetch for a GIF or WebP), as still NFT images already do.
+- A failed probe draws the image as before, so a host that refuses `HEAD` loses nothing.
+- Still images load as they did before, with no new size limit.
+- Every video NFT gets a player, as every scene video does; the cap decides which play, not
+  how many decoders are open.
+- The runtime debug panel's NFT frames section (`/nft_media`) counts frames by media kind, the
+  engine videos playing against their cap and the animation memory held; the Media player section
+  lists engine videos as such.

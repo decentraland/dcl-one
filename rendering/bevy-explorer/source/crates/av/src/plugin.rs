@@ -27,8 +27,8 @@ use crate::audio_source_native::AudioSourcePluginImpl;
 #[cfg(feature = "html")]
 use crate::audio_source_wasm::AudioSourcePluginImpl;
 use crate::{
-    audio_source::AudioSourcePlugin, AVPlayer, AVPlayerConfig, AudioStream, InScene,
-    ShouldBePlaying, Stream, VideoPlayer,
+    audio_source::AudioSourcePlugin, AVPlayer, AVPlayerConfig, AudioStream, EngineVideo, InScene,
+    ShouldBePlaying, Stream, VideoPlayer, MAX_ENGINE_VIDEOS,
 };
 #[cfg(any(feature = "ffmpeg", feature = "html"))]
 use crate::{video_player::VideoPlayerPlugin, video_stream::VideoSink, AVPlayerSinks, AVSinks};
@@ -171,6 +171,7 @@ fn av_player_on_remove<T: AVPlayer>(
     audio_timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
     video_timestamp: Res<MonotonicTimestamp<PbVideoEvent>>,
     #[cfg(any(feature = "ffmpeg", feature = "html"))] time: Res<Time>,
+    engine_videos: Query<(), With<EngineVideo>>,
 ) {
     let entity = trigger.target();
     commands.entity(entity).try_remove::<(
@@ -201,6 +202,10 @@ fn av_player_on_remove<T: AVPlayer>(
         );
         return;
     };
+    // the scene never asked for an engine video, so it never hears of one
+    if engine_videos.contains(entity) {
+        return;
+    }
     let Ok(mut renderer_scene_context) = renderer_scene_contexts.get_mut(container_entity.root)
     else {
         debug!("Invalid RendererSceneContext {}.", container_entity.root);
@@ -418,14 +423,23 @@ fn video_player_should_be_playing(
         Has<InScene>,
         Has<ShouldBePlaying<VideoPlayer>>,
         &GlobalTransform,
+        Has<EngineVideo>,
     )>,
     user: Single<&GlobalTransform, With<PrimaryUser>>,
     config: Res<AppConfig>,
-    mut scratch_should_be_playing: Local<BTreeSet<ShouldBePlayingCandidate>>,
+    mut scratch_scene_videos: Local<BTreeSet<ShouldBePlayingCandidate>>,
+    mut scratch_engine_videos: Local<BTreeSet<ShouldBePlayingCandidate>>,
     mut scratch_shouldnt_be_playing: Local<Vec<Entity>>,
 ) {
-    for (entity, source, config, has_in_scene, has_should_be_playing, global_transform) in
-        av_players
+    for (
+        entity,
+        source,
+        config,
+        has_in_scene,
+        has_should_be_playing,
+        global_transform,
+        is_engine_video,
+    ) in av_players
     {
         if !config.playing() || (is_livekit_video(source) && !has_in_scene) {
             if has_should_be_playing {
@@ -434,49 +448,67 @@ fn video_player_should_be_playing(
             continue;
         }
 
-        scratch_should_be_playing.insert(ShouldBePlayingCandidate {
+        let candidate = ShouldBePlayingCandidate {
             entity,
             in_scene: has_in_scene,
             has_should_be_playing,
             distance_to_player: FloatOrd(
                 global_transform.translation().distance(user.translation()),
             ),
-        });
+        };
+        if is_engine_video {
+            scratch_engine_videos.insert(candidate);
+        } else {
+            scratch_scene_videos.insert(candidate);
+        }
     }
 
     // Removing first for better Trigger ordering
-    for ent in scratch_should_be_playing
+    for ent in scratch_shouldnt_be_playing.drain(..) {
+        commands
+            .entity(ent)
+            .try_remove::<ShouldBePlaying<VideoPlayer>>();
+    }
+    apply_video_cap(&mut commands, &scratch_scene_videos, config.max_videos);
+    apply_video_cap(&mut commands, &scratch_engine_videos, MAX_ENGINE_VIDEOS);
+
+    scratch_scene_videos.clear();
+    scratch_engine_videos.clear();
+}
+
+/// The first `cap` candidates play and the rest pause; a candidate at an infinite distance
+/// never plays.
+fn apply_video_cap(
+    commands: &mut Commands,
+    candidates: &BTreeSet<ShouldBePlayingCandidate>,
+    cap: usize,
+) {
+    for ent in candidates
         .iter()
-        .skip(config.max_videos)
+        .skip(cap)
         // Only call remove on those that have `ShouldBePlaying`
         // The `filter` MUST be after the `skip`
         .filter(|candidate| candidate.has_should_be_playing)
         .map(|candidate| candidate.entity)
-        .chain(scratch_shouldnt_be_playing.drain(..))
     {
         commands
             .entity(ent)
             .try_remove::<ShouldBePlaying<VideoPlayer>>();
     }
 
-    for candidate in scratch_should_be_playing.iter().take(config.max_videos) {
+    for candidate in candidates.iter().take(cap) {
         if candidate.distance_to_player == FloatOrd(f32::MAX) {
             if candidate.has_should_be_playing {
                 commands
                     .entity(candidate.entity)
                     .try_remove::<ShouldBePlaying<VideoPlayer>>();
             }
-        } else {
-            if !candidate.has_should_be_playing {
-                commands
-                    .entity(candidate.entity)
-                    .try_insert(ShouldBePlaying::<VideoPlayer>::default());
-            }
+        } else if !candidate.has_should_be_playing {
+            commands
+                .entity(candidate.entity)
+                .try_insert(ShouldBePlaying::<VideoPlayer>::default());
         }
     }
-
-    scratch_should_be_playing.clear();
-    scratch_shouldnt_be_playing.clear();
 }
 
 fn receiver_image_added(
@@ -654,6 +686,46 @@ mod tests {
         assert!(!world
             .entity(screens[2])
             .contains::<ShouldBePlaying<VideoPlayer>>());
+    }
+
+    #[test]
+    fn engine_videos_play_under_their_own_cap_and_leave_the_scene_slot() {
+        let mut world = base_world();
+        let mut spawn = |distance: f32, engine: bool| {
+            let mut player = world.spawn((
+                VideoPlayerSource("https://example.org/a.mp4".to_owned()),
+                VideoPlayerConfig {
+                    playing: true,
+                    volume: 1.,
+                    playback_rate: 1.,
+                    r#loop: true,
+                },
+                InScene,
+                GlobalTransform::from_translation(Vec3::new(distance, 0., 0.)),
+            ));
+            if engine {
+                player.insert(EngineVideo);
+            }
+            player.id()
+        };
+        // the NFTs are nearer than the scene's screen, and there is one more than the cap
+        let nfts = [spawn(1., true), spawn(2., true), spawn(3., true)];
+        let screen = spawn(10., false);
+
+        world
+            .run_system_cached(video_player_should_be_playing)
+            .unwrap();
+
+        let playing = |world: &World, entity: Entity| {
+            world
+                .entity(entity)
+                .contains::<ShouldBePlaying<VideoPlayer>>()
+        };
+        assert!(playing(&world, screen));
+        assert_eq!(MAX_ENGINE_VIDEOS, 2);
+        assert!(playing(&world, nfts[0]));
+        assert!(playing(&world, nfts[1]));
+        assert!(!playing(&world, nfts[2]));
     }
 
     #[test]
