@@ -48,6 +48,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use catalyst_shared::json_number::integral_i64;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use dcl_metrics::CounterFamily;
 use serde_json::{Map, Value};
@@ -61,6 +62,7 @@ use super::schema::validate_creation_schema;
 use super::types::CouponCreation;
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 use crate::market::MarketplaceState;
+use crate::market::listings::to_seconds;
 
 /// Listings asked for per upstream page (the marketplace API's cap).
 pub const PAGE: usize = 1000;
@@ -370,8 +372,9 @@ const SIGNED_CHECKS: [&str; 8] = [
     "externalChecks",
 ];
 
-/// A hex word as it was signed: a `bytes32` left-padded, lowercase. Anything
-/// that isn't hex of at most 32 bytes is kept as sent, for the checks to refuse.
+/// A hex word as it was signed: a `bytes32` left-padded, lowercase, so `0x`
+/// alone is the zero word, as the signer reads it. Anything that isn't hex of
+/// at most 32 bytes is kept as sent, for the checks to refuse.
 fn signed_word(value: &Value) -> Value {
     let Some(text) = value.as_str() else {
         return value.clone();
@@ -380,18 +383,21 @@ fn signed_word(value: &Value) -> Value {
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
         .unwrap_or(text);
-    if digits.is_empty() || digits.len() > 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if digits.len() > 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return value.clone();
     }
     Value::String(format!("0x{:0>64}", digits.to_ascii_lowercase()))
 }
 
-/// A time as it was signed: whole seconds (the coupon signs seconds), in the
-/// milliseconds the creation body carries. Anything else is kept as sent.
+/// A time as it was signed: read by the POST's integral-number rules (`1`,
+/// `1.0` and `1e0` are one value), then as the signer reads it ([`to_seconds`]:
+/// whole seconds, 0 before the epoch), in the milliseconds the creation body
+/// carries. A value those rules refuse is kept as sent, for the schema check
+/// to refuse.
 fn signed_time(value: &Value) -> Value {
-    match value.as_i64() {
-        Some(ms) => Value::from(ms.div_euclid(1000) * 1000),
-        None => value.clone(),
+    match integral_i64(value) {
+        Ok(ms) => Value::from(to_seconds(ms).saturating_mul(1000)),
+        Err(_) => value.clone(),
     }
 }
 

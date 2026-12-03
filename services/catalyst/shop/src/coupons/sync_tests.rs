@@ -10,7 +10,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Budget, CouponUpstream, SyncError, SyncState, Tick, load_state};
+use super::{
+    Budget, CouponUpstream, SyncError, SyncState, Tick, load_state, signed_time, signed_word,
+};
 use crate::coupons::component_tests::{NOW_FOR_DB, signed_for, signed_with_salt};
 use crate::coupons::types::{CouponChainIndexes, CouponChainState, CouponCreation};
 use crate::coupons::{ChainReadError, CouponChainReader, CouponsComponent};
@@ -1063,7 +1065,87 @@ async fn listings_added_ahead_of_a_page_left_midway_do_not_fail_the_pass() {
     assert_eq!(load_state(&db.pool).await.unwrap().unwrap().next_row, 1);
     // one listing added ahead: the window from row 1 reads [a, b] again
     feed.rows.lock().unwrap().insert(0, listing("x", &x));
-    let resumed = run.tick().await;
-    assert!(!matches!(resumed, Err(SyncError::Failed(_))), "{resumed:?}");
+    let resumed = run.tick().await.unwrap();
+    assert_eq!(resumed.imported, 1, "{resumed:?}");
+    assert!(stored_for(&db.pool, &b.signer).await);
+    let state = load_state(&db.pool).await.unwrap().unwrap();
+    assert!(!state.failed, "{state:?}");
+    assert_eq!(state.next_row, 3);
+    db.drop().await;
+}
+
+/// The signer reads a time as whole seconds and anything before the epoch as 0,
+/// and a hex word left-padded, `0x` alone being the zero word: each is stored so.
+#[test]
+fn times_and_words_are_kept_as_the_signer_reads_them() {
+    let number = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    for (sent, kept) in [
+        ("1800000000999", json!(1_800_000_000_000_u64)),
+        ("1800000000999.0", json!(1_800_000_000_000_u64)),
+        ("1.800000000999e12", json!(1_800_000_000_000_u64)),
+        ("-1500", json!(0)),
+        ("-9223372036854775808", json!(0)),
+        ("-9.223372036854775808e18", json!(0)),
+    ] {
+        assert_eq!(signed_time(&number(sent)), kept, "{sent}");
+    }
+    // a fraction, a value past i64 and a string stay as sent, for the schema check to refuse
+    for sent in ["1800000000999.5", "1e19", "-1e19", "\"1800000000000\""] {
+        assert_eq!(signed_time(&number(sent)), number(sent), "{sent}");
+    }
+    let zero = json!(format!("0x{}", "00".repeat(32)));
+    for sent in ["0x", "0X", ""] {
+        assert_eq!(signed_word(&json!(sent)), zero, "{sent:?}");
+    }
+    let wide = format!("0x{}", "11".repeat(33));
+    for sent in ["0xzz", "0x0x11", wide.as_str()] {
+        assert_eq!(signed_word(&json!(sent)), json!(sent), "{sent}");
+    }
+}
+
+/// The coupon `apps/sites` builds signs a zero `allowedRoot` and `salt`, which
+/// the feed may spell `0x`, and a time may come as an integral float: what is
+/// stored is the signed word and the signed time.
+#[tokio::test]
+async fn integral_float_times_and_an_empty_word_are_stored_as_signed() {
+    let Some(db) = Db::create().await else { return };
+    let collection = format!("0x{:040x}", 0xc0_0000 + 27u32);
+    let zero = format!("0x{}", "00".repeat(32));
+    let (coupon, signer) = signed_with_salt(27, &collection, &zero);
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+         VALUES ('matic', $1, 137, 'Mine', $2, $2, 'urn:x', true, true, false, 1, 1, 1, timezone('UTC', now()))",
+    )
+    .bind(&collection)
+    .bind(&signer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut row = listing("a", &coupon);
+    let checks = &mut row["coupon"]["checks"];
+    let effective = checks["effective"].as_i64().unwrap();
+    let expiration = checks["expiration"].as_i64().unwrap();
+    checks["effective"] = serde_json::from_str(&format!("{}.0", effective + 999)).unwrap();
+    checks["expiration"] = serde_json::from_str(&format!("{expiration}.0")).unwrap();
+    checks["salt"] = json!("0x");
+    checks["allowedRoot"] = json!("0x");
+    let manager = Arc::new(Manager::default());
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![row]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 10,
+        budget: UNBOUNDED,
+        serves: &serves_all,
+        ctx: None,
+    };
+    assert_eq!(run.tick().await.unwrap().imported, 1);
+    let stored = stored_checks(&db.pool, &signer).await;
+    assert_eq!(stored["effective"], json!(effective), "{stored}");
+    assert_eq!(stored["expiration"], json!(expiration), "{stored}");
+    assert_eq!(stored["salt"], json!(zero));
+    assert_eq!(stored["allowedRoot"], json!(zero));
     db.drop().await;
 }
