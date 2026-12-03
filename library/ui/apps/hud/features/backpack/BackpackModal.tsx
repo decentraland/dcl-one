@@ -1,5 +1,6 @@
-// The Backpack as a modal over the lobby: the page's content in a centred frame over a dimmed
-// lobby, with its own close button and no menu bar, so the lobby is still where you return to.
+// A menu page as a modal over the lobby (the Backpack, the Shop): the page's content in a centred
+// frame over a dimmed lobby, with its own close button and no menu bar, so the lobby is still where
+// you return to.
 
 import { useRef } from 'react'
 import { Close, HeaderButton } from '../../design'
@@ -7,7 +8,7 @@ import { useSession } from '../session/SessionContext'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import styles from './BackpackModal.module.css'
 
-export function BackpackModal({ onClose, children }: { onClose: () => void; children: React.ReactNode }): React.JSX.Element {
+export function BackpackModal({ label = 'Backpack', onClose, children }: { label?: string; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   const frameRef = useRef<HTMLDivElement>(null)
   const { avatarPreviewRect: preview, avatarPreviewReady } = useSession()
   // the dim must not cover the engine's avatar, which shows through the frame's hole
@@ -24,7 +25,7 @@ export function BackpackModal({ onClose, children }: { onClose: () => void; chil
         }}
         aria-hidden="true"
       />
-      <div ref={frameRef} className={styles.frame} role="dialog" aria-label="Backpack">
+      <div ref={frameRef} className={styles.frame} role="dialog" aria-label={label} data-lobby-modal="">
         {children}
         <HeaderButton className={styles.close} aria-label="Close" onClick={onClose}>
           <Close size={12} />

@@ -263,10 +263,6 @@
   --shadow-rail-panel: 0 6px 4px rgba(0, 0, 0, 0.25); /* the Nearby Voice and Volume popovers */
   --shadow-rail-panel-wide: 0 6px 8px rgba(0, 0, 0, 0.25); /* the Notifications panel */
   --notification-card: #222124; /* a notification that was read */
-  /* the navigation bar's SHOP panel */
-  --shop-panel-balance-line: rgba(255, 255, 255, 0.24); /* the balance bar's border: white 24% */
-  --shop-panel-cta: linear-gradient(180.67deg, #ff7439 2.82%, #ff2d55 97.47%); /* a banner's button */
-  --shadow-shop-panel-coin: 1.077px 1.077px 1.347px rgba(0, 0, 0, 0.25);
   /* compact switches / thick sliders / nearby voice (sRGB equivalents of linear blends) */
   --control-track: rgba(255, 255, 255, 0.42); /* a settings switch or slider while off or unfilled */
   --switch-off-rail: var(--dcl-neutrals-pale-black); /* a switch in a rail popover, off */
@@ -292,9 +288,6 @@
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */
   --r-shop-cart-price: 6.221px; /* the Shop cart card's price */
-  --r-shop-panel-buy: 6.491px; /* the SHOP panel's BUY CREDITS */
-  --r-shop-panel-cta: 8.454px; /* a SHOP panel banner's button */
-  --r-shop-panel-banner: 14.384px; /* a SHOP panel banner */
   --r-sm: var(--dcl-radius-sm);
   --r-button: 9.6px;
   --r-md: var(--dcl-radius-md); /* light buttons and popups */
@@ -314,7 +307,6 @@
   --type-18: 18px;
   --type-shop-cart-price: 18.664px; /* the Shop cart card's price */
   --type-20: 20px;
-  --type-shop-panel-title: 20.865px; /* a SHOP panel banner's title */
   --type-22: 22px;
   --type-24: 24px;
   --type-26: 26px;

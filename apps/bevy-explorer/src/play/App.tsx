@@ -26,7 +26,7 @@ function Providers({ children }: { children: ReactNode }): React.JSX.Element {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 }
 
-function Shop({ session, onNavigate, mock }: HudShopProps): React.JSX.Element | null {
+function Shop({ session, onNavigate, mock, modal }: HudShopProps): React.JSX.Element | null {
   // mounted for good once the Shop is first opened (unless `?shop=old`)
   const [wanted, setWanted] = useState(false)
   if (IN_WORLD_SHOP && !wanted && session.shop.open) setWanted(true)
@@ -48,6 +48,7 @@ function Shop({ session, onNavigate, mock }: HudShopProps): React.JSX.Element | 
         rotate={session.backpack.rotate}
         zoom={session.backpack.zoom}
         noEngine={mock}
+        modal={modal}
       />
     </Suspense>
   )

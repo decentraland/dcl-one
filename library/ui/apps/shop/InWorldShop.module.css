@@ -48,6 +48,10 @@
   background: var(--black-40);
   pointer-events: auto;
 }
+/* In the lobby's modal (BackpackModal), the header leaves room for the modal's close button: 42px, 20px in. */
+.inModal .head {
+  padding-right: 82px;
+}
 .title {
   margin: 0;
   font-size: var(--type-36);
