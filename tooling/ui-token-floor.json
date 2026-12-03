@@ -669,7 +669,7 @@
   },
   "library/ui/components/CommunityCard/CommunityCard.module.css": {
     "primitives": 0,
-    "tokens": 27
+    "tokens": 26
   },
   "library/ui/components/ContextMenu/ContextMenu.module.css": {
     "primitives": 1,
