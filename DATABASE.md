@@ -217,6 +217,11 @@ a read. The `catalyst-jobs` crate is its only writer.
   the page inserts nothing, and an adoption that claims while a page is
   being written waits for it and adopts its rows. `explorer-denylist-mirror`
   checks it in the transaction that replaces `explore_api.denylist_users`.
+- The scheduled `communities-mirror` checks its generation before each write
+  transaction commits. This covers the page and its cursor, pass initialization,
+  error and completion records, thumbnail updates and the deactivation sweep.
+  Each transaction adds one keyed `FOR SHARE` read. The mirror fetches upstream
+  pages and probes thumbnails outside those transactions.
 - `explorer-map-grid` and `content-snapshots` write in transactions of the
   pool that make the check, not on the lease session: the grid's stored
   body and its `checked_at`, the snapshot request's acknowledgment
