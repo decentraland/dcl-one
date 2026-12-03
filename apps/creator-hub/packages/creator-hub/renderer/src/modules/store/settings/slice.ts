@@ -5,7 +5,7 @@ import { actions as snackbarActions } from '../snackbar/slice';
 import { t } from '../translation/utils';
 import { createAsyncThunk } from '../thunk';
 import type { Status } from '/shared/types/async';
-import type { ReleaseNotes } from '/shared/types/settings';
+import { SKIP_CLEANUP_REARM_MS, type ReleaseNotes } from '/shared/types/settings';
 import { ErrorBase } from '/shared/types/error';
 
 export type UpdateErrorName = 'CHECK_TIMEOUT' | 'CHECK_FAILED';
@@ -19,6 +19,8 @@ export class UpdateError extends ErrorBase<UpdateErrorName> {
   }
 }
 
+export const INSTALL_FALLBACK_MS = SKIP_CLEANUP_REARM_MS + 1000;
+
 export const isUpdateError = (
   error: unknown,
   type: UpdateErrorName | UpdateErrorName[] | '*',
@@ -30,6 +32,8 @@ export type UpdateStatus = {
   lastDownloadedVersion: string | null;
   openNewUpdateModal: boolean;
   openAppSettingsModal: boolean;
+  /** True from the install click until the app quits, an updater error, or `INSTALL_FALLBACK_MS`. */
+  installingUpdate: boolean;
   downloadingUpdate: {
     isDownloading: boolean;
     progress: number;
@@ -52,6 +56,7 @@ const initialState: UpdateStatus = {
   lastDownloadedVersion: null,
   openNewUpdateModal: false,
   openAppSettingsModal: false,
+  installingUpdate: false,
   downloadingUpdate: {
     isDownloading: false,
     progress: 0,
@@ -68,6 +73,11 @@ const initialState: UpdateStatus = {
     status: 'idle',
   },
   releaseNotes: null,
+};
+
+const stopDownloading = (state: UpdateStatus) => {
+  state.downloadingUpdate.isDownloading = false;
+  if (!state.downloadingUpdate.finished) state.downloadingUpdate.progress = 0;
 };
 
 const slice = createSlice({
@@ -92,6 +102,10 @@ const slice = createSlice({
     setReleaseNotes: (state, action: PayloadAction<ReleaseNotes | null>) => {
       state.releaseNotes = action.payload;
     },
+    setInstallingUpdate: (state, action: PayloadAction<boolean>) => {
+      state.installingUpdate = action.payload;
+    },
+    stopDownloadingUpdate: stopDownloading,
   },
   extraReducers: builder => {
     builder
@@ -106,6 +120,20 @@ const slice = createSlice({
       .addCase(checkForUpdates.rejected, state => {
         state.checkForUpdates.status = 'failed';
         state.updateInfo = initialState.updateInfo;
+      })
+      .addCase(downloadUpdate.pending, state => {
+        state.downloadingUpdate.isDownloading = true;
+        state.downloadingUpdate.error = null;
+      })
+      .addCase(downloadUpdate.fulfilled, state => {
+        state.downloadingUpdate.isDownloading = false;
+      })
+      .addCase(downloadUpdate.rejected, stopDownloading)
+      .addCase(installUpdate.pending, state => {
+        state.installingUpdate = true;
+      })
+      .addCase(installUpdate.rejected, state => {
+        state.installingUpdate = false;
       });
   },
 });
@@ -210,6 +238,8 @@ export const subscribeToDownloadingStatus = createAsyncThunk(
         },
       ) => {
         if (progress.error) {
+          dispatch(actions.setInstallingUpdate(false));
+          dispatch(actions.stopDownloadingUpdate());
           return dispatch(
             snackbarActions.pushSnackbar({
               id: 'download-update-error',
@@ -258,13 +288,21 @@ export const downloadUpdate = createAsyncThunk(
       throw error;
     }
   },
+  { condition: (_, { getState }) => !getState().settings.downloadingUpdate.isDownloading },
 );
+
+let installFallback: ReturnType<typeof setTimeout> | undefined;
 
 export const installUpdate = createAsyncThunk(
   'settings/installUpdate',
   async (_, { dispatch, getState }) => {
+    clearTimeout(installFallback);
     try {
-      settingsPreload.quitAndInstall(getState().settings.downloadingUpdate.version ?? '');
+      await settingsPreload.quitAndInstall(getState().settings.downloadingUpdate.version ?? '');
+      installFallback = setTimeout(
+        () => dispatch(actions.setInstallingUpdate(false)),
+        INSTALL_FALLBACK_MS,
+      );
     } catch (error) {
       dispatch(
         snackbarActions.pushSnackbar({
@@ -277,6 +315,7 @@ export const installUpdate = createAsyncThunk(
       throw error;
     }
   },
+  { condition: (_, { getState }) => !getState().settings.installingUpdate },
 );
 
 // exports
