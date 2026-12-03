@@ -50,19 +50,43 @@ async function relaysWithUnguardedProtocol(projectPath: string): Promise<boolean
   return false;
 }
 
+// A scene open waits for the update, so it gives up quickly: offline or behind a failing
+// registry the scene opens as it would have without it, and the next open tries again.
+const PROTOCOL_UPDATE_TIMEOUT_MS = 30_000;
+
 /**
  * Moves a scene off a `@dcl/protocol` build whose peer update encoder stops the preview, within
- * the version ranges the scene already allows. Returns whether it ran the update.
+ * the version ranges the scene already allows. Returns whether the update ran and finished.
  */
 export async function updateUnguardedProtocol(projectPath: string): Promise<boolean> {
   if (!(await relaysWithUnguardedProtocol(projectPath))) return false;
   log.info(`[npm] Updating @dcl/protocol in ${projectPath}`);
   const updateCommand = run('npm', 'npm', {
-    args: ['update', '@dcl/protocol', '--loglevel', 'error'],
+    args: [
+      'update',
+      '@dcl/protocol',
+      '--fetch-retries=0',
+      '--no-audit',
+      '--no-fund',
+      '--loglevel',
+      'error',
+    ],
     cwd: projectPath,
   });
-  await updateCommand.wait();
-  return true;
+  let killed: Promise<void> | undefined;
+  const timer = setTimeout(() => {
+    killed = updateCommand.kill().catch(() => undefined);
+  }, PROTOCOL_UPDATE_TIMEOUT_MS);
+  try {
+    await updateCommand.wait();
+    return true;
+  } catch (error) {
+    await killed;
+    log.warn(`[npm] Could not update @dcl/protocol in ${projectPath}: ${error}`);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function getContextFiles(path: string) {

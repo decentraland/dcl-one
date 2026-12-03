@@ -4,7 +4,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), error: vi.fn() } }));
+vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/modules/bin', () => ({ run: mocks.run, StreamError: class extends Error {} }));
 
 import { updateUnguardedProtocol } from '../src/modules/npm';
@@ -28,7 +28,10 @@ describe('updateUnguardedProtocol', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.run.mockReturnValue({ wait: vi.fn().mockResolvedValue(undefined) });
+    mocks.run.mockReturnValue({
+      wait: vi.fn().mockResolvedValue(undefined),
+      kill: vi.fn().mockResolvedValue(undefined),
+    });
     project = fs.mkdtempSync(path.join(os.tmpdir(), 'protocol-update-'));
   });
 
@@ -46,9 +49,54 @@ describe('updateUnguardedProtocol', () => {
       await expect(updateUnguardedProtocol(project)).resolves.toBe(true);
 
       expect(mocks.run).toHaveBeenCalledExactlyOnceWith('npm', 'npm', {
-        args: ['update', '@dcl/protocol', '--loglevel', 'error'],
+        args: [
+          'update',
+          '@dcl/protocol',
+          '--fetch-retries=0',
+          '--no-audit',
+          '--no-fund',
+          '--loglevel',
+          'error',
+        ],
         cwd: project,
       });
+    });
+  });
+
+  describe('when the update cannot finish', () => {
+    beforeEach(() => {
+      writePackage(path.join(project, 'node_modules/@dcl/mini-comms'), '@dcl/mini-comms');
+      writePackage(path.join(project, 'node_modules/@dcl/protocol'), '@dcl/protocol', {
+        [ENCODER]: UNGUARDED,
+      });
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it('should give up without failing when npm fails', async () => {
+      mocks.run.mockReturnValue({
+        wait: vi.fn().mockRejectedValue(new Error('network')),
+        kill: vi.fn(),
+      });
+
+      await expect(updateUnguardedProtocol(project)).resolves.toBe(false);
+    });
+
+    it('should stop npm after 30 seconds', async () => {
+      vi.useFakeTimers();
+      let reject: (error: Error) => void = () => undefined;
+      const kill = vi.fn(async () => reject(new Error('killed')));
+      mocks.run.mockReturnValue({
+        wait: vi.fn(() => new Promise((_, fail) => (reject = fail))),
+        kill,
+      });
+
+      const result = updateUnguardedProtocol(project);
+      await vi.waitFor(() => expect(mocks.run).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await expect(result).resolves.toBe(false);
+      expect(kill).toHaveBeenCalledTimes(1);
     });
   });
 
