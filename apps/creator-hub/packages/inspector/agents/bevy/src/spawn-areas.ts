@@ -22,6 +22,10 @@ import { registerSpawnMarker, clearSpawnMarkers } from './spawn-markers';
  * spawnPoints metadata changes; positions are scene-local (+ sceneOffset →
  * engine-world). Multiple spawn points → multiple markers.
  *
+ * The inspector posts a spawn point's camera target only while it is selected.
+ * The markers are drawn only while the scene is stopped: Play removes them and
+ * Stop draws them again (`setSpawnMarkersShown`).
+ *
  * Rendered on the MAIN camera layer (not the gizmo overlay) so the markers sit in
  * the world like scene geometry. The avatar + camera-target markers carry pointer
  * colliders and are registered in spawn-markers so a viewport click selects the
@@ -52,6 +56,8 @@ interface SpawnVisual {
 }
 
 let visuals: SpawnVisual[] = [];
+let lastAreas: SpawnArea[] = [];
+let markersShown = true;
 
 // The default spawn point's WORLD position (scene-local center + scene offset),
 // cached from the last set-spawn-areas. Stop/reset teleports the player here so a
@@ -77,7 +83,7 @@ function clear(): void {
 
 /** Replace the drawn spawn visuals with `areas` (empty clears them). */
 export function setSpawnAreas(areas: SpawnArea[]): void {
-  clear();
+  lastAreas = areas;
   const offset = getSceneOffset();
   // Cache the default spawn's world position for Stop/reset teleport (#1423):
   // the area flagged default, else the first area, else none.
@@ -85,7 +91,22 @@ export function setSpawnAreas(areas: SpawnArea[]): void {
   defaultSpawnWorld = spawn
     ? Vector3.add(Vector3.create(spawn.center.x, spawn.center.y, spawn.center.z), offset)
     : null;
-  for (const area of areas) {
+  draw();
+}
+
+/** Remove the markers (Play) or draw the last posted set again (Stop). The
+ * default spawn stays known either way, for the Stop teleport. */
+export function setSpawnMarkersShown(shown: boolean): void {
+  if (shown === markersShown) return;
+  markersShown = shown;
+  draw();
+}
+
+function draw(): void {
+  clear();
+  if (!markersShown) return;
+  const offset = getSceneOffset();
+  for (const area of lastAreas) {
     const worldCenter = Vector3.add(
       Vector3.create(area.center.x, area.center.y, area.center.z),
       offset,

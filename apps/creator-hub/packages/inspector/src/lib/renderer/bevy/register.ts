@@ -677,8 +677,9 @@ export function registerBevyRenderer(): void {
       bevy.setSpawnGizmoPoster(position => spawnGizmo.show(position));
 
       // Spawn areas (#1374): draw a translucent box per spawn point (all of them,
-      // always visible) so the user sees where the avatar can spawn — including
-      // ranges and multiple points. Watches the Scene metadata's spawnPoints and
+      // while the scene is stopped) so the user sees where the avatar can spawn —
+      // including ranges and multiple points. A camera target shows only while its
+      // spawn point is selected. Watches the Scene metadata's spawnPoints and
       // posts the boxes to the agent, which renders them in the viewport.
       const disconnectSpawnAreas = createSpawnAreasBridge({
         context: bevy.context,
@@ -687,6 +688,10 @@ export function registerBevyRenderer(): void {
         visibility: {
           isHidden: name => bevy.spawnPoints.isHidden(name),
           onChange: cb => bevy.spawnPoints.onVisibilityChange(() => cb()),
+        },
+        selection: {
+          getSelectedIndex: () => bevy.spawnPoints.getSelectedIndex(),
+          onChange: cb => bevy.spawnPoints.onSelectionChange(() => cb()),
         },
       });
 

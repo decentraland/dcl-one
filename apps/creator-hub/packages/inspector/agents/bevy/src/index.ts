@@ -23,7 +23,7 @@ import {
   setSceneOffset,
   setEditingEnabled,
 } from './gizmo';
-import { getDefaultSpawnWorld, setSpawnAreas } from './spawn-areas';
+import { getDefaultSpawnWorld, setSpawnAreas, setSpawnMarkersShown } from './spawn-areas';
 import { setBrokenAssets } from './broken-assets';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
 
@@ -140,11 +140,14 @@ export function main(): void {
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
       setActivitySceneFrozen(msg.frozen);
+      // Spawn markers leave with Play; a Pause keeps them hidden, Stop brings them back.
+      if (!msg.frozen) setSpawnMarkersShown(false);
       void setSceneFrozen(msg.frozen);
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
     if (msg.kind === 'reset-scene') {
+      setSpawnMarkersShown(true);
       void resetScene();
       return;
     }

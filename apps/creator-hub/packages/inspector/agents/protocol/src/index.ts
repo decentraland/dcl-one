@@ -68,7 +68,8 @@ export interface SpawnArea {
   // Babylon editor. Omitted/0 when there's no camera target.
   facingY?: number;
   // The spawn point's camera target (scene-local), drawn as its own marker nested
-  // under the spawn in the tree. Omitted when the spawn has no camera target.
+  // under the spawn in the tree. Sent only for the selected spawn point (the
+  // Babylon editor shows no other), and omitted when it has no camera target.
   cameraTarget?: BusVec3;
   // The spawn point's index in the scene metadata — so a viewport click on this
   // area's avatar/target markers can select the right spawn point / target.

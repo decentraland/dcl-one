@@ -158,6 +158,21 @@ describe('createSpawnAreasBridge', () => {
   const emitEditorReady = () =>
     onmessage?.({ data: { to: 'page', msg: { kind: 'editor-ready' } } });
 
+  const point = (v: number) => ({
+    x: { $case: 'single', value: v },
+    y: { $case: 'single', value: 0 },
+    z: { $case: 'single', value: v },
+  });
+
+  const lastAreas = () => {
+    const areaPosts = posted.filter(p => p.msg?.kind === 'set-spawn-areas');
+    return areaPosts[areaPosts.length - 1].msg!.areas as Array<{
+      index: number;
+      facingY?: number;
+      cameraTarget?: unknown;
+    }>;
+  };
+
   beforeEach(() => {
     ctx = new BevySceneContext();
     posted = [];
@@ -247,15 +262,91 @@ describe('createSpawnAreasBridge', () => {
         },
       },
     ]);
-    const lastAreas = () => {
-      const areaPosts = posted.filter(p => p.msg?.kind === 'set-spawn-areas');
-      return areaPosts[areaPosts.length - 1].msg!.areas as unknown[];
-    };
     expect(lastAreas().length).toBe(2); // both shown
 
     hidden.add('b');
     notify?.(); // eye toggle hid 'b'
     expect(lastAreas().length).toBe(1); // only 'a' remains
+  });
+
+  it("should keep each area's metadata index when an earlier spawn point is hidden", async () => {
+    disconnect();
+    disconnect = createSpawnAreasBridge({
+      context: ctx,
+      visibility: { isHidden: name => name === 'a', onChange: () => () => {} },
+      channel: {
+        postMessage: m => posted.push(m as never),
+        onmessage: null,
+        close: () => {},
+      },
+    });
+    await setSpawnPoints([
+      { name: 'a', position: point(1) },
+      { name: 'b', position: point(2) },
+    ]);
+    expect(lastAreas().map(a => a.index)).toEqual([1]);
+  });
+
+  describe('camera targets', () => {
+    let selectedIndex: number | null;
+    let notifySelection: (() => void) | undefined;
+
+    beforeEach(async () => {
+      selectedIndex = null;
+      disconnect();
+      disconnect = createSpawnAreasBridge({
+        context: ctx,
+        selection: {
+          getSelectedIndex: () => selectedIndex,
+          onChange: cb => {
+            notifySelection = cb;
+            return () => {
+              notifySelection = undefined;
+            };
+          },
+        },
+        channel: {
+          postMessage: m => posted.push(m as never),
+          onmessage: null,
+          close: () => {},
+        },
+      });
+      await setSpawnPoints([
+        { name: 'a', position: point(1), cameraTarget: { x: 1, y: 1, z: 5 } },
+        { name: 'b', position: point(2), cameraTarget: { x: 2, y: 1, z: 6 } },
+      ]);
+    });
+
+    const selectPlayer = async () => {
+      ctx.editorComponents.Selection.createOrReplace(ctx.engine.PlayerEntity, { gizmo: 0 });
+      await ctx.engine.update(1);
+    };
+
+    it('should draw no camera target while no spawn point is selected', async () => {
+      await selectPlayer();
+      expect(lastAreas().map(a => a.cameraTarget)).toEqual([undefined, undefined]);
+    });
+
+    it("should draw only the selected spawn point's camera target", async () => {
+      await selectPlayer();
+      selectedIndex = 1;
+      notifySelection?.();
+      expect(lastAreas().map(a => a.cameraTarget)).toEqual([undefined, { x: 2, y: 1, z: 6 }]);
+    });
+
+    it('should hide the camera target once another entity is selected', async () => {
+      selectedIndex = 1;
+      await selectPlayer();
+      expect(lastAreas()[1].cameraTarget).toEqual({ x: 2, y: 1, z: 6 });
+
+      ctx.editorComponents.Selection.deleteFrom(ctx.engine.PlayerEntity);
+      await ctx.engine.update(1);
+      expect(lastAreas()[1].cameraTarget).toBeUndefined();
+    });
+
+    it('should keep the avatar facing its camera target while the target is hidden', () => {
+      expect(lastAreas()[0].facingY).toBeCloseTo(0);
+    });
   });
 
   it('should RE-post (forced) on editor-ready even if the set is unchanged', async () => {
