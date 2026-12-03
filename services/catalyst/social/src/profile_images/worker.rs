@@ -315,13 +315,6 @@ impl Worker {
                 biased;
                 () = cancel.cancelled() => break,
                 Some(ended) = runs.join_next(), if !runs.is_empty() => {
-                    // Whether the renderer starts, as far as the last run
-                    // that reached it shows.
-                    match &ended {
-                        Ok(Some(Fault::NotStarted)) => self.health.renderer(false),
-                        Ok(_) => self.health.renderer(true),
-                        Err(_) => {}
-                    }
                     match ended {
                         Ok(Some(Fault::NotStarted)) => {
                             paused = Some(Instant::now() + self.settings.fault_pause);
@@ -534,6 +527,9 @@ impl Worker {
         let shared = entries.len() > 1;
         let started = Instant::now();
         let run = self.renderer.draw(entries.clone()).await;
+        // Whether the renderer starts, as the last run that reached it
+        // shows: a claim closed without a draw says nothing about it.
+        self.health.renderer(run.fault != Some(Fault::NotStarted));
         dcl_metrics::histogram!("profile_images_render_run_seconds")
             .record(started.elapsed().as_secs_f64());
         let result = match run.fault {

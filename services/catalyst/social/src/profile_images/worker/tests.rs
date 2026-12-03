@@ -929,13 +929,33 @@ async fn readiness_follows_the_database_and_the_renderer() {
         "the avatar renderer cannot start"
     );
 
+    // A job closed without a draw (a profile with no avatar) says nothing
+    // about the renderer: still not ready.
+    let bare = entity("n");
+    deploy(&f.pool, &bare, None, 3).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &bare).await != "skipped" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("closed after the pause");
+    assert_eq!(health.readiness(), Readiness::RendererCannotStart);
+
     // The host mends. After its pause the worker draws the next job, and a
     // renderer that started makes it ready again.
     *f.stub.fault.lock() = None;
     let next = entity("b");
     deploy(&f.pool, &next, Some(&avatar()), 2).await;
     reports(&health, Readiness::Ready).await;
-    assert_eq!(status(&f.pool, &next).await, "done");
+    // Ready as soon as the renderer has started; the pictures follow.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &next).await != "done" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the next job is drawn");
 
     cancel.cancel();
     tokio::time::timeout(Duration::from_secs(5), running)
