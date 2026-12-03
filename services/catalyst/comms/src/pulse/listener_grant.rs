@@ -194,7 +194,8 @@ pub fn verify(
     {
         return Err(GrantError::Expired);
     }
-    if parsed.session != session {
+    // a signer never listens: its key grants, it does not hold a session
+    if parsed.session != session || signers.contains(&parsed.session) {
         return Err(GrantError::Session);
     }
     Ok(parsed.scope)

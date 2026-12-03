@@ -637,6 +637,26 @@ async fn the_authoritative_address_signs_grants() {
     ));
 }
 
+/// A signer cannot grant a listener to itself: a grant naming a signer as its session is refused.
+#[tokio::test]
+async fn a_grant_for_a_signers_own_session_is_refused() {
+    let f = Fixture::new().await;
+    let mut srv = f.server();
+    srv.scene_listener_grant_signers
+        .insert(f.session.to_ascii_lowercase());
+    let bytes = f.handshake(
+        aoi(REALM, vec![rect(0, 0, 1, 1)]),
+        Some(f.valid_grant().await),
+    );
+    let mut action = Action::Ignore;
+    let metrics = crate::pulse::metrics::render_recorded(|| {
+        action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
+    });
+    assert!(is_grant_rejection(&action), "{action:?}");
+    assert!(metrics.contains("outcome=\"grant_session\""), "{metrics}");
+    assert!(!srv.is_authenticated(1));
+}
+
 /// The authoritative address only signs grants; without one it is refused like any wallet.
 #[tokio::test]
 async fn the_authoritative_address_never_listens_without_a_grant() {
