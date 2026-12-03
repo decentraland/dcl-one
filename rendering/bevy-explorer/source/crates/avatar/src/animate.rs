@@ -71,7 +71,15 @@ static URN_GLIDE: std::sync::LazyLock<EmoteUrn> =
 pub struct AvatarAnimState {
     damped_velocity: Vec3,
     current_emote_min_velocity: f32,
+    /// The local player's full-body emote command that a non-idle movement animation holds, with
+    /// the time (`Time::elapsed_secs_f64`) the hold began.
+    held_emote: Option<(EmoteCommand, f64)>,
 }
+
+/// Seconds a non-idle movement animation may hold the local player's requested full-body emote.
+/// A request not taken by then ends unplayed: the player has moved on from the moment it was
+/// asked for. Only taken emotes are broadcast, so remote players never see it.
+const EMOTE_HOLD_LIMIT_SECS: f64 = 1.0;
 
 /// The avatar graph's mask group holding the hips and legs: an upper-body emote clip is added
 /// with this group masked so those bones stay with locomotion.
@@ -700,6 +708,7 @@ fn animate(
         Option<&ForeignAvatar>,
         Option<&mut LastEmoteCommand>,
         Option<Ref<SceneDrivenAnim>>,
+        Has<PrimaryUser>,
     )>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
@@ -722,6 +731,7 @@ fn animate(
         maybe_foreign,
         last_emote,
         maybe_scene_anim,
+        is_player,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -831,10 +841,30 @@ fn animate(
         }
 
         // If the current animation is a non-overridable scene-driven one, silently drop
-        // any triggerSceneEmote request so the movement scene retains control.
+        // any triggerSceneEmote request so the movement scene retains control. A new request
+        // is held, retried each frame until the animation is idle; the local player's for at
+        // most `EMOTE_HOLD_LIMIT_SECS`, after which it ends unplayed as taken ("check expired").
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
+            let now = time.elapsed_secs_f64();
+            anim_state.held_emote = emote
+                .filter(|_| is_player && emote_changed && requested_emote.is_some())
+                .map(|command| match anim_state.held_emote.take() {
+                    Some((held, since)) if held == *command => (held, since),
+                    _ => (command.clone(), now),
+                });
+            if let Some((command, _)) = anim_state
+                .held_emote
+                .take_if(|(_, since)| now - *since >= EMOTE_HOLD_LIMIT_SECS)
+            {
+                debug!("held emote not taken in time {:?}", command.urn);
+                commands
+                    .entity(avatar_ent)
+                    .try_insert(LastEmoteCommand(command));
+            }
             requested_emote = None;
+        } else {
+            anim_state.held_emote = None;
         }
 
         // check / cancel requested emote
@@ -2594,5 +2624,173 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
+    }
+}
+
+/// How long a non-idle movement animation holds a requested full-body emote, through `animate`
+/// with a movement animation set as the movement scene sets it, in frames of `FRAME` seconds.
+#[cfg(test)]
+mod emote_hold_tests {
+    use super::*;
+    use common::structs::SceneDrivenAnimationRequest;
+
+    const FRAME: f64 = 0.02;
+    const WAVE: &str = "wave";
+    const CLAP: &str = "clap";
+
+    /// The movement scene's animation: a jump, a landing or a move are not idle.
+    fn movement(idle: bool) -> SceneDrivenAnim {
+        SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                urn: "run".to_owned(),
+                r#loop: true,
+                speed: 1.0,
+                idle,
+                ..Default::default()
+            }),
+        }
+    }
+
+    struct Harness {
+        app: App,
+        avatar: Entity,
+        timestamp: i64,
+    }
+
+    impl Harness {
+        /// The local player, or a remote one, under a non-idle movement animation.
+        fn new(local: bool) -> Self {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_event::<EmoteLifecycleEvent>()
+                .add_systems(Update, animate);
+            let mut avatar = app.world_mut().spawn((
+                AvatarDynamicState::default(),
+                GlobalTransform::default(),
+                movement(false),
+            ));
+            if local {
+                avatar.insert(PrimaryUser::default());
+            } else {
+                avatar.insert(ForeignAvatar);
+            }
+            let avatar = avatar.id();
+            let mut harness = Self {
+                app,
+                avatar,
+                timestamp: 0,
+            };
+            harness.run_for(2.0 * FRAME);
+            assert_eq!(harness.playing(), None);
+            harness
+        }
+
+        fn run_for(&mut self, secs: f64) {
+            for _ in 0..(secs / FRAME).round() as usize {
+                self.app
+                    .world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f64(FRAME));
+                self.app.update();
+            }
+        }
+
+        fn request(&mut self, urn: &str) {
+            self.timestamp += 1;
+            self.app
+                .world_mut()
+                .entity_mut(self.avatar)
+                .insert(EmoteCommand {
+                    urn: urn.to_owned(),
+                    timestamp: self.timestamp,
+                    r#loop: true,
+                    mask: EmoteMask::FullBody,
+                });
+        }
+
+        fn idle(&mut self, idle: bool) {
+            self.app
+                .world_mut()
+                .entity_mut(self.avatar)
+                .insert(movement(idle));
+        }
+
+        /// The triggered emote the avatar plays.
+        fn playing(&self) -> Option<String> {
+            let active = self.app.world().get::<ActiveEmote>(self.avatar)?;
+            (active.source == ActiveEmoteSource::TriggeredEmote).then(|| active.urn.to_string())
+        }
+
+        /// Lets the movement animation go idle and runs a second: `animate` takes a request on the
+        /// frame after the one that sets the idle animation.
+        fn stand_still(&mut self) -> Option<String> {
+            self.idle(true);
+            self.run_for(2.0 * FRAME);
+            let started = self.playing();
+            self.run_for(1.0);
+            assert_eq!(self.playing(), started, "nothing starts later");
+            started
+        }
+    }
+
+    fn wave() -> Option<String> {
+        EmoteUrn::new(WAVE).ok().map(|urn| urn.to_string())
+    }
+
+    fn clap() -> Option<String> {
+        EmoteUrn::new(CLAP).ok().map(|urn| urn.to_string())
+    }
+
+    #[test]
+    fn a_request_held_past_the_limit_ends_unplayed() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(EMOTE_HOLD_LIMIT_SECS + 0.1);
+        assert_eq!(harness.stand_still(), None);
+    }
+
+    #[test]
+    fn a_request_taken_within_the_limit_plays() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(EMOTE_HOLD_LIMIT_SECS - 0.1);
+        assert_eq!(harness.stand_still(), wave());
+    }
+
+    /// The movement scene keeps its animation non-idle from a jump's take-off until the landing
+    /// has blended into locomotion: 1.07 s for a jump key held 0.1 s, 1.37 s for one held to the
+    /// full height (0.95 s for one released on its first frame, at the limit). A request held
+    /// from the take-off ends unplayed in the air or on the landing.
+    #[test]
+    fn a_request_at_a_jumps_take_off_ends_unplayed() {
+        for jump in [1.07, 1.37] {
+            let mut harness = Harness::new(true);
+            harness.idle(true);
+            harness.run_for(FRAME);
+            harness.idle(false);
+            harness.run_for(FRAME);
+            // the jump's first frame: `animate` reads the movement animation it set last frame
+            harness.request(WAVE);
+            harness.run_for(jump - FRAME);
+            assert_eq!(harness.stand_still(), None, "{jump} s");
+        }
+    }
+
+    #[test]
+    fn a_new_request_is_held_for_its_own_limit() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(0.6);
+        harness.request(CLAP);
+        harness.run_for(0.6);
+        assert_eq!(harness.stand_still(), clap());
+    }
+
+    #[test]
+    fn a_remote_players_request_waits_without_a_limit() {
+        let mut harness = Harness::new(false);
+        harness.request(WAVE);
+        harness.run_for(3.0 * EMOTE_HOLD_LIMIT_SECS);
+        assert_eq!(harness.stand_still(), wave());
     }
 }
