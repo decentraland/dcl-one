@@ -125,6 +125,13 @@ jobs:
             echo "base avatar drawn in $(( $(date +%s) - start )) s on 2 processors: body $(stat -c %s "$out/body.png") B, face $(stat -c %s "$out/face.png") B"
             echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The whole pipeline from the images: serve's /profile-images route and the deployment trigger
+      # queue jobs, the worker container draws them, serve answers from the blob volume they share.
+      - name: Draw profiles end to end through serve and the worker image
+        if: env.ARCH == 'arm64'
+        run: |
+          python3 tooling/profile-images-smoke.py --cpus 2 \
+            --logs "$RUNNER_TEMP/smoke/end-to-end" --summary "$GITHUB_STEP_SUMMARY"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
         if: env.ARCH == 'amd64'
         with:

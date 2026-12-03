@@ -61,7 +61,9 @@ are external. Explorer images: pipeline.
   `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`
   is gone and is ignored where it is still set. Keep one worker up where `serve` has
   `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
-  worker was seen for seven days.
+  worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
+  on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
