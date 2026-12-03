@@ -1,6 +1,6 @@
 // this code is executed as the runtime is created, all scopes get these definitions
 
-import { internals } from "ext:core/mod.js";
+import { internals, primordials } from "ext:core/mod.js";
 
 // required for async ops (engine.sendMessage is declared as async)
 // Deno.core.initializeAsyncOps();
@@ -155,9 +155,6 @@ const console = {
     },
 }
 
-// timeout handler
-globalThis.setImmediate = (fn) => Promise.resolve().then(fn)
-
 globalThis.require = require;
 globalThis.console = console;
 globalThis.self = {};
@@ -172,6 +169,23 @@ const { AbortController, AbortSignal } = loadExtScript("ext:deno_web/03_abort_si
 globalThis.DOMException = DOMException;
 globalThis.AbortController = AbortController;
 globalThis.AbortSignal = AbortSignal;
+
+// deno_web reports an exception thrown by an event listener by dispatching a cancelable ErrorEvent
+// on the global it was given. If the event isn't cancelled, or that dispatch throws, it calls
+// `core.reportUnhandledException`, which terminates the running script. Scenes have no global
+// event target, so this private one logs the error and cancels the event, and the listeners after
+// it still run. It must not throw: logging reads scene values and calls the scene-writable
+// `console.error`.
+const { saveGlobalThisReference } = loadExtScript("ext:deno_web/02_event.js");
+saveGlobalThisReference({
+    __proto__: null,
+    dispatchEvent(event) {
+        try {
+            console.error("Uncaught error in event listener: ", event.error);
+        } catch {}
+        return false;
+    },
+});
 
 // A key the scripts read and nobody set would otherwise be looked up on Object.prototype.
 Object.setPrototypeOf(internals, null);
@@ -206,6 +220,29 @@ globalThis.setTimeout = timers.setTimeout;
 globalThis.setInterval = timers.setInterval;
 globalThis.clearTimeout = timers.clearTimeout;
 globalThis.clearInterval = timers.clearInterval;
+
+// The scene API's setImmediate must let the event loop run before calling back.
+// One deferred op wakes each batch. Callbacks scheduled during that batch get a
+// separate wakeup and all queued callbacks stay in the isolate's heap.
+const { ArrayPrototypePush, ObjectSetPrototypeOf, PromisePrototypeThen, PromiseResolve, ReflectApply } = primordials;
+const { defer } = timers;
+let immediateCallbacks = ObjectSetPrototypeOf([], null);
+function runImmediateCallbacks() {
+    const callbacks = immediateCallbacks;
+    immediateCallbacks = ObjectSetPrototypeOf([], null);
+    for (let index = 0; index < callbacks.length; index++) {
+        // Independent promise reactions preserve the scene's error reporting.
+        PromisePrototypeThen(PromiseResolve(), callbacks[index]);
+    }
+}
+
+globalThis.setImmediate = (callback, ...args) => {
+    if (typeof callback !== "function") return;
+    const invoke = () => ReflectApply(callback, undefined, args);
+    if (ArrayPrototypePush(immediateCallbacks, invoke) === 1) {
+        defer(runImmediateCallbacks);
+    }
+};
 
 import * as websocket from "ext:BevyExplorer/websocket.js";
 globalThis.WebSocket = websocket.WebSocket;
