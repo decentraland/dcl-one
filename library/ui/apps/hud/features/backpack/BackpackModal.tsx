@@ -2,7 +2,7 @@
 // frame over a dimmed lobby, with its own close button and no menu bar, so the lobby is still where
 // you return to.
 
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { getHudScale, notifyHudScaleSubscribers, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { Close, HeaderButton } from '../../design'
 import { useSession } from '../session/SessionContext'
@@ -16,50 +16,62 @@ export type LobbyModalSize = 'page' | 'wide'
 const WIDE = { width: 1740, height: 910 }
 
 /**
- * The wide frame's own scale where the viewport can't hold it at the HUD's (a window under the scale's floor, 480px wide),
- * else null: the whole frame shrinks to fit, laid out as ever, so its header and pages stay whole and on screen.
+ * The wide frame's own scale (`--frame-scale`, written on the frame) where the viewport can't hold it at the HUD's: a
+ * window under 435px wide or 227.5px tall, the frame's size at the scale's 0.25 floor. The whole frame then shrinks to
+ * fit, laid out as ever, so its header and pages stay whole and on screen.
  *
- * What measures the scaled layout (the engine's viewports, the Shop's stage) hears of a change of the HUD's scale and of
- * its own box, neither of which a change of the frame's own scale, or of its place, makes. So it is woken here, once
- * that change is in the DOM: after a new scale commits, and on any resize that moves the frame without changing it.
+ * What measures the scaled layout (the engine's viewports, the Shop's stage) hears of the HUD's scale and of its own box,
+ * and neither tells it of the frame's own scale or of the frame moving, so it is woken here, once that is in the DOM:
+ * - when it mounts with a scale of its own (what it holds measured itself first, at the HUD's);
+ * - when a new HUD scale gives the frame a new scale (the HUD woke them already, some before this frame changed);
+ * - after a resize the HUD's scale didn't follow (at its floor, or one side only), which can still move or rescale the
+ *   frame. That is read once a frame, after the HUD's own read of the same resize, so never against a stale scale.
  */
-function useFitScale(on: boolean): number | null {
-  const [fit, setFit] = useState<number | null>(null)
-  const current = useRef<number | null>(null)
+function useFitScale(frameRef: React.RefObject<HTMLDivElement | null>, on: boolean): void {
   useLayoutEffect(() => {
-    if (!on) return
-    const measure = (fromScale: boolean): void => {
+    const el = frameRef.current
+    if (!on || el == null) return
+    let applied: number | null = null
+    /** Writes the frame's scale for the viewport now; true when it changed. */
+    const fit = (): boolean => {
       const hud = getHudScale() || 1
       const next = Math.min(hud, window.innerWidth / WIDE.width, window.innerHeight / WIDE.height)
       const scale = next < hud ? next : null
-      if (scale !== current.current) {
-        current.current = scale
-        setFit(scale)
-      } else if (!fromScale) {
-        // The same scale, the frame moved: the viewport is already resized, so it can be measured now.
-        notifyHudScaleSubscribers()
-      }
+      if (scale === applied) return false
+      applied = scale
+      if (scale == null) el.style.removeProperty('--frame-scale')
+      else el.style.setProperty('--frame-scale', String(scale))
+      return true
     }
-    measure(false)
-    // At the scale's floor a narrower window doesn't change the scale, so the frame reads the viewport itself.
-    const onResize = (): void => measure(false)
+    if (fit()) notifyHudScaleSubscribers()
+    const unsubscribe = subscribeHudScale(() => {
+      if (fit()) notifyHudScaleSubscribers()
+    })
+    let hudSeen = getHudScale()
+    let frame: number | null = null
+    const onResize = (): void => {
+      if (frame != null) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        const hud = getHudScale()
+        if (fit() || hud === hudSeen) notifyHudScaleSubscribers()
+        hudSeen = hud
+      })
+    }
     window.addEventListener('resize', onResize)
-    const unsubscribe = subscribeHudScale(() => measure(true))
     return () => {
       window.removeEventListener('resize', onResize)
+      if (frame != null) cancelAnimationFrame(frame)
       unsubscribe()
+      // A frame that stops being wide keeps no scale of its own.
+      el.style.removeProperty('--frame-scale')
     }
-  }, [on])
-  // A new scale in the DOM: everything that measures the scaled layout reads it again.
-  useLayoutEffect(() => {
-    if (on) notifyHudScaleSubscribers()
-  }, [on, fit])
-  return fit
+  }, [frameRef, on])
 }
 
 export function BackpackModal({ label = 'Backpack', size = 'page', onClose, children }: { label?: string; size?: LobbyModalSize; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   const frameRef = useRef<HTMLDivElement>(null)
-  const fit = useFitScale(size === 'wide')
+  useFitScale(frameRef, size === 'wide')
   const { avatarPreviewRect: preview, avatarPreviewReady } = useSession()
   // Keyboard focus moves into the frame, Tab and Shift+Tab stay in it, and it goes back to the opener on close.
   useFocusTrap(frameRef, true)
@@ -80,7 +92,6 @@ export function BackpackModal({ label = 'Backpack', size = 'page', onClose, chil
       <div
         ref={frameRef}
         className={size === 'wide' ? `${styles.frame} ${styles.wide}` : styles.frame}
-        style={fit != null ? ({ '--frame-scale': fit } as React.CSSProperties) : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={label}

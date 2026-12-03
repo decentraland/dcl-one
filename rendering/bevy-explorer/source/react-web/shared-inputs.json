@@ -11041,6 +11041,10 @@
           "kind": "regular"
         },
         {
+          "name": "icon-additions.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "icons",
           "kind": "directory"
         },
@@ -11488,7 +11492,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
-      "sha256": "b15771c2bc5f07879fda7739638d20f30df10bae6d58200895bc7fc3813fbac4"
+      "sha256": "6ff9e3f7d97e76c71bc67d8ef85cd0e9daf6b2fbab816df6e0b92fb4760b45af"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/sandbox_host.js",
@@ -14773,7 +14777,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "8ac8779a1049b82853b2450961a9396759c12e1b666c0ffcee9f2133c130c22d"
+      "sha256": "23da4780a5301f24566eeae76e0062702479ed17f7953347bb197cbb6ae4b237"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -16173,7 +16177,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
-      "sha256": "8fcb736b157665e5669993efbf5926a73b6c119ceb6354f4f30a49fd49be29dc"
+      "sha256": "45476e753ec95e001e2ae4ec765aab53d293e3728ec60f87fddf41803232527d"
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
@@ -19624,6 +19628,10 @@
       "sha256": "72952f308af54e070814a26604417de430c857f164f3e05ac324a296abc87689"
     },
     {
+      "path": "library/ui/foundations/icon-additions.tsx",
+      "sha256": "fd2b07c18fba223f7fa5009fac0782e3044a7b9f7310805bce572452831aa9b9"
+    },
+    {
       "path": "library/ui/foundations/icons/backpack.tsx",
       "sha256": "182708520a95aec315829e0af32b8d23bc50a3265bf021a91dd70d50490d8260"
     },
@@ -19689,7 +19697,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "6c15f297f674102b40311679a4eb2ffd01cde5f4edf280d7bce03fdd4574be0f"
+      "sha256": "2e10ee4f5058b2fa71a91af6a5da00f8da8fc3e73327dcbbbee37526f6c4fe55"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -73464,6 +73472,21 @@
     },
     {
       "from": "library/ui/foundations/index.ts",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/foundations/index.ts",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/foundations/index.ts",
+      "to": "library/ui/foundations/icon-additions.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/foundations/index.ts",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -80460,6 +80483,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/foundations/colors/colors.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/foundations/icon-additions.tsx",
       "kind": "type"
     },
     {

@@ -72,9 +72,9 @@
 .inModal .avatarLoading {
   top: 50%;
 }
+/* The same 78px from the stage's foot as in the 942px slot (864px down), whatever the frame's height. */
 .inModal .emoteControls {
-  top: auto;
-  bottom: 78px;
+  top: calc(100% - 78px);
 }
 .title {
   margin: 0;
