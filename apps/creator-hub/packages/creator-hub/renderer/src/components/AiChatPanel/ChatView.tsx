@@ -17,6 +17,7 @@ import {
   ContentCopyIcon,
   OpenInNewIcon,
   DeleteOutlineIcon,
+  LogoutIcon,
 } from '@ui/atoms/icons-material';
 import { cx } from '/@/lib/cx';
 import Markdown, { type MarkdownToJSX } from 'markdown-to-jsx';
@@ -46,7 +47,7 @@ import { formatRecordingDuration } from '/shared/types/recording';
 
 import { ai as aiPreload, misc } from '#preload';
 import { t } from '/@/modules/store/translation/utils';
-import { useCliSignIn } from '/@/hooks/useCliSignIn';
+import { signOutCli, useCliSignIn } from '/@/hooks/useCliSignIn';
 
 import type {
   AiMessage,
@@ -358,7 +359,13 @@ function recordingChipLabel(recording: AiPendingRecording): string {
   return t(key, values);
 }
 
-function ClearMentionButton({ label, onClick }: { label: string; onClick: () => void }) {
+type AccountNotice =
+  | { kind: 'signing_out' }
+  | { kind: 'error'; message: string }
+  // The agent signs in from its own CLI, so the panel can only show the terminal steps.
+  | { kind: 'terminal' };
+
+function DismissButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <Tooltip
       label={label}
@@ -369,10 +376,10 @@ function ClearMentionButton({ label, onClick }: { label: string; onClick: () => 
       <IconButton
         size="small"
         aria-label={label}
-        className={styles.clearMention}
+        className={styles.dismissButton}
         onClick={onClick}
       >
-        <CloseIcon className={styles.clearMentionIcon} />
+        <CloseIcon className={styles.dismissIcon} />
       </IconButton>
     </Tooltip>
   );
@@ -525,6 +532,31 @@ export function ChatView(props: ChatViewProps) {
     submitCode: handleSubmitSignInCode,
   } = useCliSignIn(provider, onRecheck);
 
+  // Switching accounts is sign out, then sign in. The agent's own /login and /logout don't run
+  // behind the panel (each turn is a one-shot `-p` run), so the composer handles both words.
+  const [account, setAccount] = useState<AccountNotice | null>(null);
+  useEffect(() => setAccount(null), [provider]);
+  // The provider when a sign-out settles: if the user picked another agent meanwhile, the result
+  // belongs to the old one and must neither show nor start a sign-in on the new one's panel.
+  const currentProviderId = useRef(provider);
+  currentProviderId.current = provider;
+  const signOut = useCallback(
+    async (from: 'chat_menu' | 'chat_command', thenSignIn: boolean) => {
+      setAccount({ kind: 'signing_out' });
+      let error: string | null = null;
+      try {
+        await signOutCli(provider, from);
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+      onRecheck();
+      if (currentProviderId.current !== provider) return;
+      setAccount(error === null ? null : { kind: 'error', message: error });
+      if (error === null && thenSignIn) void handleSignIn();
+    },
+    [provider, onRecheck, handleSignIn],
+  );
+
   useEffect(() => {
     const el = transcriptRef.current;
     if (el !== null) el.scrollTop = el.scrollHeight;
@@ -600,10 +632,20 @@ export function ChatView(props: ChatViewProps) {
     if (busy) return;
     const text = input.trim();
     if (text === '' && attachments.length === 0 && recording === null) return;
+    const command = text.toLowerCase();
+    if (attachments.length === 0 && (command === '/login' || command === '/logout')) {
+      setInput('');
+      if (currentProvider?.managedSignIn === true) {
+        void signOut('chat_command', command === '/login');
+      } else {
+        setAccount({ kind: 'terminal' });
+      }
+      return;
+    }
     onSend(text, attachments.length > 0 ? attachments : undefined);
     setInput('');
     setAttachments([]);
-  }, [busy, input, attachments, recording, onSend]);
+  }, [busy, input, attachments, recording, onSend, currentProvider, signOut]);
 
   useEffect(() => {
     if (!autoSend || busy) return;
@@ -1088,6 +1130,29 @@ export function ChatView(props: ChatViewProps) {
                 </IconButton>
               </div>
             ))}
+            {available && currentProvider?.managedSignIn === true && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  className={styles.menuItem}
+                  disabled={busy || account?.kind === 'signing_out'}
+                  onClick={() => {
+                    setChatMenuAnchor(null);
+                    void signOut('chat_menu', false);
+                  }}
+                >
+                  <LogoutIcon className={styles.menuIcon} />
+                  <span className={styles.sessionText}>
+                    <span>
+                      {t('editor.ai.account.sign_out', { provider: currentProvider.label })}
+                    </span>
+                    <span className={styles.sessionWhen}>
+                      {t('editor.ai.account.sign_out_hint', { provider: currentProvider.label })}
+                    </span>
+                  </span>
+                </MenuItem>
+              </>
+            )}
           </Menu>
           {providers.length > 1 && (
             <Select
@@ -1221,7 +1286,7 @@ export function ChatView(props: ChatViewProps) {
                 names: selection.map(s => (s.name !== '' ? s.name : `#${s.id}`)).join(', '),
               })}
             </span>
-            <ClearMentionButton
+            <DismissButton
               label={t('editor.ai.selection_clear')}
               onClick={onClearSelection}
             />
@@ -1249,12 +1314,60 @@ export function ChatView(props: ChatViewProps) {
                   {t('editor.ai.asset_mention_built_in', { name: mention.builtInEmote })}
                 </span>
               )}
-              <ClearMentionButton
+              <DismissButton
                 label={t('editor.ai.asset_mention_remove')}
                 onClick={() => onRemoveAssetMention(mention)}
               />
             </div>
           ))}
+
+        {account !== null && (
+          <div
+            className={styles.accountNotice}
+            role="status"
+          >
+            {account.kind === 'signing_out' && (
+              <>
+                <Spinner
+                  ring="wide"
+                  size={16}
+                  role="progressbar"
+                />
+                <span>
+                  {t('editor.ai.account.signing_out', {
+                    provider: currentProvider?.label ?? provider,
+                  })}
+                </span>
+              </>
+            )}
+            {account.kind === 'error' && (
+              <div className={cx(styles.errorRow, styles.accountBody)}>{account.message}</div>
+            )}
+            {account.kind === 'terminal' && (
+              <div className={cx(styles.signInHintBody, styles.accountBody)}>
+                <span>
+                  {t('editor.ai.account.terminal', {
+                    provider: currentProvider?.label ?? provider,
+                  })}
+                </span>
+                {cmds.relogin.map(step => (
+                  <pre
+                    className={styles.commandLine}
+                    key={step}
+                  >
+                    {step}
+                  </pre>
+                ))}
+              </div>
+            )}
+            {account.kind !== 'signing_out' && (
+              <DismissButton
+                label={t('editor.ai.account.dismiss')}
+                onClick={() => setAccount(null)}
+              />
+            )}
+          </div>
+        )}
 
         <div
           className={styles.composer}

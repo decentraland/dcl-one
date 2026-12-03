@@ -663,14 +663,14 @@
   white-space: nowrap;
 }
 
-.clearMention.clearMention {
+.dismissButton.dismissButton {
   flex-shrink: 0;
   padding: 2px;
   color: var(--text-tone-primary);
   background-color: var(--fill-3);
 }
 
-.clearMention.clearMention:hover:not(:disabled) {
+.dismissButton.dismissButton:hover:not(:disabled) {
   background-color: var(--chip-fill);
 }
 
@@ -911,7 +911,7 @@
 }
 
 /* Icon sizes and places. Two classes outweigh the size rule of the icon. */
-.clearMentionIcon.clearMentionIcon {
+.dismissIcon.dismissIcon {
   font-size: 13px;
 }
 
@@ -926,4 +926,23 @@
 /* The mark keeps its place in the row while the row is not the current one. */
 .hiddenMark {
   visibility: hidden;
+}
+
+/* Sign-out progress, a failed sign-out, or the terminal steps for an agent the app doesn't sign
+   in to; shown after /login or /logout, or the menu's sign-out. */
+.accountNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: var(--fill-3);
+  color: var(--text-tone-secondary);
+  font-size: 0.75rem;
+}
+
+.accountBody {
+  flex: 1;
+  min-width: 0;
 }
