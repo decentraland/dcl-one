@@ -29,8 +29,7 @@ const MARKER_FILE: &str = "split";
 /// `network/events` docstring is upstream's own example import for
 /// `registerMessages`/`getRoom`. Each key costs the chunk one lazy getter.
 ///
-/// `@dcl/sdk/cast` and `@dcl/sdk/explorer-ui` (`openExplorerUiAndWait`) are
-/// published by an SDK that has them; the pinned archive does not.
+/// `@dcl/sdk/cast` is published by an SDK that has it; the pinned archive does not.
 const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk",
     "@dcl/sdk/ecs",
@@ -46,7 +45,6 @@ const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk/network/binary-message-bus",
     "@dcl/sdk/server",
     "@dcl/sdk/cast",
-    "@dcl/sdk/explorer-ui",
     "@dcl/sdk/ethereum-provider",
     "@dcl/sdk/platform",
     "@dcl/sdk/text-codec",
@@ -125,10 +123,7 @@ pub fn core_registry_keys(project: &Project) -> Vec<&'static str> {
         .filter(|key| {
             !matches!(
                 *key,
-                "@dcl/sdk/network/events"
-                    | "@dcl/sdk/server"
-                    | "@dcl/sdk/cast"
-                    | "@dcl/sdk/explorer-ui"
+                "@dcl/sdk/network/events" | "@dcl/sdk/server" | "@dcl/sdk/cast"
             ) || project.node_module(&format!("{key}.js")).is_some()
                 || project.node_module(&format!("{key}/index.js")).is_some()
         })
@@ -416,7 +411,6 @@ mod tests {
         assert!(!old.contains(&"@dcl/sdk/network/events"));
         assert!(!old.contains(&"@dcl/sdk/server"));
         assert!(!old.contains(&"@dcl/sdk/cast"));
-        assert!(!old.contains(&"@dcl/sdk/explorer-ui"));
         let sdk = dir.0.join("node_modules/@dcl/sdk");
         std::fs::create_dir_all(sdk.join("network/events")).unwrap();
         std::fs::write(
@@ -431,17 +425,10 @@ mod tests {
             "export const openCast = () => null;",
         )
         .unwrap();
-        std::fs::create_dir_all(sdk.join("explorer-ui")).unwrap();
-        std::fs::write(
-            sdk.join("explorer-ui/index.js"),
-            "export const openExplorerUiAndWait = () => null;",
-        )
-        .unwrap();
         let current = core_registry_keys(&project);
         assert!(current.contains(&"@dcl/sdk/network/events"));
         assert!(current.contains(&"@dcl/sdk/server"));
         assert!(current.contains(&"@dcl/sdk/cast"));
-        assert!(current.contains(&"@dcl/sdk/explorer-ui"));
     }
 
     #[test]

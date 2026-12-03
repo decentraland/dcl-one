@@ -118,6 +118,23 @@ impl Livekit {
         }
     }
 
+    /// Whether the SFU is on this machine: the embedded server, or a fixed
+    /// URL on a loopback address.
+    pub fn on_this_machine(&self) -> bool {
+        match &self.endpoint {
+            Endpoint::Embedded { .. } => true,
+            Endpoint::Fixed(url) => url::Url::parse(url).is_ok_and(|url| {
+                url.host_str().is_some_and(|host| {
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .trim_matches(['[', ']'])
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                })
+            }),
+        }
+    }
+
     /// The SFU as this machine reaches it, for the banner.
     pub fn describe_url(&self) -> String {
         self.url_for("127.0.0.1")

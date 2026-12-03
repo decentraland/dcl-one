@@ -236,7 +236,7 @@ pub async fn spawn(first_port: u16) -> Option<Running> {
 /// process group are all there is.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code, reason = "sets the parent-death signal before exec")]
-fn die_with_parent(cmd: &mut tokio::process::Command) {
+pub(crate) fn die_with_parent(cmd: &mut tokio::process::Command) {
     // SAFETY: prctl is async-signal-safe and touches no state of ours.
     unsafe {
         cmd.pre_exec(|| {
@@ -250,7 +250,7 @@ fn die_with_parent(cmd: &mut tokio::process::Command) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn die_with_parent(_cmd: &mut tokio::process::Command) {}
+pub(crate) fn die_with_parent(_cmd: &mut tokio::process::Command) {}
 
 /// The server's own log, at warn level: a refused token or a media port it
 /// could not open is worth a line, everything else only under --verbose.

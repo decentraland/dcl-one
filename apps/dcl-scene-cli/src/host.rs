@@ -3,11 +3,16 @@
 //! - the Explorer's headless engine ([`spawn_engine`]): the engine that runs
 //!   a deployed scene's server, joined to the preview's LiveKit scene room
 //!   under the identity `authoritative-server` the preview's gatekeeper mints
-//!   for it. `start` uses it when it has the engine and a LiveKit server;
+//!   for it. `start` uses it when it has the engine and its LiveKit server
+//!   is up, and starts it again when it stops;
 //! - a node process running the built scene with `isServer() == true`
 //!   ([`spawn_isolate`]), joined to the preview's mini-comms room through the
 //!   JSON host door. `start` falls back to it, and `dcl-scene-cli host` runs it
 //!   against an ALREADY RUNNING preview.
+//!
+//! Under both, the scene's `Storage` and `EnvVar` are the preview's own
+//! storage routes: the node harness binds them, and the SDK's
+//! `@dcl/sdk/server` asks the realm of a preview for them.
 
 use crate::scene::Project;
 use crate::ux::{TrySteps, UserError};
@@ -25,20 +30,27 @@ pub struct HostOptions {
 }
 
 /// Names the Explorer's headless engine (`headless`, with its `dcl_deno_ipc`
-/// sidecar in the same folder) that `start` runs as the scene's server.
+/// sidecar in the same folder) that `start` runs as the scene's server, or
+/// `none` for no engine: the server then runs under node, on the ws-room.
 pub const ENGINE_BIN_ENV: &str = "DCL_SCENE_CLI_SERVER_BIN";
+
+/// The engine's exit status for "permanently unavailable here" (EX_CONFIG):
+/// not worth another try, the caller runs the server some other way.
+pub const ENGINE_UNAVAILABLE: i32 = 78;
 
 /// The LiveKit identity explorers take authoritative scene traffic from.
 pub const ENGINE_IDENTITY: &str = "authoritative-server";
 
 /// A running server. Dropping a node isolate closes the stdin lifeline the
 /// harness exits on, which covers the hard exit(0) paths that skip
-/// kill_on_drop. The engine reads no stdin: dropping it signals its process
+/// kill_on_drop. The engine reads no stdin: dropping it ends its process
 /// group, sidecar included.
 pub struct Isolate {
     pub child: tokio::process::Child,
     _stdin: Option<tokio::process::ChildStdin>,
     engine: bool,
+    started: std::time::Instant,
+    ended: bool,
 }
 
 impl Isolate {
@@ -48,35 +60,67 @@ impl Isolate {
     pub fn is_engine(&self) -> bool {
         self.engine
     }
-}
 
-impl Drop for Isolate {
-    fn drop(&mut self) {
-        if !self.engine {
-            return;
+    /// How long ago the server was started.
+    pub fn age(&self) -> std::time::Duration {
+        self.started.elapsed()
+    }
+
+    /// Whether the server's process is still there. An engine that ended is
+    /// left unreaped: its process id, which is its group's, stays ours until
+    /// [`Isolate::end`] has signalled what the engine left behind.
+    pub fn alive(&mut self) -> bool {
+        #[cfg(unix)]
+        if self.engine {
+            return self
+                .child
+                .id()
+                .and_then(|pid| i32::try_from(pid).ok())
+                .is_some_and(|pid| !crate::asset_bundles::exited_unreaped(pid));
+        }
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Ends the engine and its sidecar, and says how the engine left when
+    /// that is known. SIGTERM goes to the engine alone, which leaves its room
+    /// and ends its sidecar itself; what is left of the group after
+    /// [`KILL_GRACE`](crate::asset_bundles::KILL_GRACE) is killed. An engine
+    /// that had already ended costs no wait. Blocks for up to that grace, so
+    /// off the runtime's threads unless the preview is exiting.
+    pub fn end(&mut self) -> Option<std::process::ExitStatus> {
+        if !self.engine || std::mem::replace(&mut self.ended, true) {
+            return self.child.try_wait().ok().flatten();
         }
         #[cfg(unix)]
-        if let Some(pgid) = self.child.id().and_then(|pid| i32::try_from(pid).ok()) {
-            // SIGTERM to the engine alone: it leaves its room and ends its
-            // sidecar itself. Waited for here, not on a thread: the preview
-            // may be exiting, and the group must not outlive it.
-            crate::asset_bundles::terminate_process(pgid);
-            let deadline = std::time::Instant::now() + crate::asset_bundles::KILL_GRACE;
-            while std::time::Instant::now() < deadline
-                && matches!(self.child.try_wait(), Ok(None))
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+        if let Some(pid) = self.child.id().and_then(|pid| i32::try_from(pid).ok()) {
+            use crate::asset_bundles::{exited_unreaped, kill_process_group_now, terminate_process};
+            if !exited_unreaped(pid) {
+                terminate_process(pid);
+                let deadline = std::time::Instant::now() + crate::asset_bundles::KILL_GRACE;
+                while std::time::Instant::now() < deadline && !exited_unreaped(pid) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
             }
-            crate::asset_bundles::kill_process_group_now(pgid);
+            // Not reaped yet, so the id cannot have gone to another process.
+            kill_process_group_now(pid);
             let _ = ENGINE_PGID.compare_exchange(
-                pgid,
+                pid,
                 0,
                 std::sync::atomic::Ordering::SeqCst,
                 std::sync::atomic::Ordering::SeqCst,
             );
         }
+        // Elsewhere there is no group to signal: the sidecar leaves when the
+        // engine's end closes the socket between them.
         #[cfg(not(unix))]
         let _ = self.child.start_kill();
+        self.child.try_wait().ok().flatten()
+    }
+}
+
+impl Drop for Isolate {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -92,54 +136,74 @@ pub fn kill_engine_group() {
     );
 }
 
-/// The engine `start` runs as the scene's server: the executable
-/// [`ENGINE_BIN_ENV`] names, else the one this binary embeds, else none. A
-/// named value that is not an engine that starts is an error, so a typo does
-/// not fall back silently; an embedded engine that cannot start on this
-/// machine is said once and the server runs under node.
-pub fn engine_bin() -> Result<Option<PathBuf>> {
-    if let Some(named) = std::env::var_os(ENGINE_BIN_ENV).filter(|v| !v.is_empty()) {
-        let bin = PathBuf::from(named);
-        let sidecar = bin.with_file_name(if cfg!(windows) {
-            "dcl_deno_ipc.exe"
-        } else {
-            "dcl_deno_ipc"
-        });
-        let refused = |why: String| {
-            UserError::new(
-                format!(
-                    "{ENGINE_BIN_ENV}={} is not a headless engine that runs here",
-                    bin.display()
-                ),
-                TrySteps::one(format!(
-                    "point it at the `headless` executable; `{}` must be in the same folder",
-                    sidecar.file_name().unwrap_or_default().to_string_lossy()
-                ))
-                .and(format!(
-                    "unset {ENGINE_BIN_ENV} to use the engine this binary carries, or node"
-                )),
-            )
-            .caused_by(anyhow::anyhow!(why))
-        };
-        if !bin.is_file() || !sidecar.is_file() {
-            return Err(refused("the engine or its sidecar is not a file".to_string()).into());
-        }
-        if let Err(why) = engine_starts(&bin) {
-            return Err(refused(why).into());
-        }
-        return Ok(Some(bin));
-    }
-    let Some(bin) = crate::server_engine_embed::ensure_extracted() else {
-        return Ok(None);
+/// What [`ENGINE_BIN_ENV`] says about the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedEngine {
+    /// Unset: the engine this binary embeds, if any.
+    Unset,
+    /// `none`: no engine, the server runs under node.
+    Off,
+    /// An engine that was found and starts.
+    Bin(PathBuf),
+}
+
+/// The engine [`ENGINE_BIN_ENV`] names, checked: a value that is not an
+/// engine that starts is an error, so a typo does not fall back silently.
+pub fn named_engine() -> Result<NamedEngine> {
+    let Some(named) = std::env::var_os(ENGINE_BIN_ENV).filter(|v| !v.is_empty()) else {
+        return Ok(NamedEngine::Unset);
     };
+    if named == "none" {
+        return Ok(NamedEngine::Off);
+    }
+    let bin = PathBuf::from(named);
+    let sidecar = bin.with_file_name(if cfg!(windows) {
+        "dcl_deno_ipc.exe"
+    } else {
+        "dcl_deno_ipc"
+    });
+    let refused = |why: String| {
+        UserError::new(
+            format!(
+                "{ENGINE_BIN_ENV}={} is not a headless engine that runs here",
+                bin.display()
+            ),
+            TrySteps::one(format!(
+                "point it at the `headless` executable; `{}` must be in the same folder",
+                sidecar.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .and(format!(
+                "unset {ENGINE_BIN_ENV} to use the engine this binary carries, or set it to `none` \
+                 to run the server under node"
+            )),
+        )
+        .caused_by(anyhow::anyhow!(why))
+    };
+    if !bin.is_file() || !sidecar.is_file() {
+        return Err(refused("the engine or its sidecar is not a file".to_string()).into());
+    }
+    if let Err(why) = engine_starts(&bin) {
+        return Err(refused(why).into());
+    }
+    Ok(NamedEngine::Bin(bin))
+}
+
+/// The engine this binary embeds, unpacked and checked, else none. Asked for
+/// only once a scene needs a server: unpacking writes the engine to the
+/// temporary folder and the check runs it, which a preview of a scene with no
+/// server should not pay for. An embedded engine that cannot start on this
+/// machine is said once and the server runs under node. Blocks while it
+/// unpacks.
+pub fn embedded_engine() -> Option<PathBuf> {
+    let bin = crate::server_engine_embed::ensure_extracted()?;
     match engine_starts(&bin) {
-        Ok(()) => Ok(Some(bin)),
+        Ok(()) => Some(bin),
         Err(why) => {
             crate::ux::note(format!(
                 "the scene's server runs under node: the built-in headless engine does not start on this machine ({why}); \
                  {ENGINE_BIN_ENV} names one that does"
             ));
-            Ok(None)
+            None
         }
     }
 }
@@ -181,15 +245,33 @@ fn engine_args(preview: &str, gatekeeper: &str, position: &str) -> Vec<String> {
     .to_vec()
 }
 
+/// The variables an http client reads its proxy from.
+const PROXY_ENV: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
 /// Spawns the Explorer's headless engine as the server of the scene at
 /// `position`. It asks `gatekeeper` for its scene room, so the preview may
-/// still be binding when this returns.
+/// still be binding when this returns. `direct` says that room's LiveKit
+/// server is on this machine: the engine then runs without the proxy of the
+/// environment, which its LiveKit client would otherwise send that
+/// connection through, NO_PROXY or not, and which cannot reach this machine.
+///
+/// Call it from a thread that lives as long as the preview (a runtime
+/// worker, not a blocking-pool thread): on Linux the engine is ended when
+/// the thread that started it is.
 pub fn spawn_engine(
     bin: &Path,
     root: &Path,
     preview: &str,
     gatekeeper: &str,
     position: &str,
+    direct: bool,
 ) -> Result<Isolate> {
     let mut command = tokio::process::Command::new(bin);
     command
@@ -198,14 +280,24 @@ pub fn spawn_engine(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    if std::env::var_os("RUST_LOG").is_none() {
+    // Whoever sets RUST_LOG asked for the engine's own log: it is passed on
+    // as the engine wrote it, and the filter below is left out.
+    let raw = std::env::var_os("RUST_LOG").is_some();
+    if !raw {
         // the scene's console is an info line of this one target
         command.env("RUST_LOG", "warn,scene_runner::renderer_context=info");
+    }
+    if direct {
+        for name in PROXY_ENV {
+            command.env_remove(name);
+        }
     }
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(not(unix))]
     command.kill_on_drop(true);
+    // A preview that is killed outright drops nothing and signals nothing.
+    crate::livekit_server::die_with_parent(&mut command);
     let mut child = command
         .spawn()
         .with_context(|| format!("spawning {}", bin.display()))?;
@@ -214,22 +306,25 @@ pub fn spawn_engine(
         ENGINE_PGID.store(pgid, std::sync::atomic::Ordering::SeqCst);
     }
     if let Some(stdout) = child.stdout.take() {
-        tokio::spawn(forward_engine_output(stdout));
+        tokio::spawn(forward_engine_output(stdout, raw));
     }
     if let Some(stderr) = child.stderr.take() {
-        tokio::spawn(forward_engine_output(stderr));
+        tokio::spawn(forward_engine_output(stderr, raw));
     }
     Ok(Isolate {
         child,
         _stdin: None,
         engine: true,
+        started: std::time::Instant::now(),
+        ended: false,
     })
 }
 
-async fn forward_engine_output(stream: impl tokio::io::AsyncRead + Unpin) {
+async fn forward_engine_output(stream: impl tokio::io::AsyncRead + Unpin, raw: bool) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         match engine_line(&line) {
+            EngineLine::Drop if raw && !line.trim().is_empty() => crate::ux::say(&line),
             EngineLine::Drop => {}
             EngineLine::Status(message) => {
                 crate::ux::note_clocked(format!("◉ multiplayer: {message}"));
@@ -246,8 +341,14 @@ enum EngineLine {
     Say(String),
 }
 
-/// Engine warnings that say nothing about the scene: it renders nothing.
+/// Engine warnings that say nothing about the scene: it renders nothing, and
+/// as a server it has no player whose mute list or presence to fetch. The
+/// engine's wording is not a contract: a line that stops matching is shown,
+/// not lost, and RUST_LOG shows them all.
 const ENGINE_NOISE: &[&str] = &[
+    "nearby mutes:",
+    "pulse: resolve",
+    "pulse: failed",
     "failed to process gltf",
     "Path not found: $ipfs",
     "bevy_render feature is enabled but RenderApp was not detected",
@@ -363,6 +464,8 @@ pub fn spawn_isolate(root: &Path, preview: &str, room: &str) -> Result<Isolate> 
         child,
         _stdin: stdin,
         engine: false,
+        started: std::time::Instant::now(),
+        ended: false,
     })
 }
 

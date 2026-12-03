@@ -270,28 +270,20 @@ pub fn web_join_url(web_explorer: &str, realm: &str, position: (i64, i64)) -> St
     web_join_url_for(web_explorer, realm, position, false)
 }
 
-/// Whether an explorer takes `realm` as its preview gatekeeper: over https, or
-/// over plain http on this machine only.
+/// Whether `realm` can be named as an explorer's preview gatekeeper: any
+/// http(s) address the explorer reached the preview on, this machine's or
+/// one on its network. A player on the network needs it as much as one on
+/// this machine: a Bevy explorer asks the gatekeeper it is given, not the
+/// realm, and without one asks the hosted default, where the scene's server
+/// is not.
 pub fn gatekeeper_reachable(realm: &str) -> bool {
-    let Ok(url) = url::Url::parse(realm) else {
-        return false;
-    };
-    match url.scheme() {
-        "https" => true,
-        "http" => url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }),
-        _ => false,
-    }
+    url::Url::parse(realm)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
 /// [`web_join_url`], and with `server_room` the preview named as the
 /// explorer's preview gatekeeper, so it asks this preview for the scene room
-/// the scene's server is in. Left out where the explorer would refuse it.
+/// the scene's server is in. Left out for a realm that is not an http(s) URL.
 pub fn web_join_url_for(
     web_explorer: &str,
     realm: &str,
@@ -1189,18 +1181,30 @@ mod tests {
             "{}",
             b.web_url("http://127.0.0.1:8000")
         );
-        // an explorer refuses a plain-http gatekeeper that is not this machine
-        assert!(!b.native_cmd("http://192.168.1.20:8000").contains("gatekeeper"));
-        assert!(!b.web_url("http://192.168.1.20:8000").contains("previewGatekeeper"));
+        // a player on the network asks this preview too, on the address it reached it on
+        assert!(
+            b.native_cmd("http://192.168.1.20:8000")
+                .contains("--preview-gatekeeper http://192.168.1.20:8000")
+        );
+        assert!(
+            b.web_url("http://192.168.1.20:8000")
+                .contains("&previewGatekeeper=http://192.168.1.20:8000")
+        );
         assert!(b.web_url("https://preview.example").contains("&previewGatekeeper=https://preview.example"));
     }
 
     #[test]
-    fn a_preview_gatekeeper_is_https_or_plain_http_on_this_machine() {
-        for ok in ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000", "https://preview.example"] {
+    fn a_preview_gatekeeper_is_any_http_address_of_the_preview() {
+        for ok in [
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://[::1]:8000",
+            "http://192.168.1.20:8000",
+            "https://preview.example",
+        ] {
             assert!(gatekeeper_reachable(ok), "{ok}");
         }
-        for no in ["http://192.168.1.20:8000", "http://preview.example", "ws://127.0.0.1:8000", "nope"] {
+        for no in ["ws://127.0.0.1:8000", "nope"] {
             assert!(!gatekeeper_reachable(no), "{no}");
         }
     }

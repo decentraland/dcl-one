@@ -184,8 +184,7 @@ pub(crate) fn kill_process_group(pgid: i32) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    // SAFETY: kill(2) takes plain integers and reads no memory of ours.
-    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    kill_process_group_now(pgid);
 }
 
 /// SIGTERM to one process, for a group leader that ends its helpers itself.
@@ -195,6 +194,28 @@ pub(crate) fn terminate_process(pid: i32) {
     if pid > 0 {
         // SAFETY: kill(2) takes plain integers and reads no memory of ours.
         unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+/// Whether the child `pid` has ended and is still to be reaped. Asked without
+/// reaping, so the id stays this process's to signal.
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "asks for a child's state through libc")]
+pub(crate) fn exited_unreaped(pid: i32) -> bool {
+    let Ok(id) = libc::id_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: waitid(2) writes the siginfo we own and nothing else; zeroed is
+    // a valid siginfo, and stays zero when the child has not ended.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0
+            && info.si_signo != 0
     }
 }
 

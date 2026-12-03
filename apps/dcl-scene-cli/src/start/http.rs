@@ -296,7 +296,14 @@ pub(super) async fn get_server_scene_adapter(
             .into_response();
     };
     let path = format!("/server-room/{secret}/get-server-scene-adapter");
-    let (signer, metadata) = match verified_signer(&headers, &path).await {
+    // a refusal is logged under a path that does not carry the secret
+    let (signer, metadata) = match verified_signer_as(
+        &headers,
+        &path,
+        "/server-room/<secret>/get-server-scene-adapter",
+    )
+    .await
+    {
         Ok(v) => v,
         Err(refused) => return *refused,
     };
@@ -370,12 +377,22 @@ async fn verified_signer(
     headers: &HeaderMap,
     path: &str,
 ) -> Result<(String, Value), Box<Response>> {
+    verified_signer_as(headers, path, path).await
+}
+
+/// [`verified_signer`] for a `path` that is not to be logged: a refusal is
+/// logged as `shown`.
+async fn verified_signer_as(
+    headers: &HeaderMap,
+    path: &str,
+    shown: &str,
+) -> Result<(String, Value), Box<Response>> {
     use crate::signed_fetch::verify_signed_fetch_meta;
     match verify_signed_fetch_meta(headers, "post", path, SIGNED_FETCH_TOLERANCE_SECS).await {
         Ok((signer, metadata)) => Ok((signer.as_str().to_lowercase(), metadata)),
         Err(e) => {
             let (status, message) = e.http_status_and_message();
-            tracing::warn!(path, status, message, "signed fetch refused");
+            tracing::warn!(path = shown, status, message, "signed fetch refused");
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::UNAUTHORIZED);
             Err(Box::new((status, format!("{message}\n")).into_response()))
         }
@@ -1522,7 +1539,7 @@ mod tests {
         };
         let mut st = testkit::state(vec![project.clone()]);
         st.offline_comms = false;
-        st.server_engine = Some(PathBuf::from("/opt/engine/headless"));
+        st.server_engine = Some(PathBuf::from("/opt/engine/headless")).into();
         st.server_secret = "s3cret".to_string();
         if livekit {
             st.livekit = std::sync::OnceLock::from(
@@ -1648,6 +1665,8 @@ mod tests {
         )
         .await;
 
+        // without a LiveKit server that is up no engine runs, so nothing is
+        // served under the secret
         let (no_livekit, scene_id) = engine_state(&tmp, false);
         refused(
             get_server_scene_adapter(
@@ -1656,9 +1675,61 @@ mod tests {
                 engine_signed(&wallet, "s3cret", &scene_id),
             )
             .await,
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::NOT_FOUND,
         )
         .await;
+    }
+
+    /// The engine joins LiveKit scene rooms only. A preview whose LiveKit
+    /// server did not come up, or whose engine said it cannot run here, runs
+    /// the server under node, and nothing may send clients, links or the
+    /// engine's room elsewhere.
+    #[test]
+    fn without_livekit_or_a_usable_engine_the_server_is_the_node_one() {
+        let tmp = testkit::Tmp::new("server-adapter-fallback");
+        let state = |livekit: bool| {
+            let project = Project {
+                root: tmp.0.clone(),
+                scene_json: json!({
+                    "authoritativeMultiplayer": true,
+                    "scene": { "base": "0,0", "parcels": ["0,0"] }
+                }),
+            };
+            let mut st = testkit::state(vec![project]);
+            st.offline_comms = false;
+            st.server_engine = Some(PathBuf::from("/opt/engine/headless")).into();
+            if livekit {
+                st.livekit = std::sync::OnceLock::from(
+                    crate::livekit::Livekit::new(
+                        "ws://127.0.0.1:7880",
+                        "devkey",
+                        "devsecret",
+                        "LocalPreview",
+                    )
+                    .unwrap(),
+                );
+            }
+            st
+        };
+        let up = state(true);
+        assert!(up.voice().is_some() && up.serves_engine_room());
+        assert!(up.server_room_secret().is_some());
+
+        let down = state(false);
+        assert!(down.voice().is_none(), "clients go where the node server is");
+        assert!(!down.serves_engine_room(), "no link names a gatekeeper");
+        assert!(down.server_room_secret().is_none());
+
+        let refused = state(true);
+        refused.give_up_engine();
+        assert!(refused.voice().is_none(), "clients go where the node server is");
+        assert!(!refused.serves_engine_room() && refused.server_room_secret().is_none());
+
+        // a scene whose flag came on before the engine was looked for keeps LiveKit meanwhile
+        let mut pending = state(true);
+        pending.server_engine = std::sync::OnceLock::new();
+        assert!(pending.voice().is_some());
+        assert!(!pending.serves_engine_room());
     }
 
     #[tokio::test]
@@ -1674,7 +1745,7 @@ mod tests {
         let with = |engine: bool| {
             let mut st = testkit::state(vec![project(true)]);
             st.offline_comms = false;
-            st.server_engine = engine.then(|| PathBuf::from("/opt/engine/headless"));
+            st.server_engine = engine.then(|| PathBuf::from("/opt/engine/headless")).into();
             st.livekit = std::sync::OnceLock::from(
                 crate::livekit::Livekit::new(
                     "ws://127.0.0.1:7880",

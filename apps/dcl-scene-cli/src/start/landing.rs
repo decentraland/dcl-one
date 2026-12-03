@@ -273,7 +273,7 @@ fn launch_targets(
         joinblock::web_blocked(&player, realm)
             .as_deref()
             .unwrap_or("Opens the web explorer in this browser — no install"),
-        joinblock::web_join_url_for(&player, realm, position, st.server_engine.is_some()),
+        joinblock::web_join_url_for(&player, realm, position, st.serves_engine_room()),
         Carry::Nothing,
     ));
     let mut phone = Target::new(
