@@ -19185,11 +19185,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "3f6275161cbcbd8b9075a0f9364b1f209b70714d15b38bec6134d921660e4c19"
+      "sha256": "ee47ec2857c2c2d6071e4ac29fb046fb2347433f683d61f6a88433001761b46a"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "7b0307f570c4e9b1a25f80df523af9bc186f7d7ea9b607e3f1dea35687dd4589"
+      "sha256": "889a81efeac8e1bd9bb86f568b8eb35ebe2a3f2098d9e396738414880b6457c9"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",

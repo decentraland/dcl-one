@@ -11,7 +11,8 @@ import {
   EventCardAction,
   EventCardActionLink,
   EventCardHost,
-  GeneralReminderOn,
+  GeneralAddToCalendar,
+  GeneralReminderOff,
   JumpInCTA,
   MenusShare,
   PlaceCard,
@@ -78,8 +79,14 @@ const dayActions = (
   <>
     <EventCardAction
       aria-label="Remind me"
+      aria-pressed={false}
       label="Remind me"
-      icon={<GeneralReminderOn size={20} aria-hidden="true" />}
+      icon={<GeneralReminderOff size={20} aria-hidden="true" />}
+    />
+    <EventCardActionLink
+      aria-label="Add to calendar"
+      href="#calendar"
+      icon={<GeneralAddToCalendar size={20} aria-hidden="true" />}
     />
     <EventCardActionLink
       aria-label="Share"
@@ -88,6 +95,9 @@ const dayActions = (
     />
   </>
 )
+
+/** The design draws the small card 340px wide. */
+const smallCard = { width: 340, maxWidth: '100%' }
 
 function SelectableShopCard() {
   const [selected, setSelected] = useState(false)
@@ -181,18 +191,30 @@ export const cardEntries: GalleryEntry[] = [
         id: 'small',
         title: 'Small, upcoming',
         render: () => (
-          <div className={layout.cards}>
+          <div style={smallCard}>
             <EventCard
               title="Morning yoga"
               href="#event"
               image={covers.gallery}
               creator={host}
-              time={{ label: 'Tomorrow, 9:00', dateTime: '2026-01-02T09:00:00Z' }}
+              time={{ label: '9:00 AM', dateTime: '2026-01-02T09:00:00Z' }}
               actions={
-                <EventCardAction
-                  aria-label="Remind me"
-                  icon={<GeneralReminderOn size={24} aria-hidden="true" />}
-                />
+                <>
+                  <EventCardAction
+                    aria-label="Remind me"
+                    aria-pressed={false}
+                    icon={<GeneralReminderOff size={24} aria-hidden="true" />}
+                  />
+                  <EventCardActionLink
+                    aria-label="Add to calendar"
+                    href="#calendar"
+                    icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+                  />
+                  <EventCardAction
+                    aria-label="Share"
+                    icon={<MenusShare size={24} aria-hidden="true" />}
+                  />
+                </>
               }
             />
           </div>
@@ -202,16 +224,25 @@ export const cardEntries: GalleryEntry[] = [
         id: 'small-live',
         title: 'Small, live with players and JUMP IN',
         render: () => (
-          <div className={layout.cards}>
+          <div style={smallCard}>
             <EventCard
               title="Music festival main stage"
               href="#event"
               image={covers.festival}
               creator={host}
+              time={{ label: 'Started 5 min ago' }}
               live
               players={128}
               playersLabel="128 online"
-              actions={<JumpInCTA size="sm" href="#jump" />}
+              actions={
+                <>
+                  <JumpInCTA size="sm" href="#jump" />
+                  <EventCardAction
+                    aria-label="Share"
+                    icon={<MenusShare size={24} aria-hidden="true" />}
+                  />
+                </>
+              }
             />
           </div>
         )

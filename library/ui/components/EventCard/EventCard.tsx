@@ -83,9 +83,10 @@ function Anchor(props: EventCardLinkProps) {
 
 /**
  * An event in a list: its cover, title, host and start time. On a device that hovers, hover or keyboard
- * focus inside the card lifts it and reveals the caller's actions, which fade and slide in: a day card
- * swaps the start time for them; a small card folds the host away (and a live one its start time too)
- * and opens a row of actions under the time. On a touch screen or a narrow one the actions stay shown.
+ * focus inside the card reveals the caller's actions, which fade and slide in while the card stays in
+ * place: a day card swaps the start time for them; a small card folds the host away (and a live one its
+ * start time too) and opens a row of actions under the time. A small card's title keeps to one line and
+ * ends in an ellipsis. On a touch screen or a narrow one the actions stay shown.
  * The title is the card's link (its hit area covers the card); the host link and the actions stay
  * separate controls above it.
  */
@@ -161,9 +162,9 @@ export function EventCard({
                 .filter(Boolean)
                 .join(' ')}
             >
-              <div className={[styles.revealInner, styles.timeRow].join(' ')}>
+              <div className={styles.revealInner}>
                 <p className={styles.smallTime}>
-                  <GeneralTime size={20} aria-hidden="true" />
+                  <GeneralTime size={18} aria-hidden="true" />
                   <time dateTime={time.dateTime}>{time.label}</time>
                 </p>
               </div>
@@ -171,7 +172,7 @@ export function EventCard({
           ) : null}
           {hasActions ? (
             <div className={[styles.reveal, styles.showOnHover].join(' ')}>
-              <div className={[styles.revealInner, styles.actionsRow].join(' ')}>
+              <div className={styles.revealInner}>
                 <div className={styles.actions}>{actions}</div>
               </div>
             </div>

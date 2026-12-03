@@ -523,22 +523,37 @@ describe('EventCard motion', () => {
   const hover = mediaOf('(hover: hover) and (min-width: 768px)')
 
   describe('when a device hovers from tablet width', () => {
-    it('should lift and light the small card over 200ms on hover and keyboard focus', () => {
-      expect(blockOf(css, '.card')).toMatch(/transition:\s*transform 200ms,\s*box-shadow 200ms/)
-      const lifted = blockOf(hover, '.small:hover,\n    .small:focus-within')
-      expect(lifted).toContain('transform: translateY(-4px)')
-      expect(lifted).toContain('box-shadow: 0 2px 12px 12px')
+    it('should keep the small card in place, with no lift or glow, on hover and keyboard focus', () => {
+      expect(blockOf(css, '.card')).not.toMatch(/(^|\s)(transform|box-shadow|transition)\s*:/)
+      expect(css).not.toMatch(/\n *\.small:hover,\n *\.small:focus-within \{/)
+      expect(css).not.toContain('translateY(-4px)')
+      expect(css).not.toMatch(/box-shadow:\s*0 2px 12px 12px/)
+    })
+
+    it("should run every hover change on the design's 250ms ease-out", () => {
+      expect(blockOf(css, '.card')).toContain(
+        '--event-card-motion: 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94)'
+      )
+      // No rule times a change on its own: each one reads the card's motion.
+      expect(css).not.toMatch(/transition:[^;]*\d+ms/)
+      expect(blockOf(css, '.action')).toMatch(
+        /transition:\s*background-color var\(--event-card-motion\),\s*color var\(--event-card-motion\)/
+      )
     })
 
     it("should fade a day card's time out and its actions up 8px into its place", () => {
-      expect(blockOf(hover, '.day.hasActions .time')).toContain('transition: opacity 200ms')
+      expect(blockOf(hover, '.day.hasActions .time')).toContain(
+        'transition: opacity var(--event-card-motion)'
+      )
       expect(
         blockOf(hover, '.day.hasActions:hover .time,\n    .day.hasActions:focus-within .time')
       ).toContain('opacity: 0')
       const rest = blockOf(hover, '.day.hasActions:not(.isLive) .actions')
       expect(rest).toContain('opacity: 0')
       expect(rest).toContain('transform: translateY(8px)')
-      expect(rest).toMatch(/transition:\s*opacity 200ms,\s*transform 200ms/)
+      expect(rest).toMatch(
+        /transition:\s*opacity var\(--event-card-motion\),\s*transform var\(--event-card-motion\)/
+      )
       const shown = blockOf(
         hover,
         '.day.hasActions:hover .actions,\n    .day.hasActions:focus-within .actions'
@@ -563,12 +578,12 @@ describe('EventCard motion', () => {
       ).toContain('pointer-events: auto')
     })
 
-    it("should fold a small card's host and open its 32px actions row together over 200ms", () => {
+    it("should fold a small card's host and open its 32px actions row together", () => {
       expect(blockOf(hover, '.small .action')).toMatch(/width: 32px;\s*height: 32px/)
       // A row never grows past the text column, so a long time ends in an ellipsis beside the cover.
       expect(blockOf(hover, '.reveal')).toContain('grid-template-columns: minmax(0, 1fr)')
       expect(blockOf(hover, '.reveal')).toMatch(
-        /transition:\s*grid-template-rows 200ms,\s*opacity 200ms,\s*transform 200ms/
+        /transition:\s*grid-template-rows var\(--event-card-motion\),\s*opacity var\(--event-card-motion\),\s*transform var\(--event-card-motion\)/
       )
       const waiting = blockOf(hover, '.showOnHover')
       expect(waiting).toContain('grid-template-rows: 0fr')
@@ -589,6 +604,32 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe("when a small card rests and opens on a device that hovers", () => {
+    it('should set the text 16px over the lower edge at rest and centre it once the actions open', () => {
+      // 12px over the title, in a centred column: 28px over the title and 16px under the time at rest.
+      const spacer = blockOf(hover, '.small .body::before')
+      expect(spacer).toContain('height: var(--dcl-space-12)')
+      expect(spacer).toContain('transition: height var(--event-card-motion)')
+      expect(
+        blockOf(
+          hover,
+          '.small.hasActions:hover .body::before,\n    .small.hasActions:focus-within .body::before'
+        )
+      ).toContain('height: 0')
+      expect(blockOf(css, '.small .body')).toContain('justify-content: center')
+    })
+
+    it('should leave a folded row no room, so the open rows sit where the design draws them', () => {
+      // The gap over a row is a margin inside it: a padding on the folding box would stay after it folds.
+      expect(blockOf(css, '.smallTime')).toContain('margin: var(--dcl-space-8) 0 0')
+      expect(blockOf(css, '.small .actions')).toContain('margin-top: var(--dcl-space-8)')
+      expect(blockOf(css, '.small.isLive .actions')).toContain(
+        'margin-top: calc(var(--dcl-space-12) + var(--dcl-space-8))'
+      )
+      expect(css).not.toMatch(/\.(timeRow|actionsRow)\b/)
+    })
+  })
+
   describe('when reduced motion is requested', () => {
     const reduced = mediaOf('(prefers-reduced-motion: reduce)')
 
@@ -596,13 +637,13 @@ describe('EventCard motion', () => {
       expect(
         blockOf(
           reduced,
-          '.card,\n    .day.hasActions .time,\n    .day.hasActions .actions,\n    .reveal'
+          '.action,\n    .day.hasActions .time,\n    .day.hasActions .actions,\n    .small .body::before,\n    .reveal'
         )
       ).toContain('transition: none')
       expect(
         blockOf(
           reduced,
-          '.card:hover,\n    .card:focus-within,\n    .day.hasActions .actions,\n    .day.hasActions:hover .actions,\n    .day.hasActions:focus-within .actions,\n    .showOnHover'
+          '.day.hasActions .actions,\n    .day.hasActions:hover .actions,\n    .day.hasActions:focus-within .actions,\n    .showOnHover'
         )
       ).toContain('transform: none')
     })
@@ -646,9 +687,43 @@ describe('EventCard motion', () => {
   describe('when a small card is live', () => {
     it('should mark it with its surface and a 5px live bar', () => {
       expect(blockOf(css, '.small.isLive')).toContain('#680d4a')
+      // The design's feedback/live red, named once for the bar and the LIVE glyph.
+      expect(blockOf(css, '.small.isLive')).toContain('--event-card-live: #f00')
       const bar = blockOf(css, '.small.isLive::before')
       expect(bar).toContain('width: 5px')
-      expect(bar).toContain('background: var(--dcl-system-red)')
+      expect(bar).toContain('background: var(--event-card-live)')
+    })
+
+    it("should draw its LIVE glyph and its count as the design's 26px tags", () => {
+      expect(blockOf(css, '.small .live')).toMatch(/width: 26px;\s*height: 26px/)
+      expect(blockOf(css, '.small .live')).toContain('background: var(--event-card-live)')
+      const count = blockOf(css, '.small .players')
+      expect(count).toContain('height: 26px')
+      expect(count).toContain('padding: 0 6px')
+      expect(count).toContain('font-size: var(--dcl-font-size-body-sm-strong)')
+      expect(blockOf(css, '.small .players svg')).toMatch(/width: 16px;\s*height: 16px/)
+    })
+  })
+
+  describe('when a small card is drawn', () => {
+    it('should keep its title to one line that ends in an ellipsis', () => {
+      const title = blockOf(css, '.smallTitle')
+      expect(title).toContain('white-space: nowrap')
+      expect(title).toContain('text-overflow: ellipsis')
+      expect(title).toContain('overflow: hidden')
+      expect(css).not.toContain('line-clamp')
+    })
+
+    it("should give its host the design's 20px line", () => {
+      expect(blockOf(css, '.smallBy')).toContain('line-height: 20px')
+    })
+
+    it("should draw its time as the design's tag, 24px tall and 26px from tablet width", () => {
+      const time = blockOf(css, '.smallTime')
+      expect(time).toContain('height: var(--dcl-space-24)')
+      expect(time).toContain('padding: 0 var(--dcl-space-8)')
+      expect(time).toContain('border-radius: var(--dcl-radius-sm)')
+      expect(blockOf(mediaOf('(min-width: 768px)'), '.smallTime')).toContain('height: 26px')
     })
   })
 })
