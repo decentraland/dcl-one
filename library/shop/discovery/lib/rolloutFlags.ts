@@ -47,7 +47,9 @@ export const REMOTE_FLAG = {
    * Credits and MANA paying one in-world cart together (/play): the lines the balance covers in Credits, at most one line
    * split between both, and the rest in MANA, each part its own purchase, in that order. Read only by the /play shell
    * (play/shell/shop/purchase.ts), on top of `creditsManaSplit` and `manaInWorld`, and offered only to a HUD that takes the
-   * cart's parts by their receipts. Off, a cart pays all in Credits or all in MANA, as before.
+   * cart's parts by their receipts. Off, a cart pays all in Credits or all in MANA. Either way a cart's checkout runs as a plan
+   * of parts kept with receipts, which needs a HUD that sends the cart's stamp and takes receipts, and Web Locks: turning this
+   * off doesn't bring back the checkout from before it.
    */
   creditsManaCartSplit: "shop-credits-mana-cart-split",
   /**

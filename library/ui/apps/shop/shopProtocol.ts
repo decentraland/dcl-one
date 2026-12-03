@@ -9,7 +9,7 @@
 // of operations (events and shop.status alike) goes through parseOperationEvent, which refuses a mix of the
 // two. A HUD built before NAMEs reads `items: []` as no operation at all and drops it.
 
-import { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from '@shop/cart/lines'
+import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from '@shop/cart/lines'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH } from '@shop/names/name'
 import { ShellError } from '@explorer-core/lib/shellReply'
 
@@ -273,7 +273,6 @@ export function parseBuyRequest(params: unknown): ShopBuyRequest {
 }
 
 /** A cart's stamp as a buy request carries it: a random id. */
-const CART_STAMP = /^[0-9A-Za-z-]{8,64}$/
 
 const isNamesMode = (value: unknown): value is ShopNamesMode => (NAMES_MODES as readonly unknown[]).includes(value)
 

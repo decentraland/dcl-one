@@ -38,7 +38,7 @@ import type { CartStorage } from "./storage";
 import { cardPrice } from "../discovery/cardPrice";
 import type { CatalogItem } from "../discovery/lib/catalogItem";
 import { SIGNED_OUT } from "../model/settlement";
-import { ADDRESS, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from "./lines";
+import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from "./lines";
 
 export interface InWorldCartLine {
   /** Lowercase. */
@@ -70,7 +70,6 @@ const RECORD_VERSION = 2;
 const MAX_APPLIED = 100;
 const OPERATION_ID = /^[0-9a-f-]{8,64}$/;
 /** A record's stamp: a random id. */
-const STAMP = /^[0-9A-Za-z-]{8,64}$/;
 const GUEST = "guest";
 
 /** Where a buyer's receipts are kept: apart from the cart's record, which no older page writes over. */
@@ -250,7 +249,7 @@ function parseRecord(raw: string, strict = false): CartRecord | null {
       ? { id: t.id, to: t.to }
       : undefined;
   const held = typeof r.held === "string" && isAddress(r.held) ? r.held : undefined;
-  const stamp = typeof r.stamp === "string" && STAMP.test(r.stamp) ? r.stamp : undefined;
+  const stamp = typeof r.stamp === "string" && CART_STAMP.test(r.stamp) ? r.stamp : undefined;
   if (strict && ((r.transfer !== undefined && !transfer) || (r.held !== undefined && !held) || (r.stamp !== undefined && !stamp))) return null;
   return { lines, applied, adopted, ...(transfer ? { transfer } : {}), ...(held ? { held } : {}), ...(stamp ? { stamp } : {}) };
 }
@@ -305,10 +304,11 @@ export interface InWorldCart {
   crossTab(): boolean;
   /**
    * What CHECKOUT buys from `account`'s cart: its lines and stamp exactly as storage holds them, read under the lock. `unsaved`
-   * while a change of this page's isn't written yet, or when the cart can't be read or stamped: nothing is bought then. A record
-   * an older page wrote last (no stamp) is written again, whole, with one first.
+   * while a change of this page's isn't written yet, or when the cart is empty or can't be stamped; `unreadable` when what
+   * storage holds doesn't read whole (a malformed line, say), which only a change of the cart rewrites. Nothing is bought
+   * then. A record an older page wrote last (no stamp) is written again, whole, with one first.
    */
-  checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved">;
+  checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable">;
 }
 
 /** The cart CHECKOUT buys: its lines and the stamp of the record they were read from. */
@@ -842,8 +842,8 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return false;
     }
   };
-  const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved"> =>
-    lock((): CheckoutSnapshot | "unsaved" => {
+  const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable"> =>
+    lock((): CheckoutSnapshot | "unsaved" | "unreadable" => {
       const buyer = who.toLowerCase();
       const key = keyOf(buyer);
       // A change of this page's that storage didn't take yet: what CHECKOUT shows isn't what the cart holds.
@@ -852,7 +852,7 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       if (!record || record.lines.length === 0) return "unsaved";
       // Read whole, or not bought: a record the display read shows only in part (a malformed line left out) is neither bought
       // nor written back from that read, and keeps what storage holds.
-      if (!readsWhole(key)) return "unsaved";
+      if (!readsWhole(key)) return "unreadable";
       // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp.
       if (!record.stamp) {
         if (!commitRecord(buyer, record)) return "unsaved";

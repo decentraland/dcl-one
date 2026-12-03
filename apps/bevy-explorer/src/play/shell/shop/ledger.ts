@@ -246,7 +246,7 @@ export type CartSplitPartKind = 'split' | 'credits' | 'mana'
  */
 export type CartSplitPartState = 'planned' | 'approving' | 'authorizing' | 'authorized' | 'handedOff' | 'bought' | 'authUnknown' | 'failed' | 'cancelled'
 
-export const CART_SPLIT_PART_STATES: readonly CartSplitPartState[] = ['planned', 'approving', 'authorizing', 'authorized', 'handedOff', 'bought', 'authUnknown', 'failed', 'cancelled']
+const CART_SPLIT_PART_STATES: readonly CartSplitPartState[] = ['planned', 'approving', 'authorizing', 'authorized', 'handedOff', 'bought', 'authUnknown', 'failed', 'cancelled']
 
 export interface CartSplitPart {
   kind: CartSplitPartKind
@@ -335,7 +335,7 @@ function isPlanPart(v: unknown): v is CartSplitPart {
 }
 
 /** A stored plan of `buyer`'s, every field the shape this page writes. */
-export function isCartSplitRecord(v: unknown, buyer: string): v is CartSplitRecord {
+function isCartSplitRecord(v: unknown, buyer: string): v is CartSplitRecord {
   if (!isObject(v)) return false
   const { closed } = v
   return (
@@ -370,7 +370,7 @@ export interface CartSplitReceipt {
   boughtAt: number
 }
 
-export function isCartSplitReceipt(v: unknown): v is CartSplitReceipt {
+function isCartSplitReceipt(v: unknown): v is CartSplitReceipt {
   return (
     isObject(v) &&
     v.v === 1 &&
@@ -394,7 +394,7 @@ function sameLines(a: readonly ShopLine[], b: readonly ShopLine[]): boolean {
 }
 
 /** Whether `receipt` is `plan`'s own: the part it names is at its place there, run by its operation, for exactly its lines. */
-export function ofPlan(plan: CartSplitRecord, receipt: CartSplitReceipt): boolean {
+function ofPlan(plan: CartSplitRecord, receipt: CartSplitReceipt): boolean {
   const part = plan.parts[receipt.part]
   return receipt.planId === plan.planId && part !== undefined && part.opId === receipt.operation && sameLines(part.items, receipt.items)
 }
@@ -404,7 +404,7 @@ export function ofPlan(plan: CartSplitRecord, receipt: CartSplitReceipt): boolea
  * failed or cancelled once it ended so, unless a credit may have been reserved for it with no answer read (`authorizing`,
  * `authUnknown`), which stays unknown whatever became of the sale (it never went: nothing was signed for it).
  */
-export function partView(part: CartSplitPart, op: OperationRecord | null, cartAck: 'applied' | 'manual' | null, receipt: CartSplitReceipt | null = null): CartSplitPartView {
+function partView(part: CartSplitPart, op: OperationRecord | null, cartAck: 'applied' | 'manual' | null, receipt: CartSplitReceipt | null = null): CartSplitPartView {
   // Bought, by the receipt kept apart (which outlives the operation's record) or by the operation itself.
   if (receipt) return { part, state: 'bought', boughtAt: receipt.boughtAt, cartAck, op }
   if (op?.state === 'succeeded') return { part, state: 'bought', boughtAt: op.boughtAt ?? op.updatedAt, cartAck, op }
@@ -470,8 +470,11 @@ export interface Ledger {
   view(plan: CartSplitRecord): CartSplitPartView[]
   /** The cart's word for one part, as storage holds it now: `applied` wherever it was written, else `manual`, else none. */
   cartAck(buyer: string, opId: string): 'applied' | 'manual' | null
-  /** Keeps the cart's word for one part under its own key, written once, and reads it back. False when it didn't stick. */
-  saveCartAck(buyer: string, opId: string, ack: 'applied' | 'manual'): boolean
+  /**
+   * Keeps the cart's word for one part of `planId` under its own key, written once, and reads it back. False when it didn't
+   * stick, or when the plan was let go of meanwhile (the word is then taken back).
+   */
+  saveCartAck(buyer: string, opId: string, ack: 'applied' | 'manual', planId: string): boolean
   /** Keeps a bought part's receipt once (never rewritten: its first `boughtAt` stands) and reads it back. */
   saveReceipt(buyer: string, receipt: CartSplitReceipt): boolean
   /**
@@ -592,6 +595,15 @@ export function createLedger(storage: () => Storage | null): Ledger {
     if (!ofPlan(plan, receipt)) throw new Unreadable(opId)
     return { receipt, plan }
   }
+  /** Whether `planId` is there and not retired. One that can't be read counts as there: it holds everything anyway. */
+  const livePlan = (s: Storage, buyer: string, planId: string): boolean => {
+    try {
+      const plan = strictPlan(s, buyer, planId)
+      return plan != null && plan.retired === undefined
+    } catch {
+      return true
+    }
+  }
   const strictAck = (s: Storage, buyer: string, opId: string): 'applied' | 'manual' | null => {
     const applied = s.getItem(appliedKey(buyer, opId))
     const manual = s.getItem(manualKey(buyer, opId))
@@ -701,11 +713,21 @@ export function createLedger(storage: () => Storage | null): Ledger {
         console.warn('[shell/shop] could not keep the purchase record', e)
         return false
       }
+      // A plan's part written while its plan was let go of (another tab retiring it after this page checked): taken back, so
+      // no part outlives its plan.
+      if (record.cartSplit && !livePlan(s, record.buyer, record.cartSplit.planId)) {
+        try {
+          s.removeItem(key)
+        } catch {
+          // Left for its plan's retirement, which already removed what it held.
+        }
+        return false
+      }
       // Settled operations beyond KEEP go, oldest first; an unsettled one, or this one, is never dropped. A part of a plan
-      // never goes this way: only with its plan, once that is retired.
+      // never goes this way, nor counts towards KEEP: it goes only with its plan, once that is retired.
       try {
-        const list = read(record.buyer)
-        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state) && r.cartSplit === undefined).sort((a, b) => a.updatedAt - b.updatedAt)
+        const list = read(record.buyer).filter((r) => r.cartSplit === undefined)
+        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state)).sort((a, b) => a.updatedAt - b.updatedAt)
         for (let count = list.length; count > KEEP && settled.length > 0; count--) forget(s, settled.shift()!)
       } catch {
         // A record left over is no harm.
@@ -758,13 +780,21 @@ export function createLedger(storage: () => Storage | null): Ledger {
         return null
       }
     },
-    saveCartAck(buyer, opId, ack) {
+    saveCartAck(buyer, opId, ack, planId) {
       const s = storage()
       if (!s) return false
       const key = ack === 'applied' ? appliedKey(buyer, opId) : manualKey(buyer, opId)
       try {
-        if (s.getItem(key) !== '1') s.setItem(key, '1')
-        return s.getItem(key) === '1'
+        const was = s.getItem(key)
+        if (was !== '1') s.setItem(key, '1')
+        if (s.getItem(key) !== '1') return false
+        // Written while its plan was let go of (another tab retiring it after this page checked): taken back, so no word
+        // outlives its plan.
+        if (was !== '1' && !livePlan(s, buyer, planId)) {
+          s.removeItem(key)
+          return false
+        }
+        return true
       } catch {
         return false
       }

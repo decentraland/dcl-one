@@ -158,7 +158,7 @@ export interface ManaQuoted {
  * closed dialog, already ended it. `cancelled`: closed on Authorize MANA, nothing of it went. `refused`: nothing of it
  * went, and it is back to reviewing; `retry` says how TRY AGAIN may follow.
  */
-export type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null }
+type ManaRun = { kind: 'went'; confirmed: boolean } | { kind: 'settled' } | { kind: 'cancelled' } | { kind: 'refused'; message: string; retry: 'cancelled' | 'failed' | null }
 
 /** One sale as the chain and the server read it now: its lines resolved, and its terms. */
 export type ManaSale = { resolved: Resolved; terms: ManaSaleTerms }

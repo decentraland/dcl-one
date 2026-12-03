@@ -38,7 +38,7 @@ import filterIcon from '@hud/assets/backpack/icon-filter.webp'
 import emptySearchArt from '@hud/assets/backpack/empty-search.webp'
 import cartIcon from './assets/cart.svg'
 import namesIcon from './assets/names/names-tab.svg'
-import { cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
+import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
@@ -481,11 +481,15 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setCartOpen(false)
     void (async () => {
       if (cartAccount == null) {
-        const opening = await purchase.checkout({ lines: cart.map((l) => ({ contract: l.contract, itemId: l.itemId, quantity: l.quantity })) }, input)
+        const opening = await purchase.checkout({ lines: cartRequestLines(cart) }, input)
         if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
         return
       }
       const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'unreadable') {
+        showToast("This browser couldn't read your cart, so nothing was bought. Change your cart, then check out again.", { tone: 'error' })
+        return
+      }
       if (snapshot === 'unsaved') {
         showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
         return
