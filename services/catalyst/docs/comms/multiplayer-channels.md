@@ -72,16 +72,19 @@ gateway). Network policy admits only scene pods.
 
 **Authentication.** `Authorization: Bearer <token>`, where the token is the pod's projected
 service account token with audience `multiplayer-mint` and a 10-minute expiry. The kubelet
-rotates it, and the supervisor re-reads the file before every request. The bearer is checked
-before the body is read. The controller:
+rotates it, and the supervisor re-reads the file before every request. A request without a
+bearer is refused before the body is read; the content type and the body are checked next, and
+the token only after them. The controller then:
 
 1. validates the token with a TokenReview for that audience (a result is cached for 30 s) and
    takes the pod name and pod UID from the result;
-2. loads that pod and checks the namespace, the `managed-by` label, the `schema` label, the UID,
-   that the pod is neither terminating nor stamped `failed-at`, that it holds exactly the `engine`
-   container and the `supervisor` native sidecar and no ephemeral container, and that their images
-   are pinned by digest and equal the pair recorded on it at creation;
-3. reads the scene the controller assigned to that pod from its annotations.
+2. loads that pod and checks the namespace, the `managed-by` label and the UID;
+3. reads the scene the controller assigned to that pod from its annotations (the `schema` label
+   is checked here) and checks that its realm is still allowed and its room name is still the
+   one the node gives that scene;
+4. checks that the pod is neither terminating nor stamped `failed-at`, that it holds exactly the
+   `engine` container and the `supervisor` native sidecar and no ephemeral container, and that
+   their images are pinned by digest and equal the pair recorded on it at creation.
 
 The request names no scene. A token for another audience, a pod not created by the controller or
 a stale UID is refused.
@@ -103,7 +106,8 @@ a stale UID is refused.
   request is refused with 400 `bad-request`.
 - `engineStart`: the engine container's restart count at the time of the request, from the
   supervisor's own count of engine starts. It must equal the pod status's restart count for the
-  engine container, so a credits assignment never outlives an engine incarnation.
+  engine container, so the assignment string issued with a credits delegation never outlives an
+  engine incarnation.
 
 **Response** `200` (JSON, at most 64 KiB). Only the fields asked for are present:
 
@@ -129,7 +133,9 @@ a stale UID is refused.
 - `creditsDelegation`: the same envelope with an `Audience: credits` claim, bound to the pod's
   scene. Its lifetime is `MULTIPLAYER_CREDITS_DELEGATION_TTL_MINUTES`, 15 minutes by default
   (6 to 15: the credits server refuses a claim expiring more than 16 minutes ahead). The
-  assignment is current only while the pod and its engine incarnation are. The supervisor
+  assignment is current only while the pod and its engine incarnation are. It is not part of
+  the signed delegation, which is bound to the scene alone and stays valid until it expires
+  whatever assignment it is shown with. The supervisor
   forwards it, but no engine reads it yet: the credits commands below are pending engine work.
 - `pulseGrant`: see [Pulse scene-listener grant](#pulse-scene-listener-grant).
 - `sceneId` lets the supervisor cross-check its downward API annotation; a mismatch is fatal.
@@ -307,6 +313,8 @@ Expiration: <RFC 3339, UTC>
 
 - `Realm` is the realm string exactly as that realm's `/about` reports it, the string Pulse
   partitions players on. Pulse compares it exactly; case is not folded.
+- The controller refuses to sign a grant whose `Realm` or `SceneId` contains a line break, so
+  neither can add a line to the signed text.
 - `Rects` lists the scene's parcels (where the server holds it, as above) as inclusive
   rectangles: non-overlapping, sorted by `x1` then `y1`, `x1 <= x2` and `y1 <= y2`. Build them
   the way the engine splits a scene's parcels: take the parcels in `(x, y)` order; from each
@@ -381,8 +389,8 @@ terminal for that grant: it never retries with the same grant, and dials again o
 arrives. A listener that presents no grant and is not on the development list below is refused
 with `AuthFailed` (3).
 
-**Authoritative address.** `AUTHORITATIVE_SERVER_ADDRESS` only signs grants; it is never admitted
-as a listener itself.
+**Authoritative address.** `AUTHORITATIVE_SERVER_ADDRESS` signs grants; it is never admitted as a
+listener without one.
 
 **Development path.** `PULSE_SCENE_LISTENER_WALLETS` is an unscoped allow-list for local
 development: a listed wallet is admitted without a grant. Production deployments leave it

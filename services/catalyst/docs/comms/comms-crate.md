@@ -181,7 +181,7 @@ including pings, when deciding that a peer is unreachable.
 | Explorer ↔ message router | data packets on the private messages room, topic `community:<id>` |
 | gatekeeper → every `serve`, multiplayer controller | `RoomEvent` on `comms.room_events.v1`: each replica applies World joins and leaves to its social online view; the controller starts and stops scene pods |
 | multiplayer controller → gatekeeper | signed `POST /get-server-scene-adapter`, `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}` (public routes; the last two not merged yet) |
-| multiplayer controller → cluster API | create, list, watch and delete scene pods in the scenes namespace |
+| multiplayer controller → cluster API | get, list, create, patch and delete scene pods in the scenes namespace |
 | scene pod supervisor → multiplayer controller | `POST /internal/multiplayer/v1/credentials`: room adapter, storage and credits delegations and Pulse grant for the pod's own scene, authenticated by pod identity |
 | scene pod supervisor ↔ engine | stdin/stdout JSON lines over two FIFOs (`add-scene`, delegation and Pulse grant renewals, `@bevy-ctl` events, `@scene-log` and `@scene-stats` lines) |
 | scene pod supervisor → telemetry collector | OTLP logs and metrics; the collector labels records from the sending pod's identity |
@@ -731,8 +731,8 @@ with two replicas and the right to create pods in the scenes namespace only.
   `multiplayer.decentraland.org/failed-at`, which refuses it credentials, for the failure cooldown
   (`MULTIPLAYER_FAILURE_COOLDOWN_SECS`, 60 s); its deterministic name holds both replicas
   and any join off. Once the cooldown ends, either replica deletes it and starts the room again if
-  the strict roster reads players. A pod deleted or drained from outside is restarted at once
-  when its room has players. Retries take at most half the start cap, and one start per window is
+  the strict roster reads players. A pod deleted or drained from outside is restarted on the
+  next pass or the next join when its room has players; the controller does not watch pods. Retries take at most half the start cap, and one start per window is
   kept for a retry while a failed scene awaits replacement, so neither fresh joins nor retries
   starve. An empty room still gets the normal grace stop.
 - It reports failures with `multiplayer_occupied_failures_total` (counter),
@@ -768,7 +768,8 @@ with two replicas and the right to create pods in the scenes namespace only.
   content server's `POST /entities/active` for Genesis City and the worlds content server's
   `/contents/{hash}` and `POST /world/{name}/scenes` for a world (5 s timeout, verdict cached per
   entity hash). An allow-list gates hosting: `MULTIPLAYER_ALLOWED_REALMS` (world names, `main`
-  for Genesis City, or `*`), empty by default, so nothing is hosted until realms are listed; a
+  for Genesis City, or `*`), empty by default, so nothing is hosted until realms are listed. `*`
+  hosts every realm and is for development only while scenes on one node share a kernel; a
   realm dropped from the allow-list or added to the deny list has its pods stopped on the next
   pass. `MULTIPLAYER_MAX_SCENE_PARCELS` mirrors `PULSE_SCENE_LISTENER_MAX_PARCELS` (default 4096);
   Pulse charges 4 of it for the realm, so the largest hosted scene is that value minus 4, 4092
@@ -781,7 +782,8 @@ with two replicas and the right to create pods in the scenes namespace only.
 - Rollout: the gatekeeper's strict scene room routes and an engine image built with
   `--require-pulse-grant` must be live before the controller. The scenes namespace's admission
   policy, RBAC and network policies are deploy prerequisites: without them the credentials
-  endpoint's image and annotation checks prove nothing.
+  endpoint's image and annotation checks prove nothing. Confining the scene host with Landlock and
+  seccomp is not merged yet and is required before hosting arbitrary creators' scenes.
 
 **Credentials.** The controller holds the authoritative key and issues credentials to scene pods;
 there is no separate minter. It signs `POST /get-server-scene-adapter` for the room adapter (the
@@ -819,9 +821,11 @@ delegations, but no engine reads them yet: that is pending engine work in the
   OTLP with a per-scene rate limit. Its `/health/live` answers 503 once the control loop has not
   beaten for 30 s, and the controller gives it a liveness probe there.
 - Isolation: a dedicated, tainted node pool on ARM64; the restricted pod security level; network
-  policy that admits only the credentials endpoint, the telemetry collector and public endpoints
-  (LiveKit, Pulse, the node's public APIs); non-root, read-only root filesystem, no capabilities,
-  no privilege escalation; and the engine's Landlock and seccomp sandbox. Scenes on one node share
+  policy that admits only the credentials endpoint, the telemetry collector, public addresses
+  (LiveKit, Pulse, the node's public APIs, whatever the scene fetches) and DNS on port 53 at any
+  address; non-root, read-only root filesystem, no capabilities,
+  no privilege escalation. Confining the scene host process with Landlock and seccomp is planned,
+  not in place. Scenes on one node share
   its kernel, an accepted limit to revisit before hosting arbitrary creators' scenes.
 - Sizing: request 384 MiB and 0.25 CPU, limit 512 MiB, from a one-scene idle run on ARM64 (flat
   300 to 370 MiB, about 0.11 core); a run with players is pending. One-scene pods pass

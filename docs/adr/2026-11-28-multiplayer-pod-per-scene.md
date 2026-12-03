@@ -193,8 +193,9 @@ While a scene's room has players the controller keeps trying to run it.
   stamped as failed, refused credentials and kept for a 60 second cooldown. Then
   it is deleted and, if the room still has players, started again. The stamp is
   on the pod, so both replicas and a restarted controller honour the cooldown.
-- **The pod disappears.** A pod deleted from outside is started again at once if
-  its room has players.
+- **The pod disappears.** The controller does not watch pods. It notices a pod
+  deleted from outside on its next pass, within 15 seconds, or on the next join,
+  and starts it again if its room has players.
 
 Each replica allows 6 starts per 60 seconds, of which retries take at most half,
 so a failing scene cannot starve fresh joins. A cap of 200 scene pods bounds
@@ -225,20 +226,25 @@ when a pod stops; they expire.
 **Inside the pod.** The engine container holds no credentials and no service
 account token. The supervisor holds the pod identity token, fetches the
 credentials and passes the engine only what it needs over a local control
-channel. The engine also sandboxes itself with Landlock and seccomp. Both containers
+channel. Scene code runs in a scene host process separate from the engine;
+confining that process with Landlock and seccomp is planned and not in place
+yet. Both containers
 run non-root with a read-only root filesystem, no capabilities and no privilege
 escalation.
 
 **What a pod can be.** An admission policy lets only the controller create or
 change pods in the scenes namespace, requires images pinned by digest, refuses
 ephemeral containers and freezes a pod's images and multiplayer annotations after
-creation. A pod built from any other image, or relabelled as another scene,
+creation. The two stamps the controller sets later are the exception: when the
+room emptied and, once, when the pod failed. A pod built from any other image, or relabelled as another scene,
 cannot exist, so it cannot obtain an identity the credentials endpoint accepts.
 
 **What a pod can reach.** Network policy lets scene pods reach the credentials
 endpoint, the telemetry collector and public addresses (LiveKit, Pulse, the
 node's public APIs, whatever the scene fetches). They cannot reach the cluster's
-services, the private network or the instance metadata endpoint. Scene pods run
+services, the private network or the instance metadata endpoint, with one
+exception: DNS on port 53 is allowed to any address, until the rule is narrowed
+to the cluster's resolver. Scene pods run
 on their own tainted node pool; the controller and the node's services never run
 there.
 
@@ -248,7 +254,7 @@ Pulse verifies the grant against the authoritative address, requires the
 handshake to be signed by the granted session address, limits the listener to
 the granted parcels on every update and ends the session when the grant expires;
 the engine reconnects with a renewed one. The authoritative address signs grants
-and cannot itself open a listener.
+and is never admitted as a listener without one.
 
 **Telemetry.** Only the collector can write to the telemetry store, and it
 overwrites the scene labels on every record from the sending pod's identity, so
@@ -258,8 +264,10 @@ a scene cannot write into another scene's logs.
 machine yet. Scenes on one node share a kernel, and a kernel-level escape is
 root on that node: it reaches the other scenes on the node, the private network
 and the node's cloud role. The authoritative key stays out of reach only because
-the controller never runs on that pool. Revisit before hosting arbitrary
-creators' scenes.
+the controller never runs on that pool. Inside a pod, until the scene host is
+confined, scene code that escapes its JavaScript runtime has the engine
+container's reach: that one scene's credentials and the pod's network policy.
+Revisit both before hosting arbitrary creators' scenes.
 
 ### Rolling out new engine versions
 
@@ -272,7 +280,8 @@ The controller's configuration names the current engine and supervisor images.
   own record. A scene with players keeps running the version it started with.
 - **Old pods are replaced as rooms empty.** When a room empties its pod stops,
   and the next join starts a pod with the current pair. A scene that must move
-  sooner is moved by deleting its pod; it restarts at once on the current pair.
+  sooner is moved by deleting its pod; it restarts on the controller's next pass,
+on the current pair.
 
 The controller itself rolls like any stateless service: a new replica rebuilds
 its view from the pods in the cluster.
