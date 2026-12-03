@@ -103,6 +103,11 @@ def resolve(event, repo):
     if (not positive_int(artifact.get('id')) or origin.get('id') != run_id or origin.get('head_sha') != sha
             or origin.get('repository_id') != repository_id or origin.get('head_repository_id') != repository_id):
         raise Skip(f'CI run {run_id} returned a web artifact without matching source metadata.')
+    # CI publishes this manifest only when changed Bevy web inputs selected this exact build.
+    # Check its name in the source run's listing without downloading PR content.
+    manifest = f"bevy-benchmark-input-{artifact['id']}"
+    if not any(row['name'] == manifest and row['expired'] is False for row in artifacts):
+        raise Skip(f'CI run {run_id} has no benchmark manifest for web artifact {artifact["id"]}.')
 
     pull = api(f'/repos/{repo}/pulls/{number}')
     head = pull['head']

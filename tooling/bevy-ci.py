@@ -289,7 +289,8 @@ def ensure_commit(sha):
 
 
 def full_selection(reason):
-    return {**dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), True), 'reason': reason}
+    return {**dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), True),
+            'benchmark': False, 'reason': reason}
 
 
 def platform_input(path):
@@ -335,6 +336,7 @@ def select(base, head):
     shared_paths = set(shared) | set(previous)
     paths = changed_inputs(base, head, (*INPUTS, *(':(literal)' + path for path in sorted(shared_paths | set(HARNESS_WEB_READS)))))
     selected = dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), False)
+    benchmark = False
     if bootstrap:
         selected['web'] = True
     for path in paths:
@@ -415,12 +417,15 @@ def select(base, head):
             affected = (*LANES, 'native-matrix', 'scenes')
         for lane in affected:
             selected[lane] = True
+        # A fallback web build or removal of prose can validate CI without using a laptop.
+        if 'web' in affected and not path.lower().endswith('.md'):
+            benchmark = True
         if path.startswith(RELAY_WAKE_INPUTS):
             selected['relay-wake'] = True
         if path.startswith(MOVEMENT_SCENE_INPUTS):
             selected['movement-scene'] = True
     names = [name for name, enabled in selected.items() if enabled]
-    return {**selected, 'base': base,
+    return {**selected, 'benchmark': benchmark, 'base': base,
             'reason': 'Selected: ' + ', '.join(names) if names else 'Inputs unchanged; integrity checks only'}
 
 

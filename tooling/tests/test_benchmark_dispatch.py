@@ -43,7 +43,8 @@ class DispatchTest(unittest.TestCase):
         self.artifact = {'id': 70, 'name': f'bevy-explorer-web-{MERGE}', 'expired': False,
                          'workflow_run': {'id': 50, 'head_sha': HEAD, 'repository_id': 42,
                                           'head_repository_id': 42}}
-        self.artifacts = {'total_count': 1, 'artifacts': [self.artifact]}
+        self.manifest = {'name': 'bevy-benchmark-input-70', 'expired': False}
+        self.artifacts = {'total_count': 2, 'artifacts': [self.artifact, self.manifest]}
         self.pr = {'number': 7, 'state': 'open', 'head': {'sha': HEAD, 'repo': repo}, 'base': {'repo': repo}}
         self.calls = []
         self.responses = {RUN: self.run, ARTIFACTS: self.artifacts, PR: self.pr,
@@ -122,10 +123,21 @@ class DispatchTest(unittest.TestCase):
                  [self.artifact, {**self.artifact, 'id': 71, 'name': f'bevy-explorer-web-{HEAD}'}]]
         for artifacts in cases:
             with self.subTest(artifacts=artifacts):
-                self.artifacts.update(total_count=len(artifacts), artifacts=artifacts)
+                self.artifacts.update(total_count=len(artifacts) + 1, artifacts=[*artifacts, self.manifest])
                 code, outputs, log = self.run_command('gate')
                 self.assertEqual((code, outputs), (0, {}), log)
                 self.assertIn('CI run 50', log)
+
+    def test_web_build_without_matching_change_manifest_never_dispatches(self):
+        for manifests in ([], [{**self.manifest, 'expired': True}],
+                          [{**self.manifest, 'name': 'bevy-benchmark-input-71'}]):
+            with self.subTest(manifests=manifests):
+                self.artifacts.update(total_count=1 + len(manifests), artifacts=[self.artifact, *manifests])
+                for command in ('gate', 'revalidate'):
+                    code, outputs, log = self.run_command(command)
+                    self.assertEqual((code, outputs), (0, {}), log)
+                    self.assertIn('no benchmark manifest for web artifact 70', log)
+        self.assertFalse(any(call[0] == 'POST' for call in self.calls))
 
     def test_incomplete_artifact_listing_is_visible_and_ineligible(self):
         self.artifacts['total_count'] = 101
@@ -195,6 +207,19 @@ class DispatchTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_producer_publishes_the_manifest_only_for_selected_pr_builds(self):
+        workflow = (ROOT / CI).read_text(encoding='utf-8')
+        self.assertIn('benchmark: ${{ steps.plan.outputs.benchmark }}', workflow)
+        upload = workflow.split('      - name: Upload the complete web app\n', 1)[1]
+        web, manifest = upload.split('      - name: Publish the build manifest for a Bevy benchmark\n', 1)
+        self.assertIn('id: web_artifact', web)
+        manifest = manifest.split('\n    defaults:', 1)[0]
+        for condition in ("github.event_name == 'pull_request'", "needs.changes.outputs.benchmark == 'true'",
+                          "vars.BEVY_PERF_REMOTE_ENABLED == 'true'"):
+            self.assertIn(condition, manifest)
+        self.assertIn('name: bevy-benchmark-input-${{ steps.web_artifact.outputs.artifact-id }}', manifest)
+        self.assertIn('path: apps/bevy-explorer/dist/web/sites-play.json', manifest)
+
     def test_hosted_revalidation_precedes_the_only_app_credential(self):
         self.assertTrue(WORKFLOW.is_file(), 'The hosted dispatch workflow is missing')
         workflow = WORKFLOW.read_text(encoding='utf-8')

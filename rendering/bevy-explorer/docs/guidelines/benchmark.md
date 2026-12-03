@@ -17,10 +17,16 @@ With the variable unset or false, dcl-one sends no benchmark requests. When enab
 optimized web apps. When disabled, PRs that compile the engine can skip wasm-opt. PRs reusing a
 main engine use that optimized engine. Main and manual CI builds stay optimized.
 
+Automatic laptop runs require a change to an input of the Bevy web build, such as the engine,
+web HUD or a shared dependency the HUD imports. Documentation, unrelated Sites or Catalyst
+changes, and headless-only changes skip the laptops. Explorer CI can also rebuild the web app
+when it cannot compare revisions. That fallback build does not trigger a benchmark.
+
 After *Bevy Explorer / CI* succeeds for a same-repository `pull_request` event, the dispatcher
 checks that the PR is open, its current head matches the run and the run has exactly one unexpired
-`bevy-explorer-web-<sha>` artifact. The artifact name can include the CI merge SHA. The hosted
-dispatch job automatically rechecks the PR head, CI run and artifact before minting the App
+`bevy-explorer-web-<sha>` artifact. The artifact name can include the CI merge SHA. The dispatcher
+requires the build manifest that Explorer CI publishes for that exact artifact ID when a changed
+web input qualifies. The hosted dispatch job rechecks the PR head, CI run and artifact before minting the App
 token. If the PR head, run attempt or artifact has changed, it skips dispatch and records why
 in the Actions run. A new PR head triggers another benchmark once its own eligible build succeeds.
 

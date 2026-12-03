@@ -1349,6 +1349,26 @@ class SelectionTest(unittest.TestCase):
         with patch.object(ci, 'main_baselines', return_value=dict.fromkeys(ci.LANES, self.base)):
             self.assertTrue(ci.plan('push', canceled, self.commit(), 'example/project')['test'])
 
+    def test_benchmark_requires_a_changed_bevy_web_input(self):
+        for path, eligible in (
+                ('docs/development.md', False),
+                ('services/catalyst/src/main.rs', False),
+                ('apps/sites/src/routes/home.tsx', False),
+                ('rendering/bevy-explorer/source/deploy/headless/package.json', False),
+                ('rendering/bevy-explorer/source/src/lib.rs', True),
+                ('rendering/bevy-explorer/source/react-web/src/App.tsx', True),
+                ('library/shop/model/money.ts', True)):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(path, 'change for selection test')
+                result = ci.plan('pull_request', before, self.commit(), '')
+                self.assertIs(result['benchmark'], eligible)
+
+        before = self.git('rev-parse', 'HEAD')
+        self.write('services/catalyst/src/main.rs', 'mixed PR')
+        self.write('rendering/bevy-explorer/source/src/lib.rs', 'mixed PR')
+        self.assertTrue(ci.select(before, self.commit())['benchmark'])
+
     def test_manual_missing_history_and_api_errors_run_full(self):
         with patch.object(ci, 'api', side_effect=OSError('unavailable')):
             for event, base in (('workflow_dispatch', self.base), ('push', self.base),
@@ -1357,6 +1377,7 @@ class SelectionTest(unittest.TestCase):
                     result = ci.plan(event, base, self.base, 'example/project')
                     self.assertTrue(all(result[lane] for lane in ci.LANES))
                     self.assertTrue(result['native-matrix'])
+                    self.assertFalse(result['benchmark'])
 
     def test_known_integration_inputs_select_only_their_consumers(self):
         cases = {
