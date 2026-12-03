@@ -1562,7 +1562,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [banConfirmed, setBanConfirmed] = useState(false)
   const platformBanRef = useRef(platformBan)
   platformBanRef.current = platformBan
-  const banRecheckPending = useRef(false)
+  // the `signOuts` value of the re-check in flight
+  const banRecheckPending = useRef<number | null>(null)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
   const [playerReady, setPlayerReady] = useState(false)
   // Ref twin of playerReady: the destination pick runs in a callback that would close over a
@@ -3730,10 +3731,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [bridgeCall]
   )
   const recheckPlatformBan = useCallback(async (): Promise<void> => {
-    if (banRecheckPending.current) return
-    banRecheckPending.current = true
+    const signOut = signOuts.current
+    if (banRecheckPending.current === signOut) return
+    banRecheckPending.current = signOut
     try {
       const ban = (await bridgeCall('platformBanChecked', (requestId) => ({ kind: 'checkPlatformBan', requestId })))?.ban
+      // an answer for the account that signed out says nothing about this one
+      if (signOuts.current !== signOut) return
       if (ban == null) {
         // no answer: what the engine last said stands
         setBanConfirmed(platformBanRef.current != null)
@@ -3742,7 +3746,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setPlatformBan(ban.banned ? ban : null)
       setBanConfirmed(ban.banned)
     } finally {
-      banRecheckPending.current = false
+      if (banRecheckPending.current === signOut) banRecheckPending.current = null
     }
   }, [bridgeCall])
   const fetchSatelliteTile = useCallback(

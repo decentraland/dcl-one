@@ -237,6 +237,7 @@ impl BanCheckSchedule {
     /// Whether a check starts now: a trigger, the period or the server's delay elapsed, or
     /// `passed_expiry` (the known ban's passed `expires_at`) not yet checked. A kept trigger and a
     /// passed expiry wait out the server's delay; any check started after the expiry covers it.
+    /// The check answers the callers that asked before it.
     fn starts(&mut self, now: f64, triggered: bool, passed_expiry: Option<&str>) -> bool {
         let kept = self.retry_after.is_none() && self.retrigger;
         let expiry_due = passed_expiry.is_some()
@@ -254,6 +255,13 @@ impl BanCheckSchedule {
             }
         }
         start
+    }
+
+    /// Keeps `callers` for the next check to start and asks for one as a kept trigger, so a
+    /// caller waits out the server's delay.
+    fn ask(&mut self, callers: Vec<RpcResultSender<PlatformBanNotice>>) {
+        self.retrigger |= !callers.is_empty();
+        self.waiting.extend(callers);
     }
 
     fn answer(&mut self, notice: &PlatformBanNotice) {
@@ -295,7 +303,8 @@ pub fn due(now: f64, last_checked: Option<f64>, retry_after: Option<f64>) -> boo
 /// Polls the one request in flight, dropping an answer for an address that is no longer the
 /// wallet's, and starts the next one when a check is due or a known ban's expiry has passed. A
 /// trigger that lands while a request is in flight starts another as soon as it completes. A
-/// `CheckPlatformBan` is a trigger, answered with the status once a check started after it ends.
+/// `CheckPlatformBan` asks for a check that waits out the server's delay, and is answered with
+/// the status once a check started after it ends.
 fn check_platform_ban(
     mut status: ResMut<PlatformBanStatus>,
     wallet: Res<Wallet>,
@@ -325,8 +334,8 @@ fn check_platform_ban(
         }
         return;
     };
-    let refresh_requested = refresh.read().count() > 0 || !asked.is_empty();
-    schedule.waiting.extend(asked);
+    let refresh_requested = refresh.read().count() > 0;
+    schedule.ask(asked);
     let triggered =
         refresh_requested || realm.is_some_and(|realm| realm.is_changed() && realm.connected);
 
@@ -764,13 +773,12 @@ mod tests {
         let mut schedule = BanCheckSchedule::default();
         schedule.follow(Some(address(1)));
         let (first, mut first_answer) = RpcResultSender::channel();
-        schedule.waiting.push(first);
-        assert!(schedule.starts(0.0, true, None));
+        schedule.ask(vec![first]);
+        assert!(schedule.starts(0.0, false, None));
 
         // asked during the request: its answer is not this caller's
         let (second, mut second_answer) = RpcResultSender::channel();
-        schedule.waiting.push(second);
-        schedule.retrigger = true;
+        schedule.ask(vec![second]);
         schedule.answer(&banned);
         assert_eq!(first_answer.try_recv().ok(), Some(banned));
         assert!(second_answer.try_recv().is_err());
@@ -785,9 +793,30 @@ mod tests {
 
         // another wallet drops the callers unanswered
         let (third, mut third_answer) = RpcResultSender::channel();
-        schedule.waiting.push(third);
+        schedule.ask(vec![third]);
         schedule.follow(Some(address(2)));
         assert_eq!(third_answer.poll_once(), Err(()));
+    }
+
+    #[test]
+    fn a_caller_waits_out_the_server_delay() {
+        let mut schedule = BanCheckSchedule::default();
+        schedule.follow(Some(address(1)));
+        assert!(schedule.starts(0.0, false, None));
+        schedule.delay(Some(30.0));
+
+        let (caller, mut answer) = RpcResultSender::channel();
+        schedule.ask(vec![caller]);
+        assert!(
+            !schedule.starts(10.0, false, None),
+            "the server delay holds"
+        );
+        schedule.answer(&PlatformBanNotice::default());
+        assert!(answer.try_recv().is_err(), "no check started for it yet");
+
+        assert!(schedule.starts(30.0, false, None));
+        schedule.answer(&PlatformBanNotice::default());
+        assert_eq!(answer.try_recv().ok(), Some(PlatformBanNotice::default()));
     }
 
     #[test]

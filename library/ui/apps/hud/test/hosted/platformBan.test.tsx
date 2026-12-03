@@ -71,6 +71,32 @@ describe('platform ban domain', () => {
     await waitFor(() => expect(h.session().platformBan.confirmed).toBe(false))
   })
 
+  it('a re-check answered after sign-out is dropped and does not hold the next session', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.clearSent()
+    let old: Promise<void> = Promise.resolve()
+    act(() => {
+      old = h.session().platformBan.recheck()
+    })
+    const [asked] = h.driver.sentOf('checkPlatformBan')
+    act(() => h.session().logout())
+    await waitFor(() => expect(h.session().phase).toBe('login'))
+
+    // the next session's click asks, with the old check still out
+    act(() => void h.session().platformBan.recheck())
+    expect(h.driver.sentOf('checkPlatformBan')).toHaveLength(2)
+
+    h.driver.emit({ kind: 'platformBanChecked', requestId: asked.requestId, ban: BAN })
+    await act(async () => await old)
+    expect(h.session().platformBan.notice).toBeNull()
+    expect(h.session().platformBan.confirmed).toBe(false)
+
+    // the old answer left the new check out
+    act(() => void h.session().platformBan.recheck())
+    expect(h.driver.sentOf('checkPlatformBan')).toHaveLength(2)
+  })
+
   it('a lobby pick refused for the ban stays in the lobby with no travel error', async () => {
     const h = renderSession()
     await waitFor(() => expect(h.session().login.status).not.toBe('loading'))

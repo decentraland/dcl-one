@@ -587,7 +587,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
   not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
   (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
-  request ends) and, as a periodic chance to
+  request ends; that check waits out any `Retry-After`, and the HUD takes a wait past its 30 s
+  call timeout as no answer) and, as a periodic chance to
   notice a ban while the client idles, every 300 s (unity-explorer checks at start-up only; no
   push reaches an idle client here, and the period promises no freshness, as a failed check
   fails open, as there, and the state says so instead of guessing; a failed check keeps a ban
