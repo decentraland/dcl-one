@@ -42,8 +42,8 @@ use crate::Address;
 use crate::auth::eip1654::Eip1654Validator;
 use crate::auth::request::{RequestAuthError, RequestParts};
 use crate::comms::gatekeeper::errors::{ApiError, forbidden, service_unavailable, unauthorized};
-use crate::comms::limits::{RateLimitDecision, RateLimitReceipt, RateLimiter};
 use crate::mls;
+use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::now_utc;
 use crate::shared::signed_fetch::SignedPath;
 
@@ -153,15 +153,20 @@ const MAX_OPAQUE_BYTES: usize = 256 * 1024;
 const MAX_KEY_PACKAGES: usize = 100;
 const MAX_COMMITS_PAGE: i64 = 500;
 /// Blob bytes (in KiB) a signer may store through group creates, commits and
-/// messages: 16 MiB per hour.
-static BLOB_BUDGET: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(16 * 1024, Duration::from_secs(3600)));
+/// messages: 16 MiB per hour, one budget for the node.
+static BLOB_BUDGET: LazyLock<FleetLimiter> = LazyLock::new(|| {
+    FleetLimiter::new("social.mls_blob_kib", 16 * 1024, Duration::from_secs(3600))
+});
 
 /// Spends the signer's blob budget for `bytes` before anything is stored;
 /// the receipt can refund that spend when the write does not land.
-fn spend_blob_budget(signer: &str, bytes: usize) -> Result<RateLimitReceipt<'static>, ApiError> {
+async fn spend_blob_budget(
+    pool: &PgPool,
+    signer: &str,
+    bytes: usize,
+) -> Result<FleetReceipt<'static>, ApiError> {
     let kib = u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX);
-    BLOB_BUDGET.reserve(signer, kib).map_err(|_| {
+    BLOB_BUDGET.reserve(pool, signer, kib).await.map_err(|_| {
         ApiError::labeled(
             429,
             "rate limit exceeded",
@@ -217,44 +222,52 @@ const MEMBER_EXISTS: &str = member_exists!("$1", "$2");
 
 /// Key-package claims per claimer (sized for opening a large channel) and,
 /// per owner and (claimer, owner) pair for packages that could have committed.
-/// One claimer cannot spend an owner's whole budget.
-static CLAIMS_BY_CLAIMER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(500, Duration::from_secs(3600)));
-static CLAIMS_OF_OWNER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(60, Duration::from_secs(3600)));
+/// One claimer cannot spend an owner's whole budget. Each is one budget for
+/// the node.
+static CLAIMS_BY_CLAIMER: LazyLock<FleetLimiter> = LazyLock::new(|| {
+    FleetLimiter::new("social.mls_claims_claimer", 500, Duration::from_secs(3600))
+});
+static CLAIMS_OF_OWNER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.mls_claims_owner", 60, Duration::from_secs(3600)));
 // Pair keys grow as claimers x owners. A larger map keeps more pairs exact.
-static CLAIMS_OF_PAIR: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(10, Duration::from_secs(3600)).with_max_buckets(200_000));
+static CLAIMS_OF_PAIR: LazyLock<FleetLimiter> = LazyLock::new(|| {
+    FleetLimiter::new("social.mls_claims_pair", 10, Duration::from_secs(3600))
+        .with_max_buckets(200_000)
+});
 
 fn claim_pair(claimer: &str, owner: &str) -> String {
     format!("{claimer}:{owner}")
 }
 
 struct ClaimBudget {
-    owner: RateLimitReceipt<'static>,
-    pair: RateLimitReceipt<'static>,
+    owner: FleetReceipt<'static>,
+    pair: FleetReceipt<'static>,
 }
 
 impl ClaimBudget {
-    fn reserve(claimer: &str, owner: &str) -> Result<Self, ApiError> {
+    async fn reserve(pool: &PgPool, claimer: &str, owner: &str) -> Result<Self, ApiError> {
         let owner_spend = CLAIMS_OF_OWNER
-            .reserve(owner, 1)
+            .reserve(pool, owner, 1)
+            .await
             .map_err(|_| claim_rate_limited())?;
-        match CLAIMS_OF_PAIR.reserve(&claim_pair(claimer, owner), 1) {
+        match CLAIMS_OF_PAIR
+            .reserve(pool, &claim_pair(claimer, owner), 1)
+            .await
+        {
             Ok(pair) => Ok(Self {
                 owner: owner_spend,
                 pair,
             }),
             Err(_) => {
-                owner_spend.refund();
+                owner_spend.refund(pool).await;
                 Err(claim_rate_limited())
             }
         }
     }
 
-    fn refund(self) {
-        self.pair.refund();
-        self.owner.refund();
+    async fn refund(self, pool: &PgPool) {
+        self.pair.refund(pool).await;
+        self.owner.refund(pool).await;
     }
 }
 
@@ -380,18 +393,18 @@ fn authorized_community_binding(
 
 /// The blob budget a request spent, and whether any of its blobs was created.
 struct BlobSpend {
-    receipt: Option<RateLimitReceipt<'static>>,
+    receipt: Option<FleetReceipt<'static>>,
     wrote: bool,
 }
 
 impl BlobSpend {
     /// Gives the budget back unless a blob was created: a write that loses
     /// its race after creating one keeps its budget spent.
-    fn refund_unwritten(&mut self) {
+    async fn refund_unwritten(&mut self, pool: &PgPool) {
         if !self.wrote
             && let Some(receipt) = self.receipt.take()
         {
-            receipt.refund();
+            receipt.refund(pool).await;
         }
     }
 }
@@ -408,7 +421,7 @@ async fn store_blob(
 ) -> Result<String, ApiError> {
     let stored = store_blob_bytes(tx, state, bytes, &mut spend.wrote).await;
     if stored.is_err() {
-        spend.refund_unwritten();
+        spend.refund_unwritten(&state.pool).await;
     }
     stored
 }
@@ -544,7 +557,7 @@ pub async fn claim_key_package(
     if !crate::comms::writes::side_writes_on(switch) {
         return Ok(crate::writes::disabled_response());
     }
-    if CLAIMS_BY_CLAIMER.check(&claimer) == RateLimitDecision::Deny {
+    if !CLAIMS_BY_CLAIMER.allow(&state.pool, &claimer).await {
         return Err(claim_rate_limited());
     }
     let row = claim_from_stock(
@@ -627,13 +640,14 @@ async fn claim_from_stock(
     // The checked-out connection bounds the number of tasks. A cancelled
     // HTTP request drops only the join handle, so the task still owns the
     // slot and reservations until the database operation finishes.
+    let pool = pool.clone();
     crate::shared::task::spawn_with(async move {
         let _slot = slot;
-        let charge = ClaimBudget::reserve(&claimer, &owner)?;
+        let charge = ClaimBudget::reserve(&pool, &claimer, &owner).await?;
         let mut tx = match conn.begin().await {
             Ok(tx) => tx,
             Err(error) => {
-                charge.refund();
+                charge.refund(&pool).await;
                 return Err(error.into());
             }
         };
@@ -657,7 +671,7 @@ async fn claim_from_stock(
         let package = match row {
             Ok(Some(row)) => row,
             Ok(None) => {
-                charge.refund();
+                charge.refund(&pool).await;
                 tx.rollback().await?;
                 return Ok(None);
             }
@@ -665,7 +679,7 @@ async fn claim_from_stock(
                 // No COMMIT was sent. Even if the connection disappeared,
                 // the explicit transaction cannot consume the package.
                 let _ = tx.rollback().await;
-                charge.refund();
+                charge.refund(&pool).await;
                 return Err(error.into());
             }
         };
@@ -685,7 +699,7 @@ async fn claim_from_stock(
         };
         if let Err(error) = committed {
             if definite_commit_rollback(&error) {
-                charge.refund();
+                charge.refund(&pool).await;
             }
             return Err(error.into());
         }
@@ -805,10 +819,14 @@ pub async fn create_group(
                 .as_deref()
                 .map(|w| decode_b64(w, "welcome").and_then(|w| opaque(w, "welcome")))
                 .transpose()?;
-            spend.receipt = Some(spend_blob_budget(
-                &creator,
-                commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
-            )?);
+            spend.receipt = Some(
+                spend_blob_budget(
+                    &state.pool,
+                    &creator,
+                    commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
+                )
+                .await?,
+            );
             let commit_hash = mls::content_hash(&commit_bytes);
             let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
             let welcome_cid = match welcome_bytes {
@@ -858,7 +876,7 @@ pub async fn create_group(
     .await?;
     tx.commit().await?;
     if !created {
-        spend.refund_unwritten();
+        spend.refund_unwritten(&state.pool).await;
         return Err(ApiError::http(409, "group already exists"));
     }
     // An initial commit moves the group from epoch 0 to 1.
@@ -973,10 +991,14 @@ pub async fn submit_commit(
     };
     check_roster_change(&state.pool, &group, &signer, &added, &removed).await?;
     let mut spend = BlobSpend {
-        receipt: Some(spend_blob_budget(
-            &signer,
-            commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
-        )?),
+        receipt: Some(
+            spend_blob_budget(
+                &state.pool,
+                &signer,
+                commit_bytes.len() + welcome_bytes.as_ref().map_or(0, Vec::len),
+            )
+            .await?,
+        ),
         wrote: false,
     };
     let commit_hash = mls::content_hash(&commit_bytes);
@@ -1023,7 +1045,7 @@ pub async fn submit_commit(
     .await?;
     tx.commit().await?;
     if b.epoch != locked + 1 {
-        spend.refund_unwritten();
+        spend.refund_unwritten(&state.pool).await;
         return Err(ApiError::http(409, "epoch advanced concurrently; retry"));
     }
     Ok(Json(
@@ -1256,7 +1278,7 @@ pub async fn send_message(
         format!("{group_id}:{}:{signer}:{ciphertext_hash}", routing.epoch).as_bytes(),
     );
     let mut spend = BlobSpend {
-        receipt: Some(spend_blob_budget(&signer, ciphertext.len())?),
+        receipt: Some(spend_blob_budget(&state.pool, &signer, ciphertext.len()).await?),
         wrote: false,
     };
     let mut tx = state.pool.begin().await?;
@@ -1279,7 +1301,7 @@ pub async fn send_message(
     .rows_affected();
     tx.commit().await?;
     if inserted == 0 {
-        spend.refund_unwritten();
+        spend.refund_unwritten(&state.pool).await;
     }
     Ok(Json(json!({
         "group_id": group_id,
@@ -1427,13 +1449,12 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        assert_eq!(
-            CLAIMS_OF_OWNER.check_cost(&owner, 59),
-            RateLimitDecision::Allow
-        );
-        assert_eq!(
-            CLAIMS_OF_PAIR.check_cost(&claim_pair(&claimer, &owner), 9),
-            RateLimitDecision::Allow
+        drop(CLAIMS_OF_OWNER.reserve(pool, &owner, 59).await.unwrap());
+        drop(
+            CLAIMS_OF_PAIR
+                .reserve(pool, &claim_pair(&claimer, &owner), 9)
+                .await
+                .unwrap(),
         );
         (claimer, owner)
     }
@@ -1626,9 +1647,10 @@ mod tests {
             return;
         };
         let (claimer, owner) = claim_fixture(&pool).await;
-        assert_eq!(
-            CLAIMS_OF_PAIR.check(&claim_pair(&claimer, &owner)),
-            RateLimitDecision::Allow
+        assert!(
+            CLAIMS_OF_PAIR
+                .allow(&pool, &claim_pair(&claimer, &owner))
+                .await
         );
         let held = pool.acquire().await.unwrap();
         let refusal = tokio::time::timeout(
@@ -1804,22 +1826,24 @@ mod tests {
         )
     }
 
-    #[test]
-    fn the_blob_budget_refuses_a_wallet_past_its_hourly_bytes() {
+    #[tokio::test]
+    async fn the_blob_budget_refuses_a_wallet_past_its_hourly_bytes() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
         let (heavy, light) = (address_of(&random_key()), address_of(&random_key()));
-        let refund = spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap();
+        let spend = |signer: String| {
+            let pool = pool.clone();
+            async move { spend_blob_budget(&pool, &signer, MAX_OPAQUE_BYTES).await }
+        };
+        let refund = spend(heavy.clone()).await.unwrap();
         for _ in 0..63 {
-            drop(spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap());
+            drop(spend(heavy.clone()).await.unwrap());
         }
-        refund.refund();
-        drop(spend_blob_budget(&heavy, MAX_OPAQUE_BYTES).unwrap());
-        assert_eq!(
-            spend_blob_budget(&heavy, MAX_OPAQUE_BYTES)
-                .unwrap_err()
-                .code,
-            429
-        );
-        drop(spend_blob_budget(&light, MAX_OPAQUE_BYTES).unwrap());
+        refund.refund(&pool).await;
+        drop(spend(heavy.clone()).await.unwrap());
+        assert_eq!(spend(heavy.clone()).await.unwrap_err().code, 429);
+        drop(spend(light).await.unwrap());
     }
 
     /// A store refused on the store lock (the collector holds it) answers
@@ -1835,10 +1859,18 @@ mod tests {
         let state = MessagingState::new(pool.clone(), storage, None, Settings::default());
         let signer = address_of(&random_key());
         for _ in 0..63 {
-            drop(spend_blob_budget(&signer, MAX_OPAQUE_BYTES).unwrap());
+            drop(
+                spend_blob_budget(&pool, &signer, MAX_OPAQUE_BYTES)
+                    .await
+                    .unwrap(),
+            );
         }
         let mut spend = BlobSpend {
-            receipt: Some(spend_blob_budget(&signer, MAX_OPAQUE_BYTES).unwrap()),
+            receipt: Some(
+                spend_blob_budget(&pool, &signer, MAX_OPAQUE_BYTES)
+                    .await
+                    .unwrap(),
+            ),
             wrote: false,
         };
         let collector = gc::lock_store_exclusive(&pool).await.unwrap();
@@ -1850,21 +1882,68 @@ mod tests {
         drop(tx);
         collector.rollback().await.unwrap();
         drop(
-            spend_blob_budget(&signer, MAX_OPAQUE_BYTES)
+            spend_blob_budget(&pool, &signer, MAX_OPAQUE_BYTES)
+                .await
                 .expect("the refused store gave its budget back"),
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn one_claimer_cannot_spend_an_owners_whole_claim_budget() {
+    #[tokio::test]
+    async fn one_claimer_cannot_spend_an_owners_whole_claim_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
         let owner = address_of(&random_key());
         let (heavy, other) = (address_of(&random_key()), address_of(&random_key()));
         for _ in 0..10 {
-            drop(ClaimBudget::reserve(&heavy, &owner).unwrap());
+            drop(ClaimBudget::reserve(&pool, &heavy, &owner).await.unwrap());
         }
-        assert!(ClaimBudget::reserve(&heavy, &owner).is_err());
-        ClaimBudget::reserve(&other, &owner).unwrap().refund();
+        assert!(ClaimBudget::reserve(&pool, &heavy, &owner).await.is_err());
+        ClaimBudget::reserve(&pool, &other, &owner)
+            .await
+            .unwrap()
+            .refund(&pool)
+            .await;
+    }
+
+    /// Two processes over one database give a wallet one budget between
+    /// them: each limiter here stands for a process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_claim_budget_and_one_blob_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let hour = Duration::from_secs(3600);
+        let owner = address_of(&random_key());
+        let processes = [
+            FleetLimiter::new("social.mls_claims_owner", 60, hour),
+            FleetLimiter::new("social.mls_claims_owner", 60, hour),
+        ];
+        let mut admitted = 0;
+        for attempt in 0..80 {
+            if processes[attempt % 2].allow(&pool, &owner).await {
+                admitted += 1;
+            }
+        }
+        assert_eq!(admitted, 60, "the owner's hourly claims, not twice that");
+
+        let signer = address_of(&random_key());
+        let processes = [
+            FleetLimiter::new("social.mls_blob_kib", 16 * 1024, hour),
+            FleetLimiter::new("social.mls_blob_kib", 16 * 1024, hour),
+        ];
+        let mut admitted = 0;
+        for attempt in 0..80 {
+            if processes[attempt % 2]
+                .reserve(&pool, &signer, 256)
+                .await
+                .is_ok()
+            {
+                admitted += 1;
+            }
+        }
+        assert_eq!(admitted, 64, "16 MiB an hour in 256 KiB blobs");
     }
 
     /// Unset `FED_PEER_ID` falls back to the id schema apply minted (the old

@@ -145,6 +145,14 @@ impl FleetLimiter {
         self.reserve_at(pool, key, cost, None).await
     }
 
+    /// Whether this process's own bucket would refuse the next one-token
+    /// attempt of `key`, without spending and without reading the store: a
+    /// refusal a caller can give before it takes a connection. `false` says
+    /// nothing about the shared bucket; the spend decides.
+    pub fn is_rate_limited(&self, key: &str) -> bool {
+        self.local.is_rate_limited(key)
+    }
+
     /// Whether one token of `key` was spent.
     pub async fn allow(&self, pool: &PgPool, key: &str) -> bool {
         self.reserve(pool, key, 1).await.is_ok()
