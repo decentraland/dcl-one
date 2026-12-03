@@ -566,7 +566,7 @@ async fn scene_file(
     hash: &str,
 ) -> Result<Option<Value>> {
     const MAX_SCENE_JSON_BYTES: u64 = 2 * 1024 * 1024;
-    if storage.withholds(entity) {
+    if storage.denylist().contains_authoritative(entity).await? {
         return Ok(None);
     }
     let Some(mut file) = storage.open(hash).await? else {
@@ -1078,6 +1078,66 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(unchanged, categories);
+    }
+
+    #[tokio::test]
+    async fn an_operators_highlight_image_survives_rederivation() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut meta = wrapped();
+        let base = format!(
+            "{},{}",
+            u16::from_str_radix(&token[..4], 16).unwrap(),
+            u16::from_str_radix(&token[4..8], 16).unwrap()
+        );
+        meta["v"]["scene"]["base"] = json!(base);
+        meta["v"]["scene"]["parcels"] = json!([base]);
+        let derived = || derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let id = derived().id.clone();
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        let image = |pool: PgPool, id: String| async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT raw->>'highlighted_image' FROM explore.place WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let decide = |value: Option<&'static str>| {
+            let (pool, id) = (pool.clone(), id.clone());
+            async move {
+                super::super::moderation::apply_with(
+                    &pool,
+                    super::super::moderation::Target::Place(&id),
+                    &super::super::moderation::Decision::Highlighted(true),
+                    "0xoperator",
+                    super::super::moderation::Context {
+                        highlighted_image: Some(value),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        assert!(decide(Some("/images/places/banner.jpg")).await.written);
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        assert_eq!(
+            image(pool.clone(), id.clone()).await.as_deref(),
+            Some("/images/places/banner.jpg"),
+            "a pass rebuilds raw and keeps the operator's image"
+        );
+        decide(None).await;
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        assert_eq!(
+            image(pool.clone(), id.clone()).await,
+            None,
+            "a clear holds too"
+        );
     }
 
     #[test]
