@@ -1067,6 +1067,12 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             "{}",
             posture.name()
         );
+        assert_eq!(
+            expanded(posture, &[])["ABGEN_RESULT_CDN"],
+            "",
+            "{}",
+            posture.name()
+        );
         let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, posture.name())]);
         assert!(
             Config::non_empty(&c.admin.abgen_lambda_function).is_none(),

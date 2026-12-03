@@ -3,15 +3,17 @@
 //! with no `mirror_source`) is handed to the external abgen function named by
 //! `ABGEN_LAMBDA_FUNCTION`, by an asynchronous Lambda invocation ([`lambda`]).
 //! Entities synced from other catalysts and mirrored worlds are never queued.
-//! Off while the setting is empty.
+//! Off while the setting is empty. A send that Lambda accepts is not a
+//! conversion: the node then verifies the result on the asset-bundle CDN
+//! ([`cdn`], `ABGEN_RESULT_CDN`) and sends again when none appears.
 //!
 //! The queue is `ops.abgen_conversion`, one row per entity. Filling it is a
 //! reconcile over the content and worlds tables ([`reconcile`]), not a hook
 //! of the publish path: a pass runs every [`RECONCILE_EVERY`] and soon after
 //! a notification on `new_deployment` or `world_authority`, which only
 //! requests a reconcile; sending and counting run on a five-second tick. The
-//! every-minute reconcile also sweeps the terminal rows of entities that are no
-//! longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
+//! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
+//! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
 //! reconciles, listens and sends. It claims a due row, sends the function
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
 //! 429, 5xx, a timeout or a transport error retry with a doubling delay until
@@ -26,6 +28,20 @@
 //! least once: a process stopped mid-send, or a `finish` that fails after a
 //! 202, sends the entity again when its claim expires, and a row whose last
 //! allowed attempt that was ends `failed`.
+//!
+//! A `sent` row awaits its result. Lambda retries a failed asynchronous event
+//! twice and then drops it without telling the node, so the job reads the CDN
+//! for the entity's manifests ([`Worker::verify_due`]): the first check comes
+//! [`VERIFY_FIRST_DELAY`] after the send, then one every [`VERIFY_INTERVAL`],
+//! at most [`VERIFY_PASS_LIMIT`] rows a pass. A result found ends the row
+//! `converted`. None [`VERIFY_WINDOW`] after the send queues the row for
+//! another send, with its attempts back to 0, until [`MAX_SENDS`] sends are
+//! spent; then the row ends `failed`. A check the CDN did not answer (an error
+//! or an unreadable manifest) counts for nothing: the row is checked again
+//! later, and a window that passed with no answer does not resend; but a result
+//! unreadable [`VERIFY_GIVE_UP`] after the send ends the row `failed`. No more
+//! than [`MAX_AWAITING`] rows await a result at once, so a large backlog is
+//! sent at the pace the function converts it, not all into its event queue.
 //!
 //! A claimed row is checked before its send ([`Worker::held`]): an entity on the
 //! content denylist, a world an operator blocked and a world on the name deny
@@ -48,14 +64,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::jobs::{JobContext, Jobs};
+use crate::shared::cache::TtlMap;
 use crate::shared::casts::ApproxF64;
+use crate::shared::routing::get;
 use crate::storage::Denylist;
 use crate::worlds::core::names::NameDenyList;
 
+mod cdn;
 mod lambda;
 #[cfg(test)]
 mod tests;
 
+use cdn::Seen;
 use lambda::Outcome;
 
 const JOB: &str = "abgen-conversion";
@@ -82,11 +102,37 @@ const SWEEP_LIMIT: i64 = 100;
 const SKIPPED_RETENTION: Duration = Duration::from_secs(3600);
 /// A claimed row is due again after this: a send is bounded far below it.
 const SEND_LEASE: Duration = Duration::from_secs(300);
+/// Sends of one entity that Lambda may accept before its row ends `failed`: the
+/// first and two more, each after a verification window with no result.
+const MAX_SENDS: i32 = 3;
+/// The first check of a send's result: Lambda may hold the event while the
+/// function is at its concurrency cap, and a conversion runs up to 15 minutes.
+const VERIFY_FIRST_DELAY: Duration = Duration::from_secs(300);
+/// The time between two checks of one row.
+const VERIFY_INTERVAL: Duration = Duration::from_secs(300);
+/// How long after a send its result is waited for, Lambda's own two retries
+/// included, before the row is sent again.
+const VERIFY_WINDOW: Duration = Duration::from_secs(3600);
+/// How long after a send a result that cannot be read is waited for: past it the row ends
+/// `failed`, so rows the CDN never answers cleanly do not hold the awaiting slots for good.
+/// An outage shorter than this counts for nothing.
+const VERIFY_GIVE_UP: Duration = Duration::from_secs(3 * 3600);
+/// Rows one pass checks at most, each one or two CDN requests.
+const VERIFY_PASS_LIMIT: i64 = 5;
+/// The least time between two rows' checks, so the CDN sees no burst.
+const VERIFY_GAP: Duration = Duration::from_millis(500);
+/// Rows that await a result at most: while that many do, no row is claimed.
+const MAX_AWAITING: i64 = 50;
 const MAX_ATTEMPTS: i32 = 12;
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
 /// The function's answer kept in `last_error`, at most.
 const ERROR_TEXT_CAP: usize = 8 * 1024;
+/// How long the status document is reused, so any number of callers cost one
+/// small query in that time.
+const STATUS_TTL: Duration = Duration::from_secs(10);
+/// The status document's path.
+const STATUS_PATH: &str = "/abgen-conversion/status";
 /// An idle listener is asked a statement this often, so a session that ended
 /// without an error is noticed.
 const LISTENER_IDLE: Duration = Duration::from_secs(60);
@@ -98,6 +144,18 @@ const SENDS: CounterFamily<1> = CounterFamily::new(
     None,
     &["outcome"],
 );
+const VERIFICATIONS: CounterFamily<1> = CounterFamily::new(
+    "abgen_conversion_verifications_total",
+    "Checks of a sent entity's result on the asset-bundle CDN by outcome: converted, resent (no result by the end of the window), failed (no result after the last send) or unknown (the CDN gave no answer to count).",
+    None,
+    &["outcome"],
+);
+const AWAITING: GaugeFamily<0> = GaugeFamily::new(
+    "abgen_conversion_awaiting_rows",
+    "Entities the asset-bundle function accepted whose result is not yet found on the CDN; reported by the process holding the job.",
+    None,
+    &[],
+);
 const OPEN: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_open_rows",
     "Entities queued or being sent to the asset-bundle function; reported by the process holding the job.",
@@ -106,20 +164,22 @@ const OPEN: GaugeFamily<0> = GaugeFamily::new(
 );
 const OLDEST_OPEN_AGE: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_oldest_open_age_seconds",
-    "Age of the oldest queued or in-flight entity; reported by the process holding the job.",
+    "Age of the oldest queued or in-flight entity, from when it was queued or queued again for a resend; reported by the process holding the job.",
     Some(Unit::Seconds),
     &[],
 );
 
 const FAILED: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_failed_rows",
-    "Entities the asset-bundle function refused individually or that spent their attempts; reported by the process holding the job.",
+    "Entities the asset-bundle function refused individually, that spent their attempts or that had no result after their last send; reported by the process holding the job.",
     None,
     &[],
 );
 
 pub const FAMILIES: &[Descriptor] = &[
     SENDS.descriptor,
+    VERIFICATIONS.descriptor,
+    AWAITING.descriptor,
     OPEN.descriptor,
     OLDEST_OPEN_AGE.descriptor,
     FAILED.descriptor,
@@ -157,7 +217,8 @@ ORDER BY s.created_at DESC, s.entity_id \
 LIMIT $1 \
 ON CONFLICT (entity_id) DO NOTHING";
 
-/// The terminal rows of entities that are no longer active (the negation of
+/// The `sent`, `converted` and `failed` rows of entities that are no longer
+/// active (the negation of
 /// [`QUEUE_CONTENT`] and [`QUEUE_WORLDS`]) and the `skipped` rows last updated
 /// before `$2`.
 const SWEEP: &str = "\
@@ -165,7 +226,7 @@ DELETE FROM ops.abgen_conversion \
 WHERE entity_id IN ( \
   SELECT c.entity_id FROM ops.abgen_conversion c \
   WHERE (c.status = 'skipped' AND c.updated_at < $2) \
-     OR (c.status IN ('sent', 'failed') \
+     OR (c.status IN ('sent', 'converted', 'failed') \
     AND ((c.kind = 'content' AND NOT EXISTS ( \
             SELECT 1 FROM content.local_entities le \
             JOIN content.deployments d ON d.entity_id = le.entity_id \
@@ -195,7 +256,7 @@ impl Reconciled {
 }
 
 /// Queues, for each source, up to `limit` active local entities that have no
-/// row yet. Inserts nothing for an entity already queued, sent or failed.
+/// row yet. Inserts nothing for an entity already queued, sent, converted or failed.
 pub(crate) async fn reconcile(pool: &PgPool, limit: i64) -> sqlx::Result<Reconciled> {
     let content = sqlx::query(QUEUE_CONTENT)
         .bind(limit)
@@ -210,7 +271,7 @@ pub(crate) async fn reconcile(pool: &PgPool, limit: i64) -> sqlx::Result<Reconci
     Ok(Reconciled { content, worlds })
 }
 
-/// Deletes up to `limit` rows, the oldest first: `sent` or `failed` rows whose
+/// Deletes up to `limit` rows, the oldest first: `sent`, `converted` or `failed` rows whose
 /// entity no longer passes the queueing filters of [`reconcile`], and `skipped`
 /// rows older than [`SKIPPED_RETENTION`]. A `queued` or `sending` row is never
 /// deleted. Answers the rows deleted.
@@ -244,6 +305,11 @@ pub fn start(
         "ABGEN_LAMBDA_FUNCTION is set but PUBLIC_URL is not: the function reads each entity \
          from this node's public address"
     );
+    let results = Config::non_empty(&config.admin.abgen_result_cdn).context(
+        "ABGEN_LAMBDA_FUNCTION is set but ABGEN_RESULT_CDN is not: the node verifies each \
+         conversion at the address the function publishes its results to",
+    )?;
+    let cdn = cdn::Cdn::new(&results)?;
     let credentials = lambda::CredentialSource::from_env(&|key| std::env::var(key).ok())?;
     let invoker = lambda::Invoker::new(function, credentials)
         .context("building the asset-bundle function client")?;
@@ -254,12 +320,14 @@ pub fn start(
     let worker = Arc::new(Worker {
         pool: pool.clone(),
         invoker,
+        cdn,
         content_url: format!("{own}/content"),
         worlds_url: format!("{own}/worlds-content-server"),
         names,
         denylist,
         wake: Notify::new(),
         send_gap: SEND_GAP,
+        verify_gap: VERIFY_GAP,
         pause: Mutex::new(Pause::default()),
     });
     worker.spawn(jobs);
@@ -270,6 +338,8 @@ pub fn start(
 struct Worker {
     pool: PgPool,
     invoker: lambda::Invoker,
+    /// The CDN a conversion's result is read from.
+    cdn: cdn::Cdn,
     /// The content address the function receives for a Genesis entity.
     content_url: String,
     /// The content address the function receives for a world scene.
@@ -282,6 +352,8 @@ struct Worker {
     wake: Notify,
     /// The least time between two sends.
     send_gap: Duration,
+    /// The least time between two rows' verification checks.
+    verify_gap: Duration,
     pause: Mutex<Pause>,
 }
 
@@ -299,6 +371,9 @@ struct Claimed {
     entity_id: String,
     kind: String,
     attempts: i32,
+    /// The accepted sends when the row was claimed: with `attempts`, the claim's identity,
+    /// since a resend starts the attempts over.
+    sends: i32,
 }
 
 impl Worker {
@@ -317,6 +392,7 @@ impl Worker {
             result = self.work(ctx) => result,
         };
         OPEN.handle([]).set(0.0);
+        AWAITING.handle([]).set(0.0);
         OLDEST_OPEN_AGE.handle([]).set(0.0);
         FAILED.handle([]).set(0.0);
         result
@@ -369,6 +445,10 @@ impl Worker {
                     tracing::error!(job = JOB, error = %e, "sending failed");
                     ctx.error(format!("send: {e}"));
                 }
+                if let Err(e) = self.verify_due(&ctx.cancel).await {
+                    tracing::error!(job = JOB, error = %e, "verifying failed");
+                    ctx.error(format!("verify: {e}"));
+                }
                 if let Err(e) = self.record_open().await {
                     tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
                 }
@@ -386,6 +466,9 @@ impl Worker {
             return Ok(());
         }
         for _ in 0..PASS_LIMIT {
+            if self.awaiting().await? >= MAX_AWAITING {
+                break;
+            }
             self.wait_for_gap(cancel).await;
             if cancel.is_cancelled() {
                 break;
@@ -465,22 +548,23 @@ impl Worker {
 
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
         let now = now();
-        let row: Option<(String, String, i32)> = sqlx::query_as(
+        let row: Option<(String, String, i32, i32)> = sqlx::query_as(
             "UPDATE ops.abgen_conversion \
              SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
              WHERE entity_id = (SELECT entity_id FROM ops.abgen_conversion \
                                 WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1 \
                                 ORDER BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
-             RETURNING entity_id, kind, attempts",
+             RETURNING entity_id, kind, attempts, sends",
         )
         .bind(now)
         .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(entity_id, kind, attempts)| Claimed {
+        Ok(row.map(|(entity_id, kind, attempts, sends)| Claimed {
             entity_id,
             kind,
             attempts,
+            sends,
         }))
     }
 
@@ -497,7 +581,18 @@ impl Worker {
             return Ok(Some("the entity is on the content denylist".to_string()));
         }
         if row.kind != "world" {
-            return Ok(None);
+            // A resend can reach an entity that was overwritten or unpublished since its
+            // last send and that the sweep has not deleted: the queueing predicate again.
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM content.local_entities le \
+                 JOIN content.deployments d ON d.entity_id = le.entity_id \
+                 WHERE le.entity_id = $1 AND le.tombstoned_at IS NULL \
+                   AND d.deleter_deployment IS NULL AND d.entity_type = 'scene')",
+            )
+            .bind(&row.entity_id)
+            .fetch_one(&self.pool)
+            .await?;
+            return Ok((!active).then(|| "the entity is no longer active".to_string()));
         }
         let worlds: Vec<(String, bool)> = sqlx::query_as(
             "SELECT s.world_name, w.blocked_since IS NOT NULL \
@@ -529,12 +624,13 @@ impl Worker {
             "UPDATE ops.abgen_conversion \
              SET status = 'skipped', attempts = attempts - 1, next_attempt_at = $3, \
                  last_error = $4, updated_at = $3 \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $5",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
         .bind(now())
         .bind(capped(reason))
+        .bind(row.sends)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -562,7 +658,11 @@ impl Worker {
     ) -> sqlx::Result<Option<&'static str>> {
         let now = now();
         let (state, next, error): (&'static str, NaiveDateTime, Option<&str>) = match outcome {
-            Outcome::Sent => ("sent", now, None),
+            Outcome::Sent => (
+                "sent",
+                now + chrono::Duration::from_std(VERIFY_FIRST_DELAY).unwrap_or_default(),
+                None,
+            ),
             Outcome::Retry(error) if row.attempts >= MAX_ATTEMPTS => {
                 ("failed", now, Some(error.as_str()))
             }
@@ -577,8 +677,10 @@ impl Worker {
         };
         let written = sqlx::query(
             "UPDATE ops.abgen_conversion \
-             SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6 \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6, \
+                 sends = sends + CASE WHEN $3 = 'sent' THEN 1 ELSE 0 END, \
+                 sent_at = CASE WHEN $3 = 'sent' THEN $6 ELSE sent_at END \
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $7",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
@@ -586,6 +688,7 @@ impl Worker {
         .bind(next)
         .bind(error.map(capped))
         .bind(now)
+        .bind(row.sends)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -599,35 +702,248 @@ impl Worker {
             "UPDATE ops.abgen_conversion \
              SET status = 'queued', attempts = attempts - 1, next_attempt_at = $3, \
                  last_error = $4, updated_at = $3 \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $5",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
         .bind(now())
         .bind(capped(reason))
+        .bind(row.sends)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Sets the gauges: the open rows, the age of the oldest, the failed rows.
-    async fn record_open(&self) -> sqlx::Result<()> {
-        let (open, oldest): (i64, Option<f64>) = sqlx::query_as(
-            "SELECT count(*), EXTRACT(EPOCH FROM ($1::timestamp - min(created_at)))::float8 \
-             FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')",
+    /// Rows that await a result: `sent`.
+    async fn awaiting(&self) -> sqlx::Result<i64> {
+        sqlx::query_scalar("SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'")
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Checks up to [`VERIFY_PASS_LIMIT`] due `sent` rows on the CDN, the
+    /// longest due first, [`Worker::verify_gap`] apart. A result ends the row
+    /// `converted`. The CDN answering that none exists ends the wait only when
+    /// [`VERIFY_WINDOW`] has passed since the send: then the row is queued for
+    /// another send, or ends `failed` when [`MAX_SENDS`] sends were accepted. A
+    /// row the CDN did not answer for is checked again later and the pass
+    /// ends, as an unreachable function ends a send pass. Each write is
+    /// fenced by the `sends` count the row was read with, and every outcome
+    /// moves `next_attempt_at`, so a row is never checked twice in a tick.
+    async fn verify_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
+        let started = now();
+        let due: Vec<(String, i32, NaiveDateTime)> = sqlx::query_as(
+            // `sent_at` is set with every `sent`; the fallback, `queued_at`, only keeps the read total and
+            // does not move with a check, so a row without a `sent_at` still ages out.
+            "SELECT entity_id, sends, COALESCE(sent_at, queued_at) FROM ops.abgen_conversion \
+             WHERE status = 'sent' AND next_attempt_at <= $1 \
+             ORDER BY next_attempt_at, entity_id LIMIT $2",
         )
-        .bind(now())
-        .fetch_one(&self.pool)
+        .bind(started)
+        .bind(VERIFY_PASS_LIMIT)
+        .fetch_all(&self.pool)
         .await?;
-        OPEN.handle([]).set(open.approx_f64());
-        OLDEST_OPEN_AGE.handle([]).set(oldest.unwrap_or(0.0));
-        let failed: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed'")
-                .fetch_one(&self.pool)
+        let recheck = started + chrono::Duration::from_std(VERIFY_INTERVAL).unwrap_or_default();
+        let window = chrono::Duration::from_std(VERIFY_WINDOW).unwrap_or_default();
+        let give_up = chrono::Duration::from_std(VERIFY_GIVE_UP).unwrap_or_default();
+        for (index, (entity_id, sends, sent_at)) in due.into_iter().enumerate() {
+            if index > 0 {
+                tokio::select! {
+                    _ = tokio::time::sleep(self.verify_gap) => {}
+                    _ = cancel.cancelled() => {}
+                }
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
+            let seen = tokio::select! {
+                _ = cancel.cancelled() => break,
+                seen = self.cdn.seen(&entity_id) => seen,
+            };
+            let over = now() >= sent_at + window;
+            let given_up = now() >= sent_at + give_up;
+            let (outcome, state, next, error) = match &seen {
+                Seen::Converted => ("converted", "converted", started, None),
+                Seen::Absent if over && sends >= MAX_SENDS => (
+                    "failed",
+                    "failed",
+                    started,
+                    Some(format!("no result appeared after {sends} sends")),
+                ),
+                Seen::Absent if over => (
+                    "resent",
+                    "queued",
+                    started,
+                    Some(format!(
+                        "no result {} minutes after send {sends}",
+                        VERIFY_WINDOW.as_secs() / 60
+                    )),
+                ),
+                Seen::Absent => ("waiting", "sent", recheck, None),
+                Seen::Unknown(reason) if given_up => {
+                    tracing::warn!(job = JOB, %entity_id, %reason, "the conversion's result could not be read");
+                    (
+                        "failed",
+                        "failed",
+                        started,
+                        Some(format!(
+                            "the result could not be read {} hours after send {sends}",
+                            VERIFY_GIVE_UP.as_secs() / 3600
+                        )),
+                    )
+                }
+                Seen::Unknown(reason) => {
+                    tracing::warn!(job = JOB, %entity_id, %reason, "the conversion's result was not read");
+                    ("unknown", "sent", recheck, None)
+                }
+            };
+            let written = self
+                .settle(&entity_id, sends, state, next, error.as_deref())
                 .await?;
-        FAILED.handle([]).set(failed.approx_f64());
+            if !written {
+                tracing::warn!(job = JOB, %entity_id, sends, "discarded a stale verification: the row had changed");
+                continue;
+            }
+            if outcome != "waiting" {
+                VERIFICATIONS.handle([outcome]).increment(1);
+                tracing::info!(job = JOB, %entity_id, sends, outcome, "asset-bundle conversion checked");
+            }
+            if outcome == "unknown" {
+                break;
+            }
+        }
         Ok(())
     }
+
+    /// Writes a verification's outcome on a `sent` row that still has `sends`
+    /// accepted sends; `queued` also starts the next send's attempts over.
+    /// Answers whether the row was written.
+    async fn settle(
+        &self,
+        entity_id: &str,
+        sends: i32,
+        state: &str,
+        next: NaiveDateTime,
+        error: Option<&str>,
+    ) -> sqlx::Result<bool> {
+        let written = sqlx::query(
+            "UPDATE ops.abgen_conversion \
+             SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6, \
+                 attempts = CASE WHEN $3 = 'queued' THEN 0 ELSE attempts END, \
+                 queued_at = CASE WHEN $3 = 'queued' THEN $6 ELSE queued_at END \
+             WHERE entity_id = $1 AND status = 'sent' AND sends = $2",
+        )
+        .bind(entity_id)
+        .bind(sends)
+        .bind(state)
+        .bind(next)
+        .bind(error.map(capped))
+        .bind(now())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(written > 0)
+    }
+
+    /// Sets the gauges: the open rows, the age of the oldest, the rows awaiting
+    /// a result, the failed rows.
+    async fn record_open(&self) -> sqlx::Result<()> {
+        let counts = counts(&self.pool).await?;
+        OPEN.handle([]).set(counts.open.approx_f64());
+        OLDEST_OPEN_AGE
+            .handle([])
+            .set(counts.oldest_open_age_seconds.approx_f64());
+        AWAITING.handle([]).set(counts.awaiting.approx_f64());
+        FAILED.handle([]).set(counts.failed.approx_f64());
+        Ok(())
+    }
+}
+
+/// What the queue holds, as the gauges and [`status_router`] report it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    /// Rows `queued` or `sending`.
+    pub open: i64,
+    /// Seconds since the oldest open row was queued, or queued again for a resend; 0 with none.
+    pub oldest_open_age_seconds: i64,
+    /// Rows `sent`, awaiting their result.
+    pub awaiting: i64,
+    /// Rows `failed`.
+    pub failed: i64,
+}
+
+/// One statement, four counts, each over a partial index of its own states.
+pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
+    let (open, oldest, awaiting, failed): (i64, Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT \
+           (SELECT count(*) FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
+           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint \
+              FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
+           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed')",
+    )
+    .bind(now())
+    .fetch_one(pool)
+    .await?;
+    Ok(Counts {
+        open,
+        oldest_open_age_seconds: oldest.unwrap_or(0).max(0),
+        awaiting,
+        failed,
+    })
+}
+
+/// `GET /abgen-conversion/status`: the queue's counts and nothing else, for a
+/// check outside the node. Unauthenticated and read-only: no entity id, no
+/// error text. It reads the table, so any `serve` replica answers it, not only
+/// the one holding the job, and a short cache bounds the queries. Disabled,
+/// `ABGEN_LAMBDA_FUNCTION` unset, it answers `enabled: false` and zeros
+/// without reading the table.
+pub fn status_router(config: &Config, pool: &PgPool) -> axum::Router {
+    let enabled = Config::non_empty(&config.admin.abgen_lambda_function).is_some();
+    status_router_for(enabled, pool.clone())
+}
+
+fn status_router_for(enabled: bool, pool: PgPool) -> axum::Router {
+    let cache: Arc<TtlMap<(), Counts>> = Arc::new(TtlMap::new(STATUS_TTL));
+    axum::Router::new().route(
+        STATUS_PATH,
+        get(move || {
+            let cache = cache.clone();
+            let pool = pool.clone();
+            async move {
+                use axum::http::{StatusCode, header};
+                use axum::response::IntoResponse;
+                let counts = if enabled {
+                    match cache.get_or_fetch((), || counts(&pool)).await {
+                        Ok(counts) => counts,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "the conversion status was not read");
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                [(header::CACHE_CONTROL, "no-store")],
+                                axum::Json(serde_json::json!({ "error": "unavailable" })),
+                            )
+                                .into_response();
+                        }
+                    }
+                } else {
+                    Counts::default()
+                };
+                (
+                    [(header::CACHE_CONTROL, "public, max-age=10")],
+                    axum::Json(serde_json::json!({
+                        "enabled": enabled,
+                        "open": counts.open,
+                        "oldestOpenAgeSeconds": counts.oldest_open_age_seconds,
+                        "awaitingVerification": counts.awaiting,
+                        "failed": counts.failed,
+                    })),
+                )
+                    .into_response()
+            }
+        }),
+    )
 }
 
 /// Wakes `wake` at each subscription and at each notice on [`CHANNELS`] that
