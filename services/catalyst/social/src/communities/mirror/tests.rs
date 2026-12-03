@@ -783,3 +783,69 @@ async fn check_takeover(failed_listing: bool) {
     drop(replacement);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_thumbnail_can_be_retried_after_its_fence_query_fails() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::jobs::{LeaseSettings, Leases};
+
+    let Some(db) = OwnedDatabase::new("thumbnail_fence", Schema::Full, 4).await else {
+        return;
+    };
+    let pool = &db.pool;
+    let id = Uuid::new_v4();
+    let shared: Shared = Arc::default();
+    shared.lock().unwrap().thumbs.insert(id);
+    let cfg = stub(shared).await;
+    let leases = Arc::new(Leases::new(pool.clone(), LeaseSettings::default()));
+    let held = leases
+        .try_acquire("communities-mirror")
+        .await
+        .unwrap()
+        .unwrap();
+    upsert_page(
+        pool,
+        cfg.source.base(),
+        &[extract(&upstream_row(id, "image", 0)).unwrap()],
+        Utc::now().naive_utc(),
+    )
+    .await
+    .unwrap();
+    let client = Outbound::for_tests();
+    let cancel = CancellationToken::new();
+    let probe = || {
+        probe_thumbnails(
+            &client,
+            pool,
+            &cfg.thumbnail_base,
+            &cancel,
+            Some(held.fence()),
+        )
+    };
+
+    sqlx::query("ALTER TABLE ops.job_lease_fence RENAME TO unavailable_fence")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(probe().await.unwrap(), 0);
+    let thumbnail = || {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT thumbnail_url FROM social.community_mirror WHERE community_id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+    };
+    assert_eq!(thumbnail().await.unwrap(), None);
+    sqlx::query("ALTER TABLE ops.unavailable_fence RENAME TO job_lease_fence")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(probe().await.unwrap(), 1);
+    assert_eq!(
+        thumbnail().await.unwrap(),
+        Some(upstream_thumbnail(&cfg.thumbnail_base, id))
+    );
+    held.release().await;
+    drop(leases);
+    db.drop().await;
+}

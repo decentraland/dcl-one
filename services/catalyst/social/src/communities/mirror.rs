@@ -268,6 +268,12 @@ async fn commit(mut tx: Transaction<'_, Postgres>, fence: Option<&Fence>) -> Res
     Ok(())
 }
 
+fn lease_was_replaced(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<FenceError>()
+        .is_some_and(FenceError::is_fenced)
+}
+
 async fn begin_pass(
     pool: &PgPool,
     source: &str,
@@ -329,6 +335,27 @@ async fn advance(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+async fn record_page_error(
+    pool: &PgPool,
+    source: &str,
+    error: &str,
+    next_offset: Option<i64>,
+    fence: Option<&Fence>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE social.community_mirror_state SET last_error = $2, updated_at = $3, \
+         next_offset = COALESCE($4, next_offset) WHERE source_url = $1",
+    )
+    .bind(source)
+    .bind(error)
+    .bind(Utc::now().naive_utc())
+    .bind(next_offset)
+    .execute(&mut *tx)
+    .await?;
+    commit(tx, fence).await
 }
 
 async fn finish_pass(
@@ -478,18 +505,14 @@ async fn run_pass_fenced(
                 failures += 1;
                 tracing::warn!(error = %e, url = %url, "community mirror: page fetch failed");
                 let next = (failures < MAX_CONSECUTIVE_PAGE_FAILURES).then_some(offset + PAGE);
-                let mut tx = pool.begin().await?;
-                sqlx::query(
-                    "UPDATE social.community_mirror_state SET last_error = $2, updated_at = $3, \
-                     next_offset = COALESCE($4, next_offset) WHERE source_url = $1",
-                )
-                .bind(base)
-                .bind(format!("{e:#}"))
-                .bind(Utc::now().naive_utc())
-                .bind(next)
-                .execute(&mut *tx)
-                .await?;
-                commit(tx, fence).await?;
+                if let Err(err) =
+                    record_page_error(pool, base, &format!("{e:#}"), next, fence).await
+                {
+                    if next.is_some() || lease_was_replaced(&err) {
+                        return Err(err);
+                    }
+                    tracing::warn!(error = %err, "community mirror: final page diagnostic write failed");
+                }
                 let Some(next) = next else { break };
                 offset = next;
             }
@@ -565,7 +588,7 @@ async fn probe_thumbnails(
             .await;
             match stored {
                 Ok(()) => found += 1,
-                Err(e) if e.downcast_ref::<FenceError>().is_some() => return Err(e),
+                Err(e) if lease_was_replaced(&e) => return Err(e),
                 Err(e) => tracing::warn!(error = %e, "community mirror: thumbnail write failed"),
             }
         }
