@@ -11488,7 +11488,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
-      "sha256": "b15771c2bc5f07879fda7739638d20f30df10bae6d58200895bc7fc3813fbac4"
+      "sha256": "6ff9e3f7d97e76c71bc67d8ef85cd0e9daf6b2fbab816df6e0b92fb4760b45af"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/sandbox_host.js",

@@ -1858,7 +1858,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them
