@@ -118,8 +118,6 @@ publish()
   // world. `uncaptured wgpu error` is the render worker's on_uncaptured_error handler (bevy's
   // web_worker module), mirrored to this console: the device-level GPU fault that blanks the screen
   // while the render loop keeps beating.
-  // The engine debounces repeated log lines; a signal's target must be in UNDEBOUNCED_TARGETS
-  // (src/logging/debounce.rs) or it reaches this console once per window and never floods.
   const FATAL_SIGNALS = ['uncaptured wgpu error']
   // signature -> { count, since }. Per-signature counters (not a single last-seen key) so an identical
   // per-frame error still floods even when the loop interleaves it with a second error each frame.

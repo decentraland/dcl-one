@@ -10246,7 +10246,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "b9b523be4d2d065fab96ddb92275ec7c3e51bb36e57c533a9525444f5e70ba96"
+      "sha256": "ea3827cedca76c29dc781ebd0de11ba32d91c135a4df805c9df385d55384f075"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",

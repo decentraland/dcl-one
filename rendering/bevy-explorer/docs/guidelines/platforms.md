@@ -36,8 +36,8 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   runs the app world; the render world lives in its own worker. The scene loop may sleep for a
   bounded wait between passes (`SCENE_REPLY_POLL`) because it runs on the engine worker; other
   systems and tasks may not block.
-- **The startup filter is compiled in.** `RUST_LOG` does nothing at runtime on wasm; change a
-  category's level with `/log_level` instead.
+- **The startup filter is compiled in.** `RUST_LOG` does nothing at runtime on wasm; replace the
+  filter with `/log_filter` instead.
 - **Engine switches are page params, not launch options.** A web-only knob is a `?param=` the
   page reads and hands to a wasm export, like `?guest=`. Adding it to `LaunchOptions` pollutes
   the native `--help` for something native can't use.

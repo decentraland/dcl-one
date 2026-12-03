@@ -1,44 +1,36 @@
 //! The engine's tracing subscriber, in place of Bevy's `LogPlugin`: its level filter is
-//! replaced while the client runs ([`runtime_filter`]), one level per category ([`matrix`]), and the human-facing
-//! outputs drop repeated messages ([`debounce`]).
+//! replaced while the client runs ([`runtime_filter`], `/log_filter`).
 
-mod debounce;
 mod debug_panel;
-mod matrix;
 mod runtime_filter;
 
-use std::{sync::Arc, time::Duration};
-
 #[cfg(not(target_arch = "wasm32"))]
-use bevy::log::tracing_subscriber::fmt::writer::BoxMakeWriter;
+use bevy::log::tracing_subscriber::{fmt::writer::BoxMakeWriter, Layer};
 use bevy::{
     log::{
-        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Layer, Registry},
+        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry},
         BoxedLayer,
     },
     prelude::*,
 };
-use tracing::level_filters::LevelFilter;
 
-use debounce::{Debounce, DebounceFilter};
 pub(crate) use debug_panel::LogLevelsDebugPanelPlugin;
-use matrix::LevelMatrix;
 use runtime_filter::RuntimeFilter;
 
 /// How the client logs from its first line.
 pub struct Logging {
-    /// The startup filter, in `EnvFilter` syntax. Each category's level starts here.
+    /// The startup filter, in `EnvFilter` syntax: `/log_filter startup` restores it.
     pub filter: String,
-    /// Layers that take every event the level filter passes, repeats included: the benchmark
+    /// Layers beside the outputs that take every event the level filter passes: the benchmark
     /// log and the profiler.
     pub record_layer: Option<BoxedLayer>,
-    /// The session log, written beside stderr without colours and debounced like it.
+    /// The session log, written beside stderr without colours.
     #[cfg(not(target_arch = "wasm32"))]
     pub session_log: Option<BoxMakeWriter>,
 }
 
 impl Logging {
-    /// Installs the global subscriber and the `log` bridge, and inserts [`LogLevels`].
+    /// Installs the global subscriber and the `log` bridge, and inserts [`LogFilter`].
     pub(crate) fn install(self, app: &mut App) {
         #[cfg(feature = "performance-profiler")]
         {
@@ -49,9 +41,9 @@ impl Logging {
             }));
         }
 
-        let matrix = LevelMatrix::new(&self.filter);
-        let filter = RuntimeFilter::new(EnvFilter::builder().parse_lossy(matrix.filter()));
-        let debounce = Arc::new(Debounce::new(debounce::DEFAULT_WINDOW));
+        let startup = EnvFilter::builder().parse_lossy(&self.filter);
+        let startup_directives = startup.to_string();
+        let filter = RuntimeFilter::new(startup);
 
         let subscriber = Registry::default()
             .with(self.record_layer)
@@ -67,27 +59,25 @@ impl Logging {
                     .with_writer(writer)
                     .with_ansi(false)
             });
-            let subscriber = subscriber.with(
-                stderr
-                    .and_then(session_log)
-                    .with_filter(DebounceFilter(debounce.clone())),
-            );
+            // Bevy's renderer marks each frame for Tracy with an info event the outputs omit
+            let subscriber = subscriber.with(stderr.and_then(session_log).with_filter(
+                bevy::log::tracing_subscriber::filter::filter_fn(|metadata| {
+                    metadata.fields().field("tracy.frame_mark").is_none()
+                }),
+            ));
             #[cfg(feature = "tracy")]
             let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
             set_global(subscriber);
         }
         #[cfg(target_arch = "wasm32")]
-        set_global(
-            subscriber.with(
-                tracing_wasm::WASMLayer::new(tracing_wasm::WASMLayerConfig::default())
-                    .with_filter(DebounceFilter(debounce.clone())),
-            ),
-        );
+        set_global(subscriber.with(tracing_wasm::WASMLayer::new(
+            tracing_wasm::WASMLayerConfig::default(),
+        )));
 
-        app.insert_resource(LogLevels {
-            matrix,
+        app.insert_resource(LogFilter {
+            current: startup_directives.clone(),
+            startup: startup_directives,
             filter,
-            debounce,
         });
     }
 }
@@ -103,25 +93,78 @@ fn set_global(subscriber: impl tracing::Subscriber + Send + Sync + 'static) {
     }
 }
 
-/// The level of each category and the debounce window, changed while the client runs.
+/// The level filter, replaced while the client runs.
 #[derive(Resource)]
-pub(crate) struct LogLevels {
-    matrix: LevelMatrix,
+pub(crate) struct LogFilter {
+    /// the startup filter's directives, as parsed
+    startup: String,
+    /// the current filter's directives, as parsed
+    current: String,
     filter: RuntimeFilter,
-    debounce: Arc<Debounce>,
 }
 
-impl LogLevels {
-    /// Sets a category's level (`None`: the startup filter's) and replaces the filter. Runs on
-    /// the engine's own thread, which may wait for the filter's lock.
-    pub(crate) fn set(&mut self, category: &str, level: Option<LevelFilter>) -> Result<(), String> {
-        self.matrix.set(category, level)?;
-        self.filter
-            .replace(EnvFilter::builder().parse_lossy(self.matrix.filter()));
+impl LogFilter {
+    pub(crate) fn startup(&self) -> &str {
+        &self.startup
+    }
+
+    pub(crate) fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// Replaces the filter with `directives` (`RUST_LOG` syntax). Rejects the whole string on
+    /// any invalid directive and keeps the current filter. Runs on the engine's own thread, which
+    /// may wait for the filter's lock.
+    pub(crate) fn set(&mut self, directives: &str) -> Result<(), String> {
+        let filter = EnvFilter::builder()
+            .parse(directives)
+            .map_err(|e| format!("invalid filter `{directives}`: {e}"))?;
+        self.apply(filter);
         Ok(())
     }
 
-    pub(crate) fn set_debounce_window(&self, window: Duration) {
-        self.debounce.set_window(window);
+    /// Restores the startup filter.
+    pub(crate) fn reset(&mut self) {
+        self.apply(EnvFilter::builder().parse_lossy(&self.startup));
+    }
+
+    fn apply(&mut self, filter: EnvFilter) {
+        self.current = filter.to_string();
+        self.filter.replace(filter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log_filter(startup: &str) -> LogFilter {
+        let filter = EnvFilter::builder().parse_lossy(startup);
+        LogFilter {
+            startup: filter.to_string(),
+            current: filter.to_string(),
+            filter: RuntimeFilter::new(filter),
+        }
+    }
+
+    #[test]
+    fn directives_replace_the_filter_and_startup_restores_it() {
+        let mut filter = log_filter("info");
+        filter.set("warn,comms=debug").unwrap();
+        assert_eq!(
+            filter.current(),
+            EnvFilter::new("warn,comms=debug").to_string()
+        );
+        filter.reset();
+        assert_eq!(filter.current(), filter.startup());
+    }
+
+    #[test]
+    fn an_invalid_directive_keeps_the_current_filter() {
+        let mut filter = log_filter("info");
+        filter.set("comms=debug").unwrap();
+        let current = filter.current().to_owned();
+        assert!(filter.set("comms=loud").is_err());
+        assert_eq!(filter.current(), current);
     }
 }

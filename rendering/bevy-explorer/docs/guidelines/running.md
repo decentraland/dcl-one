@@ -733,15 +733,14 @@ of the contract.
   first, tick "preserve log" on Console and Network and "show timestamps", then type the URL.
   Attached late, the console holds only the last ~1500 lines. The Chrome extension sees only
   the top frame, never the engine.
-- **Change log levels while the client runs.** `/log_level <category> <level>` sets one
-  category (`/log_levels` lists them, with the effective filter) and `startup` returns it to
-  the startup filter. `default` sets the bare level: it moves every target the startup filter
-  doesn't name, an unset category's included. The debug panel's Log levels section binds the
-  same commands. The levels apply to every layer, so lowering Engine during a profiling session
-  also drops Tracy's frame marks and the profiler's spans, and lowering Explorer or `default`
-  drops benchmark log lines. The console and session log hide a message they showed in the
-  last 5 s (`/log_debounce <seconds>`, 0 shows every repeat), except panics and the wgpu error
-  the web page counts; the benchmark log keeps every line.
+- **Change the log filter while the client runs.** `/log_filter <directives>` replaces the
+  whole filter, in `RUST_LOG` syntax (`/log_filter info,comms=debug,scene_runner=trace`): start
+  with a bare level, or targets no directive names log nothing. `/log_filter` alone replies with
+  the startup and current filter, and `/log_filter startup` restores the startup filter. An
+  invalid directive rejects the whole string. The debug panel's Log levels section shows both
+  filters, applies directives and resets. The filter applies to every layer, so a filter that
+  drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
+  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
 - **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.
