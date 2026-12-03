@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
 interface PopoverPositionOptions {
-  anchorRef: React.RefObject<HTMLElement>;
-  popoverRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  popoverRef: React.RefObject<HTMLElement | null>;
   open: boolean;
   onDismiss: () => void;
   /** Omit to measure the rendered popover instead — required when it sizes to its own content. */

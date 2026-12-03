@@ -17,18 +17,16 @@ const externalModulesArray = getNotBundledModules();
 const SHARED_ALIAS = {
   '@atoms': path.resolve(__dirname, '../creator-hub/renderer/src/atoms'),
   '@dcl/one-ui': path.resolve(__dirname, '../../../../library/ui'),
+  '@dcl/one-ui/foundations.css': path.resolve(
+    __dirname,
+    '../../../../library/ui/foundations/foundations.css',
+  ),
+  '@dcl/one-ui/text-styles.module.css': path.resolve(
+    __dirname,
+    '../../../../library/ui/foundations/typography/text-styles.module.css',
+  ),
   react: path.dirname(require.resolve('react/package.json')),
   'react-dom': path.dirname(require.resolve('react-dom/package.json')),
-};
-
-// This React 18 host takes only the icon set from the `@dcl/one-ui` entry (Tooltip comes by its
-// own path). Extend the host types (tsconfig paths, tsconfig.shared.json) with any new export.
-const ONE_UI_ICONS = path.resolve(__dirname, '../../../../library/ui/foundations/icons/index.ts');
-const ONE_UI_ENTRY = {
-  name: 'one-ui-entry',
-  setup(build) {
-    build.onResolve({ filter: /^@dcl\/one-ui$/ }, () => ({ path: ONE_UI_ICONS }));
-  },
 };
 
 async function main() {
@@ -41,12 +39,15 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
+    assetNames: 'shared-media/[name]-[hash]',
     alias: SHARED_ALIAS,
-    plugins: [ONE_UI_ENTRY],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
       '.png': 'dataurl',
+      '.webp': 'file',
+      '.mp4': 'file',
+      '.webm': 'file',
       '.svg': 'dataurl',
       '.eot': 'dataurl',
       '.woff': 'dataurl',

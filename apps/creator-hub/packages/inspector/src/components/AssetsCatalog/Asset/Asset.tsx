@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../hooks/useDndRef';
 import React, { useEffect } from 'react';
 import { useDrag, DragPreviewImage } from 'react-dnd';
 import { BsFillLightningChargeFill as SmartItemIcon } from 'react-icons/bs';
@@ -33,6 +34,7 @@ const Asset = React.forwardRef<HTMLDivElement, AssetProps>(({ value, onAddToFile
     () => ({ type: 'catalog-asset', item: { value }, canDrag: !builtInEmote }),
     [value, builtInEmote],
   );
+  const dragRef = useDndRef(drag);
   const isSmartItem = isSmart(value);
   const isGroundItem = isGround(value);
   const imgSrc = getContentsUrl(value.contents['thumbnail.png']);
@@ -71,7 +73,7 @@ const Asset = React.forwardRef<HTMLDivElement, AssetProps>(({ value, onAddToFile
           selected: isSelected,
           'built-in': !!builtInEmote,
         })}
-        ref={drag}
+        ref={dragRef}
         onClick={() => select({ source: 'catalog', id: value.id, name: value.name, asset: value })}
         data-test-id={value.id}
         data-test-label={value.name}

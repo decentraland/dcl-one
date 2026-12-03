@@ -590,35 +590,38 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertNotEqual(previous, current)
                     previous = current
 
-    def test_creator_hub_workflows_track_shared_tooltip_sources(self):
+    def test_creator_hub_workflows_track_shared_ui_sources(self):
         ci = CREATOR_HUB.read_text()
         push_patterns = re.findall(r"^      - '([^']+)'$", ci, re.M)
         pr_pattern = re.search(r"grep -qE '([^']+)'", ci)[1]
-        shared_filter = {'library/ui/components/Tooltip/**', 'library/ui/package.json'}
+        roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
+        files = ['index.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
+        shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
+
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
-        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/**'}
+        renderer_filter = shared_filter | {'library/ui/vite-assets.ts'}
         self.assertEqual(ui_paths(push_patterns), renderer_filter)
-        for path in ['library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/ParcelAtlas.tsx',
-                     'library/ui/components/Tooltip/Tooltip.tsx',
-                     'library/ui/components/Tooltip/Tooltip.module.css', 'library/ui/package.json']:
+        for path in ['library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
+                     'library/ui/components/Modal/ModalPortalContext.ts', 'library/ui/foundations/foundations.css',
+                     'library/ui/apps/sites/assets/video_landing.webm', 'library/ui/package.json']:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
                 self.assertRegex(path, pr_pattern)
-        for unrelated in ['docs/ui-components.md', 'library/ui/components/Button/Button.tsx',
-                          'library/ui/index.ts', 'library/ui/pnpm-lock.yaml']:
+        for unrelated in ['docs/ui-components.md', 'library/ui/gallery/README.md',
+                          'library/ui/pnpm-lock.yaml']:
             self.assertNotRegex(unrelated, pr_pattern)
 
         for workflow in ['build', 'e2e']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
-            cached = re.findall(r"'(library/ui/[^']+)'", source)
+            cached = re.findall(r"'(library/ui/[^',]+)'", source)
             self.assertEqual(set(cached), renderer_filter if workflow == 'build' else shared_filter, workflow)
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            patterns = renderer_filter if workflow == 'desktop' else shared_filter
-            self.assertEqual(ui_paths(version_paths), {path.removesuffix('/**') for path in patterns}, workflow)
+            paths = renderer_filter if workflow == 'desktop' else shared_filter
+            self.assertEqual(ui_paths(version_paths), {path.removesuffix('/**') for path in paths}, workflow)
             if workflow == 'inspector':
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')

@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../../hooks/useDndRef';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useDrop } from 'react-dnd';
 import { cx } from '../../../../lib/utils/cx';
@@ -117,10 +118,11 @@ const PlayVideoStreamAction: React.FC<Props> = ({ value, onUpdate }: Props) => {
     }),
     [files],
   );
+  const dropRef = useDndRef(drop);
 
   return (
     <div className={cx('PlayVideoStreamActionContainer', { hover: isHover, droppeable: canDrop })}>
-      <Block ref={drop}>
+      <Block ref={dropRef}>
         <TextField
           type="text"
           className="FileUploadInput"

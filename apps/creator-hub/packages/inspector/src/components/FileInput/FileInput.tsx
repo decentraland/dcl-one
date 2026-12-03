@@ -1,3 +1,4 @@
+import { useDndRef } from '../../hooks/useDndRef';
 import React, { useImperativeHandle, useCallback, useEffect, useRef } from 'react';
 import { useDrop } from 'react-dnd';
 import { NativeTypes } from 'react-dnd-html5-backend';
@@ -37,6 +38,7 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
       }),
       [props],
     );
+    const dropRef = useDndRef(drop);
 
     const handleClick = useCallback(() => {
       inputRef?.current?.click();
@@ -66,7 +68,7 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
     );
 
     return (
-      <div ref={drop}>
+      <div ref={dropRef}>
         <input
           disabled={disabled}
           ref={inputRef}

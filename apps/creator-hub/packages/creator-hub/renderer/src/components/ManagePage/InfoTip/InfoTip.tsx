@@ -41,7 +41,7 @@ export function InfoTip({ label, variant = 'info', size = 'medium', children }: 
   const wrapper = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const tip = useRef<HTMLDivElement>(null);
-  const closeTimer = useRef<ReturnType<typeof setTimeout>>();
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dismissed = useRef(false);
   const bubbleId = useId();
 

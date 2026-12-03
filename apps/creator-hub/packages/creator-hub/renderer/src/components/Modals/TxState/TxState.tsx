@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import { CheckCircleIcon, WarningAmberIcon } from '/@/atoms/icons-material';
 import type { Hex } from 'viem';
 

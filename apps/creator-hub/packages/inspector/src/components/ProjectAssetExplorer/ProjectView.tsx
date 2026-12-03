@@ -217,7 +217,7 @@ function ProjectView({ folders, thumbnails }: Props) {
   );
 
   // Folders the user had open before a search or filter started opening them.
-  const openBeforeFiltering = useRef<Set<string>>();
+  const openBeforeFiltering = useRef<Set<string>>(undefined);
 
   // While filtering, open the folders that hold results so they are easy to find; the user's own
   // open folders come back once the filter is cleared. A search or type filter starts out covering

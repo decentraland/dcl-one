@@ -1,3 +1,4 @@
+import { useDndRef } from '../../hooks/useDndRef';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDrop } from 'react-dnd';
 import { HiOutlineUpload } from 'react-icons/hi';
@@ -114,6 +115,7 @@ const FieldMode: React.FC<
     }),
     [isValidNode, notifyChange, allowCatalogDrop, disabled],
   );
+  const dropRef = useDndRef(drop);
 
   const handleDropdownChange = useCallback(
     ({ target: { value } }: React.ChangeEvent<HTMLSelectElement>) => {
@@ -177,7 +179,7 @@ const FieldMode: React.FC<
           })}
         >
           <Dropdown
-            ref={drop}
+            ref={dropRef}
             label={label}
             disabled={disabled}
             options={dropdownOptions}
