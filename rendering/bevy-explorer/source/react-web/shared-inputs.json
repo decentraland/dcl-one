@@ -19465,11 +19465,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "09df2eed7fca3cc1f71039d6105a2ae26bc016bd12fb46030741d4d644e88d0e"
+      "sha256": "4c4226edf149be7a35181eb47520aff0682a96590c93326456d0b03b34beea78"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "cea3f7001eefe59bb0b7e26bc33e9e4654965874eb909e0a4c5faba229c12f98"
+      "sha256": "c4feca12b51a46acf0f7807e4afc98320d68aae8692e75df2e0bfb62ec5cdecf"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",

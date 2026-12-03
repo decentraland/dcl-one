@@ -204,37 +204,27 @@
     height: 16px;
   }
 
-  /* A sale, as the Unity Shop draws it until the design system has the variant (New Shop 2026, Item
-     Shop Test): the card outlined 4px in the brand's ruby, its content inside the outline, and the
-     tag 7px over the thumbnail's bottom left, a flame and the cut in bold 12px with a 10px line. The
-     ring then sits 4px off the outline. */
-  .card[data-discount] {
-    border: 4px solid var(--dcl-brand-ruby);
-  }
-
-  .card[data-discount]::after {
-    inset: -12px;
-  }
-
+  /* The design system's discount-badge: a flame and the cut in label/tag, Feedback/Error on its
+     subtle fill with a hairline of the brand's ruby, 18px high, 6px over the thumbnail's bottom left.
+     The 0.5px hairline has no token. */
   .discount {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
 
     position: absolute;
     z-index: 3;
-    bottom: 7px;
-    left: var(--dcl-space-8);
+    bottom: 6px;
+    left: 6px;
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    height: 18px;
     padding: var(--dcl-space-4);
-    border: 1px solid var(--dcl-brand-ruby);
+    border: 0.5px solid var(--dcl-brand-ruby);
     border-radius: var(--dcl-radius-xs);
     background: var(--dcl-feedback-error-subtle);
-    color: var(--dcl-neutrals-shadow);
-    font-weight: 700;
-    line-height: 10px;
+    color: var(--dcl-feedback-error);
     white-space: nowrap;
-  }
-
-  .discountValue {
-    color: var(--dcl-system-red-dark-1);
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
