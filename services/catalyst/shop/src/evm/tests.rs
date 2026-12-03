@@ -3284,12 +3284,17 @@ async fn a_refusal_of_a_send_the_node_holds_answers_its_hash() {
     if scratch_pool().await.is_none() {
         return;
     }
-    for fault in [RpcFault::RefuseASendTheNodeTook, RpcFault::AnswerAlreadyKnown] {
+    for fault in [
+        RpcFault::RefuseASendTheNodeTook,
+        RpcFault::AnswerAlreadyKnown,
+    ] {
         let ((status, body), sent, rows, hash) = relay_through(fault).await;
         assert_eq!(sent, 1, "the node holds the transaction");
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["ok"], true, "{body}");
-        let tx_hash = body["txHash"].as_str().expect("the answer carries the hash");
+        let tx_hash = body["txHash"]
+            .as_str()
+            .expect("the answer carries the hash");
         assert_eq!(rows, 1, "the reservation counts against the quota");
         assert_eq!(hash.as_deref(), Some(tx_hash), "the hash is recorded");
     }
@@ -5242,6 +5247,10 @@ async fn a_trial_relay_for_every_wallet_relays_a_strangers_meta_transaction() {
 #[derive(Default)]
 struct ScriptedChain {
     fail_nonce_reads: std::sync::atomic::AtomicU32,
+    /// The next this many `eth_estimateGas` calls answer an execution revert.
+    revert_estimates: std::sync::atomic::AtomicU32,
+    /// What `ownerOf` answers on any collection; unset, it reverts.
+    token_owner: Mutex<Option<Address>>,
     pass_sends: std::sync::atomic::AtomicU32,
     drop_sends: std::sync::atomic::AtomicU32,
     taken_nonces: std::sync::atomic::AtomicU32,
@@ -5298,7 +5307,14 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
         };
         match req.get("method").and_then(|m| m.as_str()).unwrap_or("") {
             "eth_chainId" => ok(json!("0x89")),
-            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_estimateGas" => {
+                if ScriptedChain::take(&chain.revert_estimates) {
+                    return Json(
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                    );
+                }
+                ok(json!("0x5208"))
+            }
             "eth_gasPrice" => ok(json!("0x3b9aca00")),
             "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
             "eth_getBlockByNumber" => ok(
@@ -5377,6 +5393,17 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                     "0x1"
                 };
                 ok(json!({ "status": status, "blockNumber": "0x10", "logs": logs }))
+            }
+            "eth_call" if chain.token_owner.lock().unwrap().is_some() => {
+                let data = req["params"][0]["data"].as_str().unwrap_or("");
+                let data = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
+                let owner = chain.token_owner.lock().unwrap().unwrap();
+                if data.starts_with(&<chain_abi::ownerOfCall as SolCall>::SELECTOR) {
+                    return ok(json!(format!("0x{:0>64}", hex::encode(owner))));
+                }
+                Json(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                )
             }
             _ => Json(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
@@ -7481,6 +7508,8 @@ async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
     pool.close().await;
     db.drop().await;
 }
+
+mod dead_reclaim;
 
 /// The economy state over a scripted chain with the escrow configured.
 async fn scripted_escrow_state(pool: &PgPool, chain: Arc<ScriptedChain>) -> SharedState {
