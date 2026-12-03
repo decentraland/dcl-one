@@ -1131,16 +1131,11 @@ impl MarketplaceState {
     pub fn polygon_index_rpc_url(&self) -> Option<String> {
         let net = chain_walk::ChainNet::Matic;
         let chain_id = self.settings.market.indexes.chain_id(net);
-        self.settings
-            .market
-            .trade_rpc_urls
-            .for_chain(chain_id)
-            .map(str::to_string)
-            .or_else(|| {
-                (self.settings.catalogue_chain(net) == Some(chain_id))
-                    .then(|| self.settings.polygon_rpc_url.clone())
-                    .flatten()
-            })
+        self.rpc_url_for(net, chain_id).or_else(|| {
+            (self.settings.catalogue_chain(net) == Some(chain_id))
+                .then(|| self.settings.polygon_rpc_url.clone())
+                .flatten()
+        })
     }
 
     fn rpc_url_for(&self, net: chain_walk::ChainNet, chain_id: i64) -> Option<String> {
