@@ -322,7 +322,6 @@ function glideFade(h: number): number {
 // Where the ballistic speed vb0 goes over a step of `h` under gravity `g` (G, or 0 without gravity): while it rises it
 // also fades with VERTICAL_DAMP_TIME, and from where it stops rising it falls freely. In closed form, split at that
 // point, so the result does not depend on the step length. Returns the speed at the end and the height moved.
-const ballistic = { v: 0, dy: 0 };
 function ballisticStep(vb0: number, g: number, h: number): { v: number, dy: number } {
   let v = vb0, dy = 0, t = 0;
   if (v > 0) {
@@ -335,9 +334,7 @@ function ballisticStep(vb0: number, g: number, h: number): { v: number, dy: numb
     v = t < top ? a * e - g * tau : 0;
   }
   const rest = h - t;
-  ballistic.dy = dy + v * rest - 0.5 * g * rest * rest;
-  ballistic.v = v - g * rest;
-  return ballistic;
+  return { v: v - g * rest, dy: dy + v * rest - 0.5 * g * rest * rest };
 }
 
 // The player's own vertical move over one step of the glide, in closed form. Updates s.vy and returns the height moved.
@@ -437,7 +434,9 @@ function applyJumpAndGravity(noGravity: boolean) {
   vstate.launched = false;
   vstate.airLaunched = false;
   // the steps up to the end of this frame run on the previous tick's keys
-  const replyVy = verticalTick(vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance);
+  const replyVy = verticalTick(
+    vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance, tickTime,
+  );
   // a push launch ends once the avatar no longer rises
   if (pushLaunched && vstate.vy + vstate.ve <= 0) pushLaunched = false;
   if (vstate.launched) {
@@ -466,16 +465,16 @@ function applyJumpAndGravity(noGravity: boolean) {
   velocity.y = replyVy;
 }
 
-// One tick of the vertical model: takes the engine's push, runs the steps over `time`, and returns the vertical speed to
-// reply. A push is added before the steps, so they carry it and the reply sends what they moved. On the ground a push
+// One tick of the vertical model: takes the engine's push, summed over the engine's frame `pushTime`, runs the steps over
+// `time`, and returns the vertical speed to reply. A push is added before the steps, so they carry it and the reply sends what they moved. On the ground a push
 // that does not launch the avatar (`pushLaunched`) is the ground's to stop, except on the tick a jump leaves the ground:
 // that tick takes it after its steps, and the reply sends it as it is.
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
-  noGravity: boolean, time: number,
+  noGravity: boolean, time: number, pushTime: number,
 ): number {
   const pushFirst = !onGround || pushLaunched;
-  if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, time);
+  if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, pushTime);
   else s.va = 0;
   vadvance(s, pressed, running, onGround, noGravity, time);
   let latePush = 0;
@@ -490,10 +489,11 @@ export function verticalTick(
 // Adds a tick's vertical push to the pushes' speed. On the ground, the ground stops the fall first, as the tick's ground
 // step would, so a pad launches the avatar alike whatever speed it landed at. The cap is on the rise the pushes give over
 // gravity's part, which a long airtime under a steady force grows.
-// The engine sums impulses and forces * frame into one push. Up to gravity `g` over the tick's `time`, an upward push
-// acts over the frame against gravity (s.va), as a force would, and only the rest arrives at once: a force that balances
-// gravity holds the speed at any frame rate, where arriving at once it would rise and fade a little on every tick.
-export function takePush(s: VState, push: number, onGround: boolean, g = 0, time = 0) {
+// The engine sums impulses and forces * frame into one push, over its frame `time`. Up to gravity `g` over that frame, an
+// upward push acts across the steps against gravity (s.va, the force it stands for), and only the rest arrives at once: a
+// force that balances gravity holds the speed at any frame rate, where arriving at once it would rise and fade a little
+// on every tick.
+function takePush(s: VState, push: number, onGround: boolean, g = 0, time = 0) {
   if (onGround && s.vy <= 0) {
     s.ve = Math.max(0, s.vg + s.ve);
     s.vg = 0;
@@ -507,7 +507,7 @@ export function takePush(s: VState, push: number, onGround: boolean, g = 0, time
 // that step, or over the frame when the step is shorter, so the engine integrates the model's height whatever the frame
 // length. A launch, and an air jump's hold and launch, are sent as they are. The pushes' travel over the step goes the
 // same way.
-export function replyVerticalSpeed(s: VState): number {
+function replyVerticalSpeed(s: VState): number {
   const step = Math.max(s.t - s.t0, frameTime);
   let vy = s.vy;
   const airJump = s.airLaunched || (s.airLaunchT !== NEVER && s.t < s.airLaunchT - EPS);

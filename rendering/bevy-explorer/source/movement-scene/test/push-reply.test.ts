@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { beginTick } from '../src/clock'
+import { beginTick, tickAdvance } from '../src/clock'
 import { PBAvatarLocomotionSettings } from '@dcl/sdk/ecs'
 import { GRAVITY, GLIDE_FALL_SPEED, MAX_SPEED, VERTICAL_DAMP_TIME } from '../src/constants'
 import { glidingFallingSpeed, initParameters } from '../src/parameters'
@@ -30,7 +30,7 @@ function fly(
     const onGround = landing !== undefined && i === 0
     beginTick(dt, dt)
     const p = push(i * dt, dt)
-    speed = verticalTick(s, p, onGround, onGround && p > G * dt, glide, false, false, dt)
+    speed = verticalTick(s, p, onGround, onGround && p > G * dt, glide, false, false, dt, dt)
     y += speed * dt
     top = Math.max(top, y)
   }
@@ -48,7 +48,7 @@ function jump(fps: number, push: (i: number, dt: number) => number, seconds: num
     beginTick(dt, dt)
     s.launched = false
     const p = push(i, dt)
-    const speed = verticalTick(s, p, ground, ground && p > G * dt, i >= 1, false, false, dt)
+    const speed = verticalTick(s, p, ground, ground && p > G * dt, i >= 1, false, false, dt, dt)
     if (s.launched) ground = false
     // the scene's tick makes a new press due on the next step
     if (i === 0) s.triggerT = s.t
@@ -95,6 +95,21 @@ test('a steady upward force up to g takes its share of gravity exactly at every 
   }
 })
 
+test('a force that balances gravity holds the avatar when the frames alternate in length', () => {
+  // The engine reports a force as force * its previous frame; the reply moves the avatar over the current frame.
+  initParameters(undefined, undefined)
+  const s: VState = initialVState()
+  const frames = [1 / 40, 1 / 90]
+  let y = 0, speed = 0
+  for (let i = 1; i <= 10 * 65; i++) {
+    const prev = frames[(i - 1) % 2], frame = frames[i % 2]
+    beginTick(prev, frame)
+    speed = verticalTick(s, G * prev, false, false, false, false, false, tickAdvance, prev)
+    y += speed * frame
+  }
+  assert.ok(Math.abs(y) < 1e-6 && Math.abs(speed) < 1e-6, `${y} m, ${speed} m/s`)
+})
+
 test('a steady upward force climbs at (F - g) * tau at every frame rate', () => {
   for (const fps of RATES) {
     close(fly(fps, (_, dt) => 20 * dt, 4).speed, (20 - G) * VERTICAL_DAMP_TIME, 0.005, `20 m/s² at ${fps} fps`)
@@ -122,7 +137,7 @@ test('a push weaker than gravity leaves a standing avatar on the ground', () => 
     const s: VState = initialVState()
     for (let i = 0; i < fps; i++) {
       beginTick(dt, dt)
-      assert.equal(verticalTick(s, 8 * dt, true, false, false, false, false, dt), 0, `8 m/s² at ${fps} fps, tick ${i}`)
+      assert.equal(verticalTick(s, 8 * dt, true, false, false, false, false, dt, dt), 0, `8 m/s² at ${fps} fps, tick ${i}`)
     }
   }
 })
