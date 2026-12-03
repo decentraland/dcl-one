@@ -1412,8 +1412,8 @@ fn ensure_prop(
     }
     let fresh = !spawned.scene_initialized;
     if fresh {
-        // a mesh is drawn only with its scene material, so the prop stays hidden and loading
-        // until every material it replaces is in, as a scene's glTF model is spawned again
+        // a mesh is drawn only with its scene material: until every material it replaces is in,
+        // the prop waits, hidden and loading, and is set up on a later frame
         let materials_loaded = params
             .scene_spawner
             .iter_instance_entities(instance)
