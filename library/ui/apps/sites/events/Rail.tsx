@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
+import { Button } from '../../../components/Button/Button'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
+import { useEventsCopy } from './locale'
 import styles from './Rail.module.css'
 
 // TODO(figma-ds): a minimal paged scroller. `../shared/Carousel` shows one looping slide at a time;
@@ -48,8 +51,8 @@ function useScrollPages<T extends HTMLElement = HTMLDivElement>(count: number) {
   return { ref, ...paging, sync, goTo }
 }
 
-/** One dot per page; the current one is marked for assistive technology. */
-function PageDots({
+/** One dot per page, named for the rail's section; the current one is marked for assistive technology. */
+function RailDots({
   pages,
   active,
   label,
@@ -60,32 +63,34 @@ function PageDots({
   label: string
   onSelect: (page: number) => void
 }) {
-  if (pages <= 1) return null
+  const { text } = useEventsCopy()
   return (
-    <div className={styles.dots} role="group" aria-label={`${label} pages`}>
-      {Array.from({ length: pages }, (_, page) => (
-        <button
-          key={page}
-          type="button"
-          className={styles.dot}
-          aria-label={`Page ${page + 1} of ${pages}`}
-          aria-current={page === active ? 'true' : undefined}
-          onClick={() => onSelect(page)}
-        />
-      ))}
-    </div>
+    <PaginationDots
+      className={styles.dots}
+      appearance="plain"
+      spacing="wide"
+      count={pages}
+      current={active}
+      onSelect={onSelect}
+      label={text('{section} pages', { section: label })}
+      pageLabel={(page, count) => text('Page {page} of {pages}', { page, pages: count })}
+    />
   )
 }
 
 /** A horizontal rail with previous and next controls from desktop and page dots below. */
 function Rail({
   label,
+  previousLabel = `Show previous ${label}`,
+  nextLabel = `Show next ${label}`,
   count,
   className,
   trackClassName,
   children
 }: {
   label: string
+  previousLabel?: string
+  nextLabel?: string
   count: number
   className?: string
   trackClassName?: string
@@ -96,32 +101,38 @@ function Rail({
     <div className={className}>
       <div className={styles.layer}>
         {active > 0 ? (
-          <button
-            type="button"
-            className={`${styles.chevron} ${styles.previous}`}
-            aria-label={`Show previous ${label}`}
-            onClick={() => goTo(active - 1)}
-          >
-            <GeneralLeftArrow size={24} aria-hidden="true" />
-          </button>
+          <div className={`${styles.chevron} ${styles.previous}`}>
+            <Button
+              variant="dark"
+              size="md"
+              iconOnly
+              aria-label={previousLabel}
+              onClick={() => goTo(active - 1)}
+            >
+              <GeneralLeftArrow className={styles.chevronIcon} size={24} aria-hidden="true" />
+            </Button>
+          </div>
         ) : null}
         <div ref={ref} className={`${styles.track} ${trackClassName ?? ''}`} onScroll={sync}>
           {children}
         </div>
         {active < pages - 1 ? (
-          <button
-            type="button"
-            className={`${styles.chevron} ${styles.next}`}
-            aria-label={`Show next ${label}`}
-            onClick={() => goTo(active + 1)}
-          >
-            <GeneralRightArrow size={24} aria-hidden="true" />
-          </button>
+          <div className={`${styles.chevron} ${styles.next}`}>
+            <Button
+              variant="dark"
+              size="md"
+              iconOnly
+              aria-label={nextLabel}
+              onClick={() => goTo(active + 1)}
+            >
+              <GeneralRightArrow className={styles.chevronIcon} size={24} aria-hidden="true" />
+            </Button>
+          </div>
         ) : null}
       </div>
-      <PageDots pages={pages} active={active} label={label} onSelect={goTo} />
+      <RailDots pages={pages} active={active} label={label} onSelect={goTo} />
     </div>
   )
 }
 
-export { PageDots, Rail, useScrollPages }
+export { Rail, RailDots, useScrollPages }

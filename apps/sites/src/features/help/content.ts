@@ -1,7 +1,6 @@
 export type HelpQuestion = { readonly question: string; readonly answer: string };
 
 export const HELP_COPY = {
-  pageTitle: "Decentraland - Help Center",
   title: "Help Center",
   description: "Browse through FAQs and Support Updates or use the contact options below to get help.",
   tabs: {
@@ -33,6 +32,7 @@ export const HELP_COPY = {
     subtitle: "Our support team is here to answer your questions!",
     button: "CHAT NOW",
     contactPrompt: "You can also reach support at",
+    emailButton: "Email support",
     supportEmail: "support@decentraland.org",
   },
 } as const;
@@ -79,7 +79,7 @@ export const HELP_FAQ: readonly HelpQuestion[] = [
   {
     question: "How do I take pictures in-world?",
     answer:
-      "Press C on your keyboard to open the Camera. A helpful guide with camera controls will appear on the bottom right of your screen. Your Gallery has space for up to 500 photos, from which you can easily share your images with a link or download them onto your computer. You can feature your favorite photos on your Decentraland Profile by toggling the 'Set as Public' option.",
+      "Press C on your keyboard to open the Camera. A helpful guide with camera controls will appear on the bottom right of your screen. Your Gallery has space for up to 1000 photos, from which you can easily share your images with a link or download them onto your computer. You can feature your favorite photos on your Decentraland Profile by toggling the 'Set as Public' option.",
   },
   {
     question: "How can I get involved in Decentraland governance?",

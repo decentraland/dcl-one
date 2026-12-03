@@ -14,6 +14,7 @@ use crate::checkout::calls::{
 use crate::checkout::claims::{
     BROKER_PENDING_TAKEOVER_SECS, BrokerPurchaseClaim, checkout_frozen, claim_broker_purchase,
 };
+use crate::checkout::recorded::{DEAD_CONFIRM_SECS, DEAD_RELEASE_MAX_AGE_DAYS};
 use crate::checkout::trade::{
     TradeDelivery, TradeExpectations, TradeIn, ValidatedTrade, build_trade_accept,
     transferred_token_id_from_logs, validate_trade,
@@ -26,6 +27,7 @@ use crate::evm::handlers::{idempotency_key, require_broadcast_enabled};
 use crate::evm::oracle::{UsdPeggedExpectation, fetch_mana_usd_rate};
 use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
 use crate::types::ASSET_TYPE_USD_PEGGED_MANA;
+use crate::types::chain_id_column;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,7 +123,7 @@ pub async fn buy(
         ))
     })?;
 
-    require_broadcast_enabled(&state, "broker buys")?;
+    require_broadcast_enabled(&state, "broker buys").await?;
 
     let Some(signer) = state.transaction.direct_signer() else {
         return Err(ApiError::RelayerUnavailable(
@@ -231,11 +233,16 @@ pub async fn buy(
             })?;
             build_primary(&contracts, collection, item_id, price_wei, relayer)
         }
-        PurchaseMode::Trade => build_trade_accept(validated_trade.as_ref().unwrap(), relayer),
+        PurchaseMode::Trade => build_trade_accept(
+            validated_trade
+                .as_ref()
+                .expect("trade mode always sets validated_trade or returns early"),
+            relayer,
+        ),
         _ => build_secondary(
             &contracts,
             collection,
-            token_id_for_secondary.unwrap(),
+            token_id_for_secondary.expect("secondary mode always parses tokenId or returns early"),
             price_wei,
         ),
     };
@@ -287,7 +294,7 @@ pub async fn buy(
             buyer_address: &buyer_hex,
             escrow_address: &escrow_hex,
             price_wei: &price_text,
-            chain_id: chain_id as i64,
+            chain_id: chain_id_column(chain_id)?,
             mode: mode.as_str(),
             trade_hashed_signature: trade_sig_hash.as_deref(),
             usd_amount_wei: usd_amount_text.as_deref(),
@@ -392,7 +399,7 @@ pub async fn approve_mana_collections(
         None => U256::MAX,
     };
 
-    require_broadcast_enabled(&state, "MANA approvals")?;
+    require_broadcast_enabled(&state, "MANA approvals").await?;
     let Some(signer) = state.transaction.direct_signer() else {
         return Err(ApiError::RelayerUnavailable(
             "MANA approve requires the direct JSON-RPC signer (set META_TX_BROADCAST_ENABLED=true with RELAYER_PRIVATE_KEY_FILE + RPC_ENDPOINT_POLYGON); nothing was broadcast.".into(),
@@ -599,7 +606,7 @@ fn trade_delivered_token_id(
 /// the forward transaction hash once the token is in escrow custody; the
 /// row's status decides the rest exactly as a repeated [`buy`] does.
 pub async fn resume(state: &SharedState, key: &str) -> Result<String, ApiError> {
-    require_broadcast_enabled(state, "broker buys")?;
+    require_broadcast_enabled(state, "broker buys").await?;
     let Some(signer) = state.transaction.direct_signer() else {
         return Err(ApiError::RelayerUnavailable(
             "resuming a broker buy requires the direct JSON-RPC signer".into(),
@@ -928,19 +935,12 @@ async fn mined_released(
     .await?
     .flatten();
     // a confirmed receipt anywhere in the list wins over an earlier revert
-    let mut reverted = None;
-    for hash in released.unwrap_or_default() {
-        let (outcome, _) = signer.fetch_receipt_once(&hash).await?;
-        if outcome != ReceiptOutcome::Pending {
-            tracing::error!(idempotency_key = %key, tx_hash = %hash, ?outcome, "a broker transaction released as dead has a receipt after all");
-        }
-        match outcome {
-            ReceiptOutcome::Confirmed => return Ok(Some((hash, outcome))),
-            ReceiptOutcome::Reverted if reverted.is_none() => reverted = Some((hash, outcome)),
-            _ => {}
-        }
-    }
-    Ok(reverted)
+    super::recorded::first_mined(
+        signer,
+        released.unwrap_or_default(),
+        &format!("broker buy {key}"),
+    )
+    .await
 }
 
 /// A forward released as dead that mined successfully after all delivered
@@ -1110,7 +1110,7 @@ pub(crate) async fn release_dead_buy(
     .bind(key)
     .bind(tx_hash)
     .bind(crate::evm::now())
-    .bind(DEAD_CONFIRM_SECS as f64)
+    .bind(f64::from(DEAD_CONFIRM_SECS))
     .execute(&state.pool)
     .await?;
     if released.rows_affected() > 0 {
@@ -1118,16 +1118,6 @@ pub(crate) async fn release_dead_buy(
     }
     Ok(released.rows_affected() > 0)
 }
-
-/// How long apart two dead looks at a recorded leg must be before it is
-/// released: one lookup can be wrong (a lagging load-balanced backend), two
-/// minutes apart agreeing are taken as final.
-const DEAD_CONFIRM_SECS: i64 = 600;
-
-/// The oldest claim a dead look may release. Nodes may prune the lookup
-/// index of old transactions, so for an older claim a missing receipt is
-/// not evidence: it is logged and left for manual reconciliation.
-const DEAD_RELEASE_MAX_AGE_DAYS: i64 = 7;
 
 /// Records a dead look at the recorded leg `tx_hash` and decides: `Ok` when
 /// an earlier look at least [`DEAD_CONFIRM_SECS`] ago agrees (release it);
@@ -1145,8 +1135,8 @@ async fn dead_look(state: &SharedState, key: &str, tx_hash: &str) -> Result<(), 
     .bind(key)
     .bind(tx_hash)
     .bind(now)
-    .bind(DEAD_CONFIRM_SECS as f64)
-    .bind(DEAD_RELEASE_MAX_AGE_DAYS as i32)
+    .bind(f64::from(DEAD_CONFIRM_SECS))
+    .bind(DEAD_RELEASE_MAX_AGE_DAYS)
     .fetch_optional(&state.pool)
     .await?;
     match looked {
@@ -1200,7 +1190,7 @@ pub(crate) async fn release_dead_forward(
     .bind(key)
     .bind(fwd_tx)
     .bind(crate::evm::now())
-    .bind(DEAD_CONFIRM_SECS as f64)
+    .bind(f64::from(DEAD_CONFIRM_SECS))
     .execute(&state.pool)
     .await?;
     if released.rows_affected() > 0 {
@@ -1221,7 +1211,7 @@ async fn release_stale_pending(state: &SharedState, key: &str) -> Result<bool, A
     )
     .bind(key)
     .bind(crate::evm::now())
-    .bind(BROKER_PENDING_TAKEOVER_SECS as f64)
+    .bind(f64::from(BROKER_PENDING_TAKEOVER_SECS))
     .execute(&state.pool)
     .await?;
     Ok(released.rows_affected() > 0)

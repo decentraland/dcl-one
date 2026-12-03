@@ -73,6 +73,7 @@ CREATE TABLE explore.place (
     highlighted     boolean NOT NULL DEFAULT false,
     raw             jsonb NOT NULL,
     fetched_at      timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    removal_admin_keys text[] NOT NULL DEFAULT '{}',
     world_name      text GENERATED ALWAYS AS (NULLIF(btrim(raw->>'world_name'), '')) STORED,
     world           boolean NOT NULL GENERATED ALWAYS AS (
         CASE lower(btrim(raw->>'world'))
@@ -149,6 +150,14 @@ CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
 -- list: the served owner is the document's, else the deployer's.
 CREATE INDEX place_owner_idx ON explore.place (LOWER(COALESCE(raw->>'owner', creator_address)));
+-- The creator filter of a list (query.rs CREATOR_FILTER_EXPRS), a BitmapOr
+-- over the three: the row's column (a derived place's deployer, a mirrored
+-- place's owner, else its creator), the creator a derived place's scene.json
+-- names, and a mirrored place's own creator_address. Without them each leg
+-- reads every row's document.
+CREATE INDEX place_creator_idx ON explore.place (LOWER(creator_address));
+CREATE INDEX place_metadata_creator_idx ON explore.place (LOWER(raw->>'metadata_creator'));
+CREATE INDEX place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
 
 -- The local leg: worlds this node serves itself. Plain world/world_name columns
 -- plus a CHECK, so an unnamed world is rejected at write time. Same column
@@ -169,6 +178,7 @@ CREATE TABLE explore.place_world_local (
     highlighted     boolean NOT NULL DEFAULT false,
     raw             jsonb NOT NULL,
     fetched_at      timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    removal_admin_keys text[] NOT NULL DEFAULT '{}',
     world_name      text,
     world           boolean NOT NULL DEFAULT false,
     description_plain text GENERATED ALWAYS AS (
@@ -219,6 +229,15 @@ CREATE INDEX place_world_owner_idx ON explore.place
 CREATE INDEX place_world_local_owner_idx ON explore.place_world_local
     (lower(COALESCE(raw->>'owner', creator_address))) WHERE world IS TRUE;
 
+-- A committed Worlds edit asks Places to refresh this world. One row per
+-- pending world, ordered by when the oldest unprocessed edit was queued.
+CREATE TABLE explore.world_place_updates (
+    world_name text PRIMARY KEY,
+    queued_at  timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+
+CREATE INDEX world_place_updates_oldest_idx ON explore.world_place_updates (queued_at, world_name);
+
 -- The read surface for every place/world query: the mirrored leg and the local leg.
 CREATE VIEW explore.place_indexed AS
     SELECT id, base_position, title, description, creator_address, content_rating,
@@ -268,8 +287,10 @@ CREATE TABLE explore.place_moderation (
 
 -- An operator's ranking of a catalogue row (src/explore/places/ranking.rs: the
 -- admin routes' ranking and ranking-exclusion, the destinations ranking
--- replace): `overlay` holds the raw keys decided (`ranking`: number or null,
--- `exclude_from_ranking`: boolean), merged into `raw` of the row in the same
+-- replace) and its highlight image (places::moderation, with a highlight):
+-- `overlay` holds the raw keys decided (`ranking`: number or null,
+-- `exclude_from_ranking`: boolean, `highlighted_image`: string or null to
+-- clear upstream's), merged into `raw` of the row in the same
 -- transaction and re-applied by the places mirror's upsert and the derive
 -- pass (`raw || overlay`). No FK to explore.place, as place_moderation. The
 -- PK serves the writer's upsert and the mirror's join.
@@ -279,7 +300,7 @@ CREATE TABLE explore.place_ranking (
     set_by     text NOT NULL,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT place_ranking_known_keys
-        CHECK (overlay <> '{}'::jsonb AND (overlay - 'ranking' - 'exclude_from_ranking') = '{}'::jsonb)
+        CHECK (overlay <> '{}'::jsonb AND (overlay - 'ranking' - 'exclude_from_ranking' - 'highlighted_image') = '{}'::jsonb)
 );
 
 -- A viewer's report of a place (src/explore/places/reports.rs): POST /api/report
@@ -364,6 +385,24 @@ CREATE TABLE explore.place_interaction_counts (
     like_score double precision,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT place_interaction_counts_nonnegative CHECK (favorites >= 0 AND likes >= 0 AND dislikes >= 0)
+);
+
+-- The distinct wallets this node's presence archive saw in each Genesis place
+-- over the last 30 days (presence.scene_occupancy, mapped to the enabled
+-- non-world place whose base position is the occupancy pointer, else to one
+-- whose positions hold it). Derived: the leased `place-visits` job
+-- (src/explore/places/visits.rs) recomputes the whole table hourly in one
+-- statement, so a place no longer seen, deleted or disabled drops out on the
+-- next pass. A row exists only for a place with at least one visitor. The read
+-- column `user_visits` (src/explore/places/rows.rs place_columns) answers the
+-- mirrored `user_visits`, else this count (one PK probe per row without a
+-- mirrored figure), else 0. No FK to explore.place: the mirror's sweep deletes
+-- places without touching this table.
+CREATE TABLE explore.place_visits (
+    place_id    text PRIMARY KEY,
+    visits_30d  integer NOT NULL,
+    computed_at timestamp without time zone NOT NULL,
+    CONSTRAINT place_visits_positive CHECK (visits_30d > 0)
 );
 
 -- ── events ─────────────────────────────────────────────────────────────────
@@ -1298,6 +1337,13 @@ CREATE TABLE explore.place_removal_pending (
     event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     place_id text NOT NULL,
     owner_address text,
+    admin_keys text[] NOT NULL DEFAULT '{}',
+    -- [admin, granter] pairs of the World scene admins this removal ends.
+    admin_grants jsonb NOT NULL DEFAULT '[]',
+    recipients text[] NOT NULL DEFAULT '{}',
+    recipients_resolved boolean NOT NULL DEFAULT false,
+    recipient_cursor integer NOT NULL DEFAULT 0 CHECK (recipient_cursor >= 0),
+    notify boolean NOT NULL DEFAULT true,
     world boolean NOT NULL,
     world_name text,
     base_position text NOT NULL,
@@ -1317,9 +1363,9 @@ CREATE TABLE explore.place_removal_state (
 
 -- Seed only when these objects are first created (schema_migrate's normal
 -- object seed rule), so an existing disabled catalogue is reconciled once.
-INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions)
+INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, notify)
 SELECT id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) ELSE raw->>'owner' END, world, world_name, base_position,
-       COALESCE(raw->'positions', jsonb_build_array(base_position))
+       COALESCE(raw->'positions', jsonb_build_array(base_position)), false
 FROM (
     SELECT DISTINCT ON (id) * FROM (
         SELECT id, creator_address, world, world_name, base_position, raw, disabled, 0 AS priority FROM explore.place_world_local
@@ -1339,13 +1385,15 @@ DECLARE
     was_removed boolean;
     now_removed boolean;
     effective_reason text;
+    event_admin_keys text[];
+    first_seen boolean;
 BEGIN
     place_key := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
     PERFORM pg_advisory_xact_lock(hashtext('explore.place-removal:' || place_key));
     SELECT p.* INTO snapshot FROM (
-        SELECT id, creator_address, world, world_name, base_position, raw, disabled, 0 AS priority FROM explore.place_world_local WHERE id = place_key
+        SELECT id, creator_address, world, world_name, base_position, raw, removal_admin_keys, disabled, 0 AS priority FROM explore.place_world_local WHERE id = place_key
         UNION ALL
-        SELECT id, creator_address, world, world_name, base_position, raw, disabled, 1 AS priority FROM explore.place WHERE id = place_key
+        SELECT id, creator_address, world, world_name, base_position, raw, removal_admin_keys, disabled, 1 AS priority FROM explore.place WHERE id = place_key
     ) p ORDER BY priority LIMIT 1;
     IF NOT FOUND THEN
         IF TG_OP <> 'DELETE' THEN RETURN NULL; END IF;
@@ -1357,11 +1405,31 @@ BEGIN
         now_removed := snapshot.disabled AND effective_reason IS DISTINCT FROM 'opt_out';
     END IF;
     INSERT INTO explore.place_removal_state (place_id, removed) VALUES (place_key, false) ON CONFLICT DO NOTHING;
+    -- A place first seen already disabled (an import or mirror catch-up adding a
+    -- row neither leg held) is historical, like the seed: cleaned, not notified.
+    -- A state row alone is no evidence: upgraded catalogues seed only disabled rows.
+    first_seen := FOUND AND TG_OP = 'INSERT' AND NOT EXISTS (
+        SELECT 1 FROM explore.place WHERE id = place_key AND TG_TABLE_NAME <> 'place'
+        UNION ALL
+        SELECT 1 FROM explore.place_world_local WHERE id = place_key AND TG_TABLE_NAME <> 'place_world_local');
     SELECT removed INTO was_removed FROM explore.place_removal_state WHERE place_id = place_key FOR UPDATE;
     IF now_removed AND NOT was_removed THEN
-        INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions)
+        event_admin_keys := ARRAY(SELECT DISTINCT unnest(snapshot.removal_admin_keys || CASE WHEN snapshot.world THEN ARRAY(SELECT identity::text FROM explore.world_scene_place WHERE world_name=lower(snapshot.world_name) AND active) ELSE '{}'::text[] END) ORDER BY 1);
+        -- Freeze Genesis admins with the event: a re-grant before maintenance
+        -- can replace added_at and erase the earlier grant's time evidence. World
+        -- admins need their granter's authority checked, so their exact scene
+        -- places (admin_keys) and each active admin with its original granter
+        -- (admin_grants) are frozen; maintenance checks those granters later.
+        -- Read through MVCC without taking admin locks after catalogue locks.
+        INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, admin_keys, admin_grants, recipients, notify)
         VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address) ELSE snapshot.raw->>'owner' END,
-            snapshot.world, snapshot.world_name, snapshot.base_position, COALESCE(snapshot.raw->'positions', jsonb_build_array(snapshot.base_position)));
+            snapshot.world, snapshot.world_name, snapshot.base_position, COALESCE(snapshot.raw->'positions', jsonb_build_array(snapshot.base_position)), event_admin_keys,
+            COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_array(lower(btrim(admin_address)), lower(btrim(added_by))))
+                      FROM social.scene_admins WHERE active AND snapshot.world AND place_id = ANY(event_admin_keys)), '[]'::jsonb),
+            ARRAY(SELECT DISTINCT lower(btrim(admin_address)) FROM social.scene_admins
+                  WHERE active AND lower(btrim(admin_address)) ~ '^0x[0-9a-f]{40}$'
+                    AND NOT snapshot.world AND place_id=snapshot.base_position ORDER BY 1),
+            NOT first_seen);
     END IF;
     UPDATE explore.place_removal_state SET removed = now_removed WHERE place_id = place_key AND removed IS DISTINCT FROM now_removed;
     IF NOT now_removed AND NOT EXISTS (SELECT 1 FROM explore.place WHERE id = place_key) AND NOT EXISTS (SELECT 1 FROM explore.place_world_local WHERE id = place_key) AND NOT EXISTS (SELECT 1 FROM explore.place_removal_pending WHERE place_id = place_key) THEN

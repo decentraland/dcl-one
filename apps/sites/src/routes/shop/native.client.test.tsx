@@ -2,9 +2,9 @@
 import { act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { shopFlags } from "@ui/shop/discovery/flags";
-import { primeRemoteFlags } from "@ui/shop/discovery/lib/remoteFlags";
-import type { ShopHost } from "@ui/shop/native-contract";
+import type { ShopHost } from "./native-contract";
+import { shopFlags } from "@dcl/one-ui/apps/shop/flags";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
 import { mountShop } from "./native.client";
 
@@ -37,7 +37,7 @@ describe("the native shop", () => {
     await act(async () => {
       mount = mountShop(container, host);
     });
-    expect(fetchMock).toHaveBeenCalledWith("/internal/dapps-flags?variants=1", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/internal/feature-flags?variants=1", expect.anything());
     expect(container.dataset.shopReady).toBeUndefined();
 
     await act(async () => answer(new Response(JSON.stringify({ "dapps-shop-creator-sales": true }))));

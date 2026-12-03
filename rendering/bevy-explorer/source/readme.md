@@ -65,13 +65,12 @@ just wasm     # builds the wasm into deploy/web/engine/pkg, then serves react-we
 
 With Nix, `nix develop .#wasm` from the repository root replaces the two installs: the shell carries the pinned nightly with the wasm target, `just`, `wasm-pack`, `wasm-bindgen` at the `Cargo.lock` version, `wasm-opt`, node, pnpm and protoc.
 
-`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web` and in `react-web/bridge-scene`, then `pnpm run dev`.
+`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web`, `react-web/bridge-scene` and `movement-scene`, then `pnpm run dev`, which starts both scenes' live previews beside vite (`react-web/vite.config.ts`; `BRIDGE_SCENE_PREVIEW=0` leaves them to you). The page runs the bridge scene's as its system scene and the movement scene's as its default portable; builds ship both scenes' exports instead, with no switch between them.
 
 Useful URLs once the dev server is up:
 
-- `http://localhost:5173/` — real engine + live bridge-scene preview on :8100
+- `http://localhost:5173/` — real engine + the live bridge-scene preview on :8100 and movement-scene preview on :8101
 - `http://localhost:5173/?mock=1` — full HUD on a fake bridge, **no engine build needed**
-- `http://localhost:5173/?bundled=1` — engine loads the exported static bridge scene, i.e. exactly what ships
 
 Requires a WebGPU-capable browser. Deployment topology (versioned CDN base, same-origin rules, COEP service worker) is documented in [`react-web/README.md`](react-web/README.md).
 
@@ -119,6 +118,7 @@ Doing it by hand instead of via `just`:
 cd react-web && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
 (cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 --filter @dcl/hashing build)
 corepack pnpm@12.21.0 run bundle:native && cd ..
+(cd movement-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 run export-native)
 cargo build --release --package dcl_deno_ipc     # scene runtime sidecar
 cargo build --release                            # decentra-bevy + decentra-bevy-cef
 cargo run --release
@@ -156,7 +156,9 @@ The launch parameters shared with the web build — realm, spawn parcel, ui scen
 
 ### Bevy variants (prototype)
 
-abgen can publish, per scene, wearable and emote entity, GPU-ready variants of its textures: KTX2 files holding BC7, BC1 or BC5 blocks, level 0 alone or with its mip chain, each level zstd-supercompressed. The explorer reads them from `--bevy-variants-url <url>` natively, `?bevyVariants=<url>` on web, or the `bevy_variants_url` field of the config file, and otherwise from abgen's CDN for the base domain (`https://abgen-cdn.decentraland.org`, or the `abgen_cdn` service's override). `off` in any of them turns variants off.
+abgen can publish, per scene, wearable and emote entity, GPU-ready variants of its textures: KTX2 files holding BC7, BC1 or BC5 blocks, level 0 alone or with its mip chain, each level zstd-supercompressed. The explorer reads them from a base url: `--bevy-variants-url <url>` natively or `?bevyVariants=<url>` on web, an `abgen_cdn` service override, the feature flag below, the `bevy_variants_url` field of the config file, or abgen's CDN for the base domain (`https://abgen-cdn.decentraland.org`), in the order the precedence paragraph gives. `off` in the launch option or the config field turns variants off.
+
+Precedence: `--bevy-variants-url` / `?bevyVariants=`, then an `abgen_cdn` service override (both launch options, which settle the base at launch), then the feature flag `explorer-bevy-variants-endpoint` (with `?ff=` applied on top), then the `bevy_variants_url` config field, then the CDN. Without a launch option the base settles once the session's flags are read: an enabled flag variant named `off` turns the variants off, one named `on` keeps the fallback (the config field, else the CDN), and any other names the base as a `string` payload, taken only when it is an `https` url on a Decentraland host, on the default port, with no userinfo, query or fragment. When the flag is disabled, unreadable or names nothing usable, the fallback serves. The base settles once and does not change during the session. Until it settles, manifests are requested but not fetched, a file waits for its manifest, and far and near LODs wait; the manifest deadline counts from the request, or from the base settling if that came later. The flags read is bounded, so a file waits at most that read plus the deadline. `?ff=bevy-variants-endpoint:off` tests the off route in one session.
 
 With a base url:
 
@@ -168,7 +170,7 @@ With a base url:
 - When a `.glb` file has a `glb` variant and the GPU supports BC textures, the file is read from `{base}/{path}` and cached as served; on web the service sends its Brotli copy, when there is one, to a browser that accepts it. Its embedded images are BC KTX2 files of the texture variants' format. The reader checks only that the file starts with the GLB magic and hands it to the glTF loader as it is. The loader decodes each embedded KTX2 through the same KTX2 transcoder as a texture variant, which unwraps it to a DDS as above, so textures stay BC in memory, sRGB or linear as each material uses them. Images left in their own format (PNG, JPEG) load as usual. A KTX2 that does not unwrap fails the GLB's load, and a GLB that fails to load from the variant is reloaded from the original. The asset keeps its original path.
 - Any failure falls back to the original for that file: no variant of a supported class, a failed fetch, a KTX2 that does not unwrap, or an image or GLB that fails to load from the variant. A failed variant is not tried again that session, and its cached copy is dropped. Five consecutive failed requests to the service turn variants off for the session.
 - Image processing skips assets loaded from a variant, so their bytes are never re-encoded or written over the original's cache entry.
-- The runtime debug panel's "Optimized variants" section, and the `/bevy_variants` console command, show the base url, the formats taken, each scene's manifest state, how many variants were served in all and per format, and fallbacks per format and recent ones with their reasons.
+- The runtime debug panel's "Optimized variants" section, and the `/bevy_variants` console command, show the base url, what set it (a launch option, an `abgen_cdn` override, or the endpoint flag and its variant with the fallback's source), whether it is waiting for the flag, the formats taken, each scene's manifest state, how many variants were served in all and per format, and fallbacks per format and recent ones with their reasons.
 
 On web, a link that sets `?bevyVariants=` to a host outside Decentraland's own deployments stops on the launch gate, as `?contentServer=` does. The variants service decides what those scenes look like. On web the service must also send CORS headers for the explorer's origin.
 
@@ -221,8 +223,8 @@ Console commands:
 
 A scene loaded as a portable experience whose scene.json also declares
 `isPortableExperience: true` can place map pins (`MapPin`); no other scene's pins are read. The
-HUD follows them through `getMapPinsStream` (`MapPinInfo`: the parcel, the title cut to 100
-characters, and an icon url resolved from a file of the scene's content) and draws them
+HUD follows them through `getMapPinsStream` (`MapPinInfo`: the parcel and the title cut to 100
+characters) and draws them, each as the default quest pin,
 on the full map and the minimap under the Layers panel's Quest Mini-Games switch.
 `/map_pins_state` (the debug panel's Map pins section) reports the scenes read, the pins read and
 ignored, and the list last sent to the HUD.
@@ -251,10 +253,20 @@ The console (`/help` lists it; `window.engine_console_command` in the app frame 
 client's agent surface, the same in every build: end-to-end tests and people's own agents drive the
 deployed clients through it, the HUD included, so nothing outside the client rebuilds the plumbing.
 Replies are JSON where the command says so; a failed command rejects (web) or answers `ok: false`
-(loopback), with no marker in the text. Arguments split on whitespace.
+(loopback), with no marker in the text. Arguments split on whitespace, and a double-quoted run is
+one argument (`/chat nearby "two words"`), in the chat input as over a transport; a command that
+takes JSON takes the rest of the line, split on whitespace alone. A reply with a screen position carries `screen` (`width`, `height` in logical pixels, `scale`);
+the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.md) has the rules
+(quoting, normalized coordinates).
 
 - State: `/world_state` (`inWorld`, `arrivals`, which grows on every return to the world, so a wait
   after a teleport reads it first; `keyboardClaimed`, true while a text field holds the keys),
+  `/teleport_state` (`pending`, the spawn point a landing under way looks for by name, and `last`:
+  the `name` the last such landing looked for and `found`, whether its scene had it;
+  `/teleport <x> <y> [realm] --spawn <name>` asks for such a landing),
+  `/scene_loading_state` (scenes by loading stage and `firstRing`: the latest arrival whose
+  first ring, the player's scene and every scene within one parcel, has been ready, with
+  `sinceReadyMs`),
   `/avatar_state [all|<address>]`, `/chat_history [count]`
   (Nearby only, as received: blocks and scene bans are not applied), `/dm_history <address|community:<id>> [count]` (a DM partner's or a community's
   stored lines), `/community_state` (community chat's router, channels and counters),
@@ -269,6 +281,14 @@ Replies are JSON where the command says so; a failed command rejects (web) or an
   showing that message; replies with nothing), `/nametag_official <address> [bool]` (reads or
   sets, for the session, whether a wallet's nametag carries the official badge; replies with
   `address` and `official`),
+  `/reaction_state` (the situational reactions: whether they show in the `world` and on the
+  `screenLane`, the `picked`, `outbox`, `refusedPicks`, `sent`, `received`, `queued`, `played`
+  and `streamed` counts, the `subscribers` streams, the `particles` alive, drawn and waiting for
+  glyphs, the glyph `atlas` page size, and those `dropped` by cause),
+  `/reaction_simulate <local|nearest|address> <emoji> [count]` (takes a message of reactions as if
+  that player had sent it, on this client only; replies with the `target` taken and the emoji's
+  wire `index`), `/reaction_atlas_rebuild` (has the reactions' glyph atlas rebuilt at its next
+  upkeep; replies with nothing),
   `/voice_state` (the nearby mic, with `sceneBlocked` while the scene the player stands in turns
   nearby voice off or its room refused the player as banned, asking again every 15 seconds; the
   nearby voice rooms and, as `call`, the private call or community stream the player is in:
@@ -281,17 +301,33 @@ Replies are JSON where the command says so; a failed command rejects (web) or an
   scene moderation lists; Nearby chat and reactions from an address the scene room bans are
   dropped, and nearby voice is not subscribed from an address blocked either way or banned by the
   connected scene room, while calls still carry it; `/ban_block_refresh` re-checks the platform
-  ban), `/entity_screen_position <entity>
-  [--bounds]`, `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
+  ban), `/scene_topics` (scene-room routing, topic traffic, rejection and CRDT-filter counters,
+  plus the binary payload limit), `/item_purchase_state` (the scene item purchase request in
+  flight and how the last one ended; `/item_purchase_cancel` drops the one in flight),
+  `/explorer_ui_state` (the menu page the HUD reports, the scene request waiting for it, the
+  page a scene opened and the last verdict of `openExplorerUi`),
+  `/home_state` (the signed-in account's home and the home that applies at startup;
+  `/home_clear` takes that account's home back), `/entity_screen_position <entity>
+  [--bounds]` (pixels, `normalized` and `screen`), `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
   close it) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
   names why), plus the older `/player_position`, `/get_user_data`, `/connected_players`, `/time`
   and the scene commands.
+- Frames: `/screenshot` alone replies the frame as raw base64 PNG at full size; with
+  `--max-width N` (64 to 1920), `--jpg` or `--world-only` (no HUD or scene window UI) it replies
+  JSON with the base64 `image` and a `caption` naming the size, the `screen` and frame it was
+  scaled from, the parcel and any wait for a camera transition. `/screenshot --count N
+  [--interval-seconds S] [--max-width N] [--jpg] [--world-only] [--dir <path>]` captures frames
+  at a true interval and replies their paths, scene ticks and `late` frames, never images: files
+  natively, memory on the web (`/screenshot --frame <path>` reads one). Both wait for a camera
+  transition and refuse while another capture runs, naming it; `/screenshot --state` reads that
+  gate.
 - Social: `/block_user <address>` and `/unblock_user <address>` block and unblock through the
   social service, as the passport does.
-- Chat: `/chat <channel> <word>`, `/dm <address> <message>`, `/community_chat <id> <message>`
-  and `/react <channel> <message id> <emoji>` send as the HUD does; `/community_channels [add
-  <id>|remove <id>|clear]` lists or edits the community channels the engine listens to, which
-  the HUD sets from the user's communities (the engine drops community messages on any other).
+- Chat: `/chat <channel> <word>`, `/dm <address> <message>`, `/community_chat <id> <message>`,
+  `/react <channel> <message id> <emoji>` and `/reaction_send <emoji>` send as the HUD does;
+  `/community_channels [add <id>|remove <id>|clear]` lists or edits the community channels the
+  engine listens to, which the HUD sets from the user's communities (the engine drops community
+  messages on any other).
 - Voice chat, as the HUD's buttons do it and through the same refusals: `/voice call <address>`
   rings a user, `/voice accept` and `/voice reject` answer a ringing call, `/voice end` hangs up
   or leaves a stream, `/voice start|join <community id>` opens or joins a stream, `/voice close`
@@ -302,19 +338,23 @@ Replies are JSON where the command says so; a failed command rejects (web) or an
 - Saved mutes for nearby voice: `/nearby_mute on|off <address>` mutes or unmutes a wallet, as the
   profile menu's Hush and Hear do, and `/nearby_mutes` reports the account's list. The debug
   panel's "Nearby voice mutes" section shows it and binds both.
-- In development builds the lower-right bug button toggles the debug panel. In all builds,
-  open **Sidebar settings (•••) → Debug panel** or type `/debug` in chat. Search by
+- Start the desktop client with `--debug-panel` or add `debugPanel=1` to the web page query
+  to show the lower-right bug button. In all builds, open **Sidebar settings (•••) → Debug panel**
+  or type `/debug` in chat. Search by
   section or control, or enter `/debug Performance` directly. Expanded sections refresh
   about once per second. `/debug help` lists the available sections. Engine plugins
-  advertise their queries, fields and controls through `/debug_panel`. The HUD offers session actions
-  and checks `/debug_panel --dev-build` for the engine's compile-time development flag.
+  advertise their queries, fields and controls through `/debug_panel`. The HUD also offers session actions.
   Use the panel to inspect a scene, compare frame and memory measurements, diagnose
   room and media connections, and exercise supported controls. Availability depends
   on the build, platform and preview mode. `/performance_state` reports the effective
   frame-rate target and session override, the sampling status, the latest 15 s performance
   snapshot and the frame-time breakdown independently of the panel; `/debug_memory`, and in a
   `performance-profiler` build `/render_state` and `/profile_top`, the rest
-  ([profiling](../docs/guidelines/profiling.md)).
+  ([profiling](../docs/guidelines/profiling.md)). On the web, `/scene_loop_state` reports the
+  scene loop's scheduling (mode, the last loop's deadline source and budget, the frame tail's
+  reserve, the waits' lateness and the scenes whose relays wake) and `/scene_loop_mode
+  <both|relay|deadline|legacy>` switches its mode without a reload
+  ([scheduling](../docs/guidelines/scheduling.md)).
 - The HUD, by role and accessible name (`library/explorer-core/lib/hudAutomation.ts`): `/hud_list [role]`,
   `/hud_read`, `/hud_click`, `/hud_fill` (`{"name", "text"}`), `/hud_wait` (`"state"`: `visible`,
   `hidden`, `enabled`, `actionable`, `ready`; `"timeout"` ms). A selector is the name or JSON
@@ -329,7 +369,8 @@ Replies are JSON where the command says so; a failed command rejects (web) or an
   that keeps its start page. `/hud_logout` signs the HUD out, the engine with it, so `/hud_login`
   can sign in again; the engine's `/logout` leaves the HUD signed in.
 - Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names) and
-  `/click_at <x> <y> [--button left|right|middle]`. Natively these and the HUD commands go through
+  `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
+  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
   them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
@@ -340,12 +381,29 @@ Replies are JSON where the command says so; a failed command rejects (web) or an
   entity by id through the pointer pipeline, on native and web alike, and answer with the hit, the
   hover entries, the scene's pointer events and a diagnosis (`docs/guidelines/running.md`). A hover
   lasts at most 1800 frames (`--frames`) and is never cut short by `--timeout-frames`.
+- Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
+  answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
+  frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,
+  `settleMs`), or with `settled:false` and a `warning` naming what it waited for. A teleport
+  waits for the player to land first and adds `arrived`, `sceneReady`, `sceneHash`; on a parcel
+  with no scene, or one whose scene refuses the player, it settles on landing; a reload
+  waits for the new instance of the scene and adds `reloaded` and a `hint`.
+  `/scene_loading_state` reads the parcel scene under the player (`playerParcel`, `outOfWorld`,
+  `sceneHash`, `stage`, `state`, `blockedBy`, `isReady`) beside its counts of every scene by load
+  stage.
 - Raycasts: `/raycast_stats` (the capped tier's `budgetMs`, `ran`, `deferred`, `spentMs` and the
   uncapped tier's `uncappedRan`, `uncappedSpentMs`) and `/raycast_budget [ms|auto]` (override the
   capped budget, a tenth of the target frame, from 0 to 10 ms). On the web, these and the two pointer commands go
   to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`
   and `/click_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
   has the options, replies and diagnoses.
+- Scene animations: `/scene_animations` (the `models` that animate and how many are
+  `withAnimator`; the clips `playing`, `stopped` by their scene and `finished`; `finishReports`,
+  the finished clips reported to scenes; and up to 32 `clips`, each with its `scene` (the base
+  parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
+  `looping`).
+- Movement: `/movement_state` reads the locomotion settings, the last movement step and the
+  height over the ground.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
@@ -377,6 +435,13 @@ its modifier on every event until its `up`. The page waits 10 s for the answer, 
 command. Nothing else about the runner is part of the contract; `local-harness/web-driver/README.md`
 documents that runner (Node 24 and Chrome, no dependency), and the end-to-end suite in
 `apps/bevy-explorer/e2e` builds on it.
+
+**Driving a local scene by hand or by agent.** `pnpm run drive --scene <dir> [--position x,y]
+< commands.txt` in `apps/bevy-explorer/e2e` serves the web app and a loopback realm holding the
+built scene folders, boots a guest at the parcel (the first scene's base parcel by default), runs
+each console line read from stdin and prints one `{line, ok, reply, ms}` JSON line per command;
+it keeps the last frame as `final.png` when stdin closes. The e2e README's "Drive a scene by hand
+or by agent" has the flags.
 
 ## CI and release channels
 

@@ -1,5 +1,5 @@
 // Home copy from decentraland/sites at dd905b2a98d3450d73c8f8c562881ad45ff3c83c.
-import type { SitesLocale } from "@ui/web/frames/sites-locale";
+import type { SitesLocale } from "@dcl/one-ui";
 
 const en = {
   hero: {
@@ -23,6 +23,12 @@ const en = {
     view_all: "View All",
     by: "by",
     jumpIn: "Jump in",
+    started: "Started {elapsed}",
+    startedNow: "Just started",
+    attendees: "Event attendees",
+    copyLink: "Copy event link",
+    copied: "Copied",
+    copyFailed: "Could not copy the event link",
   },
   media: {
     play: "Play",
@@ -35,12 +41,6 @@ const en = {
     next: "Next slide",
     goTo: "Go to slide",
     position: "Slide {current} of {total}",
-  },
-  account: {
-    userId: "User ID",
-    copyUserId: "Copy user ID",
-    userIdCopied: "User ID copied",
-    copyUserIdError: "Could not copy user ID",
   },
   download: {
     forPlatform: "DOWNLOAD FOR",
@@ -75,6 +75,12 @@ export const homeCopy = {
       view_all: "Ver todo",
       by: "por",
       jumpIn: "Entrar",
+      started: "Empezó {elapsed}",
+      startedNow: "Acaba de empezar",
+      attendees: "Asistentes al evento",
+      copyLink: "Copiar enlace del evento",
+      copied: "Copiado",
+      copyFailed: "No se pudo copiar el enlace",
     },
     media: {
       play: "Reproducir",
@@ -87,12 +93,6 @@ export const homeCopy = {
       next: "Diapositiva siguiente",
       goTo: "Ir a la diapositiva",
       position: "Diapositiva {current} de {total}",
-    },
-    account: {
-      userId: "ID de usuario",
-      copyUserId: "Copiar ID de usuario",
-      userIdCopied: "ID de usuario copiado",
-      copyUserIdError: "No se pudo copiar el ID de usuario",
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
@@ -122,6 +122,12 @@ export const homeCopy = {
       view_all: "Voir tout",
       by: "par",
       jumpIn: "Rejoindre",
+      started: "A commencé {elapsed}",
+      startedNow: "Vient de commencer",
+      attendees: "Participants à l’événement",
+      copyLink: "Copier le lien de l’événement",
+      copied: "Copié",
+      copyFailed: "Impossible de copier le lien",
     },
     media: {
       play: "Lire",
@@ -134,12 +140,6 @@ export const homeCopy = {
       next: "Diapositive suivante",
       goTo: "Aller à la diapositive",
       position: "Diapositive {current} sur {total}",
-    },
-    account: {
-      userId: "Identifiant utilisateur",
-      copyUserId: "Copier l’identifiant utilisateur",
-      userIdCopied: "Identifiant utilisateur copié",
-      copyUserIdError: "Impossible de copier l’identifiant utilisateur",
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
@@ -169,6 +169,12 @@ export const homeCopy = {
       view_all: "查看全部",
       by: "作者",
       jumpIn: "进入",
+      started: "{elapsed}开始",
+      startedNow: "刚刚开始",
+      attendees: "活动参与者",
+      copyLink: "复制活动链接",
+      copied: "已复制",
+      copyFailed: "无法复制链接",
     },
     media: {
       play: "播放",
@@ -181,12 +187,6 @@ export const homeCopy = {
       next: "下一张",
       goTo: "前往幻灯片",
       position: "第 {current} 张，共 {total} 张",
-    },
-    account: {
-      userId: "用户 ID",
-      copyUserId: "复制用户 ID",
-      userIdCopied: "已复制用户 ID",
-      copyUserIdError: "无法复制用户 ID",
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
@@ -216,6 +216,12 @@ export const homeCopy = {
       view_all: "모두 보기",
       by: "제작자",
       jumpIn: "입장",
+      started: "{elapsed} 시작",
+      startedNow: "방금 시작",
+      attendees: "이벤트 참가자",
+      copyLink: "이벤트 링크 복사",
+      copied: "복사됨",
+      copyFailed: "링크를 복사할 수 없습니다",
     },
     media: {
       play: "재생",
@@ -228,12 +234,6 @@ export const homeCopy = {
       next: "다음 슬라이드",
       goTo: "슬라이드로 이동",
       position: "슬라이드 {current}/{total}",
-    },
-    account: {
-      userId: "사용자 ID",
-      copyUserId: "사용자 ID 복사",
-      userIdCopied: "사용자 ID를 복사했습니다",
-      copyUserIdError: "사용자 ID를 복사할 수 없습니다",
     },
     download: {
       forPlatform: "DOWNLOAD FOR",
@@ -263,6 +263,12 @@ export const homeCopy = {
       view_all: "すべて見る",
       by: "作成者",
       jumpIn: "参加する",
+      started: "{elapsed}に開始",
+      startedNow: "開始したばかり",
+      attendees: "イベント参加者",
+      copyLink: "イベントのリンクをコピー",
+      copied: "コピーしました",
+      copyFailed: "リンクをコピーできませんでした",
     },
     media: {
       play: "再生",
@@ -276,12 +282,6 @@ export const homeCopy = {
       goTo: "スライドへ移動",
       position: "全 {total} 枚中 {current} 枚目",
     },
-    account: {
-      userId: "ユーザーID",
-      copyUserId: "ユーザーIDをコピー",
-      userIdCopied: "ユーザーIDをコピーしました",
-      copyUserIdError: "ユーザーIDをコピーできませんでした",
-    },
     download: {
       forPlatform: "DOWNLOAD FOR",
       onStore: "DOWNLOAD ON",
@@ -289,3 +289,24 @@ export const homeCopy = {
     },
   },
 } satisfies Record<SitesLocale, HomeCopy>;
+
+export function formatHomeStarted(locale: SitesLocale, minutes: number): string {
+  const { started, startedNow } = homeCopy[locale].whatsOn;
+  if (minutes === 0) return startedNow;
+  const relative = new Intl.RelativeTimeFormat(locale, { style: "short" });
+  let elapsed: string;
+  if (minutes >= 1_440) elapsed = relative.format(-Math.floor(minutes / 1_440), "day");
+  else if (minutes >= 60) elapsed = relative.format(-Math.floor(minutes / 60), "hour");
+  else elapsed = relative.format(-minutes, "minute");
+  return started.replace("{elapsed}", elapsed);
+}
+
+export function homeLiveActivity(locale: SitesLocale) {
+  const { attendees, copyLink, copied, copyFailed } = homeCopy[locale].whatsOn;
+  return {
+    attendees,
+    copyLink: (title: string) => `${copyLink}: ${title}`,
+    copied,
+    copyFailed,
+  };
+}

@@ -6,6 +6,8 @@
 //!   with one line, the single-route messages);
 //! - `POST /credits/authorize/batch`: one credit for a whole settlement
 //!   group, its lines echoed in request order;
+//! - `POST /credits/authorize-publication`: a collection's publication fee
+//!   (`handlers::publication`);
 //! - `POST /credits/authorize/cancel`: retire the signer's pledges by salt;
 //!   the answer is upstream's `{released, retired, spendableAtSeconds}`, the
 //!   money rejoins the balance only when the CreditUsed index has read the
@@ -22,7 +24,9 @@
 //! that names its purchase (`operationId`, a UUID the client keeps with it) is
 //! keyed by the signer and that id instead, so a retry signed again (a new
 //! timestamp, after a restart) still replays the same credit; the same id with
-//! other lines is refused (409) without a pledge.
+//! other lines is refused (409) without a pledge. A line's Credits part
+//! (`creditsCents`) is hashed with its whole quote, so the same id with
+//! another part is refused the same way.
 
 use axum::Json;
 use axum::extract::{OriginalUri, State};
@@ -98,6 +102,13 @@ fn hash_lines(h: &mut Sha256, lines: &[ValidatedLine]) {
             h.update(field.unwrap_or_default().as_bytes());
             h.update([0x1e]);
         }
+        // A Credits part is hashed beside the whole quote above, so another
+        // part is another request; a line without one keeps its earlier bytes.
+        if let Some(leg) = line.credits_cents {
+            h.update(b"creditsCents:");
+            h.update(leg.to_string().as_bytes());
+            h.update([0x1e]);
+        }
     }
 }
 
@@ -114,11 +125,11 @@ pub(crate) fn derive_idempotency_key(
     format!("authz:{}", hex::encode(h.finalize()))
 }
 
-fn body_json(body: &[u8]) -> Value {
+pub(super) fn body_json(body: &[u8]) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Object(Default::default()))
 }
 
-fn refuse(e: AuthorizeError, single: bool) -> Response {
+pub(super) fn refuse(e: AuthorizeError, single: bool) -> Response {
     let (status, body) = e.wire(single);
     let mut response = (
         axum::http::StatusCode::from_u16(status)
@@ -198,9 +209,14 @@ async fn run(
             (derive_idempotency_key(signer, &lines, auth_ts), None)
         }
     };
+    let metadata = crate::shared::signed_fetch::header_str(
+        headers,
+        crate::shared::signed_fetch::AUTH_METADATA_HEADER,
+    );
     match batch::authorize_group(
         state,
         signer,
+        metadata,
         &lines,
         source,
         &key,
@@ -408,6 +424,14 @@ mod tests {
             contract_address: None,
             item_id: None,
             registered_name: None,
+            credits_cents: None,
+        }
+    }
+
+    fn part(cents: i64, trade: Option<&str>, leg: i64) -> ValidatedLine {
+        ValidatedLine {
+            credits_cents: Some(leg),
+            ..line(cents, trade)
         }
     }
 
@@ -655,5 +679,40 @@ mod tests {
             derive_request_digest(&[line(500, Some("t1")), line(1, None)])
         );
         assert_eq!(derive_request_digest(&lines).len(), 64);
+    }
+
+    #[test]
+    fn a_credits_part_is_part_of_the_key_and_of_what_an_operation_binds() {
+        let whole = [line(500, Some("t1"))];
+        let part_100 = [part(500, Some("t1"), 100)];
+        let part_200 = [part(500, Some("t1"), 200)];
+        assert_ne!(
+            derive_request_digest(&whole),
+            derive_request_digest(&part_100),
+            "a Credits part is another request than the whole price"
+        );
+        assert_ne!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&part_200),
+            "the same operation with another part is told apart"
+        );
+        assert_eq!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&[part(500, Some("t1"), 100)])
+        );
+        assert_ne!(
+            derive_request_digest(&part_100),
+            derive_request_digest(&[part(510, Some("t1"), 100)]),
+            "the whole quote stays in the hash beside the part"
+        );
+        let ts = "1690000000000";
+        assert_ne!(
+            derive_idempotency_key("0xabc", &whole, ts),
+            derive_idempotency_key("0xabc", &part_100, ts)
+        );
+        assert_ne!(
+            derive_idempotency_key("0xabc", &part_100, ts),
+            derive_idempotency_key("0xabc", &part_200, ts)
+        );
     }
 }

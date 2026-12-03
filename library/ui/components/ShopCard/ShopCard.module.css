@@ -86,6 +86,10 @@
     opacity: 1;
   }
 
+  .card[data-disabled] {
+    opacity: 0.5;
+  }
+
   /* The whole card opens or selects for the pointer; the name (the keyboard's and assistive
      technology's control), the badges and the actions sit above it. */
   .hit {
@@ -200,6 +204,9 @@
     height: 16px;
   }
 
+  /* The design system's discount-badge: a flame and the cut in label/tag, Feedback/Error on its
+     subtle fill with a hairline of the brand's ruby, 18px high, 6px over the thumbnail's bottom left.
+     The 0.5px hairline has no token. */
   .discount {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
 
@@ -207,10 +214,17 @@
     z-index: 3;
     bottom: 6px;
     left: 6px;
-    padding: 2px 6px;
-    border-radius: var(--dcl-radius-sm);
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    height: 18px;
+    padding: var(--dcl-space-4);
+    border: 0.5px solid var(--dcl-brand-ruby);
+    border-radius: var(--dcl-radius-xs);
     background: var(--dcl-feedback-error-subtle);
-    color: var(--dcl-brand-ruby);
+    color: var(--dcl-feedback-error);
+    white-space: nowrap;
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
@@ -335,6 +349,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .unavailablePrice {
+    color: var(--dcl-neutrals-gray);
+    font-weight: 400;
+  }
+
   .price > span {
     display: inline-flex;
     align-items: center;
@@ -428,6 +447,51 @@
   .catalogue .creator,
   .catalogue .meta {
     transition: opacity 200ms ease-in-out;
+  }
+
+  .compactAction {
+    display: none;
+  }
+
+  @media (max-width: 720px) {
+    .catalogue[data-compact] .info {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: var(--dcl-space-8);
+      align-content: start;
+    }
+
+    .catalogue[data-compact] .info > * {
+      grid-column: 1 / -1;
+    }
+
+    .catalogue[data-compact] .creator {
+      opacity: 1;
+    }
+
+    .catalogue[data-compact] .meta {
+      grid-column: 1;
+      opacity: 1;
+    }
+
+    .catalogue[data-compact] .price {
+      margin: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .catalogue[data-compact] .tags,
+    .catalogue[data-compact] .actions {
+      display: none;
+    }
+
+    .catalogue[data-compact] .compactAction {
+      position: relative;
+      z-index: 2;
+      display: inline-flex;
+      grid-column: 2;
+      align-self: end;
+    }
   }
 
   @media (hover: none) {
@@ -528,6 +592,42 @@
     height: 14px;
   }
 
+  /* Web catalogue cards reserve a fixed minimum height as their grid columns change width. */
+  .skeletonCatalogue {
+    min-height: 300px;
+  }
+
+  .skeletonCatalogue .skeletonTile {
+    flex: 1;
+    min-height: 0;
+    aspect-ratio: auto;
+  }
+
+  .skeletonCatalogue .skeletonInfo {
+    flex: 0 0 112px;
+    min-height: 0;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .skeletonCatalogue .skeletonBar:not(.skeletonBarShort) {
+    width: 100%;
+  }
+
+  .skeletonCatalogue .skeletonBarShort {
+    max-width: 75%;
+  }
+
+  @media (max-width: 720px) {
+    .skeletonCatalogue {
+      min-height: 250px;
+    }
+
+    .skeletonCatalogue .skeletonInfo {
+      flex-basis: 114px;
+    }
+  }
+
   @keyframes shop-card-sweep {
     from {
       background-position-x: 100%;
@@ -557,5 +657,74 @@
     .catalogue .actions {
       transform: none;
     }
+  }
+
+  .favoriteSlot {
+    position: absolute;
+    top: 4.75px;
+    right: 4.75px;
+    z-index: 4;
+  }
+  .favorite {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--dcl-neutrals-white) 85%, transparent);
+    color: var(--dcl-neutrals-onix);
+    font-family: inherit;
+    cursor: pointer;
+    transition:
+      opacity 140ms ease,
+      transform 140ms ease,
+      background 140ms ease;
+  }
+  .favorite[data-count] {
+    padding: 0 7px 0 5px;
+  }
+  .favorite[data-on] svg {
+    color: var(--dcl-brand-ruby);
+  }
+  .favorite svg {
+    margin-top: 2px;
+  }
+  .favorite::after {
+    content: '';
+    position: absolute;
+    inset: -4.75px -4.75px -10px -10px;
+    border-radius: 50%;
+  }
+  .favoriteCount {
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--dcl-neutrals-onix);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (hover: hover) {
+    .favorite:not([data-on]) {
+      opacity: 0;
+    }
+    .card:hover .favorite,
+    .card:has(:focus-visible) .favorite,
+    .favorite:focus-visible {
+      opacity: 1;
+    }
+    .favorite:hover {
+      background: var(--dcl-neutrals-white);
+      transform: scale(1.12);
+    }
+    .favorite:hover svg {
+      color: var(--dcl-brand-ruby);
+    }
+  }
+  .favorite:active {
+    transform: scale(0.94);
   }
 }

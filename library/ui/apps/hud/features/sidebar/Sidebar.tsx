@@ -4,9 +4,11 @@
 // Camera, Nearby Voice and Chat. Me, Discover, Shop, System, Volume and Camera each open a panel
 // beside the column, one at a time; Map shows and hides the minimap.
 
-import { useCallback, useContext, useEffect, useState } from 'react'
-import { ControlButton, IconButton, MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Slider, Toggle } from '../../design'
-import { toggleDebugPanel, useDebugPanelState, useDevelopmentBuild } from '../debug/useDebugPanel'
+import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Slider, Switch } from '@dcl/one-ui'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { ControlButton, IconButton } from '../../design'
+import { toggleDebugPanel, useDebugPanelState } from '../debug/useDebugPanel'
+import { debugPanelLauncherEnabled } from '@explorer-core/lib/debugPanelLauncher'
 import { keyHintFor, useBindingsSnapshot } from '../../lib/bindingLabels'
 import { userColor } from '@explorer-core/lib/identity'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
@@ -57,8 +59,9 @@ import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
-import { withUtm } from '@explorer-core/lib/utm'
-import { IN_WORLD_SHOP, isNativeHud, siteUrl } from '@hud-host'
+import { isNativeHud } from '@hud-host'
+import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
+import { useCredits } from '../credits/useCredits'
 
 /** A glyph of the design, drawn as it is in the 32px box inside the circle. */
 const glyph = (src: string): { src: string; size: number; color: true } => ({ src, size: 32, color: true })
@@ -72,10 +75,6 @@ const PANEL_RISE: Record<PanelId, number | undefined> = { me: 13, discover: 3, s
 
 /** The panels that open over the place the minimap takes. */
 const OVER_MAP: ReadonlySet<PanelId> = new Set<PanelId>(['me', 'discover', 'shop', 'system'])
-
-/** The mock HUD (`?mock=1`: no engine, no session to shop with) draws the Shop panel on a host
- *  without the in-world Shop too, so the panel can be seen beside the bar. */
-const mockHud = (): boolean => new URLSearchParams(location.search).get('mock') === '1'
 
 /** The engine's name for the setting the Volume popover moves (`volume_settings.rs`: "<name> Volume"). */
 const MASTER_VOLUME = 'Master Volume'
@@ -150,10 +149,7 @@ export function Sidebar({
   const liveEvents = useLiveEventCount()
   const create = useContext(EditorOffered)
   const [configOpen, setConfigOpen] = useState(false)
-  // The debug panel: the configuration menu's last entry opens it, and a development build shows
-  // its launcher at the screen's corner.
   const debugPanelOpen = useDebugPanelState() != null
-  const developmentBuild = useDevelopmentBuild(session.runDebugCommand)
   const [panel, setPanel] = useState<{ id: PanelId; anchor: HTMLElement } | null>(null)
   const [mapShown, setMapShown] = useState(() => getPref(PREF.sidebarMap) === '1')
   const [voiceAnchor, setVoiceAnchor] = useState<HTMLElement | null>(null)
@@ -164,9 +160,22 @@ export function Sidebar({
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
   const closePermissions = useCallback(() => setPermissionsAnchor(null), [])
+  // The rules are the current scene's and are dropped when the player crosses into another one:
+  // with the list open they are asked for again on every crossing, or its "In force now" rows
+  // would stay off. Keyed on the scene, so a second crossing before the first answer asks again.
+  const { scene: permissionsScene, loadRules: loadPermissionRules } = session.permissions
+  const permissionsOpen = useRef(false)
+  permissionsOpen.current = permissionsAnchor != null
+  const rulesScene = useRef(permissionsScene)
+  useEffect(() => {
+    if (rulesScene.current === permissionsScene) return
+    rulesScene.current = permissionsScene
+    if (permissionsOpen.current) loadPermissionRules()
+  }, [permissionsScene, loadPermissionRules])
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
-  const [shopPanel] = useState(() => IN_WORLD_SHOP || mockHud())
+  const [shopPanel] = useState(shopInWorld)
+  const credits = useCredits(isOpen('shop'))
   // The notifications lie where the top panels and the minimap open, and no outside press closes
   // them: whichever of those opens next takes their place.
   const closeNotifications = (): void => {
@@ -213,7 +222,7 @@ export function Sidebar({
   const signOutOffered = session.login.signedInAs != null && !isNativeHud()
   const voiceState = nearby.blocked ? 'blocked' : !nearby.hearing ? 'off' : nearby.speaking ? 'speaking' : 'hearing'
   const voiceOn = voiceState === 'hearing' || voiceState === 'speaking'
-  const launcher = developmentBuild && (
+  const launcher = debugPanelLauncherEnabled() && (
     <ControlButton variant="dark" className={styles.debugLauncher} aria-label="Toggle debug panel"
       title="Toggle debug panel" active={debugPanelOpen} onClick={() => toggleDebugPanel()}>
       <img src={debugIcon} width={28} height={28} alt="" draggable={false} />
@@ -266,7 +275,7 @@ export function Sidebar({
           {shopPanel ? (
             <IconButton icon="marketplace" art={glyph(isOpen('shop') ? shopOnArt : shopArt)} label="Shop" active={isOpen('shop')} quiet={isOpen('shop')} onClick={togglePanel('shop')} />
           ) : (
-            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={() => window.open(withUtm(siteUrl('/shop')), '_blank', 'noopener')} />
+            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
           )}
           <IconButton
             icon="settings"
@@ -316,7 +325,7 @@ export function Sidebar({
               }}
             />
           )}
-          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} />
+          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} data-rail-skybox="" />
           <IconButton
             icon="settings"
             art={glyph(volumeArt)}
@@ -340,6 +349,7 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
+            data-rail-friends=""
           />
           <IconButton
             icon="camera"
@@ -414,7 +424,7 @@ export function Sidebar({
               onClose={closePanel}
             />
           )}
-          {panel.id === 'shop' && <ShopPanel explore={{ wearables: session.shop.toggle }} onClose={closePanel} />}
+          {panel.id === 'shop' && <ShopPanel credits={credits} explore={{ wearables: session.shop.toggle }} onClose={closePanel} />}
           {panel.id === 'system' && (
             <SystemPanel
               settingsKey={keyHintFor(snap, 'Settings')}
@@ -474,6 +484,7 @@ export function Sidebar({
           anchor={permissionsAnchor}
           visit={session.permissions.visit}
           triggered={session.permissions.triggered}
+          inForce={session.permissions.inForce}
           rules={session.permissions.rules}
           sceneName={session.minimap.sceneTitle}
           setRule={session.permissions.setRule}
@@ -496,7 +507,7 @@ export function Sidebar({
         <Panel className={styles.config} role="dialog" aria-label="Sidebar settings">
           <div className={styles.configRow}>
             <span>Hide Sidebar Automatically</span>
-            <Toggle size="sm" checked={autoHide.enabled} onChange={autoHide.setEnabled} aria-label="Hide Sidebar Automatically" />
+            <Switch appearance="hud" size="sm" checked={autoHide.enabled} onCheckedChange={autoHide.setEnabled} label="Hide Sidebar Automatically" labelHidden />
           </div>
           {/* `/debug` in the chat opens the same panel. */}
           <button type="button" className={styles.configExtra} onClick={() => {

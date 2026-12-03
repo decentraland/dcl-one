@@ -1,0 +1,148 @@
+.mp-launch {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mp-launch__group {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: var(--dcl-neutrals-shadow);
+}
+
+.mp-launch__legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mp-launch__lanes {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-launch__lane {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.mp-launch__lane.is-selected {
+  border-color: var(--dcl-brand-ruby);
+  background: color-mix(in srgb, var(--dcl-brand-ruby) 10%, rgba(255, 255, 255, 0.04));
+}
+.mp-launch__lane input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.mp-launch__lane-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.mp-launch__lane-cap {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mp-launch__claim {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mp-launch__row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.mp-launch__row:first-of-type {
+  margin-top: 0;
+}
+
+.mp-launch__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mp-launch input[type='text'],
+.mp-launch input[type='number'],
+.mp-launch select {
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dcl-neutrals-snow);
+  font-size: 13px;
+  min-width: 120px;
+}
+
+.mp-launch__hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.mp-launch__error {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger, #d33) 40%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger, #d33) 8%, transparent);
+  color: var(--danger, #d33);
+  font-size: 13px;
+}
+
+.mp-launch__advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.7);
+}
+.mp-launch__advanced .mp-launch__group {
+  margin-top: 10px;
+}
+
+.mp-launch__add,
+.mp-launch__remove {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dcl-neutrals-snow);
+  font-size: 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.mp-launch__add {
+  margin-top: 8px;
+}
+
+.mp-launch__submit {
+  align-self: flex-start;
+  padding: 10px 22px;
+  border: none;
+  border-radius: 10px;
+  background: var(--dcl-brand-ruby);
+  color: var(--dcl-neutrals-white);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mp-launch__submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

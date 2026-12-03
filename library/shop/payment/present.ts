@@ -3,15 +3,17 @@
 // and took no sale kind; here the server's PurchaseOffer decides which methods exist (SHOP.md payment
 // table), balances only decide each option's state, and nothing ever moves a buyer to another method:
 // short credits mean an explicit top-up, a credits outage keeps credits as the (unavailable) main
-// action, and a restricted line never shows a credit price, a top-up or a credits+MANA option.
+// action, and a restricted line never shows a credit price, a top-up or a credits+MANA option. A NAME
+// registration, a USD-pegged listing or any line the server does not mark `splittable` never shows a credits+MANA
+// option either: the credits node authorizes a Credits part only for terms that fix the MANA the sale moves.
 
 import { assetKey } from "../model/asset";
 import {
   chargeForQuote,
   creditsFloor,
   manaForRemainder,
+  splitLeg,
   subCents,
-  wholeCreditsFloor,
   type ManaWei,
   type UsdCents,
 } from "../model/money";
@@ -20,71 +22,34 @@ import {
   CREDIT_REASONS,
   hasWallet,
   type Eligibility,
-  type MissingFact,
-  type PaymentMethod,
-  type Quote,
-  type Reason,
   type Session,
-  type WalletGuidance,
 } from "../model/settlement";
+import type { Quote, WalletGuidance } from "../model/payment";
 import { identitySale, ruleFor } from "./rule";
+import type { Inconsistency, InconsistencyCode, MixedPayment, OptionState, PaymentOptionView, PaymentPresentation } from "./presentation";
 
-export type OptionState =
-  | { kind: "ready" }
-  /** Signed out: sign in (and buy credits as needed) to pay with credits. */
-  | { kind: "signInRequired" }
-  /** The balance does not cover the whole-credit charge: offer an explicit top-up. */
-  | { kind: "topUpRequired"; balance: UsdCents; required: UsdCents; short: UsdCents }
-  | { kind: "insufficientMana"; balance: ManaWei; required: ManaWei; short: ManaWei }
-  /** A MANA-only line for a session without a web3 wallet: the guidance says how to get one. */
-  | { kind: "walletRequired" }
-  /**
-   * The rule offers the method but the server cannot price it now, or (`withheld`) does not offer it at
-   * all, e.g. a credits kill switch: the option stays on screen, unavailable, with a retry; never a switch.
-   */
-  | { kind: "unavailable"; missing: MissingFact | null; withheld?: boolean };
+export type { Inconsistency, InconsistencyCode, MixedPayment, OptionState, PaymentOptionView, PaymentPresentation } from "./presentation";
 
-/** Credits first, then MANA for the remainder: only ever inside the MANA option of an eligible line. */
-export type MixedPayment = { creditsCents: UsdCents; credits: number; manaWei: ManaWei };
+// Tests of the split turn it on file-wide; nothing else may. Every render passes its own rollout (`PaymentContext.split`),
+// so no request or page can turn it on for another.
+let splitForTests = false;
 
-export type PaymentOptionView = {
-  method: PaymentMethod;
-  quote: Quote | null;
-  /** The whole-credit amount a credits quote is debited at. */
-  charge: UsdCents | null;
-  state: OptionState;
-  mixed: MixedPayment | null;
-};
-
-export type InconsistencyCode =
-  | "creditsOnRestricted"
-  | "creditsQuoteOnRestricted"
-  | "manaWithoutWallet"
-  | "serverNarrower"
-  | "defaultMismatch"
-  | "saleIdentityMismatch"
-  | "creditReasonOnRestricted"
-  | "reasonsMismatch"
-  | "guidanceMismatch"
-  | "missingQuote"
-  | "nonPositiveQuote"
-  | "nothingOffered";
-
-export type Inconsistency = { code: InconsistencyCode; asset: string; detail: string };
-
-export type PaymentPresentation = {
-  /** The main action: credits for an eligible primary line, MANA for a restricted one. */
-  primary: PaymentMethod;
-  /** In presentation order (credits first); empty when the server offered nothing presentable. */
-  options: PaymentOptionView[];
-  /** Wallet/network/funding guidance for a MANA-only line without a web3 wallet. */
-  guidance: WalletGuidance | null;
-  reasons: Reason[];
-  manaOnly: boolean;
-  inconsistencies: Inconsistency[];
-};
+/** Tests only: offers the split as if every render's rollout were on. Returns the undo. */
+export function setSplitPaymentForTests(on: boolean): () => void {
+  const previous = splitForTests;
+  splitForTests = on;
+  return () => {
+    splitForTests = previous;
+  };
+}
 
 export type PaymentContext = {
+  /**
+   * Whether Credits and MANA may pay one line together here (upstream's 'combined' rail: the MANA option's `mixed`): the
+   * `dapps-shop-credits-mana-split` rollout as the render reading it holds the flags (discovery/lib/rolloutFlags.ts).
+   * Offered only with it on AND an offer the node marks `splittable`; absent, it is off.
+   */
+  split?: boolean;
   /** The buyer's spendable credit balance, when known. */
   creditsBalance?: UsdCents | null;
   /** The connected wallet's MANA on the settlement chain, when known. */
@@ -185,7 +150,8 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
 
   const manaOption = options.find((o) => o.method === "mana");
   const creditsQuote = options.find((o) => o.method === "credits")?.quote;
-  if (!manaOnly && manaOption?.quote?.method === "mana" && creditsQuote?.method === "credits") {
+  const splitOffered = ctx.split === true || splitForTests;
+  if (!manaOnly && splitOffered && offer.splittable === true && manaOption?.quote?.method === "mana" && creditsQuote?.method === "credits") {
     manaOption.mixed = mixedPayment(creditsQuote.quoted, manaOption.quote.amount, ctx);
   }
 
@@ -237,12 +203,11 @@ function optionView(quote: Quote, session: Session, ctx: PaymentContext): Paymen
  * MANA for the remainder, rounded up. Null when credits alone or MANA alone is the whole story.
  */
 function mixedPayment(priceCents: UsdCents, priceWei: ManaWei, ctx: PaymentContext): MixedPayment | null {
-  if (ctx.creditsBalance == null || ctx.creditsBalance <= 0) return null;
-  const leg = wholeCreditsFloor(ctx.creditsBalance);
-  if (leg <= 0 || leg >= priceCents) return null;
+  const leg = splitLeg(ctx.creditsBalance, priceCents);
+  if (leg === null) return null;
   const remainder = subCents(priceCents, leg);
   const manaWei = remainder === null ? null : manaForRemainder(remainder, priceCents, priceWei);
   if (manaWei === null) return null;
   if (ctx.manaBalance != null && ctx.manaBalance < manaWei) return null;
-  return { creditsCents: leg, credits: creditsFloor(leg), manaWei };
+  return { priceCents, creditsCents: leg, credits: creditsFloor(leg), manaWei };
 }

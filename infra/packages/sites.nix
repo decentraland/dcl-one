@@ -1,4 +1,4 @@
-{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm, nodejs_26, nodejs-slim_26, makeWrapper, playWeb, shopSettlement ? null }:
+{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm, nodejs_26, nodejs-slim_26, nodejs-slim_24, makeWrapper, playWeb, shopSettlement ? null }:
 let
   nodejs = nodejs_26;
   pnpm' = pnpm.override { nodejs-slim = nodejs-slim_26; };
@@ -11,20 +11,23 @@ let
     }) package.outputs
   ) [ nodejs nodejs-slim_26 ]);
   root = ../..;
+  # Built here rather than passed in, so wiring it changes no Explorer input (infra/packages/default.nix).
+  uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_24; };
   sites = root + /apps/sites;
-  ui = root + /apps/ui3;
   version = (builtins.fromJSON (builtins.readFile (sites + /package.json))).version;
   depsSrc = lib.fileset.toSource {
     root = sites;
     fileset = lib.fileset.unions (map (p: sites + p) [ /package.json /pnpm-lock.yaml /pnpm-workspace.yaml ]);
   };
-  pnpmDeps = fetchPnpmDeps {
-    pname = "foundation-sites";
+  pnpmDepsArgs = {
     pnpm = pnpm';
     src = depsSrc;
     fetcherVersion = 4;
-    hash = "sha256-7Pa+AKdJfVnUK5PaZz5E/V7Cz+g6W7o5A/Bc4R7Dp8Y=";
+    hash = "sha256-LzCAkObKRhTnlfi00g1ojBq88mtyOxK2KShxRBRS9iI=";
   };
+  pnpmDepsKey = builtins.substring 0 12
+    (builtins.hashString "sha256" (fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites"; })).drvPath);
+  pnpmDeps = fetchPnpmDeps (pnpmDepsArgs // { pname = "foundation-sites-${pnpmDepsKey}"; });
   runtimeDeps = stdenv.mkDerivation {
     pname = "foundation-sites-runtime-deps";
     inherit version pnpmDeps;
@@ -33,7 +36,7 @@ let
     pnpmInstallFlags = [ "--prod" ];
     dontBuild = true;
     installPhase = ''
-      test -e node_modules/.bin/react-router-serve
+      test -e node_modules/@react-router/serve/package.json
       mkdir -p "$out"
       cp -a node_modules "$out/node_modules"
     '';
@@ -55,9 +58,10 @@ let
       (sites + /src) (sites + /scripts)
       (sites + /package.json) (sites + /pnpm-lock.yaml) (sites + /pnpm-workspace.yaml)
       (sites + /vite.config.ts) (sites + /react-router.config.ts) (sites + /tsconfig.json)
-      (ui + /src) (ui + /public) (ui + /scripts/gen-error-pages.mts)
-      (ui + /vite.validate.js) (ui + /package.json)
-      (root + /library/catalyst-api) (root + /library/shop)
+      (sites + /public)
+      # The /play web host Sites compiles; its bare imports resolve to Sites' packages (../node_modules below).
+      (root + /apps/bevy-explorer/src/play)
+      (root + /library/catalyst-api) (root + /library/shop) (root + /library/hashing/src) (root + /library/web-core)
       (root + /library/ui/index.ts)
       (root + /library/ui/css-modules.d.ts)
       (root + /library/ui/content.helpers.ts)
@@ -65,14 +69,16 @@ let
       (root + /library/ui/components)
       (lib.fileset.maybeMissing (root + /library/ui/package.json))
       (lib.fileset.maybeMissing (root + /library/ui/tsconfig.json))
-      (lib.fileset.maybeMissing (root + /library/ui/foundations))
-      (lib.fileset.maybeMissing (root + /library/ui/apps/sites))
+      (root + /library/ui/foundations)
+      (root + /library/ui/hooks)
+      (root + /library/ui/assets)
+      (root + /library/ui/apps/sites)
       (root + /library/ui/apps/hud) (root + /library/ui/apps/shop) (root + /library/explorer-core)
       (root + /library/ui/text-styles.ts)
     ];
   };
   # A build whose Shop settles credits on one chain through one CreditsManager: the two VITE_*
-  # the Shop reads at build time (apps/ui3/src/shop/checkout/chain/config.ts), which apply only to
+  # the Shop reads at build time (library/web-core/shop-chain-env.ts), which apply only to
   # the chain named here. Null is the plain build, unchanged.
   settlement =
     if shopSettlement == null then null
@@ -101,13 +107,13 @@ let
       runHook preBuild
       chmod -R u+w ..
       ln -s "$PWD/node_modules" ../node_modules
-      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' ../../library/ui/apps/sites/assets ../../library/ui/foundations/typography/fonts ../ui3/public/assets/invite; then
-        echo "Sites media, the invite clip or shared fonts contain Git LFS pointers. Run git lfs pull and build git+file:.?lfs=1#image-sites." >&2
+      if grep -rIl '^version https://git-lfs.github.com/spec/v1$' ../../library/ui/apps/sites/assets ../../library/ui/assets ../../library/ui/foundations/typography/fonts; then
+        echo "Sites media or shared fonts contain Git LFS pointers. Run git lfs pull and build git+file:.?lfs=1#image-sites." >&2
         exit 1
       else
         status=$?
         if [ "$status" -ne 1 ]; then
-          echo "Unable to inspect Sites media, the invite clip and shared fonts." >&2
+          echo "Unable to inspect Sites media and shared fonts." >&2
           exit "$status"
         fi
       fi
@@ -119,6 +125,9 @@ let
       mkdir -p "$out/src/data"
       cp -r build "$out/build"
       cp package.json "$out/package.json"
+      # The server entry (scripts/serve/main.mts) and the one module it imports.
+      mkdir -p "$out/scripts/serve"
+      cp scripts/serve/main.mts scripts/serve/content-etag.mts "$out/scripts/serve/"
       ln -s ${runtimeDeps}/node_modules "$out/node_modules"
       cp -r src/data/fixtures "$out/src/data/fixtures"
       test -s "$out/build/server/index.js"
@@ -137,38 +146,68 @@ let
   });
 in runCommand "foundation-sites${settlementSuffix}-${version}" {
   nativeBuildInputs = [ makeWrapper ];
-  passthru = { inherit app pnpmDeps runtimeDeps docsContent playWeb toolchain; shopSettlement = settlement; };
+  passthru = { inherit app pnpmDeps runtimeDeps docsContent playWeb uiGallery toolchain; shopSettlement = settlement; };
   meta.mainProgram = "sites-server";
 } ''
   # Assemble the server from its stable parts. Each stays its own store path, so the
   # image keeps one layer per part and only the changed one is rebuilt and transferred.
   shopt -s dotglob nullglob
-  mkdir -p "$out/bin" "$out/build/client/play" "$out/content"
+  mkdir -p "$out/bin" "$out/build/client/play" "$out/build/client/assets" "$out/content"
   for entry in ${app}/*; do
     [ "''${entry##*/}" = build ] || ln -s "$entry" "$out/"
   done
   ln -s ${app}/build/server "$out/build/server"
   for entry in ${app}/build/client/*; do
-    [ "''${entry##*/}" = play ] || ln -s "$entry" "$out/build/client/"
+    case "''${entry##*/}" in
+      play|assets) ;;
+      *) ln -s "$entry" "$out/build/client/" ;;
+    esac
   done
+  for entry in ${app}/build/client/assets/*; do
+    ln -s "$entry" "$out/build/client/assets/"
+  done
+  # The avatar preview from the same Explorer build: its page at /avatar-preview/, revalidated,
+  # and its content-hashed files among the client's immutable /assets/ (scripts/serve/main.mts).
+  for path in avatar-preview assets/avatar-preview; do
+    if [ -e "$out/build/client/$path" ]; then
+      echo "/$path exists in both the Sites client and the Explorer build" >&2
+      exit 1
+    fi
+  done
+  mkdir "$out/build/client/avatar-preview"
+  ln -s ${playWeb}/avatar-preview/index.html "$out/build/client/avatar-preview/index.html"
+  ln -s ${playWeb}/avatar-preview/assets "$out/build/client/assets/avatar-preview"
   # /play/ holds the client's own static files (play/assets, play/favicon) next to
-  # /play/engine, /play/bridge-scene and /play/service_worker.js from our Bevy build.
+  # /play/engine, /play/bridge-scene, /play/movement-scene and /play/service_worker.js from our
+  # Bevy build.
   for entry in ${app}/build/client/play/* ${playWeb}/*; do
+    [ "$entry" != ${playWeb}/avatar-preview ] || continue
     if [ -e "$out/build/client/play/''${entry##*/}" ]; then
       echo "/play/''${entry##*/} exists in both the Sites client and the Explorer build" >&2
       exit 1
     fi
     ln -s "$entry" "$out/build/client/play/"
   done
+  # /ui-gallery/ is the hosted component gallery (library/ui/gallery), static files the
+  # server answers before its routes. The Sites client must not own that path.
+  if [ -e ${app}/build/client/ui-gallery ]; then
+    echo "/ui-gallery exists in both the Sites client and the UI gallery build" >&2
+    exit 1
+  fi
+  ln -s ${uiGallery} "$out/build/client/ui-gallery"
   ln -s ${docsContent} "$out/content/docs"
-  # react-router-serve resolves the client directory beside the server path it is given,
-  # without following symlinks, so the assembled tree serves the Explorer files.
+  # The server resolves the client directory beside the server path it is given, without
+  # following symlinks, so the assembled tree serves the Explorer files. Every store file
+  # has one modification time, so the entry validates the revalidated files by their bytes.
   makeWrapper ${nodejs-slim_26}/bin/node "$out/bin/sites-server" \
-    --add-flags "$out/node_modules/@react-router/serve/bin.cjs $out/build/server/index.js" \
+    --add-flags "$out/scripts/serve/main.mts $out/build/server/index.js" \
     --set-default SITES_STATE_DIR /data \
     --set PLAY_WEB_DIR "$out/build/client/play" \
     --chdir "$out"
   test -s "$out/build/server/index.js"
+  test -s "$out/scripts/serve/main.mts"
   test -s "$out/build/client/play/sites-play.json"
+  test -s "$out/build/client/avatar-preview/index.html"
+  test -s "$out/build/client/ui-gallery/index.html"
   test -s "$out/content/docs/manifest.json"
 ''

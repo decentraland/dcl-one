@@ -58,7 +58,7 @@ impl Default for MintState {
 }
 
 fn window_start_cutoff(now: NaiveDateTime) -> NaiveDateTime {
-    now - chrono::TimeDelta::seconds(RATE_LIMIT_WINDOW_SECONDS as i64)
+    now - chrono::TimeDelta::seconds(i64::try_from(RATE_LIMIT_WINDOW_SECONDS).unwrap_or(i64::MAX))
 }
 
 /// One shared caller budget across world mint, adapter and scene-host entry points.
@@ -90,7 +90,7 @@ impl SecretThrottle<'_> {
              window_start = CASE WHEN a.window_start <= $4 THEN $3 ELSE a.window_start END \
              WHERE a.window_start <= $4 OR a.attempts < $5 RETURNING window_start")
             .bind(self.world).bind(self.subject_key()).bind(now).bind(window_start_cutoff(now))
-            .bind(self.max_attempts.clamp(1, i32::MAX as u32) as i32).fetch_optional(self.pool).await?;
+            .bind(i32::try_from(self.max_attempts.max(1)).unwrap_or(i32::MAX)).fetch_optional(self.pool).await?;
         Ok(window.map(|window| SecretReservation { window }))
     }
 
@@ -127,7 +127,7 @@ impl SecretThrottle<'_> {
             )
             .bind(self.world)
             .bind(self.subject_key())
-            .bind(self.max_attempts.clamp(1, i32::MAX as u32) as i32)
+            .bind(i32::try_from(self.max_attempts.max(1)).unwrap_or(i32::MAX))
             .bind(window_start_cutoff(now))
             .fetch_optional(self.pool),
         )
@@ -491,7 +491,7 @@ async fn mint(
     let world = WorldName::parse(world_name)
         .ok()
         .filter(|world| world.display() == world_name);
-    let admission = match &world {
+    let mut admission = match &world {
         Some(world) => Some(
             state
                 .policy
@@ -501,6 +501,25 @@ async fn mint(
         ),
         None => None,
     };
+    // A world published here advertises its `/about` realm name without
+    // `.dcl.eth` (`WORLDS_REALM_NAME_STRIP_ENS`), and an explorer builds the
+    // scene-room mint from that name: a bare label no world is stored under
+    // names the `.dcl.eth` world.
+    let mut world = world;
+    if matches!(admission, Some(WorldAdmission::Unknown))
+        && !crate::world_identity::is_world_realm_name(world_name)
+        && let Ok(suffixed) = WorldName::parse(&format!("{world_name}.dcl.eth"))
+    {
+        let found = state
+            .policy
+            .world_admission(&suffixed, now)
+            .await
+            .map_err(undetermined)?;
+        if !matches!(found, WorldAdmission::Unknown) {
+            world = Some(suffixed);
+            admission = Some(found);
+        }
+    }
     let ip = crate::shared::client_ip::client_ip(headers);
     let subject = if ip.is_empty() {
         identity.as_str().to_string()
@@ -622,7 +641,7 @@ async fn mint(
 
     let participants = state
         .presence
-        .admission_occupancy(state, world_name, scene_id.is_some())
+        .admission_occupancy(state, world.display(), scene_id.is_some())
         .await
         .map_err(undetermined)?;
     if participants >= state.world_mint.max_users_per_world {

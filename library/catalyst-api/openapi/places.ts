@@ -2073,9 +2073,13 @@ export interface operations {
                 names?: string[];
                 categories?: string[];
                 only_highlighted?: string;
+                /** @description True to show only entries the automated ranking is not allowed to touch */
+                only_excluded_from_ranking?: string;
                 only_favorites?: string;
                 search?: string;
                 creator_address?: string;
+                /** @description With creator_address, true to match only the places that serve that wallet as their creator_address */
+                only_served_creator?: string;
                 sdk?: string;
                 order_by?: string;
                 order?: string;

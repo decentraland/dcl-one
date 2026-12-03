@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
-import { communityTarget, friendshipTarget, giftTarget, referralTarget, tipTarget, streamTarget, summarize } from './summary'
+import { communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -60,8 +60,8 @@ export function NotificationToastHost({
 }): React.JSX.Element | null {
   const n = useSyncExternalStore(subscribe, getSnapshot)
   if (n == null) return null
-  const { title, body, image } = summarize(n)
-  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
+  const { title, body, image, fitImage } = summarize(n)
+  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
   const open = (): void => {
     showNext()
     if (target != null) target()
@@ -76,7 +76,7 @@ export function NotificationToastHost({
         aria-label={body != null ? `${title}. ${body}` : title}
         onClick={open}
       >
-        <span className={styles.thumb}>{image ? <img className={styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
         <span className={styles.info}>
           <span className={styles.title}>{title}</span>
           {body && <span className={styles.body}>{body}</span>}

@@ -5,6 +5,14 @@
 //! and a recording mailer), plus the crash and idempotency cases the local
 //! outbox adds.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -693,6 +701,94 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
     );
 }
 
+/// A batch's sends can outlast the claim's lease. The row is then claimed
+/// again, and the first claim neither sends for it nor records over it.
+#[tokio::test]
+async fn a_claim_whose_lease_ended_neither_sends_nor_records_over_the_next_claim() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "one@example.com").await;
+    let item = OnSaleItem {
+        contract_address: c.clone(),
+        item_id: "1".into(),
+        item_name: None,
+    };
+    assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+    let now = crate::shared::now_utc();
+    let first = claim(&r.pool, now, BATCH).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        claim_at_dispatch(&r.pool, &first[0]).await.unwrap(),
+        Some(true)
+    );
+    sqlx::query("UPDATE shop.item_notify_outbox SET next_attempt_at = $2 WHERE id = $1")
+        .bind(first[0].id)
+        .bind(now)
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    let second = claim(&r.pool, now, BATCH).await.unwrap();
+    assert_eq!(second[0].attempts, 2);
+
+    assert_eq!(claim_at_dispatch(&r.pool, &first[0]).await.unwrap(), None);
+    for stale in [
+        Outcome::Sent(Some("stale".into())),
+        Outcome::Failed("stale".into()),
+        Outcome::Skipped("stale".into()),
+        Outcome::Retry {
+            after: std::time::Duration::from_secs(30),
+            error: "stale".into(),
+        },
+    ] {
+        assert!(!record(&r.pool, &first[0], now, &stale).await.unwrap());
+    }
+    assert_eq!(
+        outbox_rows(&r.pool, &c).await,
+        vec![("pending".to_string(), 2)]
+    );
+    let (error, request): (Option<String>, String) = sqlx::query_as(
+        "SELECT o.last_error, r.status FROM shop.item_notify_outbox o \
+         JOIN shop.item_notify_requests r ON r.id = o.request_id WHERE o.id = $1",
+    )
+    .bind(first[0].id)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!((error, request.as_str()), (None, "pending"));
+
+    assert!(
+        record(
+            &r.pool,
+            &second[0],
+            now,
+            &Outcome::Sent(Some("fresh".into()))
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        outbox_rows(&r.pool, &c).await,
+        vec![("sent".to_string(), 2)]
+    );
+    let (message, request): (Option<String>, String) = sqlx::query_as(
+        "SELECT o.provider_message_id, r.status FROM shop.item_notify_outbox o \
+         JOIN shop.item_notify_requests r ON r.id = o.request_id WHERE o.id = $1",
+    )
+    .bind(first[0].id)
+    .fetch_one(&r.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (message.as_deref(), request.as_str()),
+        (Some("fresh"), "notified")
+    );
+    assert_eq!(
+        claim_at_dispatch(&r.pool, &second[0]).await.unwrap(),
+        None,
+        "ended"
+    );
+}
+
 #[tokio::test]
 async fn without_a_sender_every_claimed_row_ends_skipped_never_notified() {
     let Some(r) = rig(false).await else { return };
@@ -803,4 +899,43 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
         .execute(&r.pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn watcher_reaches_item_501_after_unknown_prefix_and_resumes_its_sweep() {
+    let Some(db) = crate::test_db::OwnDatabase::create("watcher_sweep").await else {
+        return;
+    };
+    let c = "0x0000000000000000000000000000000000000001";
+    sqlx::query("INSERT INTO shop.item_notify_requests (address, email, contract_address, item_id, chain_id) SELECT $1, 'test@example.com', $1, lpad(n::text, 4, '0'), 137 FROM generate_series(1, 501) n")
+        .bind(c).execute(&db.pool).await.unwrap();
+    seed_item(&db.pool, c, "0501", 0, true).await;
+    let first = watch_pass(&db.pool).await.unwrap();
+    assert_eq!((first.items, first.observed), (500, 0));
+    // Each invocation reloads its durable cursor; a new process has no
+    // in-memory traversal state to restore. Unknown items stay pending.
+    // A new lexical key inside the current range is outside its identity
+    // cohort, so it cannot consume the final item's observation slot.
+    sqlx::query("INSERT INTO shop.item_notify_requests (address, email, contract_address, item_id, chain_id) VALUES ($1, 'test@example.com', $1, '0500a', 137)")
+        .bind(c).execute(&db.pool).await.unwrap();
+    let tail = watch_pass(&db.pool).await.unwrap();
+    assert_eq!((tail.items, tail.observed, tail.enqueued), (1, 1, 0));
+    seed_item(&db.pool, c, "0501", 2, true).await;
+    assert_eq!(watch_pass(&db.pool).await.unwrap().observed, 0);
+    let changed = watch_pass(&db.pool).await.unwrap();
+    assert_eq!((changed.transitions, changed.enqueued), (1, 1));
+    assert_eq!(
+        outbox_rows(&db.pool, c).await,
+        vec![("pending".to_string(), 0)]
+    );
+    watch_pass(&db.pool).await.unwrap();
+    assert_eq!(watch_pass(&db.pool).await.unwrap().enqueued, 0);
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.item_notify_requests WHERE status = 'pending'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 502);
+    db.drop().await;
 }

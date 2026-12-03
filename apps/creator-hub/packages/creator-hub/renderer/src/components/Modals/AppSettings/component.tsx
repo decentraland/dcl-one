@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { SettingsIcon } from '@ui/atoms/icons-material';
+import { SettingsIcon } from '/@/atoms/icons-material';
 import { deepEqual as equal } from '/shared/deep-equal';
 import {
   loadEditors,
@@ -128,7 +128,7 @@ export function AppSettings({
   }, [settings, handleUpdateSettings, validateScenesPathField]);
 
   const handleResetScenesFolder = useCallback(async () => {
-    const defaultPath = await settingsPreload.getDefaultScenesPath();
+    const defaultPath = await settingsPreload.createDefaultScenesFolder();
     const newSettings = { ...settings, scenesPath: defaultPath };
     handleUpdateSettings(newSettings);
     validateScenesPathField(defaultPath);

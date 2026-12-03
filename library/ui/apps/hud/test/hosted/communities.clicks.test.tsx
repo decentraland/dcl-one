@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, act, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, act, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CommunitiesPage } from '../../features/communities/CommunitiesPage'
 import { CommunityModal, openCommunityModal } from '../../features/communities/CommunityModal'
@@ -10,8 +10,19 @@ import type { Community, CommunityDetailMessage, CommunityPlaceOption, Community
 import type { CommunitiesState, CommunitySave } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
 import type { CardAction } from '../../features/chat/ProfileCardPresentation'
+import { setPlaceLike } from '@explorer-core/features/map/mapApi'
+
+vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
+  setPlaceLike: vi.fn()
+}))
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
+
+// The empty states' icons, as drawn: two people for the communities, a lens for a search.
+const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+const iconPaths = (title: HTMLElement): (string | null)[] =>
+  [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
 
 const community = (over: Partial<Community>): Community => ({
   id: 'c1',
@@ -165,6 +176,47 @@ describe('communities page clicks', () => {
     vi.mocked(communities.loadBrowse).mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
     expect(vi.mocked(communities.loadBrowse)).toHaveBeenCalledWith('')
+  })
+
+  it('says nothing matches a search with no results in the shared empty state', () => {
+    renderPage([], { browse: { search: 'zzzz' } })
+    const title = screen.getByText('No Communities match your search terms.')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    // the search glyph: a lens and its handle
+    expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
+    expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
+  })
+
+  it('says no community is streaming when the Streaming filter hides every community', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    const title = screen.getByText('No communities streaming')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says no community is streaming when a search finds communities but none is live', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
+    renderPage([], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('You haven’t joined any communities yet.')).toBeNull()
+  })
+
+  it('keeps showing a live community when the Streaming filter is on', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('Builders')).toBeInTheDocument()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
@@ -325,6 +377,155 @@ describe('community card places', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete My Plaza' }))
     await userEvent.click(screen.getByRole('button', { name: 'DELETE' }))
     expect(screen.getByRole('button', { name: 'Delete My Plaza' })).toBeDisabled()
+  })
+})
+
+// As unity-explorer's PlaceCardView: a place the places service read shows Like, Dislike, Favorite,
+// Set as Home, Share and JUMP IN (on hover; jsdom has no layout, so they are in the tree), JUMP IN
+// travels and closes the card, and a press on the card opens Place Detail.
+describe('community card place actions', () => {
+  const detailOf = (over: Record<string, unknown> = {}) => ({ id: 'pl-1', title: 'Plaza', description: '', image: '', positions: ['3,4'], base_position: '3,4', owner: null, user_like: true, ...over })
+  function renderCard(place: CommunityDetailMessage['places'][number], role = 'member', session = fakeSession()) {
+    const onClose = vi.fn()
+    const onRemovePlace = vi.fn()
+    render(
+      <SessionProvider value={session}>
+        <PopupHost />
+        <CommunityModal
+          community={community({ id: 'c1', name: 'Builders', role })}
+          detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [place], events: [], photos: [] }}
+          onJoin={vi.fn()}
+          onRequestToJoin={vi.fn()}
+          onCancelRequest={vi.fn()}
+          onLeave={vi.fn()}
+          onOpenChat={vi.fn()}
+          onClose={onClose}
+          onEdit={vi.fn()}
+          onRemovePlace={onRemovePlace}
+        />
+      </SessionProvider>
+    )
+    return { session, onClose, onRemovePlace }
+  }
+  const openPlaces = async (): Promise<void> => userEvent.click(screen.getByRole('tab', { name: 'PLACES' }))
+
+  it("shows the place's actions with the user's own vote, and JUMP IN travels and closes the card", async () => {
+    const { session, onClose } = renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf() })
+    await openPlaces()
+    expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Dislike', 'Favorite', 'Set as Home', 'Share']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Jump in to Plaza' }))
+    expect(session.map.teleportToPlace).toHaveBeenCalledWith(3, 4)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('closes the Communities page behind the card when a jump goes ahead, and keeps it when refused', async () => {
+    const session = fakeSession()
+    session.communities = { ...session.communities, open: true, toggle: vi.fn() }
+    vi.mocked(session.map.teleportToPlace).mockReturnValueOnce('refused').mockReturnValueOnce('sent')
+    const { onClose } = renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf() }, 'member', session)
+    await openPlaces()
+    await userEvent.click(screen.getByRole('button', { name: 'Jump in to Plaza' }))
+    expect(session.communities.toggle).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Jump in to Plaza' }))
+    expect(session.communities.toggle).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('jumps to a World by its realm', async () => {
+    const { session } = renderCard({ id: 'w-1', title: 'Mansion', positions: 'me.dcl.eth', detail: detailOf({ id: 'w-1', title: 'Mansion', world: true, world_name: 'me.dcl.eth' }) })
+    await openPlaces()
+    await userEvent.click(await screen.findByRole('button', { name: 'Jump in to Mansion' }))
+    expect(session.map.changeRealm).toHaveBeenCalledWith('me.dcl.eth')
+  })
+
+  it('opens Place Detail from the card', async () => {
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf() })
+    await openPlaces()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    expect(screen.getByRole('dialog', { name: 'Plaza' })).toBeInTheDocument()
+  })
+
+  it("opens no Place Detail from the card's own buttons", async () => {
+    vi.mocked(setPlaceLike).mockResolvedValue({ likes: 1, dislikes: 0, user_like: false, user_dislike: false })
+    const { session } = renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', isMine: true, detail: detailOf() }, 'owner')
+    vi.mocked(session.map.teleportToPlace).mockReturnValue('refused')
+    await openPlaces()
+    const detailOpen = (): boolean => screen.queryByRole('dialog', { name: 'Plaza' }) != null
+    await userEvent.click(screen.getByRole('button', { name: 'Like' }))
+    expect(setPlaceLike).toHaveBeenCalledWith('pl-1', null)
+    await userEvent.click(screen.getByRole('button', { name: 'Share' }))
+    expect(screen.getByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument()
+    expect(detailOpen()).toBe(false)
+    act(() => closeTopPopup())
+    await userEvent.click(screen.getByRole('button', { name: 'Jump in to Plaza' }))
+    expect(session.map.teleportToPlace).toHaveBeenCalledWith(3, 4)
+    expect(detailOpen()).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Delete Plaza' }))
+    expect(screen.getByRole('button', { name: 'DELETE' })).toBeInTheDocument()
+    expect(detailOpen()).toBe(false)
+  })
+
+  it('offers ENTER PASSWORD for a World that asks one, and nothing for an invite-only one', async () => {
+    const world = { id: 'w-1', title: 'Mansion', positions: 'me.dcl.eth', detail: detailOf({ id: 'w-1', title: 'Mansion', world: true, world_name: 'me.dcl.eth' }) }
+    const session = fakeSession()
+    vi.mocked(session.places.worldAccess).mockResolvedValue('password')
+    renderCard(world, 'member', session)
+    await openPlaces()
+    expect(await screen.findByRole('button', { name: 'Enter password for Mansion' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Jump in to Mansion' })).toBeNull()
+    cleanup()
+    const closed = fakeSession()
+    vi.mocked(closed.places.worldAccess).mockResolvedValue('denied')
+    renderCard(world, 'member', closed)
+    await openPlaces()
+    await waitFor(() => expect(closed.places.worldAccess).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: /Enter password|Jump in/ })).toBeNull()
+  })
+
+  it("shows on the card a vote changed in the Place Detail it opened, so it doesn't send it again", async () => {
+    vi.mocked(setPlaceLike).mockResolvedValue({ likes: 1, dislikes: 0, user_like: true, user_dislike: false })
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf({ user_like: false }) })
+    await openPlaces()
+    expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'false')
+    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    const detail = screen.getByRole('dialog', { name: 'Plaza' })
+    await userEvent.click(within(detail).getByRole('button', { name: 'Like' }))
+    expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', true)
+    await userEvent.click(within(detail).getByRole('button', { name: 'Close place detail' }))
+    const like = screen.getByRole('button', { name: 'Like' })
+    await waitFor(() => expect(like).toHaveAttribute('aria-pressed', 'true'))
+    await userEvent.click(like)
+    expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', null)
+  })
+
+  it('moves the like rate with a vote on the card', async () => {
+    vi.mocked(setPlaceLike).mockResolvedValue({ likes: 3, dislikes: 1, user_like: true, user_dislike: false })
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) })
+    await openPlaces()
+    expect(screen.getByText('👍 50%')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Like' }))
+    expect(await screen.findByText('👍 75%')).toBeInTheDocument()
+  })
+
+  it("asks a World's access once for a while, not on each return to PLACES", async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.worldAccess).mockResolvedValue('password')
+    renderCard({ id: 'w-1', title: 'Mansion', positions: 'me.dcl.eth', detail: detailOf({ id: 'w-1', title: 'Mansion', world: true, world_name: 'me.dcl.eth' }) }, 'member', session)
+    await openPlaces()
+    expect(await screen.findByRole('button', { name: 'Enter password for Mansion' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+    await openPlaces()
+    expect(await screen.findByRole('button', { name: 'Enter password for Mansion' })).toBeInTheDocument()
+    expect(session.places.worldAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows no actions for a place the places service didn't read", async () => {
+    renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4' })
+    await openPlaces()
+    expect(screen.queryByRole('button', { name: 'Like' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Jump in/ })).toBeNull()
   })
 })
 

@@ -3,7 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // NAME reads: the DAO's banned-names list (explore's `/dcl-lists/banned-names`, not a Shop route),
 // NAMEs on resale (`/shop-api/v1/nfts?category=ens`, MANA only) and a NAME's credits quote. The host gives the node's
-// base, the transport and the Shop client (ui3: names/reads.ts).
+// base, the transport and the Shop client (Sites: src/features/shop/names/reads.ts).
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { NftsResponseBody } from "@catalyst-api/market/NftsResponseBody";
@@ -102,12 +102,13 @@ export async function fetchNameResales(q: NameResaleQuery, opts: { client: ShopC
   };
   if (q.onlyOnSale) query.isOnSale = true;
   if (q.search.trim()) query.search = q.search.trim();
-  // The route's price bounds are MANA in wei (marketplace-server's unit) on the open listing. A range asks
-  // for live listings only: the subgraph keeps an expired order's price, the index does not.
-  const min = parsePriceBound(q.minPrice)?.wei;
-  const max = parsePriceBound(q.maxPrice)?.wei;
-  if (min) query.minPrice = min.toString();
-  if (max) query.maxPrice = max.toString();
+  // The route's price bounds are MANA, as typed (the legacy marketplace API's unit, ethers `parseEther`),
+  // on the open listing; a typed bound that parses is already in that grammar (`parseManaInput`). A range
+  // asks for live listings only: the subgraph keeps an expired order's price, the index does not.
+  const min = parsePriceBound(q.minPrice)?.wei ? q.minPrice.trim() : null;
+  const max = parsePriceBound(q.maxPrice)?.wei ? q.maxPrice.trim() : null;
+  if (min) query.minPrice = min;
+  if (max) query.maxPrice = max;
   if (min || max) query.isOnSale = true;
   const body = await client.market.nfts<NftsResponseBody>(query, { signal: opts.signal });
   return { results: body?.data ?? [], total: body?.total ?? 0 };

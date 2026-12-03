@@ -2,7 +2,8 @@
 
 The explorer's Segment events, one sender: the engine. Its own events (Performance Metrics,
 Explorer Error, Explorer Scene Load Times, Explorer Move To Parcel, System Info Report, Chat
-Message Sent, First Move In World, time_spent_in_world; `data_definition.rs`) and, on the web, the page's screens and clicks, which reach it
+Message Sent, First Move In World, time_spent_in_world, Feature Flags Resolved, Settings
+Snapshot; `data_definition.rs`) and, on the web, the page's screens and clicks, which reach it
 through the `/track` console command (`page_events.rs`: a base64 JSON array of
 `{event, properties, timestamp, messageId}`, queued as sent). The sender posts batches through
 Decentraland's Segment domain (`api.e.decentraland.org`) because browser ad blockers and DNS
@@ -59,6 +60,36 @@ what an Explorer Error batch needs (user id, write key, consent, the common fiel
 and boot.js's crash watchdog calls `engine_crash_event` on the page thread, which shares the
 wasm memory, to build the request and post it with `keepalive`. Nothing before the terms are
 accepted. Natively the next run reports the previous one's log (`crash_report.rs`).
+
+The engine reads the session's rollout flags (`common::feature_flags`: Unleash's `explorer.json`
+under the `--ff` / `?ff=` overrides) and reports them once the read settles as `Feature Flags
+Resolved`: `feature_flags`, the flags that are on as an `ff` value that runs a session with the same
+flags; `feature_flags_override`, the launch option's own; `feature_flags_source`, `service`,
+`unavailable` (the read failed) or `ignored` (`ff` has `-*`). The service resolves like every
+other backend (`--feature-flags`, `--gateway`, a node's mirror, else `feature-flags.<base domain>`);
+the anonymous machine id and, natively, the `Referer` go only to a Decentraland host. Other events
+join to it on `session_id`. The
+web crash report carries `feature_flags`, `feature_flags_override` and `settings_changed` (the
+`Settings Snapshot` map) itself (`crash.rs`).
+`/feature_flags` and the debug panel's "Feature flags" section show the session's flags.
+
+The engine sends `Settings Snapshot` (`settings_snapshot.rs`) at startup (`reason: startup`) and
+again 5 s after the settings stop changing, when they differ from the last one sent
+(`reason: changed`). Adoption counts use the one `startup` event per session; the latest event is
+the session's state, except that a change made within 5 s of quitting is not sent. `changed` holds
+the settings whose value differs from their default, keyed by the setting's name, and
+`changed_count` the number of entries in it (0 and an empty `changed` when nothing differs, so
+adoption has a denominator). The key is the title the Settings menu shows, so rewording a title
+renames the key. Every registered setting is reported, a new one included, except the ones
+`EXCLUDED` in that file names (the server's DM privacy, machine tuning and the window mode) and any
+whose choices are filled in at runtime (the microphone, whose choices are the device's own
+labels). The default is this build's: a setting whose default changes needs a migration in
+`AppConfig::reset_outdated_settings`, or every saved config still on the old default is reported
+as changed. A setting with named variants reports the variant's name, any other the number; a
+setting still unset (negative) is left out. It reads the player's saved settings, not the host
+page's session overrides. The startup event is queued before sign-in, so it carries no wallet;
+analysis joins on `session_id`. `/settings_snapshot` and the debug panel's "Settings snapshot"
+section show the same result live.
 
 The loading screen is reported as mobile's funnel names it (`loading.rs`): `Screen Viewed`
 LOADING_START {position, realm, when: on_explorer_ready | on_changerealm | on_moveto} when it

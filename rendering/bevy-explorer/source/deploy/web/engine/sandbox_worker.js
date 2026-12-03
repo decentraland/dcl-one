@@ -4,7 +4,9 @@
 // of the relay uses (relayStart below). The engine's own glue is never loaded here.
 import initSceneRuntime, * as sceneRuntimeExports from "./pkg-scene/dcl_scene_wasm.js";
 import { relayCopyWasm } from "./relay_copy.js";
+import { sandboxPolicyInForce } from "./sandbox_policy.js";
 import { createSceneFetch } from "./scene_fetch.js";
+import { createSceneScope, scrubSceneGlobal } from "./scene_global.js";
 
 // The capability the trusted super-user scene is given below. Captured before the scrub so the
 // constructor survives while the global does not.
@@ -13,9 +15,11 @@ const RealBroadcastChannel = self.BroadcastChannel;
 // postMessage carries killToken.
 const workerPostMessage = self.postMessage.bind(self);
 const workerClose = self.close.bind(self);
-// The node's routing map, given by INIT_WORKER before scene code exists; null until then.
+const nativeFetch = self.fetch.bind(self);
+// The node's routing map, given by INIT_WORKER before scene code exists.
 let sceneRoutes = null;
-self.fetch = createSceneFetch(self.fetch.bind(self), () => sceneRoutes);
+const sceneFetch = createSceneFetch(nativeFetch, () => sceneRoutes);
+Object.defineProperty(self, "fetch", { configurable: true, writable: true, value: sceneFetch });
 // Stack traces are only ever formatted the default way: scene code can't install a formatter.
 Object.defineProperty(Error, "prepareStackTrace", {
   get: () => undefined,
@@ -23,78 +27,7 @@ Object.defineProperty(Error, "prepareStackTrace", {
   configurable: false,
 });
 
-// self.WebSocket = {}
-
 console.log("[Sandbox Worker] Starting");
-
-const allowListES2020 = [
-  "Array",
-  "ArrayBuffer",
-  "BigInt",
-  "BigInt64Array",
-  "BigUint64Array",
-  "Boolean",
-  "DataView",
-  "Date",
-  "decodeURI",
-  "decodeURIComponent",
-  "encodeURI",
-  "encodeURIComponent",
-  "Error",
-  "escape",
-  "eval",
-  "EvalError",
-  "fetch",
-  "Float32Array",
-  "Float64Array",
-  "Function",
-  "Infinity",
-  "Int16Array",
-  "Int32Array",
-  "Int8Array",
-  "isFinite",
-  "isNaN",
-  "JSON",
-  "Map",
-  "Math",
-  "NaN",
-  "Number",
-  "Object",
-  "parseFloat",
-  "parseInt",
-  "Promise",
-  "Proxy",
-  "RangeError",
-  "ReferenceError",
-  "Reflect",
-  "RegExp",
-  "Set",
-  "SharedArrayBuffer",
-  "String",
-  "Symbol",
-  "SyntaxError",
-  "TypeError",
-  "Uint16Array",
-  "Uint32Array",
-  "Uint8Array",
-  "Uint8ClampedArray",
-  "undefined",
-  "unescape",
-  "URIError",
-  "WeakMap",
-  "WebSocket",
-  "WeakSet",
-];
-
-// Remove an inherited property. Interface objects (BroadcastChannel, Worker) are own properties of
-// the global and go with a plain delete; attributes like navigator.storage live on a prototype, and
-// deleting them off the instance silently succeeds without removing anything.
-function deleteFromPrototypeChain(obj, name) {
-  for (let o = obj; o != null; o = Object.getPrototypeOf(o)) {
-    if (Object.prototype.hasOwnProperty.call(o, name)) return delete o[name];
-  }
-  return false;
-}
 
 const jsContext = Object.create(null);
 var jsProxy = undefined;
@@ -104,55 +37,7 @@ var bridgeSession = undefined;
 function createJsContext(wasmApi, context) {
   const isSuper = wasmApi.is_super(context);
 
-  // The allowlist below cannot withhold a capability: jsProxy is only consulted for
-  // `globalThis.X` property lookups, so a bare identifier in scene code resolves straight
-  // through to the real worker global. Withholding therefore has to be a deletion from that
-  // global. `Worker` goes with it — a nested worker is a fresh realm whose global has
-  // BroadcastChannel back, which would undo the deletion in one line. (SharedWorker isn't
-  // exposed to dedicated workers in Chromium, but delete it too for other engines.)
-  //
-  // Runs before preloadModules and before any scene code, so nothing untrusted has observed
-  // the pre-scrub global. Deleting for super-user scenes as well keeps one code path: the
-  // trusted scene gets the captured constructor back through jsContext, below.
-  delete self.BroadcastChannel;
-  delete self.Worker;
-  delete self.SharedWorker;
-
-  // OPFS is the origin's storage: config.json, the ipfs cache and every scene's localStorage all
-  // hang off the one root that navigator.storage.getDirectory() hands out. The scene's own storage
-  // no longer goes through it from here — crates/dcl_wasm/src/inner/local_storage.rs took a handle
-  // to just the local_storage/ subtree during wasm_init_scene, above, and that handle stays live
-  // once the accessor is gone.
-  //
-  // `delete navigator.storage` would return true and do nothing: WorkerNavigator exposes it on its
-  // prototype, so the own-property delete succeeds against a property that was never there. Walk to
-  // the prototype that actually holds it. (Same reason `delete self.navigator` is a no-op.)
-  //
-  // storageBuckets is the second door to the same API — navigator.storageBuckets.open(name) hands
-  // back a bucket with its own getDirectory(). A named bucket can't reach the default bucket's
-  // contents, so it isn't a route to engine state, but it is unmetered scene-controlled storage and
-  // two scenes agreeing on a bucket name would have a shared filesystem.
-  deleteFromPrototypeChain(self.navigator, "storage");
-  deleteFromPrototypeChain(self.navigator, "storageBuckets");
-  // Scenes cannot access the page's service worker registration.
-  deleteFromPrototypeChain(self.navigator, "serviceWorker");
-  // the scene server's one-per-scene lock (headless.js) is held by name, which a scene could take
-  deleteFromPrototypeChain(self.navigator, "locks");
-
-  // IndexedDB is same-origin too, and holds more than its own data: platform/src/web_save.js keeps
-  // the FileSystemDirectoryHandle for the user's picked scene folder there (db `dcl-editor`, store
-  // `handles`), with readwrite permission already granted. A handle read back out of IndexedDB is
-  // as live as the one that was stored, so a scene reaching it would get the user's real
-  // filesystem, not origin-private storage. Nothing in this worker uses IndexedDB — web_save.js
-  // runs on the main thread and gpu_cache.js on the render worker.
-  deleteFromPrototypeChain(self, "indexedDB");
-
-  // CacheStorage is the last same-origin store the sandbox could see — it holds the ipfs fetch
-  // cache (`ipfs-path-cache-v2`), so a scene could read every asset the client has pulled and, more
-  // to the point, write to keys the loader later serves. Its users are elsewhere:
-  // image_processing/src/processor/wasm_fs.rs runs on the asset processor worker, which engine.js spawns
-  // as its own worker, and service_worker.js is a different context entirely.
-  deleteFromPrototypeChain(self, "caches");
+  scrubSceneGlobal(self, sceneFetch);
 
   // BroadcastChannel is a same-origin, serverless side channel — handed ONLY to the trusted
   // super-user (--system-scene) scene, so an embedded host page can drive it; ordinary scenes never see it
@@ -278,28 +163,7 @@ function createJsContext(wasmApi, context) {
   //   })
   // }
 
-  jsProxy = new Proxy(jsContext, {
-    has() {
-      return true;
-    },
-    get(_target, propKey, _receiver) {
-      if (propKey === "eval") return eval;
-      if (propKey === "globalThis") return jsProxy;
-      if (propKey === "global") return jsProxy;
-      if (propKey === "undefined") return undefined;
-      if (jsContext[propKey] !== undefined) return jsContext[propKey];
-      if (allowListES2020.includes(propKey)) {
-        return globalThis[propKey];
-      }
-      return undefined;
-    },
-  });
-
-  const contextKeys = Object.getOwnPropertyNames(jsContext);
-  const allGlobals = [...new Set([...allowListES2020, ...contextKeys])];
-  jsPreamble = allGlobals
-    .map((key) => `const ${key} = globalThis.${key};`)
-    .join("\n");
+  ({ proxy: jsProxy, preamble: jsPreamble } = createSceneScope(jsContext));
 }
 
 const defer = Promise.resolve().then.bind(Promise.resolve());
@@ -368,7 +232,7 @@ const sceneApi = sceneRuntimeExports;
 var wasmContext = undefined;
 var sceneId = undefined;
 // Per-worker secrets from engine.js (INIT_WORKER payload). Scene code shares this realm and
-// can reach the bare postMessage and dispatchEvent, but module-scope vars are invisible to
+// can dispatch events, but module-scope vars are invisible to
 // it (`new Function` scopes to the global only) — so killToken proves an outbound message
 // came from this script, and shutdownToken proves an inbound SHUTDOWN came from engine.js.
 // They are separate secrets: killToken never travels inbound after scene code runs, so a
@@ -439,6 +303,22 @@ function tearDown() {
 const relayAtomicsStore = Atomics.store;
 const relayAtomicsLoad = Atomics.load;
 const relayAtomicsWait = Atomics.wait;
+// Waiting for the engine's send (crates/dcl_wasm/src/relay_wake.rs, `RelayWake`): the view of the
+// wake word is a view of engine memory, so it only ever goes to these captured functions.
+const relayWaitAsync = Atomics.waitAsync;
+const relayThen = Function.prototype.call.bind(Promise.prototype.then);
+const relayDefineProperty = Object.defineProperty;
+// Calls `f` once the wait's promise settles. `then`, even captured, reads the promise's
+// `constructor` and that constructor's `Symbol.species`, both of which scene code can redefine on
+// `Promise.prototype` and `Promise`: a getter that throws, or a constructor that never calls back,
+// would stop the relay for good. The promise gets its own `constructor`, undefined, so `then`
+// reads neither and chains with the built-in Promise. The descriptor has no prototype, so a
+// `get` or `set` scene code put on Object.prototype can't make it invalid.
+const relayOnSettled = (promise, f) => {
+  relayDefineProperty(promise, "constructor", { __proto__: null, value: undefined });
+  relayThen(promise, f);
+};
+const RelayInt32Array = Int32Array;
 const relaySetTimeout = setTimeout;
 const relayPostTask = self.scheduler?.postTask?.bind(self.scheduler);
 const relayLog = {
@@ -559,6 +439,11 @@ async function relayStart(compiledModule, sharedMemory, sceneModule) {
   if (!got) throw new Error("no scene in the relay queue");
   // from the engine's side, not the scene runtime's
   sceneId = BigInt.asUintN(64, enter(() => relay.relay_scene_id()));
+  // the word the engine bumps when it sends this scene something; undefined: the relay polls on a
+  // 1 ms sleep
+  // an i32 without the glue: as unsigned, for an address past 2 GiB
+  const wakePtr = enter(() => relay.relay_wake_ptr()) >>> 0;
+  const wakeView = wakePtr ? new RelayInt32Array(sharedMemory.buffer, wakePtr, 1) : undefined;
 
   let done = false;
   let finishRequested = false;
@@ -585,14 +470,26 @@ async function relayStart(compiledModule, sharedMemory, sceneModule) {
   // prototype, so reading its members can't reach anything scene code defined.
   const sleep = (ms, f) =>
     relayPostTask ? relayPostTask(f, { __proto__: null, delay: ms }) : relaySetTimeout(f, ms);
+  // idle wait for the engine's send: at most the poll's 1 ms, so what wakes no one (global updates,
+  // the kill flag, the scene's own replies) is still seen within a poll interval
+  const RELAY_IDLE_MS = 1;
+  // a wait that failed to start has been logged
+  let waitFailed = false;
   const step = () => {
     if (done) return;
     let killed = 0;
     let moved = 0;
+    let wake = 0;
+    let seen = 0;
     try {
       enter(() => {
         killed = relay.relay_killed();
-        if (!killed) moved = relay.relay_pump();
+        if (!killed) {
+          wake = wakeView ? relay.relay_wake_mode() : 0;
+          // before the pump: a send after this changes the word, so the wait below can't miss it
+          if (wake) seen = relayAtomicsLoad(wakeView, 0);
+          moved = relay.relay_pump();
+        }
       });
       if (checkFailure()) killed = 1;
     } catch (e) {
@@ -612,7 +509,27 @@ async function relayStart(compiledModule, sharedMemory, sceneModule) {
       }
       return;
     }
-    sleep(moved ? 0 : 1, step);
+    if (moved || !wake) {
+      sleep(moved ? 0 : 1, step);
+      return;
+    }
+    // outside A (IN_RUST clear), so the engine may terminate the worker during the wait
+    try {
+      const waited = relayWaitAsync(wakeView, 0, seen, RELAY_IDLE_MS);
+      if (waited.async) relayOnSettled(waited.value, step);
+      // "not-equal": the engine sent something since the load
+      else sleep(0, step);
+    } catch (e) {
+      // Nothing scheduled the next step, so without this the relay would stop and its scene
+      // with it, silently. The step sleeps the poll's 1 ms instead, as a relay the engine does
+      // not wake; the next step tries the wait again. Logged once: a wait that fails, fails
+      // every millisecond.
+      if (!waitFailed) {
+        waitFailed = true;
+        relayLog.error(`[Relay] scene ${sceneId}: waiting for the engine's send failed; polling`, e);
+      }
+      sleep(1, step);
+    }
   };
   step();
 }
@@ -655,6 +572,14 @@ self.onmessage = async (event) => {
       return;
     }
 
+    const policyInForce = await sandboxPolicyInForce();
+    if (!policyInForce && event.data.payload.retryIfPolicyMissing) {
+      // Let the host replace this worker before it takes a scene from the relay queue.
+      postToEngine({ type: "POLICY_RETRY" });
+      workerClose();
+      return;
+    }
+
     try {
       setPhase("relay start");
       await relayStart(compiledModule, sharedMemory, event.data.payload.sceneModule);
@@ -687,6 +612,12 @@ self.onmessage = async (event) => {
 
       // self.close();
     });
+
+    if (!policyInForce) {
+      postToEngine({ type: "POLICY_MISSING" });
+      tearDown();
+      return;
+    }
 
     try {
       setPhase("scene construction");

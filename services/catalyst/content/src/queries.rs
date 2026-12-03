@@ -8,6 +8,7 @@
 //! pool pins `TimeZone=UTC`, so `date_part('epoch', col) * 1000` is the wire
 //! millisecond value and `to_timestamp($n / 1000.0)` the matching bound.
 
+use crate::shared::casts::{ApproxF64, f64_to_i64, index_usize, len_i64};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -76,7 +77,12 @@ impl EntityDoc {
 /// Fail closed: an entity carrying no string `id` cannot be checked against
 /// the denylist, so it is dropped rather than served.
 pub fn retain_non_denylisted(docs: &mut Vec<EntityDoc>, denylist: &super::Denylist) {
-    docs.retain(|doc| !doc.id.is_empty() && !denylist.contains(&doc.id));
+    docs.retain(|doc| non_denylisted(&doc.id, denylist));
+}
+
+/// Whether a read may serve the entity `id` ([`retain_non_denylisted`]'s test).
+pub fn non_denylisted(id: &str, denylist: &super::Denylist) -> bool {
+    !id.is_empty() && !denylist.contains(id)
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -147,7 +153,7 @@ struct ActiveEntityJson<M = Value> {
 pub(crate) fn js_millis(ms: f64) -> Value {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     if ms.fract() == 0.0 && ms.abs() <= MAX_SAFE_INTEGER {
-        json!(ms as i64)
+        json!(f64_to_i64(ms))
     } else {
         json!(ms)
     }
@@ -202,7 +208,7 @@ fn active_entity_projection(mode: MetadataProjection) -> String {
     };
     let files = match mode {
         MetadataProjection::TextThumbnail => {
-            "AND cf.key = CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'display' -> 'navmapThumbnail') = 'string' THEN dep.entity_metadata -> 'v' -> 'display' ->> 'navmapThumbnail' END AND cf.key <> '' AND cf.key NOT LIKE 'http%'"
+            "AND cf.key = CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'display' -> 'navmapThumbnail') = 'string' THEN dep.entity_metadata -> 'v' -> 'display' ->> 'navmapThumbnail' END AND cf.key <> ''"
         }
         _ => "",
     };
@@ -332,6 +338,54 @@ pub async fn active_entity_docs_by_pointers(
     .await
 }
 
+#[derive(sqlx::FromRow)]
+struct ActiveSceneRow {
+    entity_id: String,
+    entity_pointers: Vec<String>,
+    entity_timestamp: f64,
+    base: Option<String>,
+}
+
+/// One entry of `GET /entities/active/scenes`: `pointers` is every parcel the
+/// scene spans (the validator holds them equal to `scene.parcels`), `base` its
+/// `scene.base`, `null` when the metadata carries no string there.
+#[derive(serde::Serialize)]
+pub struct ActiveScene {
+    pub id: String,
+    pub pointers: Vec<String>,
+    pub timestamp: Value,
+    pub base: Option<String>,
+}
+
+/// Every active scene, ordered by id. The scene ids come from
+/// `active_pointers` by its type index, so the scan covers the active pointers
+/// of scenes, not every scene deployment ever made; the join re-checks type
+/// and activity on the deployment row.
+pub async fn active_scenes(pool: &PgPool) -> Result<Vec<ActiveScene>, sqlx::Error> {
+    let rows: Vec<ActiveSceneRow> = sqlx::query_as(
+        "SELECT dep.entity_id, dep.entity_pointers,
+                date_part('epoch', dep.entity_timestamp) * 1000 AS entity_timestamp,
+                CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'scene' -> 'base') = 'string'
+                     THEN dep.entity_metadata -> 'v' -> 'scene' ->> 'base' END AS base
+         FROM (SELECT DISTINCT entity_id FROM content.active_pointers
+               WHERE entity_type = 'scene') ap
+         INNER JOIN content.deployments dep ON dep.entity_id = ap.entity_id
+         WHERE dep.entity_type = 'scene' AND dep.deleter_deployment IS NULL
+         ORDER BY dep.entity_id COLLATE \"C\"",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ActiveScene {
+            id: row.entity_id,
+            pointers: row.entity_pointers,
+            timestamp: js_millis(row.entity_timestamp),
+            base: row.base,
+        })
+        .collect())
+}
+
 /// Active selection with the metadata order retained by the stored JSON text.
 /// Ordinary content reads keep their existing JSON value projection.
 #[cfg(any(test, feature = "test-support"))]
@@ -413,15 +467,17 @@ fn escape_like(s: &str) -> String {
         .replace('_', "\\_")
 }
 
-/// Entities whose active pointer starts with `prefix` (a collection URN);
-/// `total` counts matching pointers, the page walks them in pointer order.
+/// Entities whose active pointer starts with `prefix` (a collection URN) in
+/// any letter case; `total` counts matching pointers, the page walks them in
+/// pointer order. Pointers are stored lowercased, so lowercasing the prefix
+/// compares case-insensitively and keeps `active_pointers_pointer_ops_idx`.
 pub async fn active_entity_docs_by_prefix(
     pool: &PgPool,
     prefix: &str,
     offset: i64,
     limit: i64,
 ) -> Result<PrefixDocsResult, sqlx::Error> {
-    let pattern = format!("{}%", escape_like(prefix));
+    let pattern = format!("{}%", escape_like(&prefix.to_lowercase()));
     let projection = active_entity_projection(MetadataProjection::Json);
     let total: i64 = sqlx::query_scalar(
         r"SELECT count(*) FROM content.active_pointers p WHERE p.pointer LIKE $1 ESCAPE '\'",
@@ -549,7 +605,7 @@ fn time_bound(
     tuple: Option<(&str, &str)>,
     param_idx: &mut usize,
 ) -> TimeBound {
-    let ms = ms as f64;
+    let ms = ms.approx_f64();
     match tuple {
         Some((cmp, last_id)) => {
             let next = *param_idx;
@@ -729,8 +785,8 @@ pub async fn get_deployments(
     query = query.bind(fetch_limit).bind(offset);
 
     let mut rows = query.fetch_all(pool).await?;
-    let more_data = rows.len() as i64 > limit;
-    rows.truncate(limit as usize);
+    let more_data = len_i64(rows.len()) > limit;
+    rows.truncate(index_usize(limit));
 
     let deployments = rows
         .into_iter()
@@ -743,7 +799,7 @@ pub async fn get_deployments(
                 entity_version: d.version.clone(),
                 entity_type: d.entity_type,
                 entity_id: d.entity_id,
-                entity_timestamp: d.entity_timestamp as i64,
+                entity_timestamp: f64_to_i64(d.entity_timestamp),
                 deployed_by: d.deployer_address,
                 pointers: Some(d.entity_pointers),
                 content: Some(content_items),
@@ -753,9 +809,9 @@ pub async fn get_deployments(
                 audit_info: Some(AuditInfo {
                     version: d.version,
                     auth_chain: d.auth_chain.unwrap_or_else(|| Value::Array(vec![])),
-                    local_timestamp: d.local_timestamp as i64,
+                    local_timestamp: f64_to_i64(d.local_timestamp),
                 }),
-                local_timestamp: d.local_timestamp as i64,
+                local_timestamp: f64_to_i64(d.local_timestamp),
             }
         })
         .collect();
@@ -814,13 +870,18 @@ const POINTER_CHANGES_SELECT: &str = r#"
     FROM content.deployments AS dep1
     "#;
 
-pub async fn get_pointer_changes(
-    pool: &PgPool,
+/// The page's SQL and the binds that precede the `entity_types`, limit and
+/// offset ones. Rows stamped after `horizon_ms` are left out whatever the sort
+/// field: a transaction still open may commit a row stamped before them, and a
+/// reader paging by `local_timestamp` past them would never see it
+/// ([`crate::read_horizon`]). Paging by `entity_timestamp` has no such
+/// guarantee, as the signer sets that timestamp. The cap is a condition of its
+/// own, so `filters.to` echoes the request and the `lastId` keyset keeps its
+/// bound.
+fn pointer_changes_sql(
     options: &PointerChangesQueryOptions,
-) -> Result<PointerChangesQueryResult, sqlx::Error> {
-    let offset = curate_offset(options.offset);
-    let limit = curate_limit(options.limit);
-    let fetch_limit = limit + 1;
+    horizon_ms: i64,
+) -> (String, Vec<Bind>) {
     let (ts_col, order) = sort_spec(
         options.sorting_field.as_deref(),
         options.sorting_order.as_deref(),
@@ -853,6 +914,11 @@ pub async fn get_pointer_changes(
         conditions.push(bound.condition);
         binds.extend(bound.binds);
     }
+    conditions.push(format!(
+        "dep1.local_timestamp <= to_timestamp(${param_idx} / 1000.0)"
+    ));
+    binds.push(Bind::Millis(horizon_ms.approx_f64()));
+    param_idx += 1;
     if !options.entity_types.is_empty() {
         conditions.push(format!("dep1.entity_type = ANY(${param_idx})"));
         param_idx += 1;
@@ -871,14 +937,25 @@ pub async fn get_pointer_changes(
         "NOT EXISTS (SELECT 1 FROM content.deployments del JOIN content.local_entities le ON le.entity_id = del.entity_id AND le.tombstoned_at IS NOT NULL WHERE del.id = dep1.deleter_deployment)"
             .to_string(),
     );
-    if !conditions.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conditions.join(" AND "));
-    }
+    sql.push_str(" WHERE ");
+    sql.push_str(&conditions.join(" AND "));
     sql.push_str(&format!(
         " ORDER BY dep1.\"{ts_col}\" {order}, LOWER(dep1.entity_id) {order}"
     ));
     sql.push_str(&format!(" LIMIT ${param_idx} OFFSET ${}", param_idx + 1));
+    (sql, binds)
+}
+
+pub async fn get_pointer_changes(
+    pool: &PgPool,
+    options: &PointerChangesQueryOptions,
+) -> Result<PointerChangesQueryResult, sqlx::Error> {
+    let offset = curate_offset(options.offset);
+    let limit = curate_limit(options.limit);
+    let fetch_limit = limit + 1;
+    // Its own statement, so it is read before the page's snapshot is taken.
+    let horizon = crate::read_horizon::writer_horizon(pool).await?;
+    let (sql, binds) = pointer_changes_sql(options, horizon.ms);
 
     #[derive(sqlx::FromRow)]
     struct PointerChangeRow {
@@ -906,21 +983,21 @@ pub async fn get_pointer_changes(
     query = query.bind(fetch_limit).bind(offset);
 
     let mut rows = query.fetch_all(pool).await?;
-    let more_data = rows.len() as i64 > limit;
-    rows.truncate(limit as usize);
+    let more_data = len_i64(rows.len()) > limit;
+    rows.truncate(index_usize(limit));
 
     let deltas = rows
         .into_iter()
         .map(|r| PointerChangeDelta {
-            deployment_id: r.deployment_id as i64,
+            deployment_id: i64::from(r.deployment_id),
             entity_type: r.entity_type,
             entity_id: r.entity_id,
             pointers: r.entity_pointers,
-            entity_timestamp: r.entity_timestamp as i64,
+            entity_timestamp: f64_to_i64(r.entity_timestamp),
             deployer_address: r.deployer_address,
             version: r.version,
             auth_chain: r.auth_chain,
-            local_timestamp: r.local_timestamp as i64,
+            local_timestamp: f64_to_i64(r.local_timestamp),
         })
         .collect();
 
@@ -994,7 +1071,7 @@ pub async fn failed_deployments(
         .map(|r| FailedDeploymentResponse {
             entity_id: r.entity_id,
             entity_type: r.entity_type,
-            failure_timestamp: r.failure_timestamp as i64,
+            failure_timestamp: f64_to_i64(r.failure_timestamp),
             // Upstream's only reason; the description says which kind.
             reason: "Deployment error".to_string(),
             auth_chain: r.auth_chain,
@@ -1002,7 +1079,7 @@ pub async fn failed_deployments(
             // Upstream leaves the key out for a failure outside a snapshot.
             snapshot_hash: Some(r.snapshot_hash).filter(|h| !h.is_empty()),
             retry_count: r.retry_count,
-            next_retry_at: r.next_retry_at as i64,
+            next_retry_at: f64_to_i64(r.next_retry_at),
         })
         .collect())
 }
@@ -1024,8 +1101,8 @@ pub fn provenance_json(
     json!({
         "signer": signer,
         "origin": origin,
-        "publishedAt": published_at as i64,
-        "tombstonedAt": tombstoned_at.map(|t| t as i64),
+        "publishedAt": f64_to_i64(published_at),
+        "tombstonedAt": tombstoned_at.map(f64_to_i64),
         "superseded": superseded,
         "status": status,
     })
@@ -1120,12 +1197,12 @@ pub async fn all_snapshots(pool: &PgPool) -> Result<Vec<SnapshotMetadata>, sqlx:
         .map(|r| SnapshotMetadata {
             hash: r.hash.unwrap_or_default(),
             time_range: TimeRange {
-                init_timestamp: r.init_ts_ms as i64,
-                end_timestamp: r.end_ts_ms as i64,
+                init_timestamp: f64_to_i64(r.init_ts_ms),
+                end_timestamp: f64_to_i64(r.end_ts_ms),
             },
-            number_of_entities: r.number_of_entities.max(0) as u64,
+            number_of_entities: u64::try_from(r.number_of_entities).unwrap_or(0),
             replaced_snapshot_hashes: Some(r.replaced_hashes),
-            generation_timestamp: r.gen_ts_ms as i64,
+            generation_timestamp: f64_to_i64(r.gen_ts_ms),
         })
         .collect())
 }
@@ -1182,6 +1259,47 @@ mod tests {
             b.condition,
             "dep1.entity_timestamp >= to_timestamp($3 / 1000.0)"
         );
+    }
+
+    /// The horizon caps `local_timestamp` whatever the sort field, as its own
+    /// condition after the keyset bounds, and the later placeholders shift.
+    #[test]
+    fn pointer_changes_cap_local_timestamp_at_the_horizon() {
+        let options = PointerChangesQueryOptions {
+            entity_types: vec!["scene".into()],
+            from: Some(7),
+            to: Some(9),
+            sorting_field: Some("entity_timestamp".into()),
+            sorting_order: Some("ASC".into()),
+            last_id: Some("bafyx".into()),
+            ..Default::default()
+        };
+        let (sql, binds) = pointer_changes_sql(&options, 1_234);
+        assert!(
+            sql.contains("(dep1.entity_timestamp, LOWER(dep1.entity_id)) > (COALESCE(")
+                && sql.contains("dep1.entity_timestamp <= to_timestamp($3 / 1000.0)")
+                && sql.contains("dep1.local_timestamp <= to_timestamp($4 / 1000.0)")
+                && sql.contains("dep1.entity_type = ANY($5)")
+                && sql.ends_with(
+                    "ORDER BY dep1.\"entity_timestamp\" ASC, LOWER(dep1.entity_id) ASC LIMIT $6 OFFSET $7"
+                ),
+            "{sql}"
+        );
+        assert!(matches!(
+            &binds[..],
+            [Bind::Text(_), Bind::Millis(f), Bind::Millis(t), Bind::Millis(h)]
+                if *f == 7.0 && *t == 9.0 && *h == 1_234.0
+        ));
+
+        let (sql, binds) = pointer_changes_sql(&PointerChangesQueryOptions::default(), 5);
+        assert!(
+            sql.contains(" WHERE dep1.local_timestamp <= to_timestamp($1 / 1000.0) AND NOT EXISTS")
+                && sql.ends_with(
+                    "ORDER BY dep1.\"local_timestamp\" DESC, LOWER(dep1.entity_id) DESC LIMIT $2 OFFSET $3"
+                ),
+            "{sql}"
+        );
+        assert!(matches!(&binds[..], [Bind::Millis(h)] if *h == 5.0));
     }
 
     #[test]
