@@ -534,4 +534,18 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(300));
         assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
+
+    #[tokio::test]
+    async fn a_503_with_retry_after_waits_as_asked() {
+        let unavailable = "HTTP/1.1 503 Service Unavailable\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let (url, served) = raw_server(vec![unavailable, OK]).await;
+        // the jittered backoff a 503 without the header gets is at most 20 ms here
+        let started = std::time::Instant::now();
+        client(url)
+            .mint("test", &[Kind::RoomAdapter], None, &Fixed(0))
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 }
