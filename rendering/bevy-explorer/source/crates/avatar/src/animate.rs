@@ -79,7 +79,7 @@ pub struct AvatarAnimState {
 /// Seconds a non-idle movement animation may hold the local player's requested full-body emote.
 /// A request not taken by then ends unplayed: the player has moved on from the moment it was
 /// asked for. Only taken emotes are broadcast, so remote players never see it.
-const EMOTE_HOLD_LIMIT_SECS: f64 = 1.0;
+const EMOTE_HOLD_LIMIT_SECS: f64 = 1.5;
 
 /// The avatar graph's mask group holding the hips and legs: an upper-body emote clip is added
 /// with this group masked so those bones stay with locomotion.
@@ -2631,6 +2631,7 @@ mod stop_tests {
 #[cfg(test)]
 mod emote_hold_tests {
     use super::*;
+    use bevy::ecs::event::EventCursor;
     use common::structs::SceneDrivenAnimationRequest;
 
     const FRAME: f64 = 0.02;
@@ -2654,6 +2655,9 @@ mod emote_hold_tests {
         app: App,
         avatar: Entity,
         timestamp: i64,
+        lifecycle: EventCursor<EmoteLifecycleEvent>,
+        /// The urns of every `EmoteLifecycle::Started` the avatar reported.
+        started: Vec<String>,
     }
 
     impl Harness {
@@ -2678,6 +2682,8 @@ mod emote_hold_tests {
                 app,
                 avatar,
                 timestamp: 0,
+                lifecycle: EventCursor::default(),
+                started: Vec::new(),
             };
             harness.run_for(2.0 * FRAME);
             assert_eq!(harness.playing(), None);
@@ -2691,20 +2697,42 @@ mod emote_hold_tests {
                     .resource_mut::<Time>()
                     .advance_by(Duration::from_secs_f64(FRAME));
                 self.app.update();
+                let events = self.app.world().resource::<Events<EmoteLifecycleEvent>>();
+                for event in self.lifecycle.read(events) {
+                    if let EmoteLifecycle::Started { urn, .. } = &event.event {
+                        self.started.push(urn.clone());
+                    }
+                }
             }
         }
 
-        fn request(&mut self, urn: &str) {
+        fn request(&mut self, urn: &str) -> EmoteCommand {
             self.timestamp += 1;
+            let command = EmoteCommand {
+                urn: urn.to_owned(),
+                timestamp: self.timestamp,
+                r#loop: true,
+                mask: EmoteMask::FullBody,
+            };
             self.app
                 .world_mut()
                 .entity_mut(self.avatar)
-                .insert(EmoteCommand {
-                    urn: urn.to_owned(),
-                    timestamp: self.timestamp,
-                    r#loop: true,
-                    mask: EmoteMask::FullBody,
-                });
+                .insert(command.clone());
+            command
+        }
+
+        /// The command `animate` last took, or ended unplayed.
+        fn last_command(&self) -> Option<&EmoteCommand> {
+            Some(&self.app.world().get::<LastEmoteCommand>(self.avatar)?.0)
+        }
+
+        /// The request ended unplayed: recorded as taken, never started, and not started once the
+        /// movement animation is idle.
+        fn assert_ended_unplayed(&mut self, request: &EmoteCommand) {
+            assert_eq!(self.last_command(), Some(request));
+            assert_eq!(self.started, Vec::<String>::new());
+            assert_eq!(self.stand_still(), None);
+            assert_eq!(self.started, Vec::<String>::new());
         }
 
         fn idle(&mut self, idle: bool) {
@@ -2740,43 +2768,48 @@ mod emote_hold_tests {
         Some(EmoteUrn::new(CLAP).unwrap().to_string())
     }
 
+    /// A request held 1.6 s, past the 1.5 s limit, ends unplayed.
     #[test]
     fn a_request_held_past_the_limit_ends_unplayed() {
         let mut harness = Harness::new(true);
-        harness.request(WAVE);
-        harness.run_for(EMOTE_HOLD_LIMIT_SECS + 0.1);
-        assert_eq!(harness.stand_still(), None);
+        let request = harness.request(WAVE);
+        harness.run_for(1.6);
+        harness.assert_ended_unplayed(&request);
     }
 
+    /// A request held 1.4 s, within the limit, plays once the animation is idle.
     #[test]
     fn a_request_taken_within_the_limit_plays() {
         let mut harness = Harness::new(true);
         harness.request(WAVE);
-        harness.run_for(EMOTE_HOLD_LIMIT_SECS - 0.1);
+        harness.run_for(1.4);
         assert_eq!(harness.stand_still(), wave());
+        assert_eq!(harness.started, vec![wave().unwrap()]);
     }
 
     /// The movement scene keeps its animation non-idle from a jump's take-off until the landing
-    /// has blended into locomotion: 1.07 s for a jump key held 0.1 s, 1.37 s for one held to the
-    /// full height (0.95 s for one released on its first frame, at the limit). A request held
-    /// for either span ends unplayed.
+    /// has blended into locomotion: 0.95 s for a jump key released on its first frame, 1.07 s for
+    /// one held 0.1 s, 1.37 s for one held to the full height. A request at the take-off plays
+    /// after the landing.
     #[test]
-    fn a_request_held_through_a_jump_ends_unplayed() {
-        for jump in [1.07, 1.37] {
+    fn a_request_at_a_jumps_take_off_plays_after_the_landing() {
+        for jump in [0.95, 1.07, 1.37] {
             let mut harness = Harness::new(true);
             harness.request(WAVE);
             harness.run_for(jump);
-            assert_eq!(harness.stand_still(), None, "{jump} s");
+            assert_eq!(harness.stand_still(), wave(), "{jump} s");
         }
     }
 
+    /// A new request starts its own hold: one replacing a request held 1 s plays 1 s later, past
+    /// the first request's limit.
     #[test]
     fn a_new_request_is_held_for_its_own_limit() {
         let mut harness = Harness::new(true);
         harness.request(WAVE);
-        harness.run_for(0.6);
+        harness.run_for(1.0);
         harness.request(CLAP);
-        harness.run_for(0.6);
+        harness.run_for(1.0);
         assert_eq!(harness.stand_still(), clap());
     }
 
