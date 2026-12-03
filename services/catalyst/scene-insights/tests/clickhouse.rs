@@ -430,3 +430,106 @@ repeat('\u{1F600}', 8192), '{big}', generateUUIDv4(), number, 'scene' FROM numbe
         .unwrap();
     assert_eq!((limit, rows.len()), (100, 101));
 }
+
+/// A batch a retry stored twice is read once by pages and the replay, across page boundaries
+/// too; lines without an event id stay apart, and the live tail delivers each stored row.
+#[tokio::test]
+async fn a_batch_stored_twice_is_read_once_by_pages_and_the_replay() {
+    let Some(env) = env() else {
+        return;
+    };
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let key = format!("world:test-{run}.dcl.eth:0,0");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let t0 = (now_ms - 120_000) * 1_000_000;
+    let batch = format!(
+        "INSERT INTO scene_logs (Timestamp, TimestampTime, SeverityNumber, SeverityText, Body, SceneKey, \
+EntityId, ExecutionId, EventId, Seq, InstanceId, Source) VALUES {}, {}, {}, {}",
+        log_values(&key, t0, 1, 9, "first", "exec-1", 1),
+        log_values(&key, t0 + 1, 2, 9, "second", "exec-1", 2),
+        // Two lines without an event id, told apart by Seq.
+        log_values(&key, t0 + 2, 3, 9, "third", "exec-1", 0),
+        log_values(&key, t0 + 2, 4, 9, "fourth", "exec-1", 0),
+    );
+    exec(&env, batch.clone()).await;
+    exec(&env, batch).await;
+
+    let (user, password) = env
+        .reader
+        .clone()
+        .unwrap_or_else(|| (env.user.clone(), env.password.clone()));
+    let store = Store::new(StoreConfig {
+        url: env.url.clone(),
+        user,
+        password,
+        database: env.database.clone(),
+        max_concurrent: 4,
+        tail_queries: 1,
+        query_timeout: Duration::from_secs(10),
+    })
+    .unwrap();
+    let range = Range {
+        from_ms: now_ms - 600_000,
+        to_ms: now_ms,
+    };
+    let page = |order, cursor, limit| {
+        queries::search_logs(
+            Scope::all(&key),
+            range,
+            &LogFilters::default(),
+            order,
+            cursor,
+            limit,
+            8192,
+        )
+    };
+    let all: Vec<LogRow> = store.rows(&page(Order::Asc, None, 10)).await.unwrap();
+    assert_eq!(all.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2, 3, 4]);
+
+    // One line a page, each way: every line once, none skipped.
+    for (order, expected) in [(Order::Asc, [1, 2, 3, 4]), (Order::Desc, [4, 3, 2, 1])] {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let rows: Vec<LogRow> = store.rows(&page(order, cursor, 1)).await.unwrap();
+            let Some(row) = rows.first() else {
+                break;
+            };
+            seen.push(row.seq);
+            cursor = Some(row.search_cursor());
+        }
+        assert_eq!(seen, expected);
+    }
+
+    let retention_s = (now_ms - 7 * 24 * 3_600_000) / 1000;
+    let replay: Vec<LogRow> = store
+        .rows(&queries::tail_replay(
+            Scope::all(&key),
+            &LogFilters::default(),
+            now_ms + 60_000,
+            retention_s,
+            10,
+            8192,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        replay.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [4, 3, 2, 1]
+    );
+
+    // The tail follows insertions: both stored copies are delivered.
+    let polled: Vec<LogRow> = store
+        .rows(&queries::tail_poll(
+            Scope::all(&key),
+            &LogFilters::default(),
+            TailPosition::after_inserted(now_ms - 60_000),
+            retention_s,
+            0,
+            100,
+            8192,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(polled.len(), 8);
+}

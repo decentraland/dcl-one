@@ -50,6 +50,10 @@ Errors, unknown routes and methods included, are `{"error": "<reason>"}`: 400, 4
 | `SCENE_INSIGHTS_MAX_TAILS` | `25` | Open tails per process (4 per address, 16 per client source), held to 25 for each tail query; a higher value is lowered to that at startup, with a warning |
 | `SCENE_INSIGHTS_REQUESTS_PER_MINUTE` | `120` | Per client address and per wallet; a wallet also runs at most 2 requests at once |
 
+The store can hold a line twice: a batch the collector retried is stored again with the same
+timestamp, sequence and event id. Log pages and the tail's replay read such a line once; the live
+tail follows insertions and delivers the second copy too, and an execution's `lines` counts both.
+
 Each query also sends `max_result_bytes` (16 MiB): a log page over it is read again with fewer
 rows. The reader's profile must let the client set `max_execution_time`, `max_result_bytes` and
 `log_queries_min_type` (`readonly = 2`); tail polls and the readiness probe log only failures.

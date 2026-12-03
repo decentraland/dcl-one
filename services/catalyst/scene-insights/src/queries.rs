@@ -98,6 +98,11 @@ substringUTF8(Body, 1, {{max_chars:UInt32}}) AS message, lengthUTF8(Body) > {{ma
     )
 }
 
+/// One row per position, after `ORDER BY`: a batch a retry stored twice repeats
+/// `(Timestamp, Seq, EventId)`. That tuple is also the cursor, so a page drops nothing a cursor
+/// would reach; the event id alone would merge the lines that have none.
+const ONE_PER_POSITION: &str = " LIMIT 1 BY ts_ns, seq, event_id";
+
 /// A log row as [`entry_columns`] selects it, with the tail's insertion time when asked.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LogRow {
@@ -164,7 +169,7 @@ pub fn like_pattern(text: &str) -> String {
 }
 
 /// A logs page: `limit` rows (the caller asks one more to tell whether more match)
-/// in the sort key's order, after `cursor`.
+/// in the sort key's order, after `cursor`, a line stored twice read once.
 pub fn search_logs(
     scope: Scope<'_>,
     range: Range,
@@ -201,7 +206,7 @@ AND Timestamp >= fromUnixTimestamp64Nano({{from_ns:Int64}}) AND Timestamp <= fro
         q.bind("c_id", c.event_id);
     }
     sql.push_str(&format!(
-        " ORDER BY TimestampTime {dir}, Timestamp {dir}, Seq {dir}, EventId {dir} LIMIT {{limit:UInt32}}"
+        " ORDER BY TimestampTime {dir}, Timestamp {dir}, Seq {dir}, EventId {dir}{ONE_PER_POSITION} LIMIT {{limit:UInt32}}"
     ));
     q.bind("limit", limit);
     q.sql = sql;
@@ -254,7 +259,7 @@ pub struct StartRow {
 }
 
 /// The newest `lines` matching rows inserted at or before `start_ms` (the tail's replay),
-/// newest first.
+/// newest first, a line stored twice read once.
 pub fn tail_replay(
     scope: Scope<'_>,
     filters: &LogFilters,
@@ -275,9 +280,9 @@ AND InsertedAt <= fromUnixTimestamp64Milli({{start_ms:Int64}})",
     q.bind("retention_s", retention_start_s);
     q.bind("start_ms", start_ms);
     push_filters(&mut q, &mut sql, filters);
-    sql.push_str(
-        " ORDER BY TimestampTime DESC, Timestamp DESC, Seq DESC, EventId DESC LIMIT {lines:UInt32}",
-    );
+    sql.push_str(&format!(
+        " ORDER BY TimestampTime DESC, Timestamp DESC, Seq DESC, EventId DESC{ONE_PER_POSITION} LIMIT {{lines:UInt32}}"
+    ));
     q.bind("lines", lines);
     q.sql = sql;
     q
@@ -285,7 +290,7 @@ AND InsertedAt <= fromUnixTimestamp64Milli({{start_ms:Int64}})",
 
 /// The matching rows inserted after `after`, in insertion order, up to the store's clock
 /// minus the commit lag (an insert still being committed is read on a later poll, never
-/// skipped).
+/// skipped). A batch a retry stored twice has a later `InsertedAt` and is delivered again.
 pub fn tail_poll(
     scope: Scope<'_>,
     filters: &LogFilters,
@@ -650,7 +655,8 @@ mod tests {
         );
         assert!(asc.sql.contains(") > ({c_ts:Int64}"));
         assert!(asc.sql.ends_with(
-            "ORDER BY TimestampTime ASC, Timestamp ASC, Seq ASC, EventId ASC LIMIT {limit:UInt32}"
+            "ORDER BY TimestampTime ASC, Timestamp ASC, Seq ASC, EventId ASC \
+LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}"
         ));
         let desc = search_logs(
             Scope::all(KEY),
@@ -666,6 +672,44 @@ mod tests {
             desc.param("c_id"),
             Some("00000000-0000-0000-0000-000000000001")
         );
+    }
+
+    /// Pages and the replay read a line stored twice once, by the cursor's own tuple and before
+    /// the row limit; the live tail follows insertions and does not.
+    #[test]
+    fn pages_and_the_replay_read_one_row_per_position() {
+        let page = search_logs(
+            Scope::all(KEY),
+            range(),
+            &LogFilters::default(),
+            Order::Desc,
+            None,
+            10,
+            1,
+        );
+        assert!(
+            page.sql
+                .ends_with("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}")
+        );
+        let replay = tail_replay(Scope::all(KEY), &LogFilters::default(), 9, 1, 20, 1);
+        assert!(
+            replay
+                .sql
+                .ends_with("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {lines:UInt32}")
+        );
+        for column in ["AS ts_ns", "AS seq", "AS event_id"] {
+            assert!(entry_columns().contains(column), "{column}");
+        }
+        let poll = tail_poll(
+            Scope::all(KEY),
+            &LogFilters::default(),
+            TailPosition::after_inserted(9),
+            1,
+            2000,
+            500,
+            1,
+        );
+        assert!(!poll.sql.contains(" BY ts_ns"));
     }
 
     #[test]
