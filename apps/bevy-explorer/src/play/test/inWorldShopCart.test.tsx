@@ -504,6 +504,23 @@ describe('the in-world Shop’s cart', () => {
       expect(localStorage.getItem('dcl-inworld-shop:cart:v2:guest')).toBe(kept)
     })
 
+    it('says to change a cart it can’t read whole on CHECKOUT, and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      // Another writer leaves a second line with no units: the cart shows the first, and can't be bought from as it stands.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const stored = JSON.parse(localStorage.getItem(key)!) as { lines: { itemId: string; quantity: number }[] }
+      const raw = JSON.stringify({ ...stored, lines: [...stored.lines, { ...stored.lines[0], itemId: '2', quantity: 0 }] })
+      localStorage.setItem(key, raw)
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      expect(await screen.findByText(/couldn't read your cart, so nothing was bought. Change your cart/)).toBeInTheDocument()
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
     it('asks the shell for nothing on CHECKOUT while a change of the cart isn’t saved', async () => {
       answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
       renderShop()

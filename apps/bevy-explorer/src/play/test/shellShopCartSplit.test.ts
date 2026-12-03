@@ -407,7 +407,8 @@ describe('a cart paid with Credits and MANA together', () => {
     it('refuses a cart checkout in a browser without Web Locks, dispatching nothing', async () => {
       const w = world()
       const p = page(w, { creditsCents: 300, services: { locks: () => null } })
-      await p.open([BOTH_A, BOTH_B])
+      // A browser without Web Locks: its HUD never says it takes receipts.
+      await p.open([BOTH_A, BOTH_B], { receipts: false })
       ;(await p.until('method')).handlers.onPay?.('credits')
       expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining("can't keep a purchase from your cart to one window") })
       nothingDispatched(w)
@@ -908,6 +909,31 @@ describe('a cart paid with Credits and MANA together', () => {
     })
   })
 
+  describe('a plan let go of while a page writes for it', () => {
+    it('takes back a cart word or a part record written after its plan went, so nothing outlives it', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const ledger = ledgerOf(w)
+      const [plan] = ledger.plans(BUYER)
+      const part = plan.parts[0]
+      const record = ledger.saved(BUYER, part.opId)!
+      const keys = () => Array.from({ length: w.storage.length }, (_, i) => w.storage.key(i)!)
+      // A plan that isn't there any more (another tab retired and purged it after this page checked).
+      const gone = '00000000-0000-4000-8000-000000000000'
+      expect(ledger.saveCartAck(BUYER, part.opId, 'applied', gone)).toBe(false)
+      expect(keys().some((k) => k.includes(':record:cart-applied-v1:') && k.endsWith(part.opId))).toBe(false)
+      const other = { ...record, id: 'abcdef12-0000-4000-8000-000000000001', cartSplit: { planId: gone, part: 0 } }
+      expect(ledger.save(other)).toBe(false)
+      expect(keys().some((k) => k.endsWith(other.id))).toBe(false)
+      // Its own live plan takes both.
+      expect(ledger.saveCartAck(BUYER, part.opId, 'applied', plan.planId)).toBe(true)
+      expect(ledger.save(record)).toBe(true)
+    })
+  })
+
   describe('a kept receipt over a stale part record', () => {
     it('says the part bought by its receipt, by id, in the list, in the events and in what recovery stores', async () => {
       const w = world()
@@ -960,6 +986,28 @@ describe('a cart paid with Credits and MANA together', () => {
       }
       return { p, plan: first! }
     }
+
+    it('keeps the history outside the plans however many parts they hold: an earlier item bought on its own stays listed', async () => {
+      const w = world()
+      // One item bought on its own, not from the cart, before any plan.
+      const single = page(w, { creditsCents: 5000 })
+      await single.open([BOTH_A], { cart: false })
+      const step = await vi.waitFor(() => {
+        const at = single.shown.at(-1)
+        expect(at?.view.step).toMatch(/method|confirm/)
+        return at!
+      })
+      if (step.view.step === 'method') step.handlers.onPay?.('credits')
+      else step.handlers.onConfirm?.()
+      await single.until('success')
+      const bought = (single.events[0] as ShopItemOperation).operation
+      // Twenty-one plans after it: far more than twenty part records kept.
+      const { p } = await answeredPlans(w)
+      expect(createLedger(() => w.storage).load(BUYER).filter((r) => r.cartSplit !== undefined).length).toBeGreaterThan(20)
+      expect(createLedger(() => w.storage).load(BUYER).some((r) => r.id === bought)).toBe(true)
+      const listed = (await p.shell.request('shop.status', {})) as ShopItemOperation[]
+      expect(listed.some((o) => o.operation === bought && o.state === 'succeeded')).toBe(true)
+    }, 60000)
 
     it('deletes everything of the oldest once past the newest twenty; a shell open since says no receipt and a late ack writes nothing back', async () => {
       const w = world()

@@ -259,7 +259,7 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
       const raw = JSON.stringify(record);
       storage.setItem(key, raw);
       const c = cart(storage);
-      expect(await c.checkoutSnapshot(A), raw).toBe("unsaved");
+      expect(await c.checkoutSnapshot(A), raw).toBe("unreadable");
       expect(storage.getItem(key), raw).toBe(raw);
       expect(readCartStamp(storage, A), raw).toBe("unreadable");
     }
