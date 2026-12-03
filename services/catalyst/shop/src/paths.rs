@@ -52,6 +52,7 @@ pub const ALIASES: &[&str] = &[
     "GET /shop-api/v1/pack-orders/{id}/cancel-return /credits/credits/orders/{id}/cancel-return",
     "POST /shop-api/v1/credit-authorizations /credits/credits/authorize",
     "POST /shop-api/v1/credit-authorizations/batch /credits/credits/authorize/batch",
+    "POST /shop-api/v1/credit-authorizations/publication /credits/credits/authorize-publication",
     "POST /shop-api/v1/credit-authorizations/cancel /credits/credits/authorize/cancel",
     "POST /shop-api/v1/credit-authorizations/submitted /credits/credits/authorize/submitted",
     "GET /shop-api/v1/credit-authorizations/{salt} /credits/credits/authorize/{salt}",
@@ -102,6 +103,9 @@ pub const ALIASES: &[&str] = &[
     "POST /shop-api/admin/studios/{studio_id}/operators /credits/admin/studios/{studio_id}/operators",
     "DELETE /shop-api/admin/studios/{studio_id}/operators/{address} /credits/admin/studios/{studio_id}/operators/{address}",
     "POST /shop-api/admin/studios/{studio_id}/budget /credits/admin/studios/{studio_id}/budget",
+    "GET /shop-api/operator/studios /credits/operator/studios",
+    "GET /shop-api/operator/studios/{studio_id} /credits/operator/studios/{studio_id}",
+    "POST /shop-api/operator/studios/{studio_id}/grants /credits/operator/studios/{studio_id}/grants",
     "POST /shop-api/admin/credits/test-purchase-email /credits/admin/test-purchase-email",
     "POST /shop-api/admin/broker/approve-mana /v1/admin/collections/approve-mana /transactions-api/v1/admin/collections/approve-mana",
     "POST /shop-api/admin/names/approve-mana /v1/admin/names/approve-mana /transactions-api/v1/admin/names/approve-mana",
@@ -195,6 +199,14 @@ pub const CREDIT_PATHS: &[CreditPath] = &[
             "/credits/credits/authorize/batch",
         ],
         "policy::guard_group_credit_spend with AuthorizeCredit (credits::batch)",
+    ),
+    credit(
+        "POST",
+        &[
+            "/shop-api/v1/credit-authorizations/publication",
+            "/credits/credits/authorize-publication",
+        ],
+        "credits::publication::authorize: the builder's publisher grant and fee, the issuance gate with check_publication",
     ),
     credit(
         "POST",

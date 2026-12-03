@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { createShopClient, fetchTransport } from "@ui/shop/api";
+import { createShopClient } from "@shop/api/shop";
+import { fetchTransport } from "@web-core/auth/shopRequest";
 import { REMOTE_FLAG, remoteFlagVariant } from "@ui/shop/discovery/lib/remoteFlags";
 
 import { resetDappsFlags } from "../feature-flags.server";
@@ -383,6 +384,14 @@ describe("the other pages", () => {
     expect(items.data.queries).toHaveLength(1);
     expect(items.data.queries[0]![0]).toMatchObject(["shop-items", { category: "wearable", sortBy: "cheapest", onSale: true }]);
     expect(asked.at(-1)).toContain("first=48");
+  });
+
+  it("primes the direct Collectibles page under an offset-specific hydration key", async () => {
+    const { asked, client } = node([{ path: "/shop-api/v3/catalog/items", body: { data: [], total: 120 } }]);
+    const page = await loadShopPage("items", { request: request("/shop/items?q=hat&page=3"), params: {}, client, now, env: {} });
+    expect(page.data.queries).toHaveLength(1);
+    expect(page.data.queries[0]![0]).toMatchObject(["catalog-items", { search: "hat" }, 96]);
+    expect(asked.at(-1)).toContain("skip=96");
   });
 
   it("the Marketplace's public pages (LAND, an account, the rankings) read nothing and are never indexed", async () => {

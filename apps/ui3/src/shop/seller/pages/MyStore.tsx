@@ -6,14 +6,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
-import EmptyState from "../../../components/EmptyState";
+import { Button, EmptyState } from "@dcl/one-ui";
 import { formatMana, parseManaWei, type ManaWei } from "@shop/model/money";
 import { shopPath } from "../../routes";
 import { useShopWallet } from "../../wallet/context";
 import { EnsureQueryClient, formatDate, LoadFailure, Loading, ManaAmount, shortAddr } from "../../market/components/kit";
 import { useMarketplace, useMarketplaceAccess } from "../../market/access";
-import { fetchOpenOrderById } from "../../market/lib/api";
+import { shopClient } from "../../api/host";
+import { fetchOpenOrderById } from "@shop/market/lib/api";
 import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueForm } from "../components/IssueModal";
@@ -21,11 +21,11 @@ import { PrimaryListForm } from "../components/PrimaryListModal";
 import { useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
-import type { PublishableItem } from "../lib/builder";
+import type { PublishableItem } from "@shop/market/collections";
 import { useMyStoreAccess, useShopCapabilities } from "../lib/featureFlags";
-import { fetchSalesPage } from "../lib/sales";
-import type { Delta } from "../lib/storeMetrics";
-import type { StoreCollection, StoreItem, StoreStats } from "../lib/storeStats";
+import { fetchSalesPage } from "@shop/market/sales";
+import type { Delta } from "@shop/market/storeMetrics";
+import type { StoreCollection, StoreItem, StoreStats } from "@shop/market/storeStats";
 
 const PERIODS: { key: StorePeriod; label: string }[] = [
   { key: "7d", label: "7 days" },
@@ -172,7 +172,7 @@ function CollectionRows({ collection, catalogue }: { collection: StoreCollection
 
 export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; catalogue: PublishableItem[] }) {
   if (stats.collections.length === 0)
-    return <EmptyState variant="inline" title="No collections yet" subtitle="Publish a collection in the Builder to sell it here." data-testid="shop-empty" />;
+    return <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No collections yet" subtitle="Publish a collection in the Builder to sell it here." data-testid="shop-empty" />;
   return (
     <table className="mk-table" aria-label="Collections">
       <thead>
@@ -196,7 +196,7 @@ export function CollectionsTable({ stats, catalogue }: { stats: StoreStats; cata
 
 export function SalesHistory({ address }: { address: string }) {
   const [page, setPage] = useState(0);
-  const query = useQuery({ queryKey: ["store-sales-page", address, page], queryFn: () => fetchSalesPage({ seller: address }, { first: SALES_PER_PAGE, skip: page * SALES_PER_PAGE }) });
+  const query = useQuery({ queryKey: ["store-sales-page", address, page], queryFn: () => fetchSalesPage({ seller: address }, { first: SALES_PER_PAGE, skip: page * SALES_PER_PAGE }, shopClient()) });
   const pages = query.data ? Math.max(1, Math.ceil(query.data.total / SALES_PER_PAGE)) : 1;
   return (
     <section className="mk-panel" aria-label="Recent sales">
@@ -207,7 +207,7 @@ export function SalesHistory({ address }: { address: string }) {
       ) : query.isError ? (
         <LoadFailure error={query.error} what="Your sales" onRetry={() => void query.refetch()} />
       ) : query.data.rows.length === 0 ? (
-        <EmptyState variant="inline" title="No sales in this period yet." data-testid="shop-empty" />
+        <EmptyState appearance="shop" titleAs="h2" variant="inline" title="No sales in this period yet." data-testid="shop-empty" />
       ) : (
         <>
           <table className="mk-table">
@@ -319,7 +319,7 @@ function OrderFromLink({ address }: { address: string }) {
     if (!orderId || access !== "on") return;
     let live = true;
     setState("looking");
-    fetchOpenOrderById(address, orderId).then(
+    fetchOpenOrderById(shopClient(), address, orderId).then(
       (order) => {
         if (!live) return;
         if (order?.tokenId) navigate(shopPath("tokenCancel", { contractAddress: order.contractAddress.toLowerCase(), tokenId: order.tokenId }), { replace: true });

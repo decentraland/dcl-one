@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 
 import { Coin } from "../../../atoms/icons";
-import ThumbnailImage from "../../../components/ThumbnailImage";
-import { publicThumbnail, publicThumbnailSet, useThumbnailPublicBase } from "../../../data/thumbnail";
+import { ShopThumbnailImage, useThumbnailPublicBase } from "@dcl/one-ui";
+import { publicThumbnail, publicThumbnailSet } from "@web-core/thumbnail";
 import Icon from "../../discovery/components/Icon";
 import { CreditsAmount } from "../../discovery/components/PriceTag";
 import { useCreatorName } from "../../discovery/hooks";
@@ -14,7 +14,7 @@ import { t } from "@shop/discovery/intl";
 import { categoryIcon } from "../../discovery/lib/itemIcons";
 import { rarityColor, rarityDescription, rarityLabel, rarityMedia } from "@shop/discovery/lib/rarity";
 import { shopPath } from "../../routes";
-import type { FavoriteItem } from "../lib/catalog";
+import type { FavoriteItem } from "@shop/market/lib/catalog";
 import "../../discovery/components/assetcard.css";
 import "../../discovery/components/pricetag.css";
 import "../pages/shopfavorites.css";
@@ -73,7 +73,7 @@ export default function ItemCard({ item, saved, onToggleSave, actions }: { item:
         ) : null}
         <div className="shop-card__media" style={{ backgroundImage: rarityMedia(item.rarity) }}>
           {item.thumbnail ? (
-            <ThumbnailImage className="shop-card__img" src={publicThumbnail(item.thumbnail, 320, thumbnailBase)} srcSet={publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
+            <ShopThumbnailImage className="shop-card__img" src={publicThumbnail(item.thumbnail, 320, thumbnailBase)} srcSet={publicThumbnailSet(item.thumbnail, [320, 640], thumbnailBase)}
               sizes="(max-width: 640px) 45vw, 240px" fallbackSrc={item.thumbnail} alt="" loading="lazy" decoding="async" />
           ) : null}
         </div>

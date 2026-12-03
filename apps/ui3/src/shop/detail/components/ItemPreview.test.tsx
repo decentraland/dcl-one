@@ -26,7 +26,7 @@ vi.mock("../../../wearable-preview/WearablePreview", async () => {
     },
   };
 });
-vi.mock("../../../data/catalyst/profile", () => ({
+vi.mock("@web-core/catalyst/profile", () => ({
   fetchProfile: () => new Promise((resolve) => (reads.profile = resolve)),
 }));
 vi.mock("../lib/wearable-rules", async (importOriginal) => ({
@@ -36,7 +36,6 @@ vi.mock("../lib/wearable-rules", async (importOriginal) => ({
     reads.rulesBase = base;
     return new Promise((resolve) => (reads.rules = resolve));
   },
-  keepEquipped: () => [],
 }));
 
 const URN = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:0";
@@ -87,7 +86,7 @@ test("the scene mounts after the profile, during the outfit's entity read, with 
   await vi.waitFor(() => expect(screen.getByTestId("scene")).toBeTruthy());
   expect(last().outfitPending).toBe(true);
   expect(last().outfit).toBeUndefined();
-  expect(thumb()?.className).toContain("shop-preview__thumb--cover");
+  expect(thumb()?.hasAttribute("data-cover")).toBe(true);
   expect(screen.queryByText("Loading preview")).toBeNull();
 
   await act(async () => {
@@ -113,7 +112,7 @@ test("a failed or empty scene leaves the thumbnail in place with the note over i
     await vi.waitFor(() => expect(screen.getByTestId("scene")).toBeTruthy());
     act(() => last().onStatus!(failure));
     expect(screen.queryByTestId("scene")).toBeNull();
-    expect(thumb()?.className).toBe("shop-preview__thumb");
+    expect(thumb()?.hasAttribute("data-cover")).toBe(false);
     expect(screen.getByText("Preview unavailable for this item")).toBeTruthy();
     view.unmount();
     invalidateShopQueries();

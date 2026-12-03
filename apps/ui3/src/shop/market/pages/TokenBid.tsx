@@ -4,6 +4,7 @@
 //       catalyrst-v2 ui3/src/marketplace/pages/{MkBidPage,MkBidPage2}.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
+import { ShopManaMark } from "@dcl/one-ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -11,13 +12,12 @@ import { Link, useLocation, useNavigate } from "react-router";
 import type { EvmAddress } from "@shop/model/address";
 import { CHAIN, chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
-import ManaMark from "../../../atoms/ManaMark";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { WalletGuidance } from "@shop/model/settlement";
 import { shopPath } from "../../routes";
 import ManaGuidance from "../../wallet/ManaGuidance";
 import { useShopWallet } from "../../wallet/context";
-import { fetchBidsByAsset } from "../lib/api";
+import { fetchBidsByAsset } from "@shop/market/lib/api";
 import { parseManaInput, readManaBalance } from "../lib/mana";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { EnsureQueryClient, formatDate, LoadFailure, Loading, NetworkNotice, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
@@ -96,9 +96,10 @@ export function BidForm({ subject, now = Date.now }: { subject: BidSubject; now?
 
   const submit = () => {
     if (!amount) return;
-    void write.run("Preparing your bid…", "Bid placed.", async (progress) => {
+    void write.run("Preparing your bid…", "Bid placed.", async (progress, review) => {
       const trade = await placeBid({
         provider: provider!,
+        review,
         target: subject.target,
         priceWei: amount,
         expiresAtMs,
@@ -168,7 +169,7 @@ export function BidForm({ subject, now = Date.now }: { subject: BidSubject; now?
           content={
             <>
               <p>
-                You are about to bid on <b>{subject.name}</b> for <ManaMark size={14} network={network} /> {formatMana(amount, { group: true })}.
+                You are about to bid on <b>{subject.name}</b> for <ShopManaMark size={14} network={network} /> {formatMana(amount, { group: true })}.
               </p>
               <p>Please re-enter the price to confirm:</p>
             </>
@@ -187,7 +188,7 @@ export function TokenBidView({ subject, isOwner }: { subject: BidSubject; isOwne
   const provider = useShopProvider();
   const existing = useQuery({
     queryKey: ["bids-by-asset", subject.target.contractAddress, "tokenId" in subject.target ? subject.target.tokenId : subject.target.itemId],
-    queryFn: () => fetchBidsByAsset(subject.target),
+    queryFn: () => fetchBidsByAsset(shopClient(), subject.target),
     enabled: session.kind === "web3",
   });
   const mine = existing.data?.results.filter((b) => session.kind === "web3" && b.bidder.toLowerCase() === session.wallet) ?? [];

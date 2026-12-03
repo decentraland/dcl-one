@@ -2,19 +2,21 @@
 //       (+Faq.styles.ts, the buyer FAQ in its on-dark skin), app/src/intl/en.json (getCredits.*, faq.buyers.*);
 //       v2 ui3/src/marketplace/pages/MkCreditsHub.tsx, sites marketplace.credits.tsx and marketplace.packs.tsx
 //       (supersedes both)
+import { useReviewAttempts } from "../checkout/useReviewAttempts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
 import { Button } from "@dcl/one-ui";
 import { useShopWallet } from "../wallet/context";
-import { SHOP_QUERY_KEYS } from "../checkout/lib/after-purchase";
+import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { cancelCreditOrder, creditOrderPill, fetchUserCreditOrders, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
 import { useCreditPacks } from "./hooks";
 import { isIapMode } from "./iap";
-import { createPackCheckout, packBonus, pollCreditGrant, type CreditPack } from "./payments";
+import { packBonus, type CreditPack } from "@shop/credits/packs";
+import { createPackCheckout, pollCreditGrant } from "./payments";
 import { clearTopUpHandoffs, keepHandoffsOf, takeTopUpReturn } from "./returns";
 import packStack1 from "./assets/pack-stack1-512.webp?url";
 import packStack2 from "./assets/pack-stack2-512.webp?url";
@@ -293,6 +295,8 @@ function CreditsScreen() {
   const [canceledNote, setCanceledNote] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const handled = useRef(false);
+  // Each pack bought here is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
+  const packCheckouts = useReviewAttempts();
   const faqRef = useRef<HTMLDivElement>(null);
   const grantedArt = (granted != null ? packs.find((p) => p.credits === granted)?.artUrl : undefined) ?? creditCoin;
 
@@ -392,7 +396,7 @@ function CreditsScreen() {
     clearTopUpHandoffs();
     setPhase("redirecting");
     try {
-      const session = await createPackCheckout(pack.id, services.client);
+      const session = await createPackCheckout(pack.id, packCheckouts.begin(), services.client);
       if (session.url) {
         services.openExternal(session.url);
         return;

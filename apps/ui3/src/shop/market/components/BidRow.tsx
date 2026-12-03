@@ -10,7 +10,7 @@ import { Link } from "react-router";
 import { Button } from "@dcl/one-ui";
 import { sameAddress } from "@shop/model/address";
 import { shopPath } from "../../routes";
-import type { Bid } from "../lib/api";
+import type { Bid } from "@shop/market/lib/api";
 import { bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
 import { formatDate, ManaAmount, manaNetworkOf, shortAddr, useShopProvider, useWrite, WriteStatus } from "./kit";
@@ -44,8 +44,8 @@ export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; vi
             variant="secondary"
             disabled={!provider || write.busy || write.state.kind === "done"}
             onClick={() =>
-              void write.run("Cancelling your bid…", "Bid cancelled.", async () => {
-                const hash = await cancelBid({ provider: provider!, bid });
+              void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
+                const hash = await cancelBid({ provider: provider!, review, bid });
                 await qc.invalidateQueries({ queryKey: ["bids-by-address"] });
                 return hash;
               })

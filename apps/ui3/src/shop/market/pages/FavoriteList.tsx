@@ -8,15 +8,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopSkeletonCards } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
-import SkeletonCards from "../../discovery/components/SkeletonCards";
 import { useCreatorName, useSeo } from "../../discovery/hooks";
 import { shopPath } from "../../routes";
 import { MarketSignIn } from "../../seller/pages/SellerSignIn";
 import { useShopWallet } from "../../wallet/context";
-import { fetchCatalogByIds } from "../lib/catalog";
-import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "../lib/favorites";
+import { fetchCatalogByIds } from "@shop/market/lib/catalog";
+import { shopClient } from "../../api/host";
+import { bulkPick, canEditList, fetchListPicks, getList, ListNotAvailableError, listPath, type FavoriteList as List } from "@shop/market/lib/favorites";
 import ItemCard from "../components/ItemCard";
 import { DeleteList, ListEditor } from "../components/ListEditor";
 import { EnsureQueryClient, shortAddr } from "../components/kit";
@@ -43,7 +43,7 @@ function Loading() {
       <span className="u-sr-only" role="status">
         Loading the list…
       </span>
-      <SkeletonCards count={8} />
+      <ShopSkeletonCards count={8} />
     </div>
   );
 }
@@ -71,8 +71,8 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
   const items = useQuery({
     queryKey: ["favorite-list-items", list.id, viewer],
     queryFn: async () => {
-      const picks = await fetchListPicks(list, viewer, { first: 100 });
-      return fetchCatalogByIds(picks.results.map((p) => p.itemId));
+      const picks = await fetchListPicks(shopClient(), list, viewer, { first: 100 });
+      return fetchCatalogByIds(picks.results.map((p) => p.itemId), shopClient());
     },
   });
   if (items.isPending) return <Loading />;
@@ -100,7 +100,7 @@ function ListItems({ list, viewer, editable, owner }: { list: List; viewer: stri
           item={item}
           actions={
             editable ? (
-              <button type="button" onClick={() => void bulkPick(item.key, [], [list.id]).then(() => qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }))}>
+              <button type="button" onClick={() => void bulkPick(shopClient(), item.key, [], [list.id]).then(() => qc.invalidateQueries({ queryKey: ["favorite-list-items", list.id] }))}>
                 Remove from list
               </button>
             ) : null
@@ -125,7 +125,7 @@ export function FavoriteListView({ listId }: { listId: string }) {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const [copied, setCopied] = useState(false);
-  const list = useQuery({ queryKey: ["favorite-list", listId, account], queryFn: () => getList(listId, account), retry: false });
+  const list = useQuery({ queryKey: ["favorite-list", listId, account], queryFn: () => getList(shopClient(), listId, account), retry: false });
   useSeo({ title: list.data?.name ?? "List", noindex: true });
 
   if (list.isPending) return <Loading />;

@@ -1,6 +1,6 @@
 // from: shop@94584a5c:app/src/lib/api.ts (usdWeiToCents, TradeNotFoundError, fetchTrade, resolveLiveTrade,
 //       resolveLiveCoupon, fetchTradeDisplay, fetchTradeForItem, fetchAssetDisplay, fetchStoreMintState,
-//       pickItemListing, SaleRecord/fetchUserSales, fetchOwnsItem);
+//       pickItemListing);
 //       marketplace@f3956826:webapp/src/modules/activity/actions.ts (FETCH_USER_ACTIVITY_REQUEST),
 //       webapp/src/modules/sagas.ts (the Transak and Wert gateway calls). Marketplace UI: Apache-2.0,
 //       Copyright 2020 Metaverse Holdings Ltd.
@@ -12,9 +12,8 @@ import { isShopApiError } from "@shop/api/client";
 import { type ShopClient } from "@shop/api/shop";
 import type { UnifiedListing } from "@catalyst-api/market/UnifiedListing";
 import { centsFromUsdWeiCeil } from "@shop/model/money";
-import type { SaleRecord } from "../../history/activity";
 import { ASSET_TYPE, type ListingCoupon, type SignedTrade } from "./trade";
-import { fetchPrimaryListingForItem } from "@shop/detail/api";
+import { isResale } from "@shop/market/access-rule";
 
 /** Upstream `usdWeiToCents`: a USD-pegged amount (1e18 = $1) in cents, rounded UP; 0 when unparseable. */
 export function usdWeiToCents(amount?: string | null): number {
@@ -65,23 +64,59 @@ export async function fetchUnifiedListingForItem(contractAddress: string, itemId
   return pickItemListing(body?.data ?? []);
 }
 
+/** The node's largest page (`SHOP_MAX_PAGE_SIZE`): nearly every item's listings fit one read, which no listing sold
+ * or added between reads can shift. A longer list is paged, bounded by the first answer's total. */
+const STORE_MINT_PAGE = 1000;
+
 /**
- * The live trade of an item's primary sale, or null when it is not on sale. Asked for primary listings only, and a
- * row naming a token is never taken: an item line buys a mint from its creator, never a resale in its place.
+ * An item's listings that `keep` takes, newest first, read in pages of the node's largest size until `enough` says so, a
+ * page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased). The node can't
+ * filter by network, so rows of the other network's item at a shared address may come first, however many. A full page
+ * with no total to bound the search is a failed read, never "none"; a failed read rejects.
  */
-export async function fetchTradeForItem(contractAddress: string, itemId: string, client: ShopClient): Promise<SignedTrade | null> {
-  // Only the listing's trade id is read here, which the creator-sales switch does not change.
-  const listing = await fetchPrimaryListingForItem(contractAddress, itemId, { client, creatorSales: () => false });
+async function itemListings(
+  query: { contractAddress: string; itemId: string; listingType?: "primary" },
+  keep: (row: UnifiedListing) => boolean,
+  client: ShopClient,
+  enough: (kept: UnifiedListing[]) => boolean = () => false,
+): Promise<UnifiedListing[]> {
+  const kept: UnifiedListing[] = [];
+  let total: number | null = null;
+  for (let skip = 0; ; skip += STORE_MINT_PAGE) {
+    const body = await client.catalog.unified<{ data?: UnifiedListing[]; total?: number }>({ ...query, first: STORE_MINT_PAGE, skip });
+    const rows = body?.data ?? [];
+    kept.push(...rows.filter(keep));
+    if (enough(kept) || rows.length < STORE_MINT_PAGE) return kept;
+    if (total === null) {
+      if (typeof body?.total !== "number" || !Number.isSafeInteger(body.total) || body.total < 0) {
+        throw new Error("The item's listings came without a total, so they could not be read in full.");
+      }
+      total = body.total;
+    }
+    if (skip + rows.length >= total) return kept;
+  }
+}
+
+/**
+ * The live trade of an item's primary sale on `chainId`, or null when it is not on sale there. Asked for primary listings
+ * only, and a row naming a token is never taken: an item line buys a mint from its creator, never a resale in its place.
+ * Ethereum and Polygon contracts can share an address, so only a row on the line's own chain is that item's, wherever it
+ * comes among the item's listings.
+ */
+export async function fetchTradeForItem(contractAddress: string, itemId: string, chainId: number, client: ShopClient): Promise<SignedTrade | null> {
+  const rows = await itemListings({ contractAddress, itemId, listingType: "primary" }, (l) => !isResale(l) && l.chainId === chainId, client, (kept) => kept.length > 0);
+  const listing = rows[0] ?? null;
   return listing?.tradeId ? fetchTrade(listing.tradeId, client) : null;
 }
 
 /**
- * An item's CURRENT trade, tolerant of a stale id: the known id first, and on a 404 the item's live
- * listing (only ever by the same item, so a caller cannot end up buying an unrelated trade). Other
- * failures propagate: a transient error must never swap trades.
+ * An item's CURRENT trade, tolerant of a stale id: the known id first, and on a 404 the item's live listing (only ever by
+ * the same item on the same chain). Such a replacement is discovery only: it is another listing than the one the buyer
+ * reviewed, at terms of its own, so checkout never settles it (`resolveLine` and `classifyTrade` refuse a trade that isn't
+ * the line's). Other failures propagate: a transient error must never swap trades.
  */
 export async function resolveLiveTrade(
-  item: { tradeId?: string; contractAddress: string; itemId?: string | null },
+  item: { tradeId?: string; contractAddress: string; itemId?: string | null; chainId: number },
   client: ShopClient,
 ): Promise<SignedTrade | null> {
   if (item.tradeId) {
@@ -91,36 +126,42 @@ export async function resolveLiveTrade(
       if (!isTradeNotFound(e) || !item.itemId) throw e;
     }
   }
-  return item.itemId ? fetchTradeForItem(item.contractAddress, item.itemId, client) : null;
+  return item.itemId ? fetchTradeForItem(item.contractAddress, item.itemId, item.chainId, client) : null;
 }
 
-/** The creator discount on an item's live listing, re-read at checkout; undefined when none (or unreadable). */
+/**
+ * The creator discount on the line's live listing, re-read at checkout; undefined when none (or unreadable). Only the
+ * line's own listing counts: its trade when it names one, on its chain (the other network's item at a shared address has
+ * its own listings and discounts).
+ */
 export async function resolveLiveCoupon(
-  item: { contractAddress: string; itemId?: string | null },
+  item: { contractAddress: string; itemId?: string | null; chainId: number; tradeId?: string },
   client: ShopClient,
 ): Promise<ListingCoupon | undefined> {
   if (!item.itemId) return undefined;
   try {
-    return (await fetchUnifiedListingForItem(item.contractAddress, item.itemId, client))?.coupon ?? undefined;
+    // The line's trade wherever it comes among the item's listings; with none named, the best of its chain's.
+    const ours = (l: UnifiedListing) => l.chainId === item.chainId && (!item.tradeId || l.tradeId === item.tradeId);
+    const rows = await itemListings({ contractAddress: item.contractAddress, itemId: item.itemId }, ours, client, (kept) => !!item.tradeId && kept.length > 0);
+    const row = item.tradeId ? rows[0] : pickItemListing(rows);
+    return row?.coupon ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-/** The node's largest page (`SHOP_MAX_PAGE_SIZE`): nearly every item's listings fit one read, which no listing sold
- * or added between reads can shift. A longer list is paged, bounded by the first answer's total. */
-const STORE_MINT_PAGE = 1000;
-
 /** A mint's LIVE price and remaining supply, or null when it is no longer a store mint. A store mint is a `legacy` row
  * among its item's newest-first listings, after any MANA trade listed since, however many: the pages are read until it
  * shows up, a page comes short, or the first answer's total is reached (fixed then, so a growing feed is not chased).
- * A full page with no total to bound the search is a failed read, not a missing mint; a failed read rejects. */
-export async function fetchStoreMintState(contractAddress: string, itemId: string, client: ShopClient): Promise<{ priceWei: string; available: number } | null> {
+ * A full page with no total to bound the search is a failed read, not a missing mint; a failed read rejects.
+ * Only a row on `chainId` counts: Ethereum and Polygon contracts can share an address, and the other network's item at
+ * it is another item with its own store. */
+export async function fetchStoreMintState(contractAddress: string, itemId: string, chainId: number, client: ShopClient): Promise<{ priceWei: string; available: number } | null> {
   let total: number | null = null;
   for (let skip = 0; ; skip += STORE_MINT_PAGE) {
     const body = await client.catalog.unified<{ data?: UnifiedListing[]; total?: number }>({ contractAddress, itemId, source: "legacy", first: STORE_MINT_PAGE, skip });
     const rows = body?.data ?? [];
-    const row = rows.find((r) => r.acquisition === "store");
+    const row = rows.find((r) => r.acquisition === "store" && r.chainId === chainId);
     if (row) return row.manaWei ? { priceWei: row.manaWei, available: typeof row.available === "number" ? row.available : 0 } : null;
     if (rows.length < STORE_MINT_PAGE) return null;
     if (total === null) {
@@ -184,77 +225,6 @@ export async function fetchTradeDisplay(tradeId: string, client: ShopClient): Pr
   }
   const id = sent?.tokenId ?? sent?.value ?? "";
   return id ? fetchAssetDisplay(contractAddress, { tokenId: id }, client) : { name: "Item", thumbnail: "", contractAddress };
-}
-
-type RawSale = {
-  id: string;
-  buyer: string;
-  seller: string;
-  contractAddress: string;
-  tokenId: string | null;
-  itemId: string | null;
-  price: string;
-  timestamp: number;
-  txHash: string;
-  category?: string;
-  type?: string;
-  chainId?: number;
-};
-
-function toSaleRecord(s: RawSale): SaleRecord {
-  return {
-    id: s.id,
-    buyer: s.buyer,
-    seller: s.seller,
-    contractAddress: s.contractAddress,
-    tokenId: s.tokenId ?? null,
-    itemId: s.itemId ?? null,
-    manaWei: s.price,
-    createdAt: s.timestamp,
-    txHash: s.txHash,
-    category: s.category ?? s.type ?? "",
-    chainId: typeof s.chainId === "number" ? s.chainId : null,
-  };
-}
-
-/** The account's completed sales, by side (seller: what it sold; buyer: what it bought with MANA). MANA wei. */
-export async function fetchUserSales(
-  address: string,
-  { role = "seller", first = 24, skip = 0 }: { role?: "seller" | "buyer"; first?: number; skip?: number } = {},
-  client: ShopClient,
-): Promise<{ items: SaleRecord[]; total: number }> {
-  const body = await client.market.sales<{ data?: RawSale[]; total?: number }>({
-    [role]: address.toLowerCase(),
-    first,
-    skip,
-    sortBy: "recently_sold",
-  });
-  const items = (body?.data ?? []).map(toSaleRecord);
-  return { items, total: body?.total ?? items.length };
-}
-
-/** Does `owner` hold a token of this item? (the success page's ownership check). */
-export async function fetchOwnsItem(owner: string, contractAddress: string, itemId: string, client: ShopClient, signal?: AbortSignal): Promise<boolean> {
-  const body = await client.market.nfts<{ total?: number; data?: unknown[] }>({ owner: owner.toLowerCase(), contractAddress, itemId, first: 1 }, { signal }).catch(() => null);
-  return (body?.total ?? body?.data?.length ?? 0) > 0;
-}
-
-/** One entry of the signed wallet activity feed (`GET /shop-api/v1/activity`, marketplace FETCH_USER_ACTIVITY_REQUEST). */
-export type WalletActivity = {
-  id?: string;
-  type?: string;
-  txHash?: string;
-  chainId?: number;
-  status?: string;
-  timestamp?: number;
-  [key: string]: unknown;
-};
-
-/** The connected wallet's activity. Signed with the marketplace signer metadata. */
-export async function fetchUserActivity(query: Record<string, string | number | undefined>, client: ShopClient): Promise<{ items: WalletActivity[]; total: number }> {
-  const body = await client.market.activity<{ data?: WalletActivity[]; total?: number } | WalletActivity[]>(query);
-  const items = Array.isArray(body) ? body : (body?.data ?? []);
-  return { items, total: Array.isArray(body) ? items.length : (body?.total ?? items.length) };
 }
 
 /** POST /shop-api/v1/transak/widget-url: the widget URL for buying MANA (or an asset) by card. */

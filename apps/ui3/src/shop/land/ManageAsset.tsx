@@ -2,14 +2,15 @@
 // IconButton/IconButton}.tsx, webapp/src/components/LandLockedPopup/LandLockedPopup.tsx,
 // catalyrst-v2 ui3/src/marketplace/pages/MkManageAssetPage.tsx (moved here)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useParams } from "react-router";
 
 import { Button } from "@dcl/one-ui";
 import type { NftResult } from "@catalyst-api/market/NftResult";
 import type { ShopClient } from "@shop/api/shop";
+import { shopClient } from "../api/host";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
-import { fetchNftResult, indexOutage, landData } from "./api";
+import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf } from "@shop/land/contracts";
 import { dateText, epochMs, Mana, relativeText } from "./format";
 import {
@@ -35,7 +36,7 @@ import {
   rentalEndDate,
   sortPeriods,
   type RentalListing,
-} from "./rentals";
+} from "@shop/land/rentalTerms";
 import { fetchTiles, type TilesResult } from "./tiles";
 import { useLandWallet } from "./useLandWallet";
 import { useResource } from "./useResource";
@@ -58,7 +59,6 @@ export type ManageAssetProps = {
   contractAddress?: string;
   tokenId?: string;
   now?: () => number;
-  portal?: boolean;
   timing?: { poll?: { retries?: number; delayMs?: number }; wait?: { pollMs?: number; timeoutMs?: number } };
 };
 
@@ -69,10 +69,11 @@ export default function ManageAsset(props: ManageAssetProps) {
   const contractAddress = (props.contractAddress ?? params.contractAddress ?? "").toLowerCase();
   const tokenId = props.tokenId ?? params.tokenId ?? "";
   const wallet = useLandWallet();
-  const asset = useResource((signal) => fetchNftResult(contractAddress, tokenId, { client: props.client, signal }), [contractAddress, tokenId, props.client, wallet.revision]);
+  const asset = useResource((signal) => fetchNftResult(contractAddress, tokenId, { client: props.client ?? shopClient(), signal }), [contractAddress, tokenId, props.client, wallet.revision]);
   const land = useMemo(() => landCategoryOf(contractAddress), [contractAddress]);
   const tiles = useResource<TilesResult>(land ? (signal) => (props.loadTiles ? props.loadTiles(signal) : fetchTiles({ signal })) : null, [!!land]);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const dialogOpener = useRef<HTMLButtonElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const now = (props.now ?? Date.now)();
 
@@ -135,7 +136,8 @@ export default function ManageAsset(props: ManageAssetProps) {
   const wrongNetwork = canTransact && !wallet.onChain(chainId);
   const order = result.order && result.order.status === "open" ? result.order : null;
 
-  const openDialog = (next: Dialog) => {
+  const openDialog = (next: Dialog, opener: HTMLButtonElement) => {
+    dialogOpener.current = opener;
     setNotice(null);
     setDialog(next);
   };
@@ -251,8 +253,8 @@ export default function ManageAsset(props: ManageAssetProps) {
             now={now}
             tokenHref={tokenHref}
             disabled={!canTransact || wrongNetwork}
-            onList={() => openDialog({ kind: "list", again: listAgain })}
-            onClaim={() => openDialog({ kind: "claim" })}
+            onList={(event) => openDialog({ kind: "list", again: listAgain }, event.currentTarget)}
+            onClaim={(event) => openDialog({ kind: "claim" }, event.currentTarget)}
           />
 
           {d.kind === "estate" ? <EstateParcels parcels={d.parcels} total={d.size} /> : null}
@@ -269,7 +271,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             account={wallet.signer}
             provider={wallet.provider}
             client={props.client}
-            portal={props.portal}
+            returnFocusRef={dialogOpener}
             timing={props.timing}
             onClose={() => setDialog(null)}
             onRemove={() => setDialog({ kind: "remove" })}
@@ -283,7 +285,7 @@ export default function ManageAsset(props: ManageAssetProps) {
             account={wallet.signer}
             provider={wallet.provider}
             client={props.client}
-            portal={props.portal}
+            returnFocusRef={dialogOpener}
             timing={props.timing}
             onClose={() => setDialog(null)}
             onDone={() => finished(dialog.kind === "claim" ? `${result.nft.name} is back in your wallet.` : "The rental listing was removed.")}
@@ -310,8 +312,8 @@ function RentBox({
   now: number;
   tokenHref: string;
   disabled: boolean;
-  onList(): void;
-  onClaim(): void;
+  onList(event: MouseEvent<HTMLButtonElement>): void;
+  onClaim(event: MouseEvent<HTMLButtonElement>): void;
 }) {
   const open = isRentalOpen(rental);
   const executed = isRentalExecuted(rental);

@@ -1,6 +1,7 @@
 //! Shop queries implementation.
 
 use super::*;
+use crate::market::trending_sales::ItemKey;
 
 /// One source of listings shaped like the old `mv_trades` join: an open
 /// trade whose sent asset resolves to a mirrored item, or a CollectionStore
@@ -8,7 +9,7 @@ use super::*;
 fn branch_base(
     source: UnifiedSource,
     acquisition: UnifiedAcquisition,
-    primary_only: bool,
+    filters: &UnifiedCatalogFilters,
 ) -> String {
     match acquisition {
         UnifiedAcquisition::Trade => {
@@ -16,10 +17,21 @@ fn branch_base(
                 UnifiedSource::Native => ASSET_TYPE_USD_PEGGED_MANA,
                 UnifiedSource::Legacy => ASSET_TYPE_ERC20,
             };
-            let primary = if primary_only {
+            let primary = if source == UnifiedSource::Legacy && legacy_primaries_only(filters) {
                 " AND u.type = 'public_item_order'"
             } else {
                 ""
+            };
+            const ITEM_KEY: &str = "i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network)";
+            // A creator filter can discard the item within its index scan.
+            // Otherwise keep the decoded ID inside the per-trade lookup:
+            // OFFSET 0 prevents flattening it into a collection-wide join.
+            let item_join = if filters.base.creator.is_empty() {
+                format!(
+                    "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
+                )
+            } else {
+                format!("JOIN shop.items i ON {ITEM_KEY}")
             };
             format!(
                 "SELECT '{source}'::text AS source, 'trade'::text AS acquisition, u.id::text AS trade_id, u.type AS trade_type, u.signer, \
@@ -31,7 +43,7 @@ fn branch_base(
                         CASE WHEN u.type = 'public_nft_order' THEN u.signer END AS seller, \
                         CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM unified_trades u \
-                 JOIN shop.items i ON i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network) \
+                 {item_join} \
                  WHERE u.received_asset_type = {asset_type} AND (u.type <> 'public_item_order' OR i.available > 0){primary}",
                 source = source.as_str(),
                 shift = ITEM_ID_SHIFT,
@@ -310,10 +322,7 @@ pub(super) fn unified_branch(
     filters: &UnifiedCatalogFilters,
     now_p: &str,
 ) -> String {
-    let primary_only = source == UnifiedSource::Legacy
-        && acquisition == UnifiedAcquisition::Trade
-        && !filters.include_legacy_secondary;
-    let base = branch_base(source, acquisition, primary_only);
+    let base = branch_base(source, acquisition, filters);
     // Creator coupons discount native primaries only: the coupon contract
     // mints collection items and settles in USD-pegged MANA.
     let with_coupons = source == UnifiedSource::Native && acquisition == UnifiedAcquisition::Trade;
@@ -356,6 +365,33 @@ pub(super) fn unified_branch(
          FROM ({base}) mv{join} {where_clause}",
         where_clause = where_from(&wheres),
     )
+}
+
+/// Whether the legacy trade branch of `filters` takes primaries only ([`unified_branch`]).
+fn legacy_primaries_only(filters: &UnifiedCatalogFilters) -> bool {
+    !filters.include_legacy_secondary
+}
+
+/// The rows of `unified_trades` some trade branch of `filters` takes ([`branch_base`]), as a
+/// predicate over the CTE's trade `t` and received asset `recv`: a USD-pegged trade for the
+/// native branch, and a MANA one for the legacy branch, a primary only unless the read
+/// includes legacy resales. The CTE verifies no other row: none of them could reach the read.
+pub(super) fn trades_read_by(filters: &UnifiedCatalogFilters) -> String {
+    let mut reads = Vec::new();
+    if filters.source.is_none_or(|s| s == UnifiedSource::Native) {
+        reads.push(format!("recv.asset_type = {ASSET_TYPE_USD_PEGGED_MANA}"));
+    }
+    if filters.source.is_none_or(|s| s == UnifiedSource::Legacy) {
+        reads.push(if legacy_primaries_only(filters) {
+            format!("(recv.asset_type = {ASSET_TYPE_ERC20} AND t.type = 'public_item_order')")
+        } else {
+            format!("recv.asset_type = {ASSET_TYPE_ERC20}")
+        });
+    }
+    match reads.as_slice() {
+        [] => "FALSE".to_string(),
+        _ => format!("({})", reads.join(" OR ")),
+    }
 }
 
 /// The branches the request's `source` keeps, joined by UNION ALL.
@@ -436,15 +472,23 @@ fn outer_page_clauses(
 /// trades from its floor, over the trades of `contracts` only when given
 /// ([`named_contracts`]). Answers the instant's parameter, which the coupon
 /// window binds too.
-fn with_trades(b: &mut Builder, clock: FeedClock, contracts: Option<Vec<String>>) -> String {
+fn with_trades(
+    b: &mut Builder,
+    clock: FeedClock,
+    contracts: Option<Vec<String>>,
+    listing_type: Option<ShopListingType>,
+    reads: &UnifiedCatalogFilters,
+) -> String {
     let now_p = b.bind_time(clock.now);
     let since_p = b.bind_opt_time(clock.since);
     let contracts_p = contracts.map(|c| b.bind_strings(&c));
     b.push("WITH ");
-    b.push(&unified_trades_cte_of(
+    b.push(&unified_trades_cte_for_listing(
         &now_p,
         &since_p,
         contracts_p.as_deref(),
+        listing_type,
+        Some(&trades_read_by(reads)),
     ));
     b.push(" ");
     now_p
@@ -495,7 +539,7 @@ pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Buil
         item_ids: None,
         include_legacy_secondary: false,
     };
-    let now_p = with_trades(&mut b, clock, named_contracts(&unified));
+    let now_p = with_trades(&mut b, clock, named_contracts(&unified), None, &unified);
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Native,
@@ -526,7 +570,6 @@ pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Buil
 
 pub fn build_legacy_listings_sql(f: &LegacyCatalogFilters, clock: FeedClock) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, None);
     let unified = UnifiedCatalogFilters {
         base: ShopCatalogFilters {
             category: f.category.clone(),
@@ -541,6 +584,7 @@ pub fn build_legacy_listings_sql(f: &LegacyCatalogFilters, clock: FeedClock) -> 
         item_ids: None,
         include_legacy_secondary: false,
     };
+    let now_p = with_trades(&mut b, clock, None, None, &unified);
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Legacy,
@@ -563,12 +607,12 @@ pub fn build_legacy_listings_sql(f: &LegacyCatalogFilters, clock: FeedClock) -> 
 
 pub fn build_importable_listings_sql(seller: &str, clock: FeedClock) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, None);
     let unified = UnifiedCatalogFilters {
         source: Some(UnifiedSource::Legacy),
         include_legacy_secondary: true,
         ..Default::default()
     };
+    let now_p = with_trades(&mut b, clock, None, None, &unified);
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Legacy,
@@ -579,7 +623,7 @@ pub fn build_importable_listings_sql(seller: &str, clock: FeedClock) -> Builder 
     );
     let seller_p = b.bind_string(seller.to_lowercase());
     let limit_p = b.bind_i64(SHOP_MAX_PAGE_SIZE);
-    b.push(&format!("SELECT sub.* FROM ({inner}) sub WHERE lower(sub.signer) = {seller_p} ORDER BY sub.created_at DESC, sub.trade_id LIMIT {limit_p}"));
+    b.push(&format!("SELECT sub.* FROM ({inner}) sub WHERE sub.signer = {seller_p} ORDER BY sub.created_at DESC, sub.trade_id LIMIT {limit_p}"));
     b
 }
 
@@ -589,7 +633,7 @@ pub fn build_unified_listings_sql(
     clock: FeedClock,
 ) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, named_contracts(f));
+    let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
     let inner = unified_inner(&mut b, f, rate, &now_p);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
         &mut b,
@@ -611,9 +655,12 @@ pub fn build_unified_listings_sql(
     b
 }
 
-/// The UNION collapsed to one representative row per item: primary before
-/// secondary, native before legacy, cheapest, trade before store; with the
-/// per-item `listing_count` window. Callers wrap it as `d`.
+/// The UNION collapsed to one representative row per item, on its own
+/// network: primary before secondary, native before legacy, cheapest, trade
+/// before store; with the per-item `listing_count` window. The two
+/// networks' contracts can share an address, so an item is its network,
+/// contract and item ID, and a listing on one network never shadows or
+/// counts for the other's item. Callers wrap it as `d`.
 fn item_unified_core(
     b: &mut Builder,
     f: &UnifiedCatalogFilters,
@@ -622,9 +669,9 @@ fn item_unified_core(
 ) -> String {
     let inner = unified_inner(b, f, rate, now_p);
     format!(
-        "SELECT DISTINCT ON (f.contract_address, f.item_id) f.*, CEIL(f.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits, {compare_at} AS compare_at_credits \
-         FROM (SELECT u.*, COUNT(*) OVER (PARTITION BY u.contract_address, u.item_id) AS listing_count FROM ({inner}) u WHERE u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric) f \
-         ORDER BY f.contract_address, f.item_id, (CASE WHEN f.trade_type = 'public_item_order' THEN 0 ELSE 1 END), (CASE WHEN f.source = 'native' THEN 0 ELSE 1 END), \
+        "SELECT DISTINCT ON (f.network, f.contract_address, f.item_id) f.*, CEIL(f.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits, {compare_at} AS compare_at_credits \
+         FROM (SELECT u.*, COUNT(*) OVER (PARTITION BY u.network, u.contract_address, u.item_id) AS listing_count FROM ({inner}) u WHERE u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric) f \
+         ORDER BY f.network, f.contract_address, f.item_id, (CASE WHEN f.trade_type = 'public_item_order' THEN 0 ELSE 1 END), (CASE WHEN f.source = 'native' THEN 0 ELSE 1 END), \
                   f.usd_wei ASC, (CASE WHEN f.acquisition = 'trade' THEN 0 ELSE 1 END), f.trade_id",
         compare_at = compare_at_credits_expr("f"),
     )
@@ -636,7 +683,7 @@ pub fn build_unified_items_sql(
     clock: FeedClock,
 ) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, named_contracts(f));
+    let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
     let core = item_unified_core(&mut b, f, rate, &now_p);
     let (where_clause, order, limit_p, offset_p) =
         outer_page_clauses(&mut b, "d", &f.base, vec!["d.usd_wei > 0".to_string()]);
@@ -644,19 +691,25 @@ pub fn build_unified_items_sql(
     b
 }
 
-/// The item core restricted to `<contract>-<itemId>` ids, over the open
-/// trades of the ids' contracts only; order is the caller's.
-pub fn build_items_by_ids_sql(
-    ids: &[String],
+/// The item core restricted to `keys`, each item on its own network (the
+/// network, contract and item ID of [`ItemKey`]), over the open trades of
+/// the keys' contracts only; order is the caller's.
+pub fn build_items_by_keys_sql(
+    keys: &[ItemKey],
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
+    let ids: Vec<String> = keys.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, Some(id_contracts(ids)));
+    let now_p = with_trades(&mut b, clock, Some(id_contracts(&ids)), None, f);
     let core = item_unified_core(&mut b, f, rate, &now_p);
-    let ids_p = b.bind_strings(ids);
-    b.push(&format!("SELECT d.* FROM ({core}) d WHERE d.usd_wei > 0 AND (d.contract_address || '-' || d.item_id) = ANY({ids_p})"));
+    let keyed: Vec<String> = keys
+        .iter()
+        .map(|(n, c, i)| format!("{n}:{c}-{i}"))
+        .collect();
+    let keys_p = b.bind_strings(&keyed);
+    b.push(&format!("SELECT d.* FROM ({core}) d WHERE d.usd_wei > 0 AND (lower(d.network) || ':' || d.contract_address || '-' || d.item_id) = ANY({keys_p})"));
     b
 }
 
@@ -695,11 +748,16 @@ pub(super) struct ReferenceItem {
     pub(super) rarity: Option<String>,
 }
 
+/// The rail of items like the anchor (`network`'s item at `contract_address`
+/// and `item_id`): its category, then its rarity's tier. The anchor itself
+/// is left out, and only on its own network: the other network's item at
+/// the same contract and item ID is another item.
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per related-items query parameter"
 )]
 pub fn build_related_items_sql(
+    network: Network,
     contract_address: &str,
     item_id: &str,
     reference_category: &str,
@@ -711,7 +769,6 @@ pub fn build_related_items_sql(
     clock: FeedClock,
 ) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, None);
     let f = UnifiedCatalogFilters {
         base: ShopCatalogFilters {
             category: Some(reference_category.to_string()),
@@ -726,7 +783,9 @@ pub fn build_related_items_sql(
         item_ids: None,
         include_legacy_secondary: rail.include_legacy_secondary,
     };
+    let now_p = with_trades(&mut b, clock, None, rail.listing_type, &f);
     let core = item_unified_core(&mut b, &f, rate, &now_p);
+    let net_p = b.bind_string(network.wire().to_string());
     let addr_p = b.bind_string(contract_address.to_lowercase());
     let item_p = b.bind_string(item_id.to_string());
     let limit_p = b.bind_i64(related_clamp_first(first));
@@ -734,13 +793,58 @@ pub fn build_related_items_sql(
         Some(rarity_expr) => format!("ORDER BY {rarity_expr}, d.created_at DESC, d.trade_id"),
         None => "ORDER BY d.created_at DESC, d.trade_id".to_string(),
     };
-    b.push(&format!("SELECT d.* FROM ({core}) d WHERE d.usd_wei > 0 AND (d.contract_address <> {addr_p} OR COALESCE(d.item_id, '') <> {item_p}) {order} LIMIT {limit_p}"));
+    b.push(&format!("SELECT d.* FROM ({core}) d WHERE d.usd_wei > 0 AND (d.network <> {net_p} OR d.contract_address <> {addr_p} OR COALESCE(d.item_id, '') <> {item_p}) {order} LIMIT {limit_p}"));
     b
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feeds_limit_trade_proofs_to_the_requested_listing_type() {
+        for (listing_type, predicate) in [
+            (Some(ShopListingType::Primary), "= 'public_item_order'"),
+            (Some(ShopListingType::Secondary), "= 'public_nft_order'"),
+            (None, "IN ('public_item_order', 'public_nft_order')"),
+        ] {
+            let rate = ManaUsdRate::parse_usd_per_mana("0.02").unwrap();
+            let clock = FeedClock::unbounded();
+            let unified = UnifiedCatalogFilters {
+                base: ShopCatalogFilters {
+                    listing_type,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let related = build_related_items_sql(
+                Network::Matic,
+                "0xabc",
+                "1",
+                "wearable",
+                Some("hat"),
+                Some("rare"),
+                Some(15),
+                &RelatedItemsFilters {
+                    listing_type,
+                    ..Default::default()
+                },
+                rate,
+                clock,
+            );
+            for query in [
+                related,
+                build_unified_items_sql(&unified, rate, clock),
+                build_unified_listings_sql(&unified, rate, clock),
+            ] {
+                let (_, listing_filter) = query.sql.split_once("WHERE t.type ").unwrap();
+                assert!(
+                    listing_filter.starts_with(&format!("{predicate} AND t.expires_at")),
+                    "{listing_type:?}: {listing_filter}"
+                );
+            }
+        }
+    }
 
     /// The open trades and the coupon window are decided at the clock's
     /// instant, the one parameter `with_trades` binds and answers.
@@ -753,7 +857,13 @@ mod tests {
             .unwrap()
             .naive_utc();
         let mut b = Builder::new();
-        let now_p = with_trades(&mut b, FeedClock { now, since: None }, None);
+        let now_p = with_trades(
+            &mut b,
+            FeedClock { now, since: None },
+            None,
+            None,
+            &UnifiedCatalogFilters::default(),
+        );
         assert_eq!(now_p, "$1");
         assert!(coupon_join(&now_p).contains("c.expires_at > $1"));
         assert!(!coupon_join(&now_p).contains("now()"));

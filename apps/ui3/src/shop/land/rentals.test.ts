@@ -1,27 +1,30 @@
 import { hashTypedData, recoverTypedDataAddress, type Hex } from "viem";
+import { reviewAttempt } from "@shop/model/review";
 import { describe, expect, it } from "vitest";
 
 import type { RentalListing } from "@catalyst-api/market/RentalListing";
 import { CHAIN } from "@shop/model/chain";
-import { WrongNetworkError } from "../wallet/chain";
+import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { LAND_NETWORKS } from "@shop/land/contracts";
 import { erc20Abi } from "./evm";
-import { estateRegistryAbi } from "./estate";
+import { estateRegistryAbi } from "@shop/land/estate";
 import {
-  acceptRentalListing,
   canBeClaimed,
   canCreateANewRental,
-  claimAsset,
-  generateECDSASignatureWithValidV,
   isLandLocked,
   isOwnedBy,
-  listingPeriods,
   maxPriceOfPeriods,
   PeriodOption,
   pricePerRent,
+  rentalEndDate,
+} from "@shop/land/rentalTerms";
+import {
+  acceptRentalListing,
+  claimAsset,
+  generateECDSASignatureWithValidV,
+  listingPeriods,
   removeRental,
   RentalInputError,
-  rentalEndDate,
   rentalsAbi,
   rentalTypedData,
   upsertRental,
@@ -162,7 +165,7 @@ describe("UPSERT_RENTAL: sign and post a listing", () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, reads: nonceReads, signature: `0x${"22".repeat(64)}00` });
     const client = stubClient({ "POST /shop-api/v1/rentals-listings": { body: { ok: true, data: listing({ id: "new" }) } } });
     const expiresAt = Date.now() + 30 * DAY;
-    const created = await upsertRental({
+    const created = await upsertRental({ review: reviewAttempt(),
       provider: wallet,
       account: LESSOR,
       asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
@@ -192,7 +195,7 @@ describe("UPSERT_RENTAL: sign and post a listing", () => {
   it("refuses to sign from the wrong network instead of switching it", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 137, reads: nonceReads });
     await expect(
-      upsertRental({
+      upsertRental({ review: reviewAttempt(),
         provider: wallet,
         account: LESSOR,
         asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
@@ -211,7 +214,7 @@ describe("UPSERT_RENTAL: sign and post a listing", () => {
       "POST /shop-api/v1/rentals-listings": { status: 409, body: { ok: false, error: "There is already an open rental listing for the asset" } },
     });
     await expect(
-      upsertRental({
+      upsertRental({ review: reviewAttempt(),
         provider: wallet,
         account: LESSOR,
         asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" },
@@ -237,7 +240,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     });
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "executed", tenant: TENANT }) } } });
     const stages: string[] = [];
-    const out = await acceptRentalListing({
+    const out = await acceptRentalListing({ review: reviewAttempt(),
       provider: wallet,
       account: TENANT,
       asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
@@ -273,7 +276,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     });
     const reader = { chainId: 1, call: (to: string, data: Hex) => wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex> };
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/r": { body: { ok: true, data: listing({ status: "executed" }) } } });
-    await acceptRentalListing({
+    await acceptRentalListing({ review: reviewAttempt(),
       provider: wallet,
       account: TENANT,
       asset: { chainId: 1, contractAddress: MAINNET.estate, tokenId: "9", openRentalId: "r" },
@@ -293,7 +296,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
   it("refuses a rent above the price the buyer agreed to", async () => {
     const wallet = fakeWallet({ account: TENANT, chainId: 1 });
     await expect(
-      acceptRentalListing({
+      acceptRentalListing({ review: reviewAttempt(),
         provider: wallet,
         account: TENANT,
         asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
@@ -311,7 +314,7 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }], writes: [rentalsAbi] });
     wallet.emit("accountsChanged", ["0x00000000000000000000000000000000000000bb"]);
     await expect(
-      acceptRentalListing({
+      acceptRentalListing({ review: reviewAttempt(),
         provider: wallet,
         account: TENANT,
         asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
@@ -333,7 +336,7 @@ describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
   it("claims the LAND back and waits for the listing to show claimed", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "claimed" }) } } });
-    const out = await claimAsset({ provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing(), client, poll, wait });
+    const out = await claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing(), client, poll, wait });
     expect(out.rental.status).toBe("claimed");
     expect(wallet.sent[0]).toMatchObject({ fn: "claim", args: [[MAINNET.land], [42n]] });
   });
@@ -342,7 +345,7 @@ describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi] });
     const client = stubClient({ "PATCH /shop-api/v1/rentals-listings/rental-1": { body: { ok: true, data: listing({ status: "open" }) } } });
     await expect(
-      removeRental({ provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" }, client, poll, wait }),
+      removeRental({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" }, client, poll, wait }),
     ).rejects.toThrow("did not show as cancelled");
     expect(wallet.sent[0]).toMatchObject({ fn: "bumpAssetIndex", args: [MAINNET.land, 42n] });
   });
@@ -350,14 +353,14 @@ describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
   it("reports a still-pending transaction as pending, not failed", async () => {
     const wallet = fakeWallet({ account: LESSOR, chainId: 1, writes: [rentalsAbi], autoMine: false });
     await expect(
-      claimAsset({ provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing(), client: stubClient({}), poll, wait }),
+      claimAsset({ review: reviewAttempt(), provider: wallet, account: LESSOR, asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42" }, rental: listing(), client: stubClient({}), poll, wait }),
     ).rejects.toMatchObject({ name: "TxPendingError" });
   });
 });
 
 describe("the rentals API through the one Shop client", () => {
   it("reads listings and the price histogram from the signatures envelopes", async () => {
-    const { fetchRentalListings, fetchRentalListingPrices } = await import("./rentals");
+    const { fetchRentalListings, fetchRentalListingPrices } = await import("@shop/land/rentalListings");
     const client = stubClient({
       "GET /shop-api/v1/rentals-listings": { body: { ok: true, data: { results: [listing()], total: 1, page: 0, pages: 1, limit: 100 } } },
       "GET /shop-api/v1/rental-listings/prices": { body: { ok: true, data: { "1000000000000000000": 3 } } },

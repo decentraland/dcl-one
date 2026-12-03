@@ -8,10 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
-import { Button } from "@dcl/one-ui";
-import ManaMark from "../../atoms/ManaMark";
-import EmptyState from "../../components/EmptyState";
+import { Button, EmptyState, ShopManaMark } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
+import { shopClient } from "../api/host";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
 import { reasonText } from "@shop/payment/copy";
 import { useShopWallet } from "../wallet/context";
@@ -29,14 +28,15 @@ import {
   type LandCategoryFilter,
   type LandFilters,
   type LandStatusFilter,
-} from "./api";
+} from "@shop/land/api";
 import { landChainId } from "./chain";
 import LandCard from "./LandCard";
 import LandMap from "./LandMap";
 import MapGridAge from "./MapGridAge";
 import LandPriceChart from "./LandPriceChart";
-import { daysByPeriod, PERIOD_LABEL, PERIOD_OPTIONS } from "./rentals";
-import { fetchTiles, MapNotReadyError, nearestTile, type TilesResult } from "./tiles";
+import { daysByPeriod, PERIOD_LABEL, PERIOD_OPTIONS } from "@shop/land/rentalTerms";
+import { nearestTile } from "@shop/land/tiles";
+import { fetchTiles, MapNotReadyError, type TilesResult } from "./tiles";
 import { peekShopQuery } from "../discovery/query";
 import { useResource } from "./useResource";
 import "./land.css";
@@ -215,6 +215,15 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const wide = useWide();
 
+  useEffect(() => {
+    setSearchDraft(filters.search);
+  }, [filters.search]);
+
+  const clearFilters = () => {
+    setSearchDraft("");
+    setParams(new URLSearchParams(), { replace: false });
+  };
+
   const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}) => {
     const next: LandFilters = { ...filters, ...patch, page: 1 };
     if (patch.status && !landSortsFor(next.status).includes(next.sort)) next.sort = landSortsFor(next.status)[0]!;
@@ -256,10 +265,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   };
 
   const tiles = useResource<TilesResult>(isMap ? (signal) => (loadTiles ? loadTiles(signal) : fetchTiles({ signal })) : null, [isMap]);
-  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client, signal }) : null, [account, client, isMap]);
+  const owned = useResource(account && isMap ? (signal) => fetchOwnedLand(account, { client: client ?? shopClient(), signal }) : null, [account, client, isMap]);
   const listKey = landsListKey(filters, showOwned ? account : null);
   const listing = useResource(
-    !isMap ? (signal) => fetchLandNfts(landsListingFilters(filters, showOwned ? account : null), { client, signal }) : null,
+    !isMap ? (signal) => fetchLandNfts(landsListingFilters(filters, showOwned ? account : null), { client: client ?? shopClient(), signal }) : null,
     [isMap, listKey, client],
     isMap ? undefined : peekShopQuery<Awaited<ReturnType<typeof fetchLandNfts>>>(landsListingKey(listKey)),
   );
@@ -273,7 +282,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
     const ctrl = new AbortController();
     loadMoreRef.current = ctrl;
     setMore({ ...moreNow, loading: true, failed: false });
-    fetchLandNfts(landsListingFilters(filters, showOwned ? account : null, page), { client, signal: ctrl.signal }).then(
+    fetchLandNfts(landsListingFilters(filters, showOwned ? account : null, page), { client: client ?? shopClient(), signal: ctrl.signal }).then(
       (r) => {
         if (!ctrl.signal.aborted) setMore((m) => (m.key === listKey ? { key: listKey, pages: [...m.pages, r.results], loading: false, failed: false } : m));
       },
@@ -462,9 +471,11 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             </div>
           ) : listing.data && listing.data.results.length === 0 ? (
             <EmptyState
+              appearance="shop"
+              titleAs="h2"
               title="No LAND matches these filters"
               subtitle={filters.status === "rent" ? "Nothing is listed for rent with these filters." : "Try other filters or look at all land."}
-              actions={[{ label: "Clear filters", onClick: () => setParams(new URLSearchParams(), { replace: false }) }]}
+              actions={<Button size="md" onClick={clearFilters}>Clear filters</Button>}
             />
           ) : listing.data ? (
             <>
@@ -506,7 +517,7 @@ export function LandFiltersPanel({ filters, onChange, client }: { filters: LandF
   type RangeKey = "minPrice" | "maxPrice" | "minEstateSize" | "maxEstateSize" | "minDistanceToPlaza" | "maxDistanceToPlaza";
   const field = (key: RangeKey, label: string, placeholder: string, mana = false) => (
     <span className={`shop-lb-input${mana ? " shop-lb-input--mana" : ""}`}>
-      {mana ? <ManaMark size={14} network="ethereum" /> : null}
+      {mana ? <ShopManaMark size={14} network="ethereum" /> : null}
       <input
         type="number"
         min={0}

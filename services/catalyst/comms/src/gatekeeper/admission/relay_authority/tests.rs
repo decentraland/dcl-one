@@ -1,3 +1,7 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -246,6 +250,7 @@ async fn authentication_binds_raw_body_method_path_timestamp_and_canonical_heade
         assert!(
             authority
                 .authenticate(&headers, received_body, 100, Instant::now())
+                .await
                 .is_err()
         );
     }
@@ -260,6 +265,7 @@ async fn authentication_binds_raw_body_method_path_timestamp_and_canonical_heade
         assert!(
             authority
                 .authenticate(&headers, &body, 100, Instant::now())
+                .await
                 .is_ok()
         );
     }
@@ -268,6 +274,7 @@ async fn authentication_binds_raw_body_method_path_timestamp_and_canonical_heade
     assert!(
         authority
             .authenticate(&duplicate, &body, 100, Instant::now())
+            .await
             .is_err()
     );
     let mut padded = signed_headers(&body, "100", [10; 16], "POST", AUTHORITY_PATH);
@@ -276,6 +283,7 @@ async fn authentication_binds_raw_body_method_path_timestamp_and_canonical_heade
     assert!(
         authority
             .authenticate(&padded, &body, 100, Instant::now())
+            .await
             .is_err()
     );
 }
@@ -292,7 +300,7 @@ async fn replay_registry_is_bounded_and_does_not_evict_live_nonces() {
     }
     let headers = signed_headers(&[], "100", [0xff; 16], "POST", AUTHORITY_PATH);
     assert_eq!(
-        authority.authenticate(&headers, &[], 100, now),
+        authority.authenticate(&headers, &[], 100, now).await,
         Err(DenialReason::Capacity)
     );
     assert_eq!(authority.replays.len(), MAX_REPLAYS);
@@ -300,6 +308,7 @@ async fn replay_registry_is_bounded_and_does_not_evict_live_nonces() {
     assert!(
         authority
             .authenticate(&headers, &[], 100, Instant::now())
+            .await
             .is_ok()
     );
     assert_eq!(authority.replays.len(), 1);
@@ -851,7 +860,7 @@ async fn composed_http_outage_and_old_connection_completion_cannot_install_membe
         )
     };
     authenticate(&mut relay, [3; 32]);
-    let material = join_with_claims(claims(chrono::Utc::now().timestamp() as u64 + 60));
+    let material = join_with_claims(claims(crate::casts::unix_secs() + 60));
     let join = ApplicationJoin {
         request_id: 1,
         jwt_header_payload: material.header_payload,

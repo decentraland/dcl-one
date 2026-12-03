@@ -27,7 +27,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     let http = http::Outbound::new(http::HttpClientCfg::serve(
         config.content.connections_max_idle,
     ))?;
-    let jobs = jobs_from_config(&config, &pool);
+    let jobs = jobs_from_config(&config, &pool)?;
     let settings = market_settings(&config, &content::own_hosts(&config))?;
     settings.check_writer_pair()?;
     settings
@@ -60,6 +60,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         &land.settings,
         config.shop.shop_rentals_index_enabled,
     );
+    jobs.verify_lease_names().await?;
     let shutdown = crate::serve::shutdown_signal();
     tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");
     shutdown.await;
@@ -80,6 +81,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::chain_index::graph::FAMILIES,
         crate::shop::market::SALES_REPAIR_METRICS,
         crate::shop::market::mirrors::FAMILIES,
+        crate::shop::market::collections_v1::FAMILIES,
         metrics::FAMILIES,
     ])
 }

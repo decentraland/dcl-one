@@ -15,7 +15,7 @@
     },
     "creator_fund_banner": {
       "title": "Creator Fund: Gana en Decentraland",
-      "description": "Atrae jugadores, haz que sigan jugando y cobra.",
+      "description": "Atrae jugadores, haz que sigan jugando y cobra en USDC.",
       "cta": "Más información",
       "close": "Cerrar"
     },
@@ -60,6 +60,10 @@
     "realm_restarted": "La escena se detuvo inesperadamente y se recargó. Es posible que los cambios de los últimos segundos no se hayan guardado.",
     "realm_restart_failed": "No se pudo reiniciar la escena. Se intentará de nuevo.",
     "header": {
+      "save_status": {
+        "saving": "Guardando...",
+        "saved": "Todos los cambios guardados"
+      },
       "actions": {
         "code": "Código",
         "optimize": "Optimizar",
@@ -762,7 +766,7 @@
           "queued_empty": "No hay nada pendiente de enviar.",
           "delete": "Borrar todo lo que compartí",
           "deleting": "Borrando…",
-          "deleted": "Se borraron {count} turnos compartidos.",
+          "deleted": "{count, plural, one {Se borró # turno compartido.} other {Se borraron # turnos compartidos.}}",
           "delete_failed": "No se pudieron borrar tus conversaciones compartidas. Revisa tu conexión e inténtalo de nuevo.",
           "viewer_show": "Ver lo que compartí",
           "viewer_hide": "Ocultar lo que compartí",
@@ -1894,12 +1898,10 @@
       },
       "filter": {
         "cycle": "Ciclo",
-        "all_cycles": "Todos los ciclos",
         "current_cycle": "Ciclo actual"
       },
       "leaderboard": {
         "sentence": "Los 20 lugares con los pagos más altos de este ciclo",
-        "sentence_all": "Los 20 lugares con mayores pagos en todos los ciclos",
         "rank": "Puesto",
         "place": "Lugar",
         "earned": "Ganado",
@@ -2006,19 +2008,22 @@
           "label": "Pagos",
           "cycle": "Ciclo",
           "status": "Estado",
-          "paid_places": "Lugares pagados",
+          "places": "Lugares",
           "amount": "Monto",
           "transaction": "Transacción",
-          "pending": "Pendiente",
           "paid": "Pagado",
+          "processing": "Procesando",
+          "not_eligible": "No elegible",
+          "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
           "usdc": "{amount} USDC",
-          "view_transaction": "Ver la transacción en Etherscan"
+          "view_transaction": "Ver la transacción",
+          "cycle_error": "No se pudo cargar este ciclo."
         },
         "locked": "La configuración de la billetera de pagos se habilita el 25 de noviembre",
         "empty": {
           "title": "¡Tu camino de recompensas empieza aquí!",
-          "first_payout": "Tu primer pago llegará cuando termine el ciclo {cycle}.",
-          "body": "¡Sigue construyendo, reúne a los jugadores y crea experiencias a las que quieran volver!"
+          "first_payout": "Tu primer pago se hará cuando termine tu primer ciclo elegible.",
+          "processing": "Los pagos se están procesando y se pagarán antes del {date}."
         },
         "add": {
           "title": "Agregar billetera de pagos",

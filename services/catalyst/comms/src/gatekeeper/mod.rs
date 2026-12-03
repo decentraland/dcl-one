@@ -488,7 +488,10 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the state takes each shared service it wires"
+    )]
     pub fn new(
         pool: PgPool,
         http: Outbound,
@@ -721,6 +724,7 @@ impl CommsState {
             identity_prefix,
             &self.settings.private_messages_room_id,
             self.livekit.clone(),
+            self.pool.clone(),
         )
         .map_err(|e| anyhow!("MESSAGE_ROUTER_KEY: {e}"))?;
         self.message_router = Some(Arc::new(authority));

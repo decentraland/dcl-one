@@ -1,10 +1,11 @@
 // React Settings — a page inside the shared MainMenuShell (consistent top bar with
 // Backpack/etc). "Settings" + category sub-tabs and a two-column grid of controls
-// (light Select / ruby Toggle / arrow Slider). Data + actions via the bridge relay
+// (light Select / ruby Switch / arrow Slider). Data + actions via the bridge relay
 // of BevyApi.getSettings / setSetting.
 
+import { Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
-import { Select, Slider, Tabs, Toggle, Tooltip, showConfirm } from '../../design'
+import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { BindingsState, EngineSession, ProfileState, SettingsState } from '../session/useEngineSession'
@@ -92,13 +93,16 @@ function TabGlyph({ category }: { category: string }): React.JSX.Element {
 // takes goes under the heading without a `match` (the last heading if every one has a `match`), so
 // no row is ever left out. A category without a table is one unheaded grid (as the reference's
 // Chat tab is).
+// The four scene loading rings, which count parcels; their section also holds the switch above them.
+const RING_NAMES = '(live scene|near lod|far lod|imposter) ring'
+const SCENE_LOADING_ROWS = new RegExp(`^${RING_NAMES}$`, 'i')
 const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   graphics: [
     { title: 'Experimental', match: /experimental/i },
     { title: 'General', match: /graphics quality|preset/i },
     { title: 'Display', match: /resolution|fullscreen|window|v[ -]?sync|fps|frame[ -]?rate|monitor/i },
     { title: 'Post Processing', match: /msaa|anti[ -]?alias|\baa\b|hdr|bloom|outline|ssao|occlusion|depth of field|\bdof\b|fog|cel shad/i },
-    { title: 'Landscape and Foliage', match: /grass|foliage|landscape|scene (load )?distance|lod|environment/i },
+    { title: 'Landscape and Foliage', match: /grass|foliage|landscape|environment/i },
     { title: 'Sun', match: /\bsun\b|\bsky\b/i },
     { title: 'Scene Lighting', match: /light|ambient/i },
     { title: 'Shadows', match: /shadow|^quality$|texture/i },
@@ -106,7 +110,11 @@ const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
     { title: 'Physics', match: /jiggle|physics|bones/i }
   ],
   audio: [{ title: 'Volume' }, { title: 'Voice Chat & Streams', match: /microphone|\bmic\b|device|mute|^voice[ _]chat$/i }],
-  performance: [{ title: 'Avatars', match: /avatars/i }, { title: 'General' }],
+  performance: [
+    { title: 'General' },
+    { title: 'Avatars', match: /avatars/i },
+    { title: 'Scene Loading', match: new RegExp(`^(${RING_NAMES}|distant scene rendering)$`, 'i') }
+  ],
   controls: [{ title: 'Mouse' }, { title: 'Point At', match: /point|marker/i }]
 }
 function sections(category: string, items: Setting[]): { title: string | null; items: Setting[] }[] {
@@ -138,8 +146,21 @@ function isBinary(s: Setting): boolean {
   if (s.namedVariants.length === 2) return s.namedVariants.every((v) => /^(off|on)$/i.test(v.name))
   return s.namedVariants.length === 0 && s.maxValue - s.minValue <= 1 && s.stepSize >= 1
 }
+// Any named choice is a select, even a lone one: the engine's Microphone lists only System Default
+// until the browser reveals the inputs.
+function isSelect(s: Setting): boolean {
+  return !isBinary(s) && s.namedVariants.length > 0
+}
 function isSlider(s: Setting): boolean {
-  return !isBinary(s) && s.namedVariants.length < 2
+  return !isBinary(s) && !isSelect(s)
+}
+// The engine's Microphone choices follow the devices plugged in. On open the fields render the held
+// list first, and the re-read can bring new or renamed choices under the same value.
+function sameVariants(a: Setting, b: Setting): boolean {
+  return (
+    a.namedVariants.length === b.namedVariants.length &&
+    a.namedVariants.every((v, i) => v.name === b.namedVariants[i].name && v.description === b.namedVariants[i].description)
+  )
 }
 // Values are f32 widened to f64 on the way over, so 19.95 arrives as 19.950000762939453. Showing
 // them at f32's own precision drops the noise, and the trailing zeros with it. Display only.
@@ -164,6 +185,15 @@ function hint(s: Setting): string {
   return first.trim().toLowerCase() === s.name.trim().toLowerCase() ? rest.join('\n').trim() : text
 }
 
+// What a slider's value reads as beside its label. A scene loading ring counts parcels, and the
+// imposter ring's last value has no limit.
+function valueText(s: Setting): string {
+  if (SCENE_LOADING_ROWS.test(s.name)) {
+    if (/^imposter ring$/i.test(s.name) && s.value >= s.maxValue) return 'No limit'
+    return `${formatValue(s)} ${s.value === 1 ? 'parcel' : 'parcels'}`
+  }
+  return `${formatValue(s)}${isPercent(s) ? '%' : ''}`
+}
 function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, value: number) => void; describedBy?: string }): React.JSX.Element {
   // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
   // one before the service answers): shown, but not editable. A disabled one shows its value,
@@ -171,9 +201,9 @@ function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, 
   const unset = s.value < 0
   const locked = unset || s.disabled
   if (isBinary(s)) {
-    return <Toggle checked={s.value >= 1} disabled={locked} onChange={(c) => onSet(s.name, c ? 1 : 0)} aria-label={s.name} aria-describedby={describedBy} />
+    return <Switch appearance="hud" checked={s.value >= 1} disabled={locked} onCheckedChange={(c) => onSet(s.name, c ? 1 : 0)} label={s.name} labelHidden aria-describedby={describedBy} />
   }
-  if (s.namedVariants.length >= 2) {
+  if (isSelect(s)) {
     return (
       <Select
         variant="light"
@@ -202,13 +232,13 @@ const SettingField = memo(
       <div className={styles.field}>
         <div className={styles.fieldHead}>
           {description ? (
-            <Tooltip label={description} side="bottom" multiline className={styles.hint}>
+            <Tooltip appearance="hud" label={description} side="bottom" multiline className={styles.hint}>
               {label}
             </Tooltip>
           ) : (
             label
           )}
-          {isSlider(s) && <span className={styles.value}>{formatValue(s)}{isPercent(s) ? '%' : ''}</span>}
+          {isSlider(s) && <span className={styles.value}>{valueText(s)}</span>}
         </div>
         <div className={styles.control}>
           <Control s={s} onSet={onSet} describedBy={s.disabled && description ? reasonId : undefined} />
@@ -218,7 +248,12 @@ const SettingField = memo(
       </div>
     )
   },
-  (prev, next) => prev.s.name === next.s.name && prev.s.value === next.s.value && prev.s.disabled === next.s.disabled && prev.onSet === next.onSet
+  (prev, next) =>
+    prev.s.name === next.s.name &&
+    prev.s.value === next.s.value &&
+    prev.s.disabled === next.s.disabled &&
+    sameVariants(prev.s, next.s) &&
+    prev.onSet === next.onSet
 )
 
 /** The chat settings kept by the HUD rather than the engine: translation (the language is the
@@ -229,7 +264,7 @@ function PingField(): React.JSX.Element {
   return (
       <div className={styles.field}>
         <div className={styles.fieldHead}>
-          <Tooltip label="The sound for a chat line landing in a conversation; each conversation's menu can choose otherwise. Sending a message sounds only on All Messages." side="bottom" multiline className={styles.hint}>
+          <Tooltip appearance="hud" label="The sound for a chat line landing in a conversation; each conversation's menu can choose otherwise. Sending a message sounds only on All Messages." side="bottom" multiline className={styles.hint}>
             <span className={styles.label}>Notification Ping</span>
           </Tooltip>
         </div>
@@ -253,7 +288,7 @@ function AutoTranslateField(): React.JSX.Element {
           <span className={styles.label}>Auto-Translate New Conversations</span>
         </div>
         <div className={styles.control}>
-          <Toggle checked={prefs.autoDefault} onChange={setAutoTranslateDefault} aria-label="Auto-Translate New Conversations" />
+          <Switch appearance="hud" checked={prefs.autoDefault} onCheckedChange={setAutoTranslateDefault} label="Auto-Translate New Conversations" labelHidden />
         </div>
       </div>
   )
@@ -269,7 +304,7 @@ function AskBeforeLeavingField(): React.JSX.Element {
           <span className={styles.label}>Ask Before Leaving the Page</span>
         </div>
         <div className={styles.control}>
-          <Toggle checked={ask} onChange={setAskBeforeLeaving} aria-label="Ask Before Leaving the Page" />
+          <Switch appearance="hud" checked={ask} onCheckedChange={setAskBeforeLeaving} label="Ask Before Leaving the Page" labelHidden />
         </div>
       </div>
   )

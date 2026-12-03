@@ -8,8 +8,9 @@ import { useState } from "react";
 import { Button } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
-import type { PublishableItem } from "../lib/builder";
-import { isIssueValid, isValidIssueAddress, issueTokens, totalToIssue, type IssueEntry } from "../lib/issue";
+import type { PublishableItem } from "@shop/market/collections";
+import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
+import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "../../checkout/chain/config";
 
 export function IssueForm({ item, chainId = settlementChainId(), onClose }: { item: PublishableItem; chainId?: ChainId; onClose: () => void }) {
@@ -40,8 +41,8 @@ export function IssueForm({ item, chainId = settlementChainId(), onClose }: { it
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid) return;
-        void write.run("Confirm in your wallet (no gas needed)…", "Issued.", async () => {
-          const hash = await issueTokens({ provider, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId });
+        void write.run("Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
+          const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId });
           await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
           return hash;
         });

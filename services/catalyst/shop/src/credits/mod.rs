@@ -46,6 +46,9 @@
 //!   `CREDITS_MANAGER_CONTRACT`, and minting only while the CreditUsed index
 //!   (`usage.rs`, `credits.usages`) is ready: 503 naming
 //!   `credits-usage-index` otherwise; the index consumes the pledges;
+//! - `/credits/authorize-publication`: a collection's publication fee
+//!   (`publication.rs`), under the same lane, with
+//!   `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE` and the builder `serve` attaches;
 //! - `/usage-index/status`: the index's cursor, readiness and lag.
 //!
 //! Money: every balance and amount is `numeric` in SQL and a decimal string
@@ -90,6 +93,7 @@ pub mod batch;
 pub mod captcha;
 pub mod charge;
 pub mod checkout;
+pub mod daily_summary;
 pub mod digest;
 pub mod dto;
 pub mod errors;
@@ -106,6 +110,7 @@ pub mod money;
 pub mod orders;
 pub mod packs;
 pub mod pricing;
+pub mod publication;
 pub mod purchase_audit;
 pub mod purchase_intent;
 pub mod receipts;
@@ -115,6 +120,7 @@ pub mod settlement;
 pub mod store;
 pub mod stream;
 pub mod stripe;
+pub mod studio_grants;
 pub mod studios;
 pub mod trial;
 pub mod usage;
@@ -125,11 +131,19 @@ pub mod writes;
 #[cfg(test)]
 mod alerts_tests;
 #[cfg(test)]
+mod daily_summary_tests;
+#[cfg(test)]
 mod metrics_tests;
+#[cfg(test)]
+mod publication_tests;
 #[cfg(test)]
 mod receipts_tests;
 #[cfg(test)]
 mod reports_tests;
+#[cfg(test)]
+mod revocation_tests;
+#[cfg(test)]
+mod studio_grants_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -178,7 +192,8 @@ pub struct RawSettings {
     /// signed requests may change the studios, and read what a read admin reads.
     pub write_admin_addresses: String,
     /// `CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY` (false): refuse a wallet's
-    /// admin write that signs no `bodySha256` (`admin::require_write_admin`).
+    /// admin write (`admin::require_write_admin`) or studio grant
+    /// (`handlers::studio_operators`) that signs no `bodySha256`.
     pub admin_writes_require_bound_body: bool,
     /// `CREDITS_CAPTCHA_SECRET` (or `_FILE`): the hCaptcha secret; unset skips the token check.
     pub captcha_secret: Option<String>,
@@ -202,6 +217,9 @@ pub struct RawSettings {
     pub mana_price_max_staleness_secs: i64,
     /// `CREDITS_USD_PEGGED_FEED_MAX_AGE_SECS` (3600).
     pub credits_usd_pegged_feed_max_age_secs: u64,
+    /// `CREDITS_DAILY_SUMMARY_HOUR_UTC` (9): from this hour the daily
+    /// summary reports yesterday (`daily_summary.rs`).
+    pub daily_summary_hour_utc: u32,
     /// `CHECKOUT_FULFILLMENT_MODE` (primary; the legacy secondary | auto run as primary).
     pub checkout_fulfillment_mode: String,
     /// `CREDITS_REQUIRE_PURCHASE_INTENT` (true).
@@ -238,6 +256,9 @@ pub struct RawSettings {
     /// `DAILY_STUDIO_DEPOSIT_LIMIT_CENTS`): the most new studio budget one UTC
     /// day may add, every studio together; unset or negative refuses new budget.
     pub daily_studio_deposit_limit_cents: Option<i64>,
+    /// `CREDITS_STUDIO_GRANT_MAX_CENTS` (credits-server's `STUDIO_GRANT_MAX_CENTS`):
+    /// the most one studio grant may give; unset or negative refuses grants.
+    pub studio_grant_max_cents: Option<i64>,
     /// `CREDITS_USAGE_INDEX_ENABLED` (false): attach the CreditUsed index.
     pub usage_index_enabled: bool,
     /// `RPC_ENDPOINT_POLYGON` (or `_FILE`): the collections chain's JSON-RPC the index reads.
@@ -268,6 +289,8 @@ pub struct RawSettings {
     pub credit_buffer_bps: u32,
     /// `CREDITS_REVOKER_KEY_FILE` (the plain variable is refused): the `CREDITS_REVOKER_ROLE` signer of `revokeCredits`; unset, revocations queue and wait.
     pub credits_revoker_key: Option<String>,
+    /// `CREDITS_EXTERNAL_CALL_SIGNER_KEY_FILE` (the plain variable is refused): the `EXTERNAL_CALL_SIGNER_ROLE` signer of the `createCollection` call a publication credit pays for; unset, the publication authorization answers 503.
+    pub credits_external_call_signer_key: Option<String>,
     /// `CREDITS_TRIAL_MODE` (false): a closed trial (`trial.rs`).
     pub trial_mode: bool,
     /// `CREDITS_TRIAL_BUYERS` (or `_FILE`): the trial's buyers.
@@ -297,6 +320,7 @@ impl Default for RawSettings {
             marketplace_markup_bps: DEFAULT_MARKETPLACE_MARKUP_BPS,
             mana_price_max_staleness_secs: DEFAULT_MANA_PRICE_MAX_STALENESS_SECS,
             credits_usd_pegged_feed_max_age_secs: 3_600,
+            daily_summary_hour_utc: daily_summary::DEFAULT_HOUR_UTC,
             checkout_fulfillment_mode: DEFAULT_CHECKOUT_FULFILLMENT_MODE.to_string(),
             require_purchase_intent: DEFAULT_REQUIRE_PURCHASE_INTENT,
             checkout_worker_interval_secs: DEFAULT_CHECKOUT_WORKER_INTERVAL_SECS,
@@ -313,6 +337,7 @@ impl Default for RawSettings {
             checkout_cancel_url_builder: None,
             public_url: None,
             daily_studio_deposit_limit_cents: None,
+            studio_grant_max_cents: None,
             usage_index_enabled: false,
             usage_rpc_url: None,
             usage_chain_id: usage::CHAIN_POLYGON,
@@ -328,6 +353,7 @@ impl Default for RawSettings {
             credit_cap_headroom_pct: batch::DEFAULT_CAP_HEADROOM_PCT,
             credit_buffer_bps: batch::DEFAULT_ORACLE_BUFFER_BPS,
             credits_revoker_key: None,
+            credits_external_call_signer_key: None,
             trial_mode: false,
             trial_buyers: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string(),
@@ -348,8 +374,8 @@ pub struct Settings {
     /// the studios with a signed request (`admin::require_write_admin`); they
     /// read too.
     pub write_admin_addresses: Vec<String>,
-    /// A wallet's admin write must sign its body (`bodySha256`); off, one
-    /// that signs none is accepted with a warning.
+    /// A wallet's admin write or studio grant must sign its body
+    /// (`bodySha256`); off, one that signs none is accepted with a warning.
     pub admin_writes_require_bound_body: bool,
     pub captcha_secret: Option<String>,
     pub captcha_verify_url: String,
@@ -362,6 +388,7 @@ pub struct Settings {
     pub marketplace_markup_bps: i64,
     pub mana_price_max_staleness_secs: i64,
     pub credits_usd_pegged_feed_max_age_secs: u64,
+    pub daily_summary_hour_utc: u32,
     pub checkout_fulfillment_mode: String,
     pub require_purchase_intent: bool,
     pub checkout_worker_interval: Duration,
@@ -382,6 +409,9 @@ pub struct Settings {
     /// The day's ceiling on new studio budget, in cents; `None` (unset or
     /// negative) refuses new budget (`studios.rs`).
     pub daily_studio_deposit_limit_cents: Option<i64>,
+    /// The ceiling on one studio grant, in cents; `None` (unset or negative)
+    /// refuses studio grants (`studio_grants.rs`).
+    pub studio_grant_max_cents: Option<i64>,
     /// The CreditUsed index (`usage.rs`); its contract is `credits_manager_contract`.
     pub usage: usage::Settings,
     /// Which MANA top-up transfers are credited (`handlers::topup`).
@@ -390,6 +420,7 @@ pub struct Settings {
     pub credit_cap_headroom_pct: u32,
     pub credit_buffer_bps: u32,
     pub credits_revoker_key: Option<String>,
+    pub credits_external_call_signer_key: Option<String>,
     /// `Some` under `CREDITS_TRIAL_MODE`: only these buyers get new credit authorizations, and
     /// the MANA top-up routes refuse.
     pub trial: Option<trial::TrialBuyers>,
@@ -567,6 +598,9 @@ impl Settings {
                 i64::MAX
             );
         }
+        if raw.daily_summary_hour_utc > 23 {
+            anyhow::bail!("CREDITS_DAILY_SUMMARY_HOUR_UTC must be an hour of the day, 0 to 23");
+        }
         if raw.credit_buffer_bps > crate::types::CreditSizing::MAX_BUFFER_BPS {
             anyhow::bail!(
                 "CREDITS_ORACLE_BUFFER_BPS must be at most {}",
@@ -669,6 +703,7 @@ impl Settings {
             marketplace_markup_bps: raw.marketplace_markup_bps,
             mana_price_max_staleness_secs: raw.mana_price_max_staleness_secs,
             credits_usd_pegged_feed_max_age_secs: raw.credits_usd_pegged_feed_max_age_secs,
+            daily_summary_hour_utc: raw.daily_summary_hour_utc,
             checkout_fulfillment_mode: parse_fulfillment_mode(&raw.checkout_fulfillment_mode)?,
             require_purchase_intent: raw.require_purchase_intent,
             checkout_worker_interval: Duration::from_secs(raw.checkout_worker_interval_secs.max(1)),
@@ -687,6 +722,7 @@ impl Settings {
             daily_studio_deposit_limit_cents: raw
                 .daily_studio_deposit_limit_cents
                 .filter(|c| *c >= 0),
+            studio_grant_max_cents: raw.studio_grant_max_cents.filter(|c| *c >= 0),
             usage,
             topup: handlers::topup::TopupPolicy {
                 start_block: raw.topup_start_block,
@@ -696,6 +732,7 @@ impl Settings {
             credit_cap_headroom_pct: raw.credit_cap_headroom_pct,
             credit_buffer_bps: raw.credit_buffer_bps,
             credits_revoker_key,
+            credits_external_call_signer_key: non_empty(raw.credits_external_call_signer_key),
             trial,
             shop_base_url: non_empty(Some(raw.shop_base_url))
                 .unwrap_or_else(|| crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string())
@@ -798,6 +835,8 @@ pub struct State {
     pub feed: Arc<dyn feed::MarketplaceFeed>,
     /// Where the credits alerts are posted (`alerts.rs`).
     pub alerts: alerts::Delivery,
+    /// The daily summary's hour and chain (`daily_summary.rs`).
+    pub daily_summary: daily_summary::DailySummary,
     /// Existing chain transport for the seasonal program paused() view.
     pub goals_chain: Option<Arc<crate::evm::chain::ChainComponent>>,
     pub goal_flags: goals::flags::Flags,
@@ -818,6 +857,9 @@ pub struct State {
     /// once by [`Self::start_receipts`]: `serve` builds the mailer after
     /// this state.
     pub receipts: std::sync::OnceLock<Arc<receipts::Sender>>,
+    /// The builder's publications ([`publication::Publications`]); unattached, a publication authorization
+    /// answers 503.
+    pub(crate) publications: std::sync::OnceLock<Arc<dyn publication::Publications>>,
 }
 
 pub type SharedState = Arc<State>;
@@ -888,13 +930,13 @@ impl State {
                     std::time::Duration::from_secs(10),
                 ))
             });
-        let gate: Arc<dyn settlement::IssuanceGate> = match &chain {
-            Some(chain) => Arc::new(settlement::ChainGate::new(
-                chain.clone(),
-                settings.usage.chain_id as u64,
-            )),
-            None => Arc::new(settlement::ClosedGate),
-        };
+        let gate: Arc<dyn settlement::IssuanceGate> =
+            match (&chain, u64::try_from(settings.usage.chain_id)) {
+                (Some(chain), Ok(chain_id)) => {
+                    Arc::new(settlement::ChainGate::new(chain.clone(), chain_id))
+                }
+                _ => Arc::new(settlement::ClosedGate),
+            };
         let feed: Arc<dyn feed::MarketplaceFeed> = match &chain {
             Some(chain) => Arc::new(feed::ChainFeed::new(
                 chain.clone(),
@@ -922,6 +964,14 @@ impl State {
             &settings.shop_base_url,
             http.clone(),
         );
+        let daily_summary = daily_summary::DailySummary {
+            hour_utc: settings.daily_summary_hour_utc,
+            chain: daily_summary::ChainReader::for_usage(
+                chain.as_ref(),
+                &settings.usage,
+                settings.mana_price_max_staleness_secs,
+            ),
+        };
         let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
         Self {
             goal_flags,
@@ -942,8 +992,10 @@ impl State {
             revoker,
             feed,
             alerts,
+            daily_summary,
             goals_chain: chain,
             dapps_flags: None,
+            publications: std::sync::OnceLock::new(),
             balance_changes: stream::BalanceChanges::default(),
             receipts: std::sync::OnceLock::new(),
         }
@@ -975,6 +1027,11 @@ impl State {
     pub fn with_dapps_flags(mut self, flags: Arc<crate::market::features::DappsFlags>) -> Self {
         self.dapps_flags = Some(flags);
         self
+    }
+
+    /// Attaches this node's builder, which prices a publication; `false` when one is already attached.
+    pub fn attach_publications(&self, publications: Arc<dyn publication::Publications>) -> bool {
+        self.publications.set(publications).is_ok()
     }
 
     /// The tests' gate in place of the chain read.
@@ -1030,6 +1087,12 @@ impl State {
             jobs,
             self.credits.clone(),
             self.alerts.clone(),
+            self.settings.writes_enabled,
+        );
+        daily_summary::spawn(
+            jobs,
+            self.credits.clone(),
+            self.daily_summary.clone(),
             self.settings.writes_enabled,
         );
         self.spawn_usage_index(jobs);
@@ -1206,6 +1269,10 @@ pub fn router(state: SharedState) -> Router {
             post(handlers::authorize::authorize_batch),
         )
         .route(
+            "/credits/authorize-publication",
+            post(handlers::publication::authorize_publication),
+        )
+        .route(
             "/credits/authorize/cancel",
             post(handlers::authorize::cancel),
         )
@@ -1271,6 +1338,7 @@ pub fn router(state: SharedState) -> Router {
         )
         .merge(handlers::admin::router())
         .merge(handlers::studios::router())
+        .merge(handlers::studio_operators::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,
@@ -1334,6 +1402,10 @@ pub fn shop_router(state: SharedState) -> Router {
         .route(
             "/v1/credit-authorizations/batch",
             post(handlers::authorize::authorize_batch),
+        )
+        .route(
+            "/v1/credit-authorizations/publication",
+            post(handlers::publication::authorize_publication),
         )
         .route(
             "/v1/credit-authorizations/cancel",
@@ -1403,6 +1475,7 @@ pub fn shop_router(state: SharedState) -> Router {
         .route("/dev/topup/mock-card", post(handlers::packs::mock_topup))
         .merge(handlers::admin::shop_router())
         .merge(handlers::studios::router())
+        .merge(handlers::studio_operators::router())
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn(
             crate::shared::cors::cors_middleware,

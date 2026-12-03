@@ -8,11 +8,13 @@
 //       shop@2d3bf62:app/src/App.tsx MarketplaceSettingsRedirect (/authorizations sends here);
 //       shop@94584a5c:app/src/lib/authorizations.ts.
 //       Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd. /shop/authorizations aliases here.
+import { useReviewAttempts } from "./useReviewAttempts";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Spinner } from "@dcl/one-ui";
 import { shortAddress } from "@shop/model/address";
+import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { CHAIN, chainLabel, type ChainId } from "@shop/model/chain";
 import { useMarketplace } from "../market/access";
 import { MarketSignIn } from "../seller/pages/SellerSignIn";
@@ -26,9 +28,9 @@ import {
   setAuthorization,
   type ShopAuthorizationDescriptor,
 } from "./lib/authorizations";
-import { friendlyError, isRejection } from "./lib/errors";
-import { isWrongNetworkError } from "./lib/network";
-import { showsWalletConfirmations } from "./lib/wallet-kind";
+import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import FlowBanner from "./components/FlowBanner";
 import Blockie from "./settings/Blockie";
 import { EnsureQueryClient, useShopServices } from "./services";
@@ -91,20 +93,6 @@ function managerGrants(pol: ChainId): Grant[] {
   return out;
 }
 
-function explorerAddressUrl(chainId: ChainId, address: string): string | null {
-  const base =
-    chainId === CHAIN.POLYGON
-      ? "https://polygonscan.com"
-      : chainId === CHAIN.AMOY
-        ? "https://amoy.polygonscan.com"
-        : chainId === CHAIN.ETHEREUM
-          ? "https://etherscan.io"
-          : chainId === CHAIN.SEPOLIA
-            ? "https://sepolia.etherscan.io"
-            : null;
-  return base ? `${base}/address/${address}` : null;
-}
-
 function statusKey(auth: ShopAuthorizationDescriptor, account: string) {
   return ["shop-authorization", auth.id, account] as const;
 }
@@ -115,6 +103,8 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; switchTo?: number } | null>(null);
+  // Each change is the buyer's confirmation (`@shop/model/review`), ended when the page goes.
+  const attempts = useReviewAttempts();
   const status = useQuery({
     queryKey: statusKey(grant, account),
     queryFn: () => getAuthorizationStatus(grant, account, undefined, services.reader),
@@ -138,6 +128,7 @@ function Authorization({ grant, account, canChange }: { grant: Grant; account: s
         reader: services.reader,
         relayerUrl: services.relayerUrl,
         fetchImpl: services.fetchImpl,
+        review: attempts.begin(),
       });
       await qc.invalidateQueries({ queryKey: ["shop-authorization", grant.id] });
     } catch (e) {

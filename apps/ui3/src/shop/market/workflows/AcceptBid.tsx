@@ -5,19 +5,20 @@
 //       webapp/src/modules/bid/sagas.ts (ACCEPT_BID, CANCEL_BID); catalyrst-v2 ui3/src/marketplace/workflows/MkAcceptBidWizardView.tsx
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
+import { ShopManaMark } from "@dcl/one-ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatEther } from "viem";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
-import ManaMark from "../../../atoms/ManaMark";
 import { sameAddress } from "@shop/model/address";
 import { formatMana } from "@shop/model/money";
 import { isPolygon } from "@shop/model/chain";
 import { shopPath } from "../../routes";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "../../wallet/context";
-import { fetchBidsByAsset, type Bid } from "../lib/api";
+import { shopClient } from "../../api/host";
+import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
 import { acceptBid, bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
@@ -61,8 +62,8 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
         }
         onCancel={onBack}
         onConfirm={() =>
-          void write.run("Confirm in your wallet…", "Bid accepted. The MANA is on its way to your wallet.", async (progress) => {
-            const hash = await acceptBid({ provider: provider!, bid, onSubmitted: () => progress("Waiting for the network to confirm…") });
+          void write.run("Confirm in your wallet…", "Bid accepted. The MANA is on its way to your wallet.", async (progress, review) => {
+            const hash = await acceptBid({ provider: provider!, review, bid, onSubmitted: () => progress("Waiting for the network to confirm…") });
             patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
             await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
             await qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -117,7 +118,7 @@ function BidRow({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: boo
               "—"
             ) : (
               <>
-                <ManaMark size={14} network={network} /> {formatMana(price, { group: true })}
+                <ShopManaMark size={14} network={network} /> {formatMana(price, { group: true })}
               </>
             )}
           </span>
@@ -128,8 +129,8 @@ function BidRow({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: boo
                   className="shop-ta-btn--small"
                   disabled={!provider || write.busy || write.state.kind === "done"}
                   onClick={() =>
-                    void write.run("Cancelling your bid…", "Bid cancelled.", async () => {
-                      const hash = await cancelBid({ provider: provider!, bid });
+                    void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
+                      const hash = await cancelBid({ provider: provider!, review, bid });
                       await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
                       return hash;
                     })
@@ -172,7 +173,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],
-    queryFn: () => fetchBidsByAsset({ contractAddress: token.contractAddress, tokenId: token.tokenId }, { sortBy }),
+    queryFn: () => fetchBidsByAsset(shopClient(), { contractAddress: token.contractAddress, tokenId: token.tokenId }, { sortBy }),
   });
   const [params] = useSearchParams();
   const linkedId = params.get("bid");

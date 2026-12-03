@@ -3,10 +3,11 @@
 // ethers Signer and read the session from a zustand store; here it is one explicit value, so a rail
 // can run in the Explorer, in sites, or against fakes in a test with the same code.
 
-import type { Eip1193Provider } from "../../../data/auth/wallet";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ShopClient } from "@shop/api/shop";
 import type { WalletKind } from "../../wallet/session";
 import type { ChainReader } from "../chain/rpc";
+import type { ReviewToken } from "@shop/model/review";
 
 export type RailContext = {
   /** Lowercase buyer address: the signed session's account, which is also the beneficiary. */
@@ -29,10 +30,11 @@ export type RailContext = {
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a credits + MANA sale takes it before its item's. */
   grantLockHeld?: boolean;
   /**
-   * Whether the purchase this run serves is still its caller's (its dialog open, its terms the ones agreed): an exact MANA
-   * grant whose purchase is gone while the wallet signs records and sends nothing (`GrantCancelledError`).
+   * The buyer's confirmation this run serves (`@shop/model/review`): live while its dialog is open on the listing and terms
+   * it was confirmed for. Every approval, credit authorization and sale the run starts reads it right before starting, and
+   * after every wait on the wallet; once it has ended, nothing more is signed for or sent.
    */
-  live?: () => boolean;
+  review: ReviewToken;
   /** Receipt/nonce wait tuning, for tests. */
   wait?: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> };
 };

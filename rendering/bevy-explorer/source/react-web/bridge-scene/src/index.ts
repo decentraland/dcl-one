@@ -9,6 +9,7 @@
 import { ReactEcsRenderer } from '@dcl/sdk/react-ecs'
 import { startBridge } from './bridge'
 import { registerAvatarPreview } from './domains/avatarPreview'
+import { registerPassportPreview } from './domains/passportPreview'
 import { registerMinimap } from './domains/minimap'
 import { renderSceneUi } from './ui'
 import { registerSession } from './domains/session'
@@ -20,6 +21,7 @@ import { registerProfile } from './domains/profile'
 import { registerFriends } from './domains/friends'
 import { registerChat } from './domains/chat'
 import { registerDm } from './domains/dm'
+import { registerReactions } from './domains/reactions'
 import { registerNearbyMutes } from './domains/nearbyMutes'
 import { registerUiSound } from './domains/uiSound'
 import { registerEmotes } from './domains/emotes'
@@ -53,6 +55,7 @@ import { registerMapPins } from './domains/mapPins'
 import { registerPortables } from './domains/portables'
 import { registerWorldAccess } from './domains/worldAccess'
 import { registerItemPurchase } from './domains/itemPurchase'
+import { registerShopRequest } from './domains/shopRequest'
 import { registerPlatformBan } from './domains/platformBan'
 import { registerEditor } from './domains/editor'
 
@@ -71,6 +74,7 @@ export function main(): void {
     registerFriends(ctx)
     registerChat(ctx, avatarModifiers)
     registerDm(ctx)
+    registerReactions(ctx)
     registerUiSound(ctx)
     registerVoice(ctx)
     registerNearbyMutes(ctx)
@@ -105,9 +109,11 @@ export function main(): void {
     registerMapPins(ctx)
     registerWorldAccess(ctx)
     registerItemPurchase(ctx)
+    registerShopRequest(ctx)
     registerPlatformBan(ctx)
     registerEditor(ctx)
     registerAvatarPreview(ctx)
+    registerPassportPreview(ctx)
     registerMinimap(ctx)
   })
 

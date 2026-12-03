@@ -10,24 +10,35 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
+import { ShopManaMark } from "@dcl/one-ui";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
-import ManaMark from "../../../atoms/ManaMark";
 import type { NftResult } from "@catalyst-api/market/NftResult";
-import { landTokenId } from "../../../data/catalyst/landListing";
+import { landTokenId } from "@shop/land/contracts";
 import { EstateUpgradeWarning } from "../../land/LandSections";
-import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "../../land/api";
+import { fetchNftResult, indexOutage, landData, landParcels, type LandNftData } from "@shop/land/api";
 import { landChainId } from "../../land/chain";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { isEstateListingAffectedByUpgrade } from "../../land/estate";
+import { isEstateListingAffectedByUpgrade } from "@shop/land/estate";
 import { dateText, epochMs, manaText } from "../../land/format";
-import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "../../land/proximity";
-import { canBeClaimed, fetchRentalListings, hasRentalEnded, isOwnedBy, isRentalExecuted, isRentalOpen, maxPriceOfPeriods, rentalEndDate, type RentalListing } from "../../land/rentals";
-import { fetchBidsByAsset } from "../../market/lib/api";
-import type { Bid, Sale } from "../../market/lib/api";
-import { fetchTiles, type Tiles } from "../../land/tiles";
+import { distanceText, estateProximity, parcelProximity, proximityIndex, type Proximity } from "@shop/land/proximity";
+import {
+  canBeClaimed,
+  hasRentalEnded,
+  isOwnedBy,
+  isRentalExecuted,
+  isRentalOpen,
+  maxPriceOfPeriods,
+  rentalEndDate,
+  type RentalListing,
+} from "@shop/land/rentalTerms";
+import { fetchRentalListings } from "@shop/land/rentalListings";
+import { fetchBidsByAsset } from "@shop/market/lib/api";
+import type { Bid, Sale } from "@shop/market/lib/api";
+import type { Tiles } from "@shop/land/tiles";
+import { fetchTiles } from "../../land/tiles";
 import { sameAddress, shortAddress } from "@shop/model/address";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
 import { SHOP_BASE, shopPath } from "../../routes";
@@ -65,7 +76,7 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
   const contractAddress = rawContract.toLowerCase();
   const wallet = useShopWallet();
   const account = viewer === undefined ? wallet.account : viewer;
-  const nft = useShopQuery(["land-token", contractAddress, tokenId], (signal) => fetchNftResult(contractAddress, tokenId, { signal }), { staleMs: 0 });
+  const nft = useShopQuery(["land-token", contractAddress, tokenId], (signal) => fetchNftResult(contractAddress, tokenId, { client: shopClient(), signal }), { staleMs: 0 });
   const listing = useShopQuery(
     nft.data && !nft.data.order ? ["land-token-order", contractAddress, tokenId, nft.data.nft.owner] : null,
     (signal) =>
@@ -352,12 +363,15 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
   const [view, setView] = useState<"sale" | "rent">(!!order || !rentalOpen ? "sale" : "rent");
-  const [buying, setBuying] = useState(false);
+  // The order the buyer opened Buy on: its network, LAND, listing and price. The dialog it opened buys only that one; when
+  // the page shows another (a replaced trade, a new price), the dialog is told (`changed`) and its token is revoked.
+  const [buyingFor, setBuyingFor] = useState<string | null>(null);
+  const buying = buyingFor !== null;
   // A sale that went out (confirmed, or still confirming) has this LAND and its order read again once its dialog
   // closes, or this box unmounts, not while it shows (refetch drops the token and would take the dialog with it).
   const { arm: readAgainOnClose, fire: readIfBought } = useReadOnClose(onChanged);
   const closeBuy = () => {
-    setBuying(false);
+    setBuyingFor(null);
     readIfBought();
   };
   const [period, setPeriod] = useState<number | null>(null);
@@ -369,6 +383,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const assetType = land.kind === "estate" ? "estate" : "parcel";
   const priceWei = order ? parseManaWei(order.price) : null;
   const buyable = !!order && !!priceWei && !brokenListing;
+  const orderReviewKey = order ? [nft.chainId, nft.contractAddress.toLowerCase(), nft.tokenId, order.tradeId ?? "", order.id, order.price].join("|") : null;
+  const buyChanged = buying && buyingFor !== orderReviewKey;
 
   return (
     <div className="shop-landtoken__sale" data-testid="land-sale-box">
@@ -389,7 +405,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             <div className="shop-landtoken__price">
               <div className="shop-landtoken__price-title">Price</div>
               <div className="shop-landtoken__price-value">
-                <ManaMark size={18} network="ethereum" />
+                <ShopManaMark size={18} network="ethereum" />
                 <span className="shop-landtoken__price-mana">{manaText(maxPrice)}</span>
                 <span className="shop-landtoken__per-day">/day</span>
                 <FiatPrice wei={maxPrice} suffix="/day" />
@@ -415,7 +431,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
               <div className="shop-landtoken__price">
                 <div className="shop-landtoken__price-title">Price</div>
                 <div className="shop-landtoken__price-value" data-testid="land-price">
-                  <ManaMark size={18} network={order.network === "MATIC" ? "polygon" : "ethereum"} />
+                  <ShopManaMark size={18} network={order.network === "MATIC" ? "polygon" : "ethereum"} />
                   <span className="shop-landtoken__price-mana">{manaText(order.price)}</span>
                   <FiatPrice wei={order.price} />
                 </div>
@@ -449,8 +465,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
                   {buyable ? (
-                    <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuying(true) : onSignIn?.())} data-testid="land-buy">
-                      <ManaMark size={16} network="ethereum" />
+                    <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())} data-testid="land-buy">
+                      <ShopManaMark size={16} network="ethereum" />
                       <span>Buy with MANA</span>
                     </button>
                   ) : null}
@@ -487,6 +503,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tradeId={order.tradeId}
           quoted={priceWei as ManaWei}
           land={{ contractAddress: nft.contractAddress.toLowerCase(), tokenId: nft.tokenId }}
+          changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
           onPending={readAgainOnClose}
@@ -499,6 +516,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
           tokenId={nft.tokenId}
           order={{ id: order.id, marketplaceAddress: order.marketplaceAddress, price: order.price, chainId: order.chainId }}
           quoted={priceWei as ManaWei}
+          changed={buyChanged}
           onClose={closeBuy}
           onDone={readAgainOnClose}
           onPending={readAgainOnClose}
@@ -633,7 +651,7 @@ function LinkedProfile({ address }: { address: string }) {
 function InlineMana({ wei, network }: { wei: string; network?: string }) {
   return (
     <span className="shop-landtoken__inline-mana">
-      <ManaMark size={14} network={network === "MATIC" || network === "polygon" ? "polygon" : "ethereum"} />
+      <ShopManaMark size={14} network={network === "MATIC" || network === "polygon" ? "polygon" : "ethereum"} />
       {manaText(wei)}
     </span>
   );
@@ -748,7 +766,7 @@ function RentalHistory({ contractAddress, tokenId }: { contractAddress: string; 
     (signal) =>
       fetchRentalListings(
         { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], limit: RENTALS_PER_PAGE, page: (page - 1) * RENTALS_PER_PAGE },
-        { signal },
+        { client: shopClient(), signal },
       ),
     { keepPrevious: true },
   );
@@ -778,7 +796,7 @@ function RentalHistory({ contractAddress, tokenId }: { contractAddress: string; 
 }
 
 function BidList({ contractAddress, tokenId, account }: { contractAddress: string; tokenId: string; account: string | null }) {
-  const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset({ contractAddress, tokenId }, { status: "open" }));
+  const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) return null;
   const params = { contractAddress, tokenId };

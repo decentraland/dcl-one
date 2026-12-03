@@ -9,8 +9,8 @@ use common::{debug_panic, util::AsH160};
 use dcl_component::proto_components::sdk::components::VideoState;
 use livestream_manager::{
     ActiveAudioTransmitter, ActiveTransmitter, ActiveVideoCast, AudioTransmitterKind,
-    AudioTransmitterVolume, SelectedVideoTransmitter, TransmissionImageResized, TransmitterKind,
-    VideoTrackSource,
+    AudioTransmitterVolume, AutomaticVideoShown, SelectedVideoTransmitter,
+    TransmissionImageResized, TransmitterKind, VideoTrackSource,
 };
 #[cfg(target_arch = "wasm32")]
 use media::VideoData;
@@ -87,8 +87,10 @@ impl Plugin for LivekitTrackPlugin {
         app.add_observer(video_track_is_now_unsubscribed);
         #[cfg(target_arch = "wasm32")]
         app.add_observer(start_video_outputs);
-        app.add_observer(selected_transmitter_added);
+        app.add_observer(video_output_demanded::<SelectedVideoTransmitter>);
         app.add_observer(selected_transmitter_removed);
+        app.add_observer(video_output_demanded::<AutomaticVideoShown>);
+        app.add_observer(automatic_video_hidden);
 
         app.add_observer(active_transmitter_added);
         app.add_observer(active_transmitter_removed);
@@ -564,7 +566,7 @@ fn audio_track_is_now_subscribed(
 
     let decoder = AudioTrackKiraBridge::new(audio, 48_000);
 
-    // a call's voices follow the voice chat volume, casts and streams the scene's
+    // a call's voices follow the voice chat volume, casts and streams the streaming volume
     let in_voice_room = published_by
         .get(entity)
         .ok()
@@ -573,7 +575,7 @@ fn audio_track_is_now_subscribed(
     let destination: kira::OutputDestination = if in_voice_room {
         (&livekit_audio_manager.voice_track).into()
     } else {
-        (&livekit_audio_manager.scene_track).into()
+        (&livekit_audio_manager.streaming_track).into()
     };
     let sound = StreamingSoundData::from_decoder(decoder)
         .output_destination(destination)
@@ -671,6 +673,7 @@ fn start_video_outputs(
         (
             &LivekitTrack,
             Option<&ActiveTransmitter>,
+            Has<AutomaticVideoShown>,
             Option<&SelectedVideoTransmitter>,
             Has<HtmlMediaEntity>,
             Has<SelectedHtmlMediaEntity>,
@@ -679,7 +682,8 @@ fn start_video_outputs(
     >,
 ) {
     let entity = trigger.target();
-    let Ok((track, automatic, selected, has_automatic, has_selected)) = tracks.get(entity) else {
+    let Ok((track, automatic, shown, selected, has_automatic, has_selected)) = tracks.get(entity)
+    else {
         return;
     };
     let Some(RemoteTrack::Video(video)) = track.track() else {
@@ -701,7 +705,7 @@ fn start_video_outputs(
             image: output.image.clone(),
         }
     };
-    if let Some(output) = automatic.filter(|_| !has_automatic) {
+    if let Some(output) = automatic.filter(|_| shown && !has_automatic) {
         commands.entity(entity).try_insert(adopt(output));
     }
     if let Some(output) = selected.filter(|_| !has_selected) {
@@ -761,8 +765,8 @@ fn queue_frame_copy(
     }
 }
 
-fn selected_transmitter_added(
-    trigger: Trigger<OnAdd, SelectedVideoTransmitter>,
+fn video_output_demanded<T: Component>(
+    trigger: Trigger<OnAdd, T>,
     mut commands: Commands,
     tracks: Query<Has<Subscribed>>,
 ) {
@@ -777,7 +781,7 @@ fn selected_transmitter_added(
 fn selected_transmitter_removed(
     trigger: Trigger<OnRemove, SelectedVideoTransmitter>,
     mut commands: Commands,
-    tracks: Query<Has<ActiveTransmitter>>,
+    tracks: Query<Has<AutomaticVideoShown>>,
 ) {
     #[cfg(target_arch = "wasm32")]
     commands
@@ -793,18 +797,9 @@ fn selected_transmitter_removed(
 
 fn active_transmitter_added(
     trigger: Trigger<OnAdd, ActiveTransmitter>,
-    mut commands: Commands,
     active_transmitters: Query<&ActiveTransmitter>,
-    tracks: Query<Has<Subscribed>>,
 ) {
     let entity = trigger.target();
-    if tracks.get(entity).unwrap_or(false) {
-        #[cfg(target_arch = "wasm32")]
-        commands.entity(entity).trigger(StartVideoOutputs);
-    } else {
-        commands.entity(entity).trigger(SubscribeToTrack);
-    }
-
     let Ok(active_transmitter) = active_transmitters.get(entity) else {
         unreachable!("Infallible query.");
     };
@@ -813,8 +808,18 @@ fn active_transmitter_added(
 
 fn active_transmitter_removed(
     trigger: Trigger<OnRemove, ActiveTransmitter>,
-    mut commands: Commands,
     active_transmitters: Query<&ActiveTransmitter>,
+) {
+    let entity = trigger.target();
+    let Ok(active_transmitter) = active_transmitters.get(entity) else {
+        unreachable!("Infallible query.");
+    };
+    active_transmitter.send_if_modified(VideoState::VsLoading);
+}
+
+fn automatic_video_hidden(
+    trigger: Trigger<OnRemove, AutomaticVideoShown>,
+    mut commands: Commands,
     tracks: Query<Has<SelectedVideoTransmitter>>,
 ) {
     let entity = trigger.target();
@@ -826,11 +831,6 @@ fn active_transmitter_removed(
             bevy::ecs::error::debug,
         );
     }
-
-    let Ok(active_transmitter) = active_transmitters.get(entity) else {
-        unreachable!("Infallible query.");
-    };
-    active_transmitter.send_if_modified(VideoState::VsLoading);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -841,14 +841,15 @@ fn copy_frame(
     mut tracks: Query<(
         Entity,
         Option<&ActiveTransmitter>,
+        Has<AutomaticVideoShown>,
         Option<&SelectedVideoTransmitter>,
         &mut VideoFrameReceiver,
     )>,
     mut images: ResMut<Assets<Image>>,
     time: Res<Time<Real>>,
 ) {
-    for (entity, automatic, selected, mut receiver) in &mut tracks {
-        let outputs = [automatic, selected.map(|s| &s.0)];
+    for (entity, automatic, shown, selected, mut receiver) in &mut tracks {
+        let outputs = [automatic.filter(|_| shown), selected.map(|s| &s.0)];
         if outputs.iter().all(Option::is_none) {
             continue;
         }
@@ -971,11 +972,11 @@ fn update_track_volume(
     audio_settings: Res<AudioSettings>,
 ) {
     for (livekit_track, multiplier, proximity_microphone, voice_room) in tracks.into_inner() {
-        let Some(volume) = scene_track_volume(
+        let Some(volume) = streaming_track_volume(
             proximity_microphone,
             voice_room,
             multiplier.map(|volume| **volume),
-            audio_settings.scene(),
+            audio_settings.streaming(),
         ) else {
             continue;
         };
@@ -987,18 +988,18 @@ fn update_track_volume(
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-fn scene_track_volume(
+fn streaming_track_volume(
     proximity_microphone: bool,
     voice_room: bool,
     multiplier: Option<f32>,
-    scene_volume: f32,
+    streaming_volume: f32,
 ) -> Option<f32> {
     // Nearby and call microphone gains are owned by their respective panning systems.
     if proximity_microphone || voice_room {
         return None;
     }
     Some(super::finite_gain(
-        super::transmitter_volume(multiplier) * scene_volume,
+        super::transmitter_volume(multiplier) * streaming_volume,
     ))
 }
 
@@ -1007,35 +1008,44 @@ mod browser_volume_tests {
     use super::*;
 
     #[test]
-    fn proximity_microphone_gain_is_never_written_by_the_scene_volume_system() {
-        assert_eq!(scene_track_volume(true, false, None, 0.5), None);
-        assert_eq!(scene_track_volume(true, false, Some(0.25), 0.5), None);
+    fn proximity_microphone_gain_is_never_written_by_the_streaming_volume_system() {
+        assert_eq!(streaming_track_volume(true, false, None, 0.5), None);
+        assert_eq!(streaming_track_volume(true, false, Some(0.25), 0.5), None);
         assert_eq!(
-            scene_track_volume(false, false, Some(0.25), 0.5),
+            streaming_track_volume(false, false, Some(0.25), 0.5),
             Some(0.125)
         );
     }
 
     #[test]
-    fn scene_volume_is_finite_and_within_unit_range() {
-        assert_eq!(scene_track_volume(false, false, Some(4.0), 0.5), Some(0.5));
-        assert_eq!(scene_track_volume(false, false, Some(-1.0), 0.5), Some(0.0));
+    fn streaming_volume_is_finite_and_within_unit_range() {
         assert_eq!(
-            scene_track_volume(false, false, Some(f32::NAN), 0.5),
+            streaming_track_volume(false, false, Some(4.0), 0.5),
+            Some(0.5)
+        );
+        assert_eq!(
+            streaming_track_volume(false, false, Some(-1.0), 0.5),
             Some(0.0)
         );
         assert_eq!(
-            scene_track_volume(false, false, Some(f32::INFINITY), 0.5),
+            streaming_track_volume(false, false, Some(f32::NAN), 0.5),
             Some(0.0)
         );
-        assert_eq!(scene_track_volume(false, false, None, f32::NAN), Some(0.0));
-        assert_eq!(scene_track_volume(false, false, None, 2.0), Some(1.0));
+        assert_eq!(
+            streaming_track_volume(false, false, Some(f32::INFINITY), 0.5),
+            Some(0.0)
+        );
+        assert_eq!(
+            streaming_track_volume(false, false, None, f32::NAN),
+            Some(0.0)
+        );
+        assert_eq!(streaming_track_volume(false, false, None, 2.0), Some(1.0));
     }
 
     #[test]
-    fn call_microphone_gain_is_never_written_by_the_scene_volume_system() {
-        assert_eq!(scene_track_volume(false, true, None, 0.5), None);
-        assert_eq!(scene_track_volume(false, true, Some(0.25), 0.0), None);
+    fn call_microphone_gain_is_never_written_by_the_streaming_volume_system() {
+        assert_eq!(streaming_track_volume(false, true, None, 0.5), None);
+        assert_eq!(streaming_track_volume(false, true, Some(0.25), 0.0), None);
     }
 }
 

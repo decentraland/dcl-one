@@ -27,8 +27,9 @@ pub const MAX_MULTIPART_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_MULTIPART_MEMORY_BYTES: usize = MAX_MULTIPART_IMAGE_BYTES + 1024 * 1024;
 
 /// Decode bounds: an upload's pixel count, not its byte size, sets the cost.
-pub const MAX_IMAGE_DIMENSION: u32 = 8192;
-pub const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_IMAGE_DIMENSION: u32 = 4096;
+pub const MAX_DECODE_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_JPEG_SCANS: usize = 12;
 
 /// Decodes run off the async workers, a few at a time.
 static DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -260,6 +261,12 @@ pub fn thumbnail_source_compat(image_bytes: &[u8]) -> Result<Bytes, ApiError> {
 }
 
 fn thumbnail_for_format(image_bytes: &[u8], format: ImageFormat) -> Result<Bytes, ApiError> {
+    if format == ImageFormat::Jpeg
+        && let Some(reason) = unsupported_jpeg_reason(image_bytes)
+    {
+        tracing::warn!("failed to parse image: {reason}");
+        return Err(ApiError::BadRequest("invalid image".to_string()));
+    }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
@@ -267,16 +274,37 @@ fn thumbnail_for_format(image_bytes: &[u8], format: ImageFormat) -> Result<Bytes
     let mut reader = ImageReader::with_format(Cursor::new(image_bytes), format);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| {
-        tracing::error!("failed to parse image: {e}");
+        tracing::warn!("failed to parse image: {e}");
         ApiError::BadRequest("invalid image".to_string())
     })?;
     let thumb = img.thumbnail(640, 360);
     let mut buffer = Cursor::new(Vec::new());
     thumb.write_to(&mut buffer, format).map_err(|e| {
-        tracing::error!("couldn't generate thumbnail: {e}");
+        tracing::warn!("couldn't generate thumbnail: {e}");
         ApiError::BadRequest("couldn't create thumbnail".to_string())
     })?;
     Ok(Bytes::from(buffer.into_inner()))
+}
+
+fn unsupported_jpeg_reason(image_bytes: &[u8]) -> Option<&'static str> {
+    let mut decoder = jpeg_decoder::Decoder::new(image_bytes);
+    if decoder.read_info().is_err() {
+        return Some("unparseable JPEG header");
+    }
+    if decoder
+        .info()
+        .is_some_and(|info| info.coding_process == jpeg_decoder::CodingProcess::Lossless)
+    {
+        return Some("lossless JPEG");
+    }
+    let scans = image_bytes
+        .windows(2)
+        .filter(|pair| *pair == [0xFF, 0xDA])
+        .count();
+    if scans > MAX_JPEG_SCANS {
+        return Some("too many JPEG scans");
+    }
+    None
 }
 
 fn max_limit_reached(max_images: u64) -> ApiError {
@@ -395,7 +423,7 @@ async fn finalize_upload(
                 tracing::error!(%error, "failed to restore uploaded image availability");
                 ApiError::Internal("failed to upload image".to_owned())
             })?;
-        state.apply_verdict(&released);
+        state.apply_verdict(&released).await;
     }
 
     // PhotoTaken's counter handler is best-effort upstream. Retain the false
@@ -677,10 +705,12 @@ async fn delete_image_row(
             ApiError::Internal("failed to delete image".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&BlobVerdict {
-        withheld: deleted.withheld.clone(),
-        released: Vec::new(),
-    });
+    state
+        .apply_verdict(&BlobVerdict {
+            withheld: deleted.withheld.clone(),
+            released: Vec::new(),
+        })
+        .await;
     Ok(deleted)
 }
 
@@ -716,21 +746,58 @@ pub async fn update_image_visibility(
     Ok(StatusCode::OK.into_response())
 }
 
-/// The public image URL redirects even when its target does not exist.
-/// The configured bucket owns its object responses; the local byte endpoint
-/// resolves photo aliases and enforces the shared store's moderation policy.
+fn authority_unavailable(error: sqlx::Error) -> ApiError {
+    tracing::warn!(%error, "photo authority unavailable");
+    ApiError::ServiceUnavailable("image temporarily unavailable".into())
+}
+
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\'))
+}
+
+/// Filename aliases resolve a live photo before redirecting. Other object names
+/// preserve the bucket redirect contract. Both paths enforce blob authority.
 pub async fn get_image(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if image_id.is_empty() || image_id.bytes().any(|b| b.is_ascii_control()) {
+    if !valid_image_name(&image_id) {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     // A hash this node withholds (rejected, deleted or denied) is never sent
-    // to an origin that may still hold a copy; the in-memory denylist needs
-    // no database.
-    if state.storage.withholds(&image_id) {
+    // to an origin that may still hold a copy.
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .map_err(authority_unavailable)?
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
+    }
+    if image_id.as_bytes().get(36) == Some(&b'-')
+        && image_id
+            .get(..36)
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        let blob = state
+            .db
+            .image_blob_for_name(&image_id)
+            .await
+            .map_err(authority_unavailable)?
+            .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
+        if state
+            .denylist
+            .contains_authoritative(&blob.hash)
+            .await
+            .map_err(authority_unavailable)?
+        {
+            return Err(ApiError::NotFound("image not found".to_string()));
+        }
     }
     let bucket_url = state
         .settings
@@ -746,13 +813,16 @@ pub async fn get_image(
                 && url.fragment().is_none()
         })
         .map(|url| url.to_string().trim_end_matches('/').to_owned());
-    let location = match bucket_url {
-        Some(bucket_url) => format!("{bucket_url}/{image_id}"),
-        None => format!(
-            "{}/api/files/{image_id}",
-            state.settings.api_url.trim_end_matches('/')
-        ),
-    };
+    let base = bucket_url
+        .unwrap_or_else(|| format!("{}/api/files", state.settings.api_url.trim_end_matches('/')));
+    let mut location =
+        url::Url::parse(&base).map_err(|_| ApiError::Internal("invalid image origin".into()))?;
+    location
+        .path_segments_mut()
+        .map_err(|_| ApiError::Internal("invalid image origin".into()))?
+        .pop_if_empty()
+        .push(&image_id);
+    let location = location.to_string();
     Ok((
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -767,26 +837,23 @@ pub async fn get_image_bytes(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
+    if !valid_image_name(&image_id) {
+        return Err(ApiError::NotFound("image not found".to_string()));
+    }
     let image_blob = state
         .db
         .image_blob_for_name(&image_id)
         .await
-        .map_err(|e| {
-            tracing::error!("failed to resolve image bytes: {e}");
-            ApiError::NotFound("image not found".to_string())
-        })?
+        .map_err(authority_unavailable)?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    if state.storage.withholds(&image_blob.hash) {
-        return Err(ApiError::NotFound("image not found".to_string()));
-    }
-
     let bytes = state
         .storage
         .retrieve(&image_blob.hash)
         .await
-        .map_err(|e| match e {
-            StorageError::InvalidId(_) | StorageError::PathTraversal(_) => {
-                ApiError::BadRequest(format!("invalid image id: {e}"))
+        .map_err(|error| match error {
+            StorageError::Authority(error) => authority_unavailable(error),
+            error @ (StorageError::InvalidId(_) | StorageError::PathTraversal(_)) => {
+                ApiError::BadRequest(format!("invalid image id: {error}"))
             }
             other => ApiError::Internal(format!("failed to read image: {other}")),
         })?
@@ -857,7 +924,7 @@ pub async fn admin_update_image_review(
             ApiError::Internal("failed to update image review status".to_string())
         })?
         .ok_or_else(|| ApiError::NotFound("image not found".to_string()))?;
-    state.apply_verdict(&verdict);
+    state.apply_verdict(&verdict).await;
 
     Ok(StatusCode::OK.into_response())
 }
@@ -868,7 +935,15 @@ pub async fn get_metadata(
     State(state): State<SharedState>,
     Path(image_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    if state.storage.withholds(&image_id) {
+    if Uuid::parse_str(&image_id).is_err() {
+        return Err(ApiError::NotFound("image not found".into()));
+    }
+    if state
+        .denylist
+        .contains_authoritative(&image_id)
+        .await
+        .map_err(authority_unavailable)?
+    {
         return Err(ApiError::NotFound("image not found".to_string()));
     }
     let db_image = match state.db.get_image(&image_id).await {
@@ -877,10 +952,10 @@ pub async fn get_metadata(
             tracing::debug!("couldn't decode image metadata: {source:?}");
             return Err(ApiError::Internal("couldn't decode image".to_string()));
         }
-        Err(e) => {
-            tracing::debug!("image not found: {e:?}");
+        Err(sqlx::Error::RowNotFound) => {
             return Err(ApiError::NotFound("image not found".to_string()));
         }
+        Err(error) => return Err(authority_unavailable(error)),
     };
 
     if db_image.review_status == "rejected" {
@@ -898,3 +973,87 @@ mod parity_tests;
 #[cfg(test)]
 #[path = "image_format_tests.rs"]
 mod image_format_tests;
+
+#[cfg(test)]
+mod decode_guard_tests {
+    use super::{MAX_IMAGE_DIMENSION, thumbnail_for_format, unsupported_jpeg_reason};
+    use base64::Engine as _;
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let image =
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([90, 120, 150])));
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, ImageFormat::Jpeg).unwrap();
+        bytes.into_inner()
+    }
+
+    fn jpeg_with_scans(scans: usize) -> Vec<u8> {
+        let mut bytes = jpeg(8, 8);
+        let sos = bytes
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .unwrap();
+        let length = u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]) as usize;
+        let header = bytes[sos..sos + 2 + length].to_vec();
+        let end = bytes.len() - 2;
+        bytes.splice(end..end, header.repeat(scans - 1));
+        bytes
+    }
+
+    #[test]
+    fn decodes_an_explorer_sized_jpeg() {
+        assert!(thumbnail_for_format(&jpeg(1920, 1080), ImageFormat::Jpeg).is_ok());
+    }
+
+    #[test]
+    fn decodes_a_progressive_jpeg() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(
+                "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wgARCAAwADADASIAAhEBAxEB/8QAGAABAQEBAQAAAAAAAAAAAAAABAMGAgf/xAAZAQACAwEAAAAAAAAAAAAAAAADBQEEBgL/2gAMAwEAAhADEAAAAfNVIV1B1XUZrBKFGa59SFUcAdV1GawShRmmfUhVLAnVdRmh1I4A3//EABcQAQEBAQAAAAAAAAAAAAAAAAIAASH/2gAIAQEAAQUCIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiLDEREREWG3t//EABcRAQEBAQAAAAAAAAAAAAAAAAMABBL/2gAIAQMBAT8BFoWhaFoWhaFoWs6dX//EABoRAAICAwAAAAAAAAAAAAAAAAABAgQSMUH/2gAIAQIBAT8BQhCEIQi3ehUhlLfEf//EABcQAAMBAAAAAAAAAAAAAAAAAAAhMVD/2gAIAQEABj8Cw1D/xAAXEAADAQAAAAAAAAAAAAAAAAAAQVDh/9oACAEBAAE/IYYAAAAAAAAAYBr0P//aAAwDAQACAAMAAAAQxNYzOTyPj//EABcRAQADAAAAAAAAAAAAAAAAAAEAETD/2gAIAQMBAT8QwAABFRP/xAAaEQEBAAIDAAAAAAAAAAAAAAABADFRccHR/9oACAECAQE/EHOc5znOzcXI+G3u/8QAGBAAAwEBAAAAAAAAAAAAAAAAACExARH/2gAIAQEAAT8QgiCIIgiCIIgiCIIgiCIIgiCIIgiCIIgiCIIgiCIIgiCIIgiCM8zu8zMu6QRBEEQRnmd1Zj3dO98uZH//2Q==",
+            )
+            .unwrap();
+        assert!(thumbnail_for_format(&bytes, ImageFormat::Jpeg).is_ok());
+    }
+
+    #[test]
+    fn refuses_a_jpeg_over_the_decode_limit() {
+        assert!(thumbnail_for_format(&jpeg(2400, 2400), ImageFormat::Jpeg).is_err());
+    }
+
+    #[test]
+    fn refuses_an_image_wider_than_the_dimension_cap() {
+        assert!(
+            thumbnail_for_format(&jpeg(MAX_IMAGE_DIMENSION + 1, 1), ImageFormat::Jpeg).is_err()
+        );
+    }
+
+    #[test]
+    fn refuses_an_image_taller_than_the_dimension_cap() {
+        assert!(
+            thumbnail_for_format(&jpeg(1, MAX_IMAGE_DIMENSION + 1), ImageFormat::Jpeg).is_err()
+        );
+    }
+
+    #[test]
+    fn refuses_a_lossless_jpeg() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode("/9j/wwALCAAQABABAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABAAD/2Q==")
+            .unwrap();
+        assert_eq!(unsupported_jpeg_reason(&bytes), Some("lossless JPEG"));
+    }
+
+    #[test]
+    fn decodes_a_jpeg_with_12_scans() {
+        assert!(thumbnail_for_format(&jpeg_with_scans(12), ImageFormat::Jpeg).is_ok());
+    }
+
+    #[test]
+    fn refuses_a_jpeg_with_13_scans() {
+        assert_eq!(
+            unsupported_jpeg_reason(&jpeg_with_scans(13)),
+            Some("too many JPEG scans")
+        );
+    }
+}
