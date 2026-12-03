@@ -6,7 +6,12 @@
 //! writes are (`OPS_WRITES_ENABLED`). A notification reaches the listeners
 //! connected when it commits: one raised while none is up is not applied,
 //! and a lost connection is reconnected by the listener, the gap's
-//! notifications gone.
+//! notifications gone. Each write checks the lease's fence: a listener whose
+//! lease another process took is still subscribed until it notices, and would
+//! apply every notification a second time, a flag possibly after the unflag
+//! that followed it. Its write is refused and it stops; a notification that
+//! commits after the new holder's claim and before its `LISTEN` is not
+//! applied by either.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::admin::{FlagBody, normalize_address};
 use super::errors::ApiError;
 use super::store::Credits;
-use crate::jobs::Jobs;
+use crate::jobs::{Fence, Jobs};
 
 pub const CHANNEL: &str = "credits.wallet_flags";
 /// The audit actor of a notified flag or unflag.
@@ -40,7 +45,8 @@ pub fn spawn(jobs: &Jobs, credits: Credits, writes_enabled: bool) {
         let credits = credits.clone();
         async move {
             let listener = subscribe(&credits.pool).await?;
-            run(&credits, listener, ctx.cancel).await
+            let fence = ctx.fence().cloned();
+            run_fenced(&credits, listener, ctx.cancel, fence.as_ref()).await
         }
     });
 }
@@ -55,8 +61,19 @@ pub async fn subscribe(pool: &PgPool) -> sqlx::Result<PgListener> {
 /// Applies every notification until `cancel`; `Err` when the connection is lost for good.
 pub async fn run(
     credits: &Credits,
+    listener: PgListener,
+    cancel: CancellationToken,
+) -> anyhow::Result<()> {
+    run_fenced(credits, listener, cancel, None).await
+}
+
+/// [`run`] under a lease: it also ends, with `Ok`, at the first write the
+/// fence refuses.
+pub async fn run_fenced(
+    credits: &Credits,
     mut listener: PgListener,
     cancel: CancellationToken,
+    fence: Option<&Fence>,
 ) -> anyhow::Result<()> {
     tracing::info!(channel = CHANNEL, "wallet flags listener up");
     loop {
@@ -64,33 +81,48 @@ pub async fn run(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
-        if let Err(error) = apply(credits, notification.payload()).await {
-            tracing::warn!(?error, "wallet flags: notification not applied");
+        match apply_fenced(credits, notification.payload(), fence).await {
+            Ok(()) => {}
+            Err(ApiError::Conflict(refused)) if fence.is_some() => {
+                tracing::warn!(%refused, "wallet flags: the lease was taken; the listener stops");
+                return Ok(());
+            }
+            Err(error) => tracing::warn!(?error, "wallet flags: notification not applied"),
         }
     }
 }
 
 /// One notification's write; a payload the admin would refuse is refused.
 pub async fn apply(credits: &Credits, payload: &str) -> Result<(), ApiError> {
+    apply_fenced(credits, payload, None).await
+}
+
+/// [`apply`], committed only while `fence` is the lease's latest claim.
+pub async fn apply_fenced(
+    credits: &Credits,
+    payload: &str,
+    fence: Option<&Fence>,
+) -> Result<(), ApiError> {
     let notification: Notification = serde_json::from_str(payload)
         .map_err(|error| ApiError::bad_request(format!("payload: {error}")))?;
     match notification {
         Notification::Flag(body) => {
             let flag = body.validate()?;
             credits
-                .admin_flag_wallets(
+                .admin_flag_wallets_fenced(
                     &flag.addresses,
                     &flag.source,
                     flag.ip.as_deref(),
                     ACTOR,
                     &flag.detail(),
+                    fence,
                 )
                 .await
         }
         Notification::Unflag { address } => {
             let address = normalize_address(&address)?;
             credits
-                .admin_unflag_wallet(&address, ACTOR, &json!({ "address": address }))
+                .admin_unflag_wallet_fenced(&address, ACTOR, &json!({ "address": address }), fence)
                 .await
                 .map(drop)
         }

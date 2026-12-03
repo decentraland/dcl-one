@@ -4029,6 +4029,15 @@ studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
+The listener checks its lease's fence ("Fleet job leases") in each flag and
+unflag transaction. A listener whose lease another process took stays
+subscribed until it notices, and both would apply each notification: two audit
+rows, and a flag possibly committed after the unflag that followed it. The
+stale one's write is refused and it stops listening. A notification that
+commits after the new holder's claim and before its `LISTEN` is applied by
+neither, as one raised while no listener is up. The admin routes take no
+lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
+
 The channel's writers are whoever can connect: Postgres grants no privilege on
 `NOTIFY`, so every role of the database can raise or release a flag, and the
 listener applies it as an audited admin action. The roles are the node's own

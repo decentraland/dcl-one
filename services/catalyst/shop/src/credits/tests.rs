@@ -8519,6 +8519,64 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         .unwrap();
 }
 
+/// A listener whose lease another process took is still subscribed. The flag
+/// it receives after the takeover is refused, unaudited, and ends it, so it
+/// cannot put a flag back after the unflag the new holder applied.
+#[tokio::test]
+async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing_and_stops() {
+    let Some(pool) = pool().await else { return };
+    let credits = Credits::new(pool.clone());
+    let addr = scratch_wallet().address;
+    let fence =
+        crate::market::mirrors::tests::superseded_fence(&pool, "credits-wallet-flags").await;
+    let flag = json!({
+        "action": "flag",
+        "addresses": [addr],
+        "source": "explorer_anon_multi_accounting",
+    })
+    .to_string();
+
+    let refused = super::wallet_flags::apply_fenced(&credits, &flag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+    let unflag = json!({ "action": "unflag", "address": addr }).to_string();
+    let refused = super::wallet_flags::apply_fenced(&credits, &unflag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+
+    assert_eq!(flag_count(&pool, &addr).await, 0);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE actor = $1 AND target = $2")
+            .bind(super::wallet_flags::ACTOR)
+            .bind(&addr)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 0);
+
+    // The channel reaches every listener on the database, so what the stale
+    // one is sent here is an unflag of a wallet with no flag.
+    let listener = super::wallet_flags::subscribe(&pool).await.unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stale = tokio::spawn({
+        let (credits, cancel, fence) = (credits.clone(), cancel.clone(), fence.clone());
+        async move { super::wallet_flags::run_fenced(&credits, listener, cancel, Some(&fence)).await }
+    });
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(super::wallet_flags::CHANNEL)
+        .bind(&unflag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), stale)
+        .await
+        .expect("the stale listener stops at its first refused write")
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
     let Some(pool) = pool().await else { return };
