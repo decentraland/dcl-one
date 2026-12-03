@@ -97,7 +97,7 @@ In `nix develop .#explorer` on x86_64 Linux, skip `just setup-cef` and the expor
 just native-release --realm https://realm-provider-ea.decentraland.org/main --position 52,-52
 ```
 
-`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `renderer-artifacts` (sdk6 adaption layer) and `builder-items` (inspector asset catalog) stay on decentraland.org — they have no other deployment:
+`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `builder-items` (inspector asset catalog) stays on decentraland.org — it has no other deployment:
 
 ```bash
 just native-release --base-domain interconnected.online --position 0,0
