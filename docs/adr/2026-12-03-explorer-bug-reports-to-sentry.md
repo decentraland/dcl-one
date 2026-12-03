@@ -14,18 +14,20 @@ HUD. The engine, not the HUD, sends the report:
    `BugReportResult`, both Rust types in `system_api_types` generated into the
    HUD's bindings, so the form and the engine share one definition. The answer
    tells a sent report (with Sentry's event id) from a refused one, which
-   sending again cannot fix, and a failed one, which it can. The HUD treats no
-   answer within 30 seconds as failed.
+   sending again cannot fix (an engine without the method answers this too), and a
+   failed one, which it can. The HUD treats no answer within 75 seconds as failed.
 2. The engine builds a Sentry envelope with one `feedback` item and posts it to
    the project that `BEVY_SENTRY_DSN` names. The player's words, the optional
    email, the version, the environment and the entry always go. The session's
    details (the wallet as the Sentry user, realm, position, session id, feature
    flags, changed settings) and the newest megabyte of its log, as an
    `explorer.log` attachment, go only while the form's "Attach session details
-   and logs" box is ticked (`includeSessionDetails`), as it is by default. After
-   a send that reached Sentry, whatever it answered, the engine waits 10
-   seconds before it sends another; a send that never reached it does not hold
-   the next one.
+   and logs" box is ticked (`includeSessionDetails`), as it is by default. A send
+   may take 20 seconds plus the envelope at 32 KiB/s, so a megabyte of log goes
+   out on a slow link. While a send is in flight, and for 10 seconds after it
+   ends with the envelope possibly delivered (Sentry answered, whatever it said,
+   or stopped answering), the engine sends no other; a send that never reached
+   Sentry does not hold the next one.
 3. Every log line at INFO and above also goes to an in-memory tail
    (`crates/analytics/src/log_tail.rs`), on the desktop and on the web alike,
    written by the benchmark log's layer (`perf_output::PerfLogLayer`), which
@@ -61,6 +63,7 @@ in the `X-Sentry-Auth` header, never in the URL.
   addresses seen in the session; it is not redacted further, since addresses
   are also how scenes, contracts and rooms appear in it.
 - The tail costs at most 1 MiB of memory and one lock per log line. On the web
-  a line from a thread that cannot take the lock at once is dropped, because
-  the browser's page thread may not block; the tail notes the count of lines
-  dropped where they were.
+  nothing waits for the lock, because the browser's page thread may not block:
+  a line from a thread that cannot take it at once is dropped, and the tail
+  notes the count of lines dropped where they were; a report made while it is
+  taken carries a note instead of the log.

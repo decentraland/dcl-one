@@ -3,6 +3,7 @@
 /**
  * The engine's answer to a bug report: sent with Sentry's event id; refused, when sending it
  * again cannot help (the build has no destination, the report is malformed); or failed, when
- * Sentry could not be reached or answered with an error.
+ * sending it later can: Sentry could not be reached, did not answer in time or answered with an
+ * error, or another report is being sent or went out seconds ago.
  */
 export type BugReportResult = { "status": "sent", id: string, } | { "status": "refused", reason: string, } | { "status": "failed", reason: string, };

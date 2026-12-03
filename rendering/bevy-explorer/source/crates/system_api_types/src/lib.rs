@@ -680,7 +680,8 @@ pub enum BugReportSource {
 
 /// The engine's answer to a bug report: sent with Sentry's event id; refused, when sending it
 /// again cannot help (the build has no destination, the report is malformed); or failed, when
-/// Sentry could not be reached or answered with an error.
+/// sending it later can: Sentry could not be reached, did not answer in time or answered with an
+/// error, or another report is being sent or went out seconds ago.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "status")]
 #[derive(ts_rs::TS)]

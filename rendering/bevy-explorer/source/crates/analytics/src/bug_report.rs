@@ -3,19 +3,21 @@
 //! the session's details (wallet, realm, position, flags, settings) and the newest lines of its
 //! log ([`crate::log_tail`]) go only when the player leaves the box ticked.
 
-use bevy::{prelude::*, tasks::IoTaskPool};
+use bevy::{platform::time::Instant, prelude::*, tasks::IoTaskPool};
 use bevy_console::ConsoleCommand;
 use chrono::{DateTime, Utc};
 use common::{
     feature_flags::{FeatureFlags, FlagsSource},
+    sync::MutexExt,
     util::{reqwest_client, TaskCompat},
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde_json::{json, Value};
 use std::{
+    fmt,
     sync::{
-        atomic::{AtomicU32, AtomicU8, Ordering},
-        Arc,
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -37,11 +39,20 @@ const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 const MESSAGE_MAX_CHARS: usize = 4096;
 /// The longest email address there is.
 const CONTACT_MAX_CHARS: usize = 254;
-/// After a send that reached Sentry, whatever it answered, the time before the next one goes, so a
-/// HUD stuck in a loop cannot post megabyte envelopes. A send that never reached it does not count.
+/// After a send that may have delivered its envelope, the time from its end before the next one
+/// goes, so a HUD stuck in a loop cannot post megabyte envelopes. A send in flight holds the next
+/// one too; a send that never reached Sentry does not.
 const SEND_INTERVAL: Duration = Duration::from_secs(10);
 
-const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+/// A send's allowance for connecting and for Sentry's answer.
+const SEND_TIMEOUT_BASE: Duration = Duration::from_secs(20);
+/// The slowest upload a send allows for: a megabyte of log takes 32 s at it.
+const SLOW_UPLOAD_BYTES_PER_SEC: usize = 32 * 1024;
+
+/// How long a send of `body_len` bytes may take before the engine gives up on it.
+fn send_timeout(body_len: usize) -> Duration {
+    SEND_TIMEOUT_BASE + Duration::from_secs((body_len / SLOW_UPLOAD_BYTES_PER_SEC) as u64)
+}
 
 pub(crate) struct BugReportPlugin;
 
@@ -73,21 +84,53 @@ pub(crate) fn destination_configured() -> bool {
     Dsn::configured().is_some()
 }
 
-/// The session's sends: when the last one started and where it got to, and how they ended.
+/// The session's sends: where the last one got to, and how they ended.
 #[derive(Resource, Default)]
 struct BugReportState {
-    last_send: Option<(Duration, Arc<SendProgress>)>,
+    last_send: Option<Arc<Mutex<SendState>>>,
     outcomes: Arc<Outcomes>,
 }
 
-/// Where one send got to: [`IN_FLIGHT`], [`REACHED`] (Sentry answered, whatever it said) or
-/// [`UNREACHED`] (nothing was delivered).
-#[derive(Default)]
-struct SendProgress(AtomicU8);
+/// Where one send got to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SendState {
+    InFlight,
+    /// It ended at this time with the envelope possibly delivered: Sentry answered, whatever it
+    /// said, or stopped answering after the upload began.
+    MayHaveArrived(Instant),
+    /// It ended before anything was delivered.
+    NeverArrived,
+}
 
-const IN_FLIGHT: u8 = 0;
-const REACHED: u8 = 1;
-const UNREACHED: u8 = 2;
+/// Why a send did not end with Sentry taking the report.
+#[derive(Debug)]
+enum SendError {
+    /// The request failed before Sentry answered: nothing was delivered.
+    Unreached(String),
+    /// No answer within [`send_timeout`]: the envelope may have arrived.
+    Unanswered,
+    /// Sentry answered with this HTTP status.
+    Rejected(u16),
+}
+
+impl SendError {
+    fn may_have_arrived(&self) -> bool {
+        !matches!(self, Self::Unreached(_))
+    }
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Unreached(e) => write!(f, "Sentry could not be reached: {e}"),
+            Self::Unanswered => write!(
+                f,
+                "Sentry did not answer in time; the report may have arrived"
+            ),
+            Self::Rejected(status) => write!(f, "Sentry answered {status}"),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Outcomes {
@@ -96,13 +139,19 @@ struct Outcomes {
 }
 
 impl BugReportState {
-    /// Whether a send at `now` must wait: the last one started under [`SEND_INTERVAL`] ago and is
-    /// in flight or reached Sentry.
-    fn must_wait(&self, now: Duration) -> bool {
-        self.last_send.as_ref().is_some_and(|(at, progress)| {
-            now.saturating_sub(*at) < SEND_INTERVAL
-                && progress.0.load(Ordering::Relaxed) != UNREACHED
-        })
+    /// Whether a send at `now` must wait: the last one is in flight, or ended under
+    /// [`SEND_INTERVAL`] ago with its envelope possibly delivered.
+    fn must_wait(&self, now: Instant) -> bool {
+        let Some(last) = &self.last_send else {
+            return false;
+        };
+        match *last.lock_ignore_poison() {
+            SendState::InFlight => true,
+            SendState::MayHaveArrived(ended) => {
+                now.saturating_duration_since(ended) < SEND_INTERVAL
+            }
+            SendState::NeverArrived => false,
+        }
     }
 }
 
@@ -306,28 +355,24 @@ fn push_item(out: &mut Vec<u8>, mut header: Value, payload: &[u8]) {
     out.push(b'\n');
 }
 
-/// Posts the envelope, marking `progress` once Sentry answers or the post fails before it does.
-async fn send(dsn: Dsn, body: Vec<u8>, progress: &SendProgress) -> Result<(), String> {
+/// Posts the envelope.
+async fn send(dsn: Dsn, body: Vec<u8>) -> Result<(), SendError> {
+    let timeout = send_timeout(body.len());
     let response = reqwest_client()
         .post(&dsn.envelope_url)
         .header("X-Sentry-Auth", dsn.auth_header())
         .body(body)
-        .timeout(SEND_TIMEOUT)
+        .timeout(timeout)
         .send()
-        .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(e) => {
-            progress.0.store(UNREACHED, Ordering::Relaxed);
-            return Err(format!("Sentry could not be reached: {}", e.without_url()));
-        }
-    };
-    progress.0.store(REACHED, Ordering::Relaxed);
+        .await
+        .map_err(|e| match e.is_timeout() {
+            true => SendError::Unanswered,
+            false => SendError::Unreached(e.without_url().to_string()),
+        })?;
     let status = response.status();
-    if status.is_success() {
-        Ok(())
-    } else {
-        Err(format!("Sentry answered {status}"))
+    match status.is_success() {
+        true => Ok(()),
+        false => Err(SendError::Rejected(status.as_u16())),
     }
 }
 
@@ -336,7 +381,6 @@ fn send_bug_reports(
     config: Res<SegmentConfig>,
     flags: Res<FeatureFlags>,
     settings: Res<Settings>,
-    time: Res<Time<Real>>,
     mut state: ResMut<BugReportState>,
 ) {
     for event in events.read() {
@@ -356,15 +400,15 @@ fn send_bug_reports(
             });
             continue;
         };
-        let now = time.elapsed();
-        if state.must_wait(now) {
+        if state.must_wait(Instant::now()) {
             response.send(BugReportResult::Failed {
-                reason: "a report was sent moments ago; try again in a few seconds".to_owned(),
+                reason: "another report is being sent or went out seconds ago; try again shortly"
+                    .to_owned(),
             });
             continue;
         }
-        let progress = Arc::new(SendProgress::default());
-        state.last_send = Some((now, progress.clone()));
+        let progress = Arc::new(Mutex::new(SendState::InFlight));
+        state.last_send = Some(progress.clone());
 
         // nothing about the session is read without the player's consent
         let session = report.include_session_details.then(|| {
@@ -395,15 +439,22 @@ fn send_bug_reports(
         let response = response.clone();
         IoTaskPool::get()
             .spawn_compat(async move {
-                let result = match send(dsn, body, &progress).await {
+                let sent = send(dsn, body).await;
+                *progress.lock_ignore_poison() = match &sent {
+                    Err(e) if !e.may_have_arrived() => SendState::NeverArrived,
+                    _ => SendState::MayHaveArrived(Instant::now()),
+                };
+                let result = match sent {
                     Ok(()) => {
                         outcomes.sent.fetch_add(1, Ordering::Relaxed);
                         BugReportResult::Sent { id: event_id }
                     }
-                    Err(reason) => {
+                    Err(e) => {
                         outcomes.failed.fetch_add(1, Ordering::Relaxed);
-                        warn!("bug report not sent: {reason}");
-                        BugReportResult::Failed { reason }
+                        warn!("bug report not sent: {e}");
+                        BugReportResult::Failed {
+                            reason: e.to_string(),
+                        }
                     }
                 };
                 response.send(result);
@@ -494,25 +545,37 @@ mod tests {
         );
     }
 
-    // A send waits for the last one, within the interval, while it is in flight or once it reached
-    // Sentry; a send that never reached it lets the next one go at once.
+    // A send waits while the last one is in flight however long it takes, and for the interval
+    // after one that may have delivered its envelope; a send that never reached Sentry lets the
+    // next one go at once.
     #[test]
-    fn only_a_send_that_reached_sentry_holds_the_next_one() {
+    fn a_send_waits_for_one_in_flight_or_just_delivered() {
         let mut state = BugReportState::default();
-        let at = Duration::from_secs(100);
-        let soon = at + Duration::from_secs(1);
-        assert!(!state.must_wait(at));
-        let progress = Arc::new(SendProgress::default());
-        state.last_send = Some((at, progress.clone()));
-        // in flight
-        assert!(state.must_wait(soon));
-        assert!(!state.must_wait(at + SEND_INTERVAL));
-        // Sentry answered, even with a refusal: the upload happened
-        progress.0.store(REACHED, Ordering::Relaxed);
-        assert!(state.must_wait(soon));
-        // nothing was delivered
-        progress.0.store(UNREACHED, Ordering::Relaxed);
-        assert!(!state.must_wait(soon));
+        let start = Instant::now();
+        assert!(!state.must_wait(start));
+        let progress = Arc::new(Mutex::new(SendState::InFlight));
+        state.last_send = Some(progress.clone());
+        assert!(state.must_wait(start + SEND_INTERVAL * 3));
+        // ended at `start`, Sentry answering or not: the interval runs from there
+        *progress.lock_ignore_poison() = SendState::MayHaveArrived(start);
+        assert!(state.must_wait(start + Duration::from_secs(1)));
+        assert!(!state.must_wait(start + SEND_INTERVAL));
+        *progress.lock_ignore_poison() = SendState::NeverArrived;
+        assert!(!state.must_wait(start + Duration::from_secs(1)));
+    }
+
+    // Only a failure before any answer counts as nothing delivered, and a megabyte of log gets
+    // time to go out on a slow link.
+    #[test]
+    fn a_timeout_may_have_delivered_and_the_budget_grows_with_the_body() {
+        assert!(!SendError::Unreached("dns".into()).may_have_arrived());
+        assert!(SendError::Unanswered.may_have_arrived());
+        assert!(SendError::Rejected(429).may_have_arrived());
+        assert_eq!(send_timeout(0), SEND_TIMEOUT_BASE);
+        assert_eq!(
+            send_timeout(1024 * 1024),
+            SEND_TIMEOUT_BASE + Duration::from_secs(32)
+        );
     }
 
     fn lines(envelope: &[u8]) -> Vec<String> {

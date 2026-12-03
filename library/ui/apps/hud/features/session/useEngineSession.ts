@@ -1078,8 +1078,9 @@ const AUTH_PROFILE_WAIT_MS = 30_000
 export const BRIDGE_CALL_TIMEOUT_MS = 30_000
 /** A slower world access check is `failed`: Jump in shows and the world decides on arrival. */
 export const WORLD_ACCESS_TIMEOUT_MS = 8_000
-/** Longer than the engine's own 20 s send timeout, so its answer wins when it has one. */
-export const BUG_REPORT_TIMEOUT_MS = 30_000
+/** Longer than the engine's own send timeout (at most about 55 s for a megabyte of log), so its
+ *  answer wins when it has one. */
+export const BUG_REPORT_TIMEOUT_MS = 75_000
 export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000

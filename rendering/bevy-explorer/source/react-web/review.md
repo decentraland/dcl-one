@@ -861,9 +861,9 @@ types (`BugReport`, `BugReportResult`). Expectations:
 - **Session details and logs** are attached unless the player unticks the box: the wallet, realm, position, flags,
   changed settings and the newest megabyte of the log (INFO and above, credentials redacted). Without them only the
   words, the email, the version and the entry go.
-- **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, a report the engine cannot take) →
-  the help page only; failed (no answer within 30 s, Sentry unreachable, a send within 10 s of one that reached Sentry) → Try
-  again or the help page. The help page opens through the engine on the native host.
+- **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, an engine without the method, a
+  report the engine cannot take) → the help page only; failed (no answer within 75 s, Sentry unreachable or answering
+  with an error, another report in flight or within 10 s of Sentry's answer to one) → Try again or the help page. The help page opens through the engine on the native host.
 - **Closing** with typed text that is not sent (the form, the failed screen) asks first (Cancel, ×, Escape); a
   backdrop click does nothing then. While a report is being sent nothing closes the form. "Help page" closes without
   asking. The other result screens close freely.
@@ -871,4 +871,5 @@ types (`BugReport`, `BugReportResult`). Expectations:
   failed counts.
 - Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading
   entries), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry), `library/explorer-core/lib/bugReport.test.ts`,
-  and the engine's `cargo test -p analytics` (`bug_report`, `log_tail`).
+  `react-web/src/test/bridgeBugReport.test.ts` (the bridge scene's answers), and the engine's `cargo test -p analytics`
+  (`bug_report`, `log_tail`).

@@ -47,15 +47,22 @@ describe('Bug report form', () => {
     expect(send).toBeEnabled()
     const email = screen.getByRole('textbox', { name: /^Email/ })
     await userEvent.type(email, 'player')
-    await userEvent.tab()
+    // Send stays available and explains what holds the report back
+    await userEvent.click(send)
+    expect(session.sendBugReport).not.toHaveBeenCalled()
     expect(screen.getByText('Enter a valid email, or leave it empty.')).toBeInTheDocument()
     expect(email).toHaveAttribute('aria-invalid', 'true')
-    expect(send).toBeDisabled()
+    expect(email).toHaveFocus()
     await userEvent.type(email, '@example.com')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Attach session details and logs' }))
     await userEvent.click(send)
     expect(screen.getByText('Sending the report…')).toHaveAttribute('role', 'status')
-    expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+    // marked disabled but still focusable, so focus stays in the dialog while the rest is disabled
+    const busy = screen.getByRole('button', { name: 'Sending…' })
+    expect(busy).toHaveAttribute('aria-disabled', 'true')
+    expect(busy).toHaveFocus()
+    await userEvent.click(busy)
+    expect(session.sendBugReport).toHaveBeenCalledTimes(1)
     expect(session.sendBugReport).toHaveBeenCalledWith({
       message: 'stuck in a wall',
       contact: 'player@example.com',

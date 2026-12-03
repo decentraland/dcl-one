@@ -8,7 +8,7 @@ use std::{
     collections::VecDeque,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex,
+        Mutex, MutexGuard,
     },
 };
 
@@ -20,7 +20,7 @@ use perf_output::{layer::PerfLogLayer, sink::LogSink};
 const TAIL_BYTES: usize = 1024 * 1024;
 
 static TAIL: Mutex<Tail> = Mutex::new(Tail::new(TAIL_BYTES));
-/// Lines not kept because the tail was busy (the web only, see [`TailSink`]), since the last line
+/// Lines not kept because the tail was busy (the web only, see [`lock_tail`]), since the last line
 /// that was.
 static DROPPED: AtomicUsize = AtomicUsize::new(0);
 
@@ -71,10 +71,11 @@ impl Tail {
         self.bytes.extend(buf);
     }
 
-    /// The held bytes and whether their first line is cut: a copy, so the text is made after the
-    /// lock is released.
+    /// The held bytes and whether their first line is cut: a copy of at most two slices, so the
+    /// lock is held briefly and the text is made after it is released.
     fn raw(&self) -> (Vec<u8>, bool) {
-        (self.bytes.iter().copied().collect(), self.cut)
+        let (front, back) = self.bytes.as_slices();
+        ([front, back].concat(), self.cut)
     }
 
     /// The held text from its first whole line on.
@@ -96,28 +97,30 @@ fn text_of(mut bytes: Vec<u8>, cut: bool) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The tail, or none on the web when another thread holds it: the browser's page thread may not
+/// block, and a thread cannot tell whether it is that one.
+#[cfg(target_arch = "wasm32")]
+fn lock_tail() -> Option<MutexGuard<'static, Tail>> {
+    TAIL.try_lock_ignore_poison()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_tail() -> Option<MutexGuard<'static, Tail>> {
+    Some(TAIL.lock_ignore_poison())
+}
+
 /// The tail as the benchmark layer's sink: it hands over each event's lines, already scrubbed, in
-/// one write.
+/// one write. A line [`lock_tail`] cannot place is counted, and the count noted before the next.
 struct TailSink;
 
 impl LogSink for TailSink {
-    /// On the web a line from a thread that cannot take the lock at once is counted and dropped
-    /// rather than waited for: the browser's page thread may not block, and a thread cannot tell
-    /// whether it is that one.
-    #[cfg(target_arch = "wasm32")]
     fn write(&self, bytes: &[u8]) {
-        match TAIL.try_lock_ignore_poison() {
+        match lock_tail() {
             Some(mut tail) => tail.push(bytes, DROPPED.swap(0, Ordering::Relaxed)),
             None => {
                 DROPPED.fetch_add(1, Ordering::Relaxed);
             }
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn write(&self, bytes: &[u8]) {
-        TAIL.lock_ignore_poison()
-            .push(bytes, DROPPED.swap(0, Ordering::Relaxed));
     }
 }
 
@@ -131,15 +134,20 @@ where
         .then(|| PerfLogLayer::new(TailSink).with_filter(LevelFilter::INFO))
 }
 
-/// The newest [`TAIL_BYTES`] of the session's log, starting at a whole line.
+/// The newest [`TAIL_BYTES`] of the session's log, starting at a whole line; a note instead when
+/// [`lock_tail`] cannot have it.
 pub(crate) fn log_tail() -> String {
-    let (bytes, cut) = TAIL.lock_ignore_poison().raw();
+    let Some(tail) = lock_tail() else {
+        return "[the log was busy when the report was made: none attached]\n".to_owned();
+    };
+    let (bytes, cut) = tail.raw();
+    drop(tail);
     text_of(bytes, cut)
 }
 
-/// The bytes held now, at most [`TAIL_BYTES`].
-pub(crate) fn log_tail_len() -> usize {
-    TAIL.lock_ignore_poison().bytes.len()
+/// The bytes held now, at most [`TAIL_BYTES`]; none when [`lock_tail`] cannot have it.
+pub(crate) fn log_tail_len() -> Option<usize> {
+    lock_tail().map(|tail| tail.bytes.len())
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 // (`SystemApi::SendBugReport`, through the session's `sendBugReport`). A refusal (a build without a destination, a report the engine cannot take) offers
 // the help page only; a failure (no engine yet, Sentry unreachable) offers another try as well.
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Button, CheckboxLabel, FieldError, FieldLabel } from '@dcl/one-ui'
 import { ModalShell, TextArea, TextInput, openPopup, showConfirm } from '../../design'
 import {
@@ -62,13 +62,14 @@ export function BugReportDialog({
   const [contactTouched, setContactTouched] = useState(false)
   const [includeDetails, setIncludeDetails] = useState(true)
   const [status, setStatus] = useState<Status>('editing')
+  const sendRef = useRef<HTMLButtonElement>(null)
 
   const trimmedContact = contact.trim()
   const contactInvalid = trimmedContact !== '' && !isContactEmail(trimmedContact)
   const showContactError = contactTouched && contactInvalid
   const editing = status === 'editing'
   const sending = status === 'sending'
-  const canSend = message.trim() !== '' && !contactInvalid && editing
+  const canSend = message.trim() !== '' && editing
 
   // typed text not sent is lost on close: on the form and on the failed screen, which keeps it for
   // another try; a send under way cannot be called back; the other result screens close freely
@@ -84,7 +85,16 @@ export function BugReportDialog({
     openHelpPage(session)
   }
 
+  // an invalid email is explained when Send is pressed, rather than holding Send back unexplained
   const send = async (): Promise<void> => {
+    if (!canSend) return
+    if (contactInvalid) {
+      setContactTouched(true)
+      document.getElementById(contactId)?.focus()
+      return
+    }
+    // Send keeps focus while the other controls are disabled, so focus stays in the dialog
+    sendRef.current?.focus()
     setStatus('sending')
     const result = await session.sendBugReport({
       message: message.trim(),
@@ -140,7 +150,9 @@ export function BugReportDialog({
       actions={
         <>
           <Button appearance="hud" variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button appearance="hud" variant="primary" disabled={!canSend} aria-busy={sending || undefined} onClick={() => void send()}>
+          <Button ref={sendRef} appearance="hud" variant="primary" disabled={!canSend && !sending}
+            aria-disabled={sending || undefined} aria-busy={sending || undefined} onClick={() => void send()}
+          >
             {sending ? 'Sending…' : 'Send'}
           </Button>
         </>

@@ -10338,6 +10338,10 @@
       "sha256": "7f6bc6336cb76f54d002942c9350075161294528b0c70fb4d6b9d3bb7e41ff70"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bugReport.ts",
+      "sha256": "57ffa0837a8a65aabde15155046705d9d3332e3b50acca1004a9e2a66c1d4caa"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
       "sha256": "8134e2d3efbd7710ffdac8f9f787f2d0d7e0b1f82e2593a4c1654cffb885773d"
     },
@@ -10646,6 +10650,10 @@
       "sha256": "76b08b158fc0ffe9aa08b59eabf668646ad4c291811cd40fadd8e5d534c84cf6"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBugReport.test.ts",
+      "sha256": "a9e04504b0ca42589024117d175d430f72efe1e74b1e75c1426f5abb4ea8a84e"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
       "sha256": "3b44d486cdd6228f98375123624d344b4908160ab431682652798ff71e2483d6"
     },
@@ -10927,7 +10935,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "c27388d388e75cdafd4ca8a50814ffa38df71e98e35b8557f5101321c0328031"
+      "sha256": "ab1267a95ad5a9264952f9c5e58df3e3ea14449d542539361b5b477de56e0912"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -10973,6 +10981,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarDraft.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeBugReport.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeChat.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
@@ -13527,7 +13536,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/bugReport/BugReportDialog.tsx",
-      "sha256": "17a0f4a98e70a53fcc75fd05b17a869cc451f710598f0f2ff711911490184b96"
+      "sha256": "b0fa19df9409c0b7a0e0c9992c9fe23c041f099ef6006ee95d0c6d08482a19e7"
     },
     {
       "path": "library/ui/apps/hud/features/bugReport/helpPage.ts",
@@ -14591,7 +14600,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "b96aae94e93cad59155dafdcae779409326dc6ef1a6d4d0178878819d476528d"
+      "sha256": "bd96ac95fd733b07562ff55d09bfcbe0281af2adb1c1fa9c7ea07e9cbad0bd91"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -15059,7 +15068,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bugReport.test.tsx",
-      "sha256": "3056ea05a063982590f777c90b65abec096b9b6ab5d137479d2eb385ee7ef0b7"
+      "sha256": "0c16f70a6b9ccde3b96015f3c650519b09f72a083af933f7c57c890871367527"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",
