@@ -230,7 +230,8 @@ function parseRecord(raw: string, strict = false): CartRecord | null {
     else if (strict) return null;
   }
   const isApplied = (id: unknown): id is string => typeof id === "string" && OPERATION_ID.test(id);
-  if (strict && !r.applied.every(isApplied)) return null;
+  // Strict: one past its cap is refused too, never cut down to it, so reading to pay never drops the oldest.
+  if (strict && (r.applied.length > MAX_APPLIED || !r.applied.every(isApplied))) return null;
   const applied = r.applied.filter(isApplied).slice(-MAX_APPLIED);
   const isAdopted = (a: unknown): a is { id: string; taken: Taken[] } =>
     a != null &&
@@ -240,7 +241,7 @@ function parseRecord(raw: string, strict = false): CartRecord | null {
     Array.isArray((a as { taken?: unknown }).taken) &&
     (a as { taken: unknown[] }).taken.every(isTaken);
   const listed = r.adopted === undefined ? [] : Array.isArray(r.adopted) ? (r.adopted as unknown[]) : null;
-  if (strict && (listed === null || !listed.every(isAdopted))) return null;
+  if (strict && (listed === null || listed.length > MAX_ADOPTED || !listed.every(isAdopted))) return null;
   const adopted = (listed ?? []).filter(isAdopted).slice(-MAX_ADOPTED);
   const t = r.transfer as Record<string, unknown> | undefined;
   const transfer =

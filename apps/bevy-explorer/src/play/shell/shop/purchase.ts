@@ -896,6 +896,17 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const said = ledger.deliverable(buyer, kept.operation, kept.planId)
     return said ? { v: SHOP_PROTOCOL, operation: kept.operation, buyer, state: 'succeeded', items: said.receipt.items, cartReceipt: receiptFor(buyer, said.receipt, said.acked) } : null
   }
+  /**
+   * What the app is told of `op`. Where this page's copy doesn't carry the receipt that a kept, deliverable one says (a tab that
+   * read the operation before it became a plan's part, its lock not taken since; a part whose record is gone or older than its
+   * receipt), the receipt decides: bought, with exactly its lines, and never as a cart purchase.
+   */
+  const told = (op: Operation): ShopItemOperation => {
+    const own = snapshot(op)
+    if (own.cartReceipt || !op.buyer) return own
+    const kept = ledger.receipt(op.buyer, op.id)
+    return (kept ? receiptOnly(op.buyer, kept) : null) ?? own
+  }
   const keep = (op: Operation): boolean => {
     // Only the page holding an operation writes it while it is unsettled (its end is anyone's to keep).
     if (!op.release && !TERMINAL_STATES.includes(op.state)) return false
@@ -910,7 +921,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
   const publish = (op: Operation): void => {
     keep(op)
-    deps.post({ type: SHOP_EVENT, ...snapshot(op) })
+    deps.post({ type: SHOP_EVENT, ...told(op) })
   }
   /**
    * A state the operation moves to; a settled one is final. A part of a cart's plan becomes bought only once its receipt is
@@ -1711,7 +1722,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     operations.set(op.id, op)
     if (known && was !== op.state) {
       // Another tab moved it on: this page's app hears of it, and its dialog, if up, says how it ended.
-      deps.post({ type: SHOP_EVENT, ...snapshot(op) })
+      deps.post({ type: SHOP_EVENT, ...told(op) })
       if (isTerminal(op.state)) settled(op, op.state)
     }
     if (foreign) queueFor(buyer, op.id)
@@ -2437,7 +2448,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         if (v.part.items.some((l) => req.items.some((r) => sameItem(l, r)))) owed = true
         const op = operations.get(v.part.opId)
         const kept = ledger.receipt(buyer, v.part.opId)
-        const said = op && op.buyer === buyer ? snapshot(op) : kept ? receiptOnly(buyer, kept) : null
+        const said = op && op.buyer === buyer ? told(op) : kept ? receiptOnly(buyer, kept) : null
         if (said) deps.post({ type: SHOP_EVENT, ...said })
       }
     return owed ? CART_SPLIT_CART_OWED : null
@@ -3433,7 +3444,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           unsettled.input = req.input
           showPending(unsettled)
           if (!unsettled.foreign) void reconcile(unsettled)
-          return snapshot(unsettled)
+          return told(unsettled)
         }
       }
       const op = await create(req, who?.buyer ?? null)
@@ -3502,7 +3513,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       if (!who) return []
       // Newest first, the NAMEs' among the items'; the later of two made in the same millisecond first too
       // (the sort is stable).
-      const mine = [...operations.values()].filter((o) => o.buyer === who.buyer).map((o) => ({ ...snapshot(o), createdAt: o.createdAt }))
+      const mine = [...operations.values()].filter((o) => o.buyer === who.buyer).map((o) => ({ ...told(o), createdAt: o.createdAt }))
       // Bought parts whose operation's record is gone, by their kept receipts.
       for (const kept of ledger.receipts(who.buyer)) {
         if (operations.has(kept.operation)) continue
@@ -3518,7 +3529,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const op = operations.get(id)
     // Only the signed-in buyer's own.
     if (!who) return null
-    if (op && op.buyer === who.buyer) return snapshot(op)
+    if (op && op.buyer === who.buyer) return told(op)
     const kept = ledger.receipt(who.buyer, id)
     return (kept ? receiptOnly(who.buyer, kept) : null) ?? names.get(id, who.buyer)
   }
@@ -3540,7 +3551,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // go of writes nothing.
     if (!kept || !ledger.deliverable(who.buyer, id, kept.planId)) return null
     if (!ledger.saveCartAck(who.buyer, id, ack)) throw new Error('This browser could not keep the cart’s answer for the purchase.')
-    const said = op && op.buyer === who.buyer ? snapshot(op) : receiptOnly(who.buyer, kept)
+    const said = op && op.buyer === who.buyer ? told(op) : receiptOnly(who.buyer, kept)
     if (!said) return null
     deps.post({ type: SHOP_EVENT, ...said })
     // Answered: a plan now over may be retired.
