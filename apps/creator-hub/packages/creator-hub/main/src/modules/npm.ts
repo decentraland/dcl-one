@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import type { Outdated } from '/shared/types/npm';
 import log from 'electron-log/main';
 
@@ -20,6 +23,46 @@ export async function install(
     cwd: path,
   });
   await installCommand.wait();
+}
+
+// The preview's comms relay in `@dcl/sdk-commands` before 7.35.1 comes from `@dcl/mini-comms`,
+// which builds peer updates without the `recipients` field. Some `@dcl/protocol` builds throw on
+// such an update, which stops the preview; newer ones encode it. `npm install` keeps a locked
+// build, so a scene that installed one of those keeps it until the protocol is updated.
+const MINI_COMMS_LOCATIONS = [
+  'node_modules/@dcl/mini-comms',
+  'node_modules/@dcl/sdk-commands/node_modules/@dcl/mini-comms',
+];
+const UNGUARDED_RECIPIENTS = 'for (const v of message.recipients) {';
+
+async function relaysWithUnguardedProtocol(projectPath: string): Promise<boolean> {
+  for (const location of MINI_COMMS_LOCATIONS) {
+    try {
+      const fromMiniComms = createRequire(path.join(projectPath, location, 'package.json'));
+      const encoder = fromMiniComms.resolve(
+        '@dcl/protocol/out-js/decentraland/kernel/comms/rfc5/ws_comms.gen.js',
+      );
+      if ((await fs.readFile(encoder, 'utf8')).includes(UNGUARDED_RECIPIENTS)) return true;
+    } catch {
+      // no mini-comms here, or a protocol without that encoder
+    }
+  }
+  return false;
+}
+
+/**
+ * Moves a scene off a `@dcl/protocol` build whose peer update encoder stops the preview, within
+ * the version ranges the scene already allows. Returns whether it ran the update.
+ */
+export async function updateUnguardedProtocol(projectPath: string): Promise<boolean> {
+  if (!(await relaysWithUnguardedProtocol(projectPath))) return false;
+  log.info(`[npm] Updating @dcl/protocol in ${projectPath}`);
+  const updateCommand = run('npm', 'npm', {
+    args: ['update', '@dcl/protocol', '--loglevel', 'error'],
+    cwd: projectPath,
+  });
+  await updateCommand.wait();
+  return true;
 }
 
 export async function getContextFiles(path: string) {
