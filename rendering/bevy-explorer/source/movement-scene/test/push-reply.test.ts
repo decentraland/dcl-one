@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { beginTick } from '../src/clock'
-import { GRAVITY, VERTICAL_DAMP_TIME } from '../src/constants'
-import { initParameters } from '../src/parameters'
-import { GlideProp, initialVState, replyVerticalSpeed, takePush, vadvance, VState } from '../src/vertical'
+import { PBAvatarLocomotionSettings } from '@dcl/sdk/ecs'
+import { GRAVITY, GLIDE_FALL_SPEED, MAX_SPEED, VERTICAL_DAMP_TIME } from '../src/constants'
+import { glidingFallingSpeed, initParameters } from '../src/parameters'
+import { GlideProp, initialVState, verticalTick, VState } from '../src/vertical'
 
 const G = -GRAVITY.y
 const RATES = [30, 60, 144]
 
 // The avatar's height as the engine moves it: each tick the scene takes the push the engine reported, runs the frame's
-// step, and the engine moves the avatar at the reply's vertical speed for the frame. The avatar starts in the air at
+// step (verticalTick, as the scene's tick does), and the engine moves the avatar at the reply's vertical speed for the
+// frame. The avatar starts in the air at
 // rest, or with `landing` on the ground on the tick it lands at that speed; `push(t)` is the tick's push (an impulse, or
 // a force over the mass times the frame).
-function fly(fps: number, push: (t: number, dt: number) => number, seconds: number, glide = false, landing?: number) {
-  initParameters(undefined, undefined)
+function fly(
+  fps: number, push: (t: number, dt: number) => number, seconds: number, glide = false, landing?: number, sink?: number,
+) {
+  initParameters(sink === undefined ? undefined : { glidingFallingSpeed: sink } as PBAvatarLocomotionSettings, undefined)
   const dt = 1 / fps
   const s: VState = initialVState()
   if (glide) {
@@ -25,13 +29,34 @@ function fly(fps: number, push: (t: number, dt: number) => number, seconds: numb
   for (let i = 0; i < Math.round(seconds * fps); i++) {
     const onGround = landing !== undefined && i === 0
     beginTick(dt, dt)
-    takePush(s, push(i * dt, dt), onGround)
-    vadvance(s, glide, false, onGround, false, dt)
-    speed = replyVerticalSpeed(s)
+    const p = push(i * dt, dt)
+    speed = verticalTick(s, p, onGround, onGround && p > G * dt, glide, false, false, dt)
     y += speed * dt
     top = Math.max(top, y)
   }
-  return { top, speed }
+  return { top, speed, y }
+}
+
+// The avatar's height as the engine moves it from standing, with the jump key pressed on the first tick and held: the
+// jump leaves the ground on the second tick. `push(i)` is tick i's push. The avatar stands until the model launches.
+function jump(fps: number, push: (i: number, dt: number) => number, seconds: number) {
+  initParameters(undefined, undefined)
+  const dt = 1 / fps
+  const s: VState = initialVState()
+  let y = 0, top = 0, ground = true
+  for (let i = 0; i < Math.round(seconds * fps); i++) {
+    beginTick(dt, dt)
+    s.launched = false
+    const p = push(i, dt)
+    const speed = verticalTick(s, p, ground, ground && p > G * dt, i >= 1, false, false, dt)
+    if (s.launched) ground = false
+    // the scene's tick makes a new press due on the next step
+    if (i === 0) s.triggerT = s.t
+    y += speed * dt
+    if (y < 0) { y = 0; ground = true }
+    top = Math.max(top, y)
+  }
+  return { top, y }
 }
 
 // v' = a - v / tau from v0, while v stays positive: the height at the top
@@ -62,6 +87,14 @@ test('a pad that launches the avatar on the tick it lands sends it as high whate
   }
 })
 
+test('a steady upward force up to g takes its share of gravity exactly at every frame rate', () => {
+  for (const fps of RATES) {
+    const hold = fly(fps, (_, dt) => G * dt, 20)
+    assert.ok(Math.abs(hold.y) < 1e-6 && Math.abs(hold.speed) < 1e-6, `${G} m/s² at ${fps} fps: ${hold.y} m, ${hold.speed} m/s`)
+    close(fly(fps, (_, dt) => 8 * dt, 3).y, -0.5 * (G - 8) * 3 * 3, 0.001, `8 m/s² at ${fps} fps`)
+  }
+})
+
 test('a steady upward force climbs at (F - g) * tau at every frame rate', () => {
   for (const fps of RATES) {
     close(fly(fps, (_, dt) => 20 * dt, 4).speed, (20 - G) * VERTICAL_DAMP_TIME, 0.005, `20 m/s² at ${fps} fps`)
@@ -71,5 +104,35 @@ test('a steady upward force climbs at (F - g) * tau at every frame rate', () => 
 test('a steady upward force while gliding climbs at (F - g) * sink / g at every frame rate', () => {
   for (const fps of RATES) {
     close(fly(fps, (_, dt) => 20 * dt, 3, true).speed, (20 - G) * (1 / G), 0.005, `20 m/s² gliding at ${fps} fps`)
+  }
+})
+
+test('a sink speed a scene sets that is not finite or is too large keeps the glide finite', () => {
+  for (const [sink, kept] of [[Infinity, GLIDE_FALL_SPEED], [NaN, GLIDE_FALL_SPEED], [1e9, MAX_SPEED], [-5, 0]]) {
+    const { y } = fly(60, () => 0, 1, true, undefined, sink)
+    assert.equal(glidingFallingSpeed, kept, `sink ${sink}`)
+    assert.ok(Number.isFinite(y) && y <= 0, `sink ${sink}: the glider moved ${y} m`)
+  }
+})
+
+test('a push weaker than gravity leaves a standing avatar on the ground', () => {
+  for (const fps of RATES) {
+    const dt = 1 / fps
+    initParameters(undefined, undefined)
+    const s: VState = initialVState()
+    for (let i = 0; i < fps; i++) {
+      beginTick(dt, dt)
+      assert.equal(verticalTick(s, 8 * dt, true, false, false, false, false, dt), 0, `8 m/s² at ${fps} fps, tick ${i}`)
+    }
+  }
+})
+
+test('a push on the tick a jump leaves the ground lifts about as high at every frame rate', () => {
+  // a pad launches through the push (it goes in before the steps), a weak push goes in after them
+  for (const pad of [15, 0.1]) {
+    const reference = jump(144, (i) => (i === 1 ? pad : 0), 4).top
+    for (const fps of [30, 60]) {
+      close(jump(fps, (i) => (i === 1 ? pad : 0), 4).top, reference, 0.01, `a ${pad} m/s push with the jump at ${fps} fps`)
+    }
   }
 })
