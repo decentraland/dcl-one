@@ -48,7 +48,7 @@ export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset;
       price={asset.isOnSale ? (
         <span data-testid="shop-asset-price">{listingLabel(asset)}</span>
       ) : asset.openRentalId ? (
-        <ShopCardPrice kind="none" label="Listed for rent" />
+        <ShopCardPrice kind="none" label={asset.rentalStatus === "executed" ? "Rented" : "Listed for rent"} />
       ) : (
         <PriceTag price={{ kind: "notForSale" }} />
       )}

@@ -3,6 +3,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 // One NFT of an account's inventory, on the Shop's card (AssetTile, the design system's shop-card, as My Items
 // draws it): the network under the name when there is no issued number, and the Marketplace card's tags as badges.
+// A rental is the card's own label (Rented, or Listed for rent), so it is not repeated as a badge.
 
 import { ShopGlyph as Icon } from "@dcl/one-ui";
 import { categoryIcon, genderIcon } from "../../../discovery/lib/itemIcons";
@@ -36,7 +37,6 @@ export default function NftCard({ asset }: { asset: AccountNft }) {
       </span>
     ) : null,
     asset.estateSize != null ? <span key="estate" className="acct-card__coord">{asset.estateSize} LAND</span> : null,
-    asset.openRentalId ? <span key="rented" className="acct-card__coord">Rented</span> : null,
   ].filter(Boolean);
   return (
     <AssetTile
