@@ -93,6 +93,29 @@ describe('the lobby modal', () => {
     }
   })
 
+  it('leaves no scale of its own on a frame that stops being wide', () => {
+    const was = { width: window.innerWidth, height: window.innerHeight }
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 435 })
+    try {
+      const modal = (size: 'wide' | 'page') => (
+        <SessionProvider value={session}>
+          <BackpackModal label="Shop" size={size} onClose={() => undefined}>
+            <span />
+          </BackpackModal>
+        </SessionProvider>
+      )
+      const { rerender } = render(modal('wide'))
+      const frame = screen.getByRole('dialog', { name: 'Shop' })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
+      rerender(modal('page'))
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
+      rerender(modal('wide'))
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: was.width })
+    }
+  })
+
   it('wakes what measures the scaled layout once the frame’s own scale is in place, and when the frame only moves', async () => {
     const was = { width: window.innerWidth, height: window.innerHeight }
     const window_ = (width: number, height: number): void => {

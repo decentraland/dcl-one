@@ -63,6 +63,8 @@ function useFitScale(frameRef: React.RefObject<HTMLDivElement | null>, on: boole
       window.removeEventListener('resize', onResize)
       if (frame != null) cancelAnimationFrame(frame)
       unsubscribe()
+      // A frame that stops being wide keeps no scale of its own.
+      el.style.removeProperty('--frame-scale')
     }
   }, [frameRef, on])
 }
