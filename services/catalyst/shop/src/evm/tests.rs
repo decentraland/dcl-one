@@ -6210,6 +6210,14 @@ async fn age_claim_only(pool: &PgPool, key: &str, days: i32) {
     .unwrap();
 }
 
+async fn recorded_at(pool: &PgPool, key: &str) -> Option<chrono::NaiveDateTime> {
+    sqlx::query_scalar("SELECT recorded_at FROM shop.broker_purchases WHERE idempotency_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 async fn has_recorded_at(pool: &PgPool, key: &str) -> bool {
     sqlx::query_scalar(
         "SELECT recorded_at IS NOT NULL FROM shop.broker_purchases WHERE idempotency_key = $1",
@@ -6292,7 +6300,7 @@ async fn an_old_claim_replaces_a_freshly_recorded_dead_forward() {
     let row = recorded_purchase(&pool, &key).await;
     assert_eq!(row.status, "forwarding", "{row:?}");
     let (buy, dead) = (row.tx_hash.unwrap(), row.forward_tx_hash.unwrap());
-    assert!(has_recorded_at(&pool, &key).await, "the record sets it");
+    let dead_recorded_at = recorded_at(&pool, &key).await.expect("the record sets it");
     age_claim_only(&pool, &key, 30).await;
 
     chain
@@ -6313,8 +6321,8 @@ async fn an_old_claim_replaces_a_freshly_recorded_dead_forward() {
     assert_eq!(row.status, "confirmed");
     assert_eq!(row.forward_tx_hash.as_deref(), Some(forward.as_str()));
     assert!(
-        has_recorded_at(&pool, &key).await,
-        "the release cleared it and the new forward's record set it again"
+        recorded_at(&pool, &key).await > Some(dead_recorded_at),
+        "the new forward's record sets its own time"
     );
     assert_eq!(chain.accepted_hashes(), vec![buy, forward]);
     delete_key(&pool, "broker_purchases", &key).await;
@@ -6358,9 +6366,8 @@ async fn a_leg_recorded_before_the_record_time_ages_from_its_claim() {
 
 /// The dead look is timed by the database clock: the first look stores the
 /// database's time, and a later look confirms only once that time is at
-/// least ten minutes old by the same clock. Replica clock skew is not
-/// simulated: the replica clock (`crate::evm::now`) has no test override,
-/// and here it shares the host clock with Postgres.
+/// least ten minutes old by the same clock. A replica whose clock runs
+/// eleven minutes ahead confirms nothing early.
 #[tokio::test]
 async fn a_dead_look_is_confirmed_by_the_database_clock() {
     let Some(pool) = scratch_pool().await else {
@@ -6387,6 +6394,12 @@ async fn a_dead_look_is_confirmed_by_the_database_clock() {
     .await
     .unwrap();
     assert!(from_db_clock, "the first look stores the database's time");
+
+    crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(11 * 60));
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(0));
+    assert_eq!(status, 504, "a replica clock ahead confirms nothing: {reply}");
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "sent");
 
     age_dead_look(&pool, &key, 9, None).await;
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
@@ -6683,6 +6696,14 @@ async fn a_release_needs_a_dead_look_still_ten_minutes_old() {
     let forward = broker_claim_in(&pool, "forwarding", Some("0xdeadforward")).await;
 
     for key in [&buy, &forward] {
+        sqlx::query(
+            "UPDATE shop.broker_purchases SET recorded_at = timezone('UTC', now()) \
+             WHERE idempotency_key = $1",
+        )
+        .bind(key)
+        .execute(&pool)
+        .await
+        .unwrap();
         age_dead_look(&pool, key, 0, None).await;
     }
     assert!(
@@ -6716,6 +6737,9 @@ async fn a_release_needs_a_dead_look_still_ten_minutes_old() {
     );
     assert_eq!(recorded_purchase(&pool, &buy).await.status, "error");
     assert_eq!(recorded_purchase(&pool, &forward).await.status, "bought");
+    for key in [&buy, &forward] {
+        assert!(!has_recorded_at(&pool, key).await, "each release clears it");
+    }
     delete_key(&pool, "broker_purchases", &buy).await;
     delete_key(&pool, "broker_purchases", &forward).await;
 }

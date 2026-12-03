@@ -976,8 +976,8 @@ async fn settle_by_released_forward(
 }
 
 /// Records a released buy that mined after all back on its re-armed claim,
-/// fenced like [`record_buy`]. `recorded_at` stays as the release left it:
-/// the restored buy has a receipt and no bytes, so no dead look reads it.
+/// fenced like [`record_buy`]. It has a receipt and no bytes, so no dead
+/// look reads it; `recorded_at` is cleared, as the release left it.
 async fn restore_mined_buy(
     state: &SharedState,
     key: &str,
@@ -986,7 +986,7 @@ async fn restore_mined_buy(
 ) -> Result<(), ApiError> {
     let restored = sqlx::query(
         "UPDATE shop.broker_purchases SET status = 'sent', tx_hash = $2, signed_tx = NULL, \
-         released_tx_hashes = array_remove(released_tx_hashes, $2), \
+         recorded_at = NULL, released_tx_hashes = array_remove(released_tx_hashes, $2), \
          updated_at = timezone('UTC', now()) \
          WHERE idempotency_key = $1 AND status = 'pending' AND tx_hash IS NULL AND updated_at = $3",
     )
@@ -1134,7 +1134,8 @@ async fn dead_look(state: &SharedState, key: &str, tx_hash: &str) -> Result<(), 
     let looked: Option<(bool, bool)> = sqlx::query_as(
         "UPDATE shop.broker_purchases SET dead_seen_at = COALESCE(dead_seen_at, timezone('UTC', now())) \
          WHERE idempotency_key = $1 \
-           AND ((status = 'sent' AND tx_hash = $2) OR (status = 'forwarding' AND forward_tx_hash = $2)) \
+           AND ((status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL) \
+                OR (status = 'forwarding' AND forward_tx_hash = $2)) \
          RETURNING dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) AS confirmed, \
                    COALESCE(recorded_at, created_at) \
                      >= timezone('UTC', now()) - make_interval(days => $4) AS recent",

@@ -8213,8 +8213,9 @@ Invariants:
 
 - `recorded_at` is set from the database clock with each record of a leg
   (`record_buy`, `record_forward`) and cleared by a dead release. The
-  restore of a released buy that mined after all leaves it unset: that buy
-  has a receipt and no `signed_tx`, so no dead look reads it.
+  restore of a released buy that mined after all clears it too: that buy
+  has a receipt and no `signed_tx`, and the dead look reads a `sent` buy
+  only with `signed_tx`.
 - A look that finds the recorded leg can never mine sets `dead_seen_at`
   once, from the database clock; a look that finds it alive clears it. A
   look at least ten minutes after the first by the same clock confirms it,
