@@ -873,7 +873,8 @@ impl PulseServer {
     }
 
     /// Both exemptions use the same encoded AoI ceiling. The handshake supplies its verified
-    /// root signer and updates use the wallet bound to the authenticated session.
+    /// root signer and updates use the same signer bound to the authenticated session.
+    /// `signer_address` and the configured host addresses are both normalized to lowercase.
     fn enforces_listener_budget(
         &self,
         peer: u32,

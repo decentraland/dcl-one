@@ -196,6 +196,7 @@ async fn only_the_authoritative_wallet_bypasses_the_parcel_budget_on_handshake_a
             .unwrap();
             let mut transports = Transports::enet_only(host, 2);
             srv.apply(&mut transports, 1, action, 0).await.unwrap();
+            assert_eq!(parcels_of(&srv, 1, "realm").len(), 100);
         } else {
             expect_handshake_reject(action);
             let origin = srv.encoder.encode(0, 0);
@@ -1309,6 +1310,18 @@ async fn whitelisted_announcement_past_the_frame_ceiling_is_priced_as_usual() {
     assert!(bytes > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, "{bytes}");
 
     expect_handshake_reject(handshake_from(16, "10.0.0.7", Some("10.0.0.7"), many()).await);
+    let (base, wallet, now) = signed_handshake_request().await;
+    let mut srv = PulseServer::new();
+    srv.max_scene_listener_parcels = 16;
+    crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
+        (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| wallet.clone())
+    })
+    .unwrap();
+    srv.peers
+        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+    let msg = scene_listener_msg(&base, many(), 0);
+    expect_handshake_reject(srv.dispatch(1, channel::RELIABLE, &msg, now, 0));
+
     match handshake_from(
         SCENE_LISTENER_REALM_BUDGET_COST + 500,
         "10.0.0.7",
