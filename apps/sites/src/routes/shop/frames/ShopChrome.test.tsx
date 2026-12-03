@@ -76,6 +76,13 @@ describe("the Shop frame", () => {
     expect(shopTabs({ iap: true, eventLabel: "Halloween" }).map((t) => t.id)).toEqual(["overview", "event", "collectibles"]);
   });
 
+  it("adds LAND between Collectibles and My Items for a visitor with the Marketplace, as the design's tabs bar, never in the iOS web view", () => {
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "lands", "my-items"]);
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).find((t) => t.id === "lands")?.href).toBe("/shop/lands");
+    expect(shopTabs({ iap: true, eventLabel: null, marketplace: true }).map((t) => t.id)).not.toContain("lands");
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: false }).map((t) => t.id)).not.toContain("lands");
+  });
+
   it("omits an event section when the event label contains only whitespace", () => {
     expect(shopTabs({ iap: false, eventLabel: "   " }).map((tab) => tab.id)).not.toContain("event");
   });
