@@ -780,7 +780,7 @@ export default function ItemDetail() {
               <div className="shop-detail__chips">
                 {priceBand ? (
                   <ItemLabel variant="price" data-testid="detail-price-band" title={`Price range in ${priceBandCurrency}`}>
-                    {priceBand}
+                    {priceBand === "normal" ? "buenardo" : priceBand}
                   </ItemLabel>
                 ) : null}
                 <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">

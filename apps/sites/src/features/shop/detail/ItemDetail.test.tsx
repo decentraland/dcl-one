@@ -78,7 +78,7 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 }
 
 describe("the item route (a collection item, sold by its creator)", () => {
-  it.each([["9000000000000000000", "cheaper"], ["10000000000000000000", "normal"], ["101000000000000000000", "expensive"]])("shows the MANA price band for %s wei", async (manaWei, label) => {
+  it.each([["9000000000000000000", "cheaper"], ["10000000000000000000", "buenardo"], ["101000000000000000000", "expensive"]])("shows the MANA price band for %s wei", async (manaWei, label) => {
     itemPage({ overrides: { "/v3/catalog/unified": { data: [{ ...catalogFixtures.PRIMARY_WEARABLE, priceCredits: 0, manaWei }], total: 1 } } });
     expect(await screen.findByTestId("detail-price-band")).toHaveTextContent(label);
   });
@@ -86,7 +86,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
   it("classifies a credit-only item using its credit price", async () => {
     itemPage();
     await screen.findByRole("heading", { level: 1, name: "Nacho Hat" });
-    expect(await screen.findByTestId("detail-price-band")).toHaveTextContent("normal");
+    expect(await screen.findByTestId("detail-price-band")).toHaveTextContent("buenardo");
   });
 
   it("loading: the preview and the info column hold skeletons", async () => {
