@@ -1,6 +1,6 @@
-//! A preloaded emote prop (`AssetLoad`) of the movement scene is drawn once, out of sight, as
-//! soon as its glb has loaded, so its render pipelines are asked for then and not on the first
-//! play.
+//! A preloaded emote prop (`AssetLoad`) of a startup portable, such as the movement scene, is
+//! drawn once, out of sight, as soon as its glb has loaded, so its render pipelines are asked
+//! for then and not on the first play.
 //!
 //! The renderer asks for a mesh's pipelines only while some view draws it. A prop's material
 //! variant can be one nothing else in the world uses (a skinned, double-sided glider), and on
@@ -8,12 +8,13 @@
 //! nothing. The pipelines stay cached once asked for, so the out-of-sight copy only has to be
 //! drawn until its meshes and textures have reached the GPU, once per glb.
 //!
-//! The copy sits at the world origin, outside any scene, and draws in every view, so only a glb
-//! the engine trusts is drawn: one of a startup portable (`PortableKind::Startup`), as the
-//! movement scene is. Those are the scenes the launch names (the movement scene the build
-//! ships by default), the feature flags add or the console runs; no scene can start one. Any
-//! other scene's prop, a portable a scene spawned included, asks for its pipelines on its first
-//! play.
+//! The copy sits at the world origin, outside any scene, and draws in every view, so only the
+//! glb of a startup portable (`PortableKind::Startup`) is drawn: a startup portable can already
+//! draw in every view, and its copy lets it draw nothing it could not. Startup portables are the
+//! scenes the launch names (the movement scene the build ships by default, a `?portables=`
+//! link), the feature flags add or the console runs, a super-user scene's `/spawn` included; no
+//! parcel scene or scene-spawned portable can start one. Any other scene's prop, a smart
+//! wearable's included, asks for its pipelines on its first play.
 //!
 //! Only a glb with an avatar clip is drawn. The play path also plays a glb without one, by
 //! taking its first clip as the avatar's, but that glb can as well be a scene model drawn by
@@ -38,9 +39,9 @@ use crate::{animate::hidden_prop_part, upload_cpu_mesh};
 /// Frames the out-of-sight copy is drawn for. The GPU upload budget (`gpu_bytes_per_frame`) can
 /// hold its meshes and textures back for a while when a scene loads beside it, and its
 /// pipelines are asked for on the first frame they are all there. The count starts when the
-/// glb has loaded on the CPU, not when it reaches the GPU: an upload held back longer than this
-/// leaves the copy gone before it is drawn, and the prop's pipelines are asked for on its first
-/// play.
+/// copy's scene instance is set up (`SceneInstanceReady`), not when its meshes reach the GPU: an
+/// upload held back longer than this leaves the copy gone before it is drawn, and the prop's
+/// pipelines are asked for on its first play.
 const PROP_WARMUP_FRAMES: u32 = 120;
 
 pub struct PropWarmupPlugin;
@@ -100,10 +101,10 @@ fn spawn_prop_warmups(
         .collect();
     for (preload, preloaded) in &preloads {
         // a startup portable is known before it runs, so before any of its preloads
-        let trusted = portables
+        let startup = portables
             .get(&preloaded.scene_hash)
             .is_some_and(PortableSource::is_startup);
-        if !trusted || warmed.0.contains(&preloaded.handle.id()) {
+        if !startup || warmed.0.contains(&preloaded.handle.id()) {
             commands.entity(preload).try_insert(PropWarmupSpawned);
             continue;
         }
@@ -128,8 +129,9 @@ fn spawn_prop_warmups(
             continue;
         }
         commands.entity(preload).try_insert(PropWarmupSpawned);
-        // the derived global transform turns a zero scale into f32::EPSILON: every triangle
-        // falls between pixel centres wherever it is
+        // the derived global transform turns a zero scale into f32::EPSILON: every triangle of
+        // a prop of ordinary size falls between pixel centres, and a startup portable can
+        // already draw anywhere
         let root = commands
             .spawn((
                 Transform::from_scale(Vec3::ZERO),
@@ -233,7 +235,8 @@ mod tests {
     };
 
     use common::util::UtilsPlugin;
-    use scene_runner::initialize_scene::{PortableScenes, PortableSource};
+    use ipfs::SceneIpfsLocation;
+    use scene_runner::initialize_scene::PortableKind;
 
     use super::*;
     use crate::tests::{avatar_scenes_app, gltf_with_scene};
@@ -446,8 +449,10 @@ mod tests {
     #[test]
     fn a_preloaded_emote_prop_of_any_other_scene_is_never_drawn() {
         let mut app = app();
-        // a parcel scene's, and a portable's that a scene spawned
-        app.world_mut().resource_mut::<PortableScenes>().insert(
+        // a parcel scene's, a portable's that a scene spawned, and a smart wearable's: a portable
+        // with no parent scene that is not a startup one
+        let mut portables = app.world_mut().resource_mut::<PortableScenes>();
+        portables.insert(
             "spawned-portable".to_owned(),
             PortableSource::new(
                 "spawned-portable-urn".to_owned(),
@@ -456,8 +461,27 @@ mod tests {
                 false,
             ),
         );
+        portables.insert(
+            "wearable-sw-male".to_owned(),
+            PortableSource {
+                pid: "wearable-urn".to_owned(),
+                parent_scene: None,
+                ens: None,
+                super_user: false,
+                kind: PortableKind::SmartWearable {
+                    name: "wearable".to_owned(),
+                    location: SceneIpfsLocation::ContentFile {
+                        hash: "wearable".to_owned(),
+                        file: "male.smart_wearable".to_owned(),
+                    },
+                },
+                realm_name: None,
+            },
+        );
         let (_, parcel_mesh, _) = preloaded_emote_of(&mut app, "parcel-scene", "Glide_Avatar");
         let (_, spawned_mesh, _) = preloaded_emote_of(&mut app, "spawned-portable", "Glide_Avatar");
+        let (_, wearable_mesh, _) =
+            preloaded_emote_of(&mut app, "wearable-sw-male", "Glide_Avatar");
 
         for _ in 0..6 {
             app.update();
@@ -467,6 +491,7 @@ mod tests {
         assert_eq!(props(&mut app), 0);
         assert!(!uploaded(&app, &parcel_mesh));
         assert!(!uploaded(&app, &spawned_mesh));
+        assert!(!uploaded(&app, &wearable_mesh));
     }
 
     #[test]

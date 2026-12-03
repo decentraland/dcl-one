@@ -28,10 +28,12 @@ than once. Check here before correcting something surprising.
   the world origin, at zero scale, with `NoFrustumCulling` and without its lights. The renderer
   asks for a mesh's pipelines only while a view draws it, so this moves the prop's pipeline
   compile from its first play to the preload; hiding or culling the copy would skip the
-  compile. Only startup portables are trusted with a copy at the origin: no scene can start
-  one. Any other scene's prop still compiles its pipelines on its first play. So do the hover
-  glow (the copy must not get `Highlight`, whose screen-space glow would show at the origin)
-  and a scene texture camera that shows avatars on a layer other than 0.
+  compile. Only a startup portable's glb gets a copy at the origin: a startup portable can
+  already draw in every view, and no parcel scene or scene-spawned portable can start one (a
+  super-user scene can, through `/spawn`). Any other scene's prop, a smart wearable's included,
+  still compiles its pipelines on its first play. So do the hover glow (the copy must not get
+  `Highlight`, whose screen-space glow would show at the origin) and a scene texture camera
+  that shows avatars on a layer other than 0.
 - **bevy 0.16 ignores `Changed<MeshTag>`** in GPU mesh extraction. A tag that changes on its own
   stays stale in the mesh uniform. After writing the tag, call `set_changed` on the `Mesh3d`
   so the entity re-extracts. The particle system does this every frame.
