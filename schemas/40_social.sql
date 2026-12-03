@@ -660,9 +660,14 @@ CREATE TABLE social.world_admission_reservations (
     room text NOT NULL,
     identity text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    source_key bytea NOT NULL DEFAULT ''::bytea,
+    redeemed_at timestamp with time zone,
     PRIMARY KEY (world_name, scenes, room, identity)
 );
 CREATE INDEX world_admission_reservations_scope_idx ON social.world_admission_reservations (world_name, scenes, expires_at);
+CREATE UNIQUE INDEX world_admission_reservations_grant_idx ON social.world_admission_reservations (grant_id);
 CREATE INDEX world_admission_reservations_expiry_idx ON social.world_admission_reservations (expires_at);
 
 -- Keep the latest edit cutoff even after successful enforcement: refreshed tokens can reconnect.

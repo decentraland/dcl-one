@@ -119,6 +119,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0106_explore_place_ranking_highlighted_image",
             "0107_explore_place_ingestion_notices",
             "0108_livekit_webhook_retry",
+            "0109_world_admission_redemption",
         ])
         .collect()
 }

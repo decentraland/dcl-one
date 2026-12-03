@@ -483,6 +483,20 @@ pub struct OccupancyParticipant {
     /// When the participant joined, in milliseconds (`joined_at_ms`, else
     /// `joined_at` seconds; or their camelCase spellings); 0 when LiveKit sent neither.
     pub joined_at_ms: i64,
+    pub world_admission_grant: Option<uuid::Uuid>,
+}
+
+/// Correlates a World player grant with a participant's room, identity and
+/// provider-reported session start. The participant can edit its attributes.
+pub const WORLD_ADMISSION_GRANT: &str = "dcl.worldAdmissionGrant";
+
+pub fn world_admission_grant(participant: &serde_json::Value) -> Option<uuid::Uuid> {
+    participant
+        .get("attributes")?
+        .get(WORLD_ADMISSION_GRANT)?
+        .as_str()?
+        .parse()
+        .ok()
 }
 
 /// A complete inventory preserves entries whose state cannot prove live authority.
@@ -566,9 +580,18 @@ fn recovery_participants(
                 identity,
                 sid,
                 joined_at_ms,
+                world_admission_grant: participant_active(value)
+                    .then(|| world_admission_grant(value))
+                    .flatten(),
             })
         })
         .collect()
+}
+
+fn participant_active(value: &serde_json::Value) -> bool {
+    value
+        .get("state")
+        .is_some_and(|state| state.as_str() == Some("ACTIVE") || state.as_i64() == Some(2))
 }
 
 fn participant_observations(
@@ -579,10 +602,7 @@ fn participant_observations(
         .into_iter()
         .zip(inventory(body, "participants")?)
         .map(|(participant, value)| {
-            if value
-                .get("state")
-                .is_some_and(|state| state.as_str() == Some("ACTIVE") || state.as_i64() == Some(2))
-            {
+            if participant_active(value) {
                 ParticipantObservation::Active(participant)
             } else {
                 ParticipantObservation::Unknown(participant)

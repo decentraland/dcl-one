@@ -244,26 +244,14 @@ pub async fn get_scene_adapter(
         .and_then(Value::as_str)
         .map(str::to_string);
     let token = if let Some(world) = resolved.realm.world() {
-        let issued_at = super::world_capacity::reserve(&state, world, true, &token)
+        super::world_capacity::mint(&state, world, true, token)
             .await
-            .map_err(|error| {
-                tracing::error!(%error, "world capacity unavailable");
-                ApiError::http(503, "World capacity unavailable")
-            })?
-            .ok_or_else(|| {
-                ApiError::http(
-                    503,
-                    format!(
-                        "World \"{}\" has reached its maximum capacity.",
-                        world.display()
-                    ),
-                )
-            })?;
-        token.to_jwt_at(issued_at)
+            .map_err(|error| error.scene_adapter_error(world.display()))?
     } else {
-        token.to_jwt()
-    }
-    .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?;
+        token
+            .to_jwt()
+            .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?
+    };
     // Capture the presenter's edit fence inline within 250 ms, then check
     // admin authority in the background. Failure skips this best-effort
     // promotion without refusing the join.

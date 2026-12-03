@@ -408,26 +408,48 @@ impl Presence {
         // over this read, and the next pass corrects the rest.
         self.observe_world(&rooms, started, true);
         self.partial.lock().take();
-        let mut current = self.state.lock();
-        if !Self::clean(&current, unknown, &generations) {
-            return Err(RecoveryFailure::Changed);
-        }
-        if current
-            .complete
-            .observed
-            .as_ref()
-            .is_some_and(|old| old.mono > observed.mono)
-        {
-            return Err(RecoveryFailure::Changed);
-        }
-        current.generations = generations;
-        current.admission.clear();
-        current.complete = Arc::new(Complete {
-            rooms,
-            refused,
-            observed: Some(observed),
-            unknown_generation: unknown,
-        });
+        let complete = {
+            let mut current = self.state.lock();
+            if !Self::clean(&current, unknown, &generations) {
+                return Err(RecoveryFailure::Changed);
+            }
+            if current
+                .complete
+                .observed
+                .as_ref()
+                .is_some_and(|old| old.mono > observed.mono)
+            {
+                return Err(RecoveryFailure::Changed);
+            }
+            current.generations = generations;
+            current.admission.clear();
+            let complete = Arc::new(Complete {
+                started: Some(started),
+                rooms,
+                refused,
+                observed: Some(observed),
+                unknown_generation: unknown,
+            });
+            current.complete = complete.clone();
+            complete
+        };
+        let grants = complete
+            .rooms
+            .iter()
+            .filter(|room| room.is_world && !room.legacy)
+            .flat_map(|room| {
+                room.participants.iter().filter_map(move |p| {
+                    Some((
+                        room.name.as_str(),
+                        p.identity.as_str(),
+                        p.world_admission_grant?,
+                        p.joined_at_ms,
+                    ))
+                })
+            })
+            .filter(|(_, _, _, joined)| *joined > 0)
+            .collect::<Vec<_>>();
+        crate::gatekeeper::admission::world_capacity::observe_inventory(&state.pool, &grants).await;
         Ok(())
     }
 
@@ -487,7 +509,7 @@ impl Presence {
             .waiters
             .try_acquire()
             .map_err(|_| RecoveryFailure::Budget)?;
-        tokio::time::timeout(OPERATION, async {
+        let (roster, recovered) = tokio::time::timeout(OPERATION, async {
             let _flight = self
                 .admission_flight
                 .acquire()
@@ -508,31 +530,37 @@ impl Presence {
                 }
             }
             if let Some(roster) = self.cached_admission(&scope) {
-                return Ok(roster);
+                return Ok((roster, false));
             }
             let Candidate {
                 rooms,
-                observed,
+                started,
                 unknown,
                 generations,
                 ..
             } = self.candidate(state, Some(&scope)).await?;
-            if !observed.fresh(ADMISSION_TTL) {
-                return Err(RecoveryFailure::Deadline);
-            }
             let count = rooms.iter().map(RecoveredRoom::count).sum();
             let rooms = if matches!(scope, Scope::Room(_)) {
                 Vec::new()
             } else {
                 rooms
             };
+            // Build the membership comparison outside the invalidation lock.
+            let complete = self.complete();
+            let members = ScopedMembers::from_rooms(&complete, rooms);
+            let (added_records, added_bytes) = members.retained();
+            let (mut records, mut membership_bytes) = (added_records, added_bytes);
+            for room in &complete.rooms {
+                membership_bytes += room.decoded_bytes();
+                records += room.participants.len();
+            }
             let mut current = self.state.lock();
-            if !Self::clean(&current, unknown, &generations) {
+            if !Arc::ptr_eq(&current.complete, &complete)
+                || !Self::clean(&current, unknown, &generations)
+            {
                 return Err(RecoveryFailure::Changed);
             }
-            current
-                .admission
-                .retain(|_, sample| sample.roster.observed.fresh(ADMISSION_TTL));
+            current.admission.retain(|_, sample| sample.roster.fresh());
             let additional = generations
                 .keys()
                 .filter(|k| !current.generations.contains_key(*k))
@@ -554,25 +582,11 @@ impl Presence {
                 return Err(RecoveryFailure::Budget);
             }
             // Every retained scoped roster shares one record/byte budget with the complete view.
-            let retained_rooms = current
-                .admission
-                .iter()
-                .filter(|(key, _)| *key != &scope)
-                .flat_map(|(_, sample)| match &sample.roster.members {
-                    AdmissionMembers::Scoped(rooms) => rooms.as_slice(),
-                    AdmissionMembers::Complete(_, _) => &[],
-                });
-            let mut membership_bytes = 0;
-            let mut records = 0;
-            for room in current
-                .complete
-                .rooms
-                .iter()
-                .chain(retained_rooms)
-                .chain(&rooms)
-            {
-                membership_bytes += room.decoded_bytes();
-                records += room.participants.len();
+            for (key, sample) in &current.admission {
+                if key != &scope {
+                    records += sample.membership_records;
+                    membership_bytes += sample.membership_bytes;
+                }
             }
             let cache_bytes: usize = current
                 .admission
@@ -597,24 +611,36 @@ impl Presence {
             {
                 return Err(RecoveryFailure::Budget);
             }
+            if started.elapsed() >= ADMISSION_TTL {
+                return Err(RecoveryFailure::Deadline);
+            }
             let roster = Arc::new(AdmissionRoster {
                 count,
-                members: AdmissionMembers::Scoped(rooms),
-                observed,
+                view: complete,
+                members: AdmissionMembers::Scoped(members),
+                started,
             });
             current.generations.extend(generations.clone());
             current.admission.insert(
                 scope,
                 AdmissionSample {
+                    membership_records: added_records,
+                    membership_bytes: added_bytes,
                     roster: roster.clone(),
                     unknown_generation: unknown,
                     generations,
                 },
             );
-            Ok(roster)
+            Ok((roster, true))
         })
         .await
-        .map_err(|_| RecoveryFailure::Deadline)?
+        .map_err(|_| RecoveryFailure::Deadline)??;
+        if recovered {
+            let grants = roster.redemptions().collect::<Vec<_>>();
+            crate::gatekeeper::admission::world_capacity::observe_inventory(&state.pool, &grants)
+                .await;
+        }
+        Ok(roster)
     }
 
     pub(crate) fn spawn_recovery(
