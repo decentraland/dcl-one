@@ -421,7 +421,6 @@ const mockSettings: Setting[] = [
   choice('HDR', 'graphics', ON_OFF, 1),
   choice('Bloom', 'graphics', ON_OFF, 1),
   choice('Avatar Outline', 'graphics', ON_OFF, 1),
-  level('Scene Distance', 'graphics', 100, 100, 20),
   level('Landscape Distance', 'graphics', 7000, 7000, 1000, 0.5),
   choice('Sun Shadows', 'graphics', ON_OFF, 1),
   choice('Sun Lens Flare', 'graphics', ON_OFF, 1),
@@ -1019,6 +1018,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         case 'kickPlayer':
           pushVoice({ participants: voice.participants.filter((p) => p.address !== action.address) })
           break
+        case 'muteSpeaker':
+          pushVoice({ participants: voice.participants.map((p) => (p.address === action.address ? { ...p, isMuted: action.muted } : p)) })
+          break
         case 'setMic':
           pushVoice({ micEnabled: action.enabled && voice.localSpeaker })
           break
@@ -1110,6 +1112,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (new URLSearchParams(location.search).get('worldpw') === '1') {
       setTimeout(() => reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth' }), 3000)
     }
+    // ?mockshop=names (or =overview) → a scene asks to open the Shop on that section, as openExplorerUi
+    // with EU_SHOP_NAMES or EU_SHOP does: the Shop opens on it where the host has the in-world Shop.
+    const shopAsk = new URLSearchParams(location.search).get('mockshop')
+    if (shopAsk === 'names' || shopAsk === 'overview') {
+      setTimeout(() => reply({ kind: 'shopRequest', id: 1, section: shopAsk }), 3000)
+    }
     // ?textures=1 → a scene preview's texture import: progress, then the Reload offer (the toast).
     if (new URLSearchParams(location.search).get('textures') === '1') {
       const total = 6
@@ -1173,7 +1181,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     await wait(o.latency)
 
     if (msg.kind === 'getConnectivity' || msg.kind === 'retryConnectivity') {
-      reply({ kind: 'connectivity', state: { connectionLost: false, probing: false, everConnected: playerSpawned, suppressed: !playerSpawned, rooms: [] } })
+      // ?mockconnectivity=session-ended: Session Ended. =not-connected: avatars (Pulse) and the realm
+      // room still not connected after their grace, in the Multiplayer status
+      const mock = new URLSearchParams(location.search).get('mockconnectivity')
+      reply({ kind: 'connectivity', state: {
+        connectionLost: false, probing: false, everConnected: playerSpawned, suppressed: !playerSpawned,
+        sessionEnded: mock === 'session-ended',
+        rooms: mock === 'not-connected'
+          ? [{ scope: 'pulse', state: 'not_connected', retryAt: null }, { scope: 'realm', state: 'not_connected', retryAt: null }]
+          : []
+      } })
       if (msg.kind === 'retryConnectivity') reply({ kind: 'connectivityRetry', requestId: msg.requestId })
       return
     }
@@ -1505,7 +1522,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'previewFocus') return
     // No engine in mock mode — the Shop's stage, emote try-on, turning and zoom have no avatar to show on.
-    if (msg.kind === 'previewStage' || msg.kind === 'previewEmote' || msg.kind === 'previewRotate' || msg.kind === 'previewZoom') return
+    if (msg.kind === 'previewStage' || msg.kind === 'previewEmote' || msg.kind === 'previewRotate' || msg.kind === 'previewZoom' || msg.kind === 'previewScroll' || msg.kind === 'previewPan') return
     if (msg.kind === 'previewAvatar') {
       // No engine in mock mode — avatar preview has nothing to render.
       return
@@ -1534,7 +1551,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     // no engine to apply the decision in, and no editor in mock mode
-    if (msg.kind === 'itemPurchaseState' || msg.kind === 'permissionResolve' || msg.kind === 'permissionRule' || msg.kind === 'resetPermissions' || msg.kind === 'editorScene') return
+    if (msg.kind === 'itemPurchaseState' || msg.kind === 'shopRequestRefused' || msg.kind === 'permissionResolve' || msg.kind === 'permissionRule' || msg.kind === 'resetPermissions' || msg.kind === 'editorScene') return
     if (msg.kind === 'getPermissionRules') {
       reply({
         kind: 'permissionRules',
@@ -1913,6 +1930,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             { id: 'n8', type: 'social_service_friendship_request', read: false, timestamp: new Date(Date.now() - 1000).toISOString(), metadata: { sender: { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado' } } },
             // Opens the reward popup as well as its toast.
             { id: 'n9', type: 'reward_in_progress', read: false, timestamp: new Date(Date.now() - 2000).toISOString(), metadata: { title: 'New item unlocked', description: 'Your reward is being processed', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic', tokenCategory: 'hat' } },
+            // Opens the gift-received popup as well as its toast; with no token uri its item reads Unknown Item.
+            { id: 'n11', type: 'transfer_received', read: false, timestamp: new Date(Date.now() - 2500).toISOString(), metadata: { senderAddress: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4' } },
             // Its row and its toast open the Backpack.
             { id: 'n10', type: 'reward_assignment', read: false, timestamp: new Date(Date.now() - 3000).toISOString(), metadata: { title: 'New item received', description: 'Mock Reward Hat is in your Backpack', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic' } }
           ]
