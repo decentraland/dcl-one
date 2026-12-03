@@ -2142,11 +2142,15 @@ the collections under review from the node's own database
 (`services/catalyst/builder/src/onchain.rs`). It reads, never writes,
 `shop.collections` (`network`, `contract_address`, `name`, `creator`,
 `items_count`, `is_completed`, `is_approved`, `created_at`, `reviewed_at`)
-and, through `chain_index::curations`, `shop.collection_event`,
-`shop.collection_event_tx` and the `collections` cursor of
-`shop.chain_cursor` ("Committee curations"). Changing a column it reads
-updates this section and root `AGENTS.md`'s builder paragraph in the same
-change.
+and, through `chain_index::curations` ("Committee curations"),
+`shop.collection_event` (`network`, `block_number`, `log_index`,
+`contract_address`, `block_time`, `kind`, `item_id`, `flag`,
+`content_hash`, `metadata`), `shop.collection_event_tx` (`network`,
+`block_number`, `log_index`, `tx_hash`, `curator`, `resolved`, `strict`)
+and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
+`chain_id`, for the chain that read is bound to; the readiness columns are
+"Builder chain state workload"'s). Changing a column it reads updates this
+section and root `AGENTS.md`'s builder paragraph in the same change.
 
 One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
 source's readiness and published fold, the catalogue's rows and their
@@ -2158,10 +2162,19 @@ Invariants:
 - The queue is listed only while the collections index serves the catalogue
   for the builder's chain, by the shared readiness rule's `Describe`
   verdict (`chain_state::index_fold`, the rule of "Builder chain state
-  workload"). While the collections mirror serves it, while the index has
-  no current publication, or when the read fails, the route answers
-  `collections: null` with the committee still listed, never an empty
-  queue: Sites reads that committee to grant the Creator Hub curator seat.
+  workload"). `Describe` bounds no publication's age — that bound is for a
+  price or a write — so a publication hours old still lists the queue.
+  What answers `collections: null` with the committee still listed, never
+  an empty queue, is the collections mirror serving the catalogue instead,
+  an index that cannot describe it (no cursor, bound to another chain,
+  quarantined, recovering from a divergence, its history not walked whole,
+  no published fold, or the catalogue not standing at that fold), and a
+  failed read, which the node logs. Sites reads that committee to grant the
+  Creator Hub curator seat.
+- The queue's own chain check (`chain_index::curations`' `walked`) reads
+  the same cursor row in that same snapshot, so it can only refuse a chain
+  the readiness verdict has already refused; its refusal takes the failed
+  read's path.
 - The rows are the catalogue's `network = 'matic' AND is_completed AND NOT
   is_approved`, newest `created_at` first, ties by `contract_address`
   (`COLLATE "C"`), at most 1,000 (`onchain::MAX_REVIEW_ROWS`). Ethereum
@@ -2171,16 +2184,26 @@ Invariants:
   same snapshot: a curation the walk has read past the fold is not
   answered. A collection whose curations are not all settled is listed
   without one, like a collection no committee transaction ever curated, and
-  the node logs it. The queue never drops a row because its curations are
-  unknown.
+  one warning per request names how many. The queue never drops a row
+  because its curations are unknown.
+- The repair of pre-upgrade curation history ("Committee curations") is not
+  a precondition of the queue, because it is settled collection by
+  collection: each of a row-less candidate, an unresolved row and a row
+  resolved before the strict rule leaves its own collection unknown, so a
+  repair still running costs that collection its curation and never names a
+  curator or a verdict the repair has not proven.
 - Every row says `status: under_review` and `is_approved: false`, which the
   filter already decides, and `type: standard`.
 
-No index is added for the queue. The listing is a scan of `shop.collections`
-filtered to the review backlog and sorted by `created_at`, read by a handful
-of curators behind the admin token or a `BUILDER_ADMIN_ADDRESSES` signature;
-the curations read dominates it, and on a production-shaped history it reads
-the queue's few hundred collections in a few milliseconds.
+No index is added for the queue. None of `shop.collections`' indexes — the
+primary key on `(network, contract_address)`, `collections_approved_name_idx`
+and `collections_creator_idx` — serves the review backlog's filter and its
+`created_at` sort, so the listing is a sequential scan with a top-N heapsort
+under its `LIMIT 1,000`. It is read by a handful of curators behind the admin
+token or a `BUILDER_ADMIN_ADDRESSES` signature, which does not earn an index
+on a shop table, and the curations read dominates the request. Neither has
+been measured on a production-shaped catalogue; that measurement is the
+follow-up if curator-facing latency turns out to matter.
 
 ## Builder collection listings workload
 
@@ -8952,7 +8975,10 @@ The posture derives the rest from the effective ownership list:
   on this node, not a subgraph: where that index does not serve the Polygon
   catalogue, `GET /v1/collections/curation` still answers its committee,
   which Sites reads for the Creator Hub curator seat, with `collections:
-  null` instead of the queue. It never answers partial or empty data.
+  null` instead of the queue. It never answers partial or empty data. A node
+  whose Polygon catalogue a mirror still serves — one keeping both mirrors,
+  or one with a replay start or stop block on `matic` — has no queue until
+  the index owns `matic` there.
 - `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
   LAND and DCL NAMEs from its own indexes.
 
