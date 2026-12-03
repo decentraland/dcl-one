@@ -2,18 +2,18 @@
 
 Status: Accepted
 
-Date: 2026-12-02
+Date: 2026-12-03
 
 ## Decision
 
-A callee with an open private-voice subscription can receive an unanswered call after a broker interruption. Each serving replica reconciles its own subscribed wallets against the pending calls in PostgreSQL while its NATS subscription is ready. This also covers a failure confined to the publishing replica. The recipient may hear the ring before the publisher reconnects. A recipient whose subscription closes during a lookup discards that result.
+A short broker interruption can hide a private call from a recipient whose Social socket stays open. When a replica regains its established Social subscription, it checks its local subscribers for pending calls and sends one catch-up hint on the existing Social subject. Peers receiving that hint check their own subscribers. This covers a caller's replica reconnecting while the recipient's link stayed up. Replicas coalesce concurrent hints.
 
-RPC and JSON deliver the original call ID and caller through their existing requested update. The replica confirms each requested ring against PostgreSQL at delivery, including a live request received before the first reconciliation pass. An ended, rejected, accepted or expired call stays silent. The ordinary call lifetime bounds recovery, including when a slow client leaves a candidate queued. Each live private subscription can receive its own ring.
+RPC and JSON deliver the original call ID and caller. Live delivery uses the ordinary socket path. A recovered ring checks the recipient, pending state and configured lifetime in PostgreSQL at transport handoff. An answered, rejected, ended or expired call is ineligible for recovery. Each open private subscription suppresses duplicate requests in its queue and remembers its 16 most recent delivered or terminal call IDs. Explorer's incoming-call lookup on socket reconnect also checks the configured lifetime.
 
-The existing NATS fanout carries other Social mutations with transient, at-most-once delivery. A broker outage after initial readiness leaves sockets open. Recovery reads pending call identity and age. Only the normal acceptance path issues private-call credentials.
+After the recipient answers, the caller receives its room credentials in the existing accepted update and the recipient receives theirs in the RPC response. The catch-up hint carries no credentials. Broker outages after initial readiness leave sockets open.
 
 ## Consequences
 
-Each serving replica shares a bounded portion of its existing SQL pool between reading pages of local private subscriptions and confirming individual requests. A busy or unavailable database defers the ring for another pass. A subscription holds at most one candidate while it waits for its writer. Single-process service with the broker disabled keeps direct local delivery. A longer outage, unavailable database or backpressure can exhaust the remaining call lifetime. A disconnected callee still uses the existing incoming-call lookup when the Social client reconnects.
+Idle subscriptions generate no polling queries. A pending catch-up can wait for local subscription readiness within the call lifetime. Its database work shares a bounded portion of the existing SQL pool. Older replicas ignore the new hint during a rolling upgrade. A missed hint, a busy database, a slow socket or another disconnect can leave a call unanswered until expiry. The caller can hang up and redial. Delivery of a later acceptance still requires the caller's connection.
 
 See the [private voice workload](../../DATABASE.md#private-voice-pending-and-media-workload) for the read and delivery bounds.

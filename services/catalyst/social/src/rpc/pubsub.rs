@@ -66,7 +66,7 @@ pub enum SocialEvent {
     TopologyFriendConnectivity(FriendConnectivityUpdate, u64),
     Block(BlockUpdate),
     PrivateVoice(PrivateVoiceChatUpdate),
-    /// A brokered request awaiting final confirmation for one private subscription.
+    /// A recovered request awaiting the writer's pending-call check for this subscription.
     PendingPrivateRing(PrivateVoiceChatUpdate, Arc<RingClaim>),
     CommunityVoice(CommunityVoiceChatUpdate),
     CommunityMember(CommunityMemberConnectivityUpdate),

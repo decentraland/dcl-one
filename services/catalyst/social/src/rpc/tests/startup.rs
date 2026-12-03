@@ -3,7 +3,7 @@ use super::*;
 use crate::comms::gatekeeper::bus::{
     DisabledBus, InProcessBus, NatsBus, NatsHandler, NatsSubscription, PublishOutcome, RequestError,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 struct DelayedBus {
@@ -11,6 +11,11 @@ struct DelayedBus {
     ready: Arc<AtomicBool>,
     connected: AtomicBool,
     subscribed: AtomicBool,
+    restored: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
+    was_ready: AtomicBool,
+    disconnected_publishes: AtomicUsize,
+    ready_checks: AtomicUsize,
+    unready_checks: AtomicUsize,
 }
 impl DelayedBus {
     fn new(inner: Arc<InProcessBus>, ready: bool) -> Self {
@@ -19,11 +24,23 @@ impl DelayedBus {
             ready: Arc::new(AtomicBool::new(ready)),
             connected: AtomicBool::new(ready),
             subscribed: AtomicBool::new(false),
+            restored: Default::default(),
+            was_ready: AtomicBool::new(ready),
+            disconnected_publishes: AtomicUsize::new(0),
+            ready_checks: AtomicUsize::new(0),
+            unready_checks: AtomicUsize::new(0),
         }
     }
     fn set_link(&self, ready: bool) {
         self.connected.store(ready, Ordering::Release);
-        self.ready.store(ready, Ordering::Release);
+        let previous = self.ready.swap(ready, Ordering::AcqRel);
+        if ready
+            && !previous
+            && self.was_ready.swap(true, Ordering::AcqRel)
+            && let Some(restored) = self.restored.get()
+        {
+            restored.notify_one();
+        }
     }
 }
 #[async_trait::async_trait]
@@ -39,7 +56,13 @@ impl NatsBus for DelayedBus {
             self.subscribed.load(Ordering::Acquire),
             "readiness must be observed after Social registration"
         );
-        self.ready.load(Ordering::Acquire)
+        let ready = self.ready.load(Ordering::Acquire);
+        if ready {
+            self.ready_checks.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.unready_checks.fetch_add(1, Ordering::SeqCst);
+        }
+        ready
     }
     fn connect(&self) {}
     fn subscribe(
@@ -62,10 +85,23 @@ impl NatsBus for DelayedBus {
         self.subscribed.store(true, Ordering::Release);
         sub
     }
+    fn subscribe_with_restore(
+        &self,
+        subject: &str,
+        queue: Option<&str>,
+        handler: NatsHandler,
+        restored: Arc<tokio::sync::Notify>,
+    ) -> NatsSubscription {
+        self.restored
+            .set(restored)
+            .expect("one Social registration");
+        self.subscribe(subject, queue, handler)
+    }
     async fn publish(&self, subject: &str, payload: Vec<u8>) -> PublishOutcome {
         if self.ready.load(Ordering::Acquire) {
             self.inner.publish(subject, payload).await
         } else {
+            self.disconnected_publishes.fetch_add(1, Ordering::SeqCst);
             PublishOutcome::NoConnection
         }
     }
@@ -272,6 +308,7 @@ async fn both_upgrades_wait_for_initial_social_subscription_without_slots_or_aut
 
 #[tokio::test]
 async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss() {
+    use crate::rpc::service::ops;
     let Some(database) = crate::db::scratch::OwnedDatabase::new(
         "ring_recovery",
         crate::db::scratch::Schema::Full,
@@ -319,24 +356,11 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
     let origin = spawn_server(Some(database.pool.clone()), 5).await;
     let publisher = Arc::new(DelayedBus::new(broker.clone(), true));
     origin.state.start_fanout(&origin.jobs, publisher.clone());
+    assert!(crate::shared::test_wait::until(async || origin.state.initial_fanout_ready()).await);
     let start = async || {
-        let response = SocialServiceImpl
-            .start_private_voice_chat(
-                StartPrivateVoiceChatPayload {
-                    callee: Some(User {
-                        address: me.clone(),
-                    }),
-                },
-                procedure_ctx(&origin.state.ctx, &caller, 101),
-            )
+        ops::start_private_voice_chat(&origin.state.ctx, &caller, &me)
             .await
             .unwrap()
-            .response
-            .unwrap();
-        let start_private_voice_chat_response::Response::Ok(ok) = response else {
-            panic!("call refused: {response:?}")
-        };
-        ok.call_id
     };
     let id = start().await;
     assert!(
@@ -368,12 +392,14 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
         event["data"],
         serde_json::json!({"status":"requested","callId":id,"callerAddress":caller})
     );
-    // A delayed live hint, and a second pass over that row, must both stay quiet.
+    // Neither a delayed live hint nor another reconnect may ring the same socket twice.
     server
         .state
         .ctx
         .pubsub()
         .publish_local(&me, SocialEvent::PrivateVoice(ring));
+    bus.set_link(false);
+    bus.set_link(true);
     assert!(
         tokio::time::timeout(Duration::from_millis(1200), rpc.next())
             .await
@@ -382,38 +408,217 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
 
     // The second call loses only its publishing link. Both recipient sockets stay open.
     publisher.set_link(false);
-    let finish = async |id: &str| {
-        let response = SocialServiceImpl
-            .end_private_voice_chat(
-                EndPrivateVoiceChatPayload { call_id: id.into() },
-                procedure_ctx(&origin.state.ctx, &caller, 102),
-            )
+    let finish = async |id| {
+        ops::end_private_voice_chat(&origin.state.ctx, &caller, id)
             .await
             .unwrap()
-            .response
-            .unwrap();
-        assert!(matches!(
-            response,
-            end_private_voice_chat_response::Response::Ok(_)
-        ));
     };
-    finish(&id).await;
+    finish(id).await;
     let next = start().await;
+    // Both the end and the new request failed publication while the receiver stayed ready.
+    assert!(
+        crate::shared::test_wait::until(async || publisher
+            .disconnected_publishes
+            .load(Ordering::SeqCst)
+            >= 2)
+        .await
+    );
+    assert!(bus.is_ready());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(2250), rpc.next())
+            .await
+            .is_err(),
+        "a healthy recipient rang before the publishing replica reconnected"
+    );
+    publisher.set_link(true);
     let ring = tokio::time::timeout(Duration::from_secs(6), rpc.next())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(ring.call_id, next);
+    assert_eq!(ring.call_id, next.to_string());
     let WsMessage::Text(event) = next_message(&mut json).await else {
         panic!("second JSON ring")
     };
     let event: serde_json::Value = serde_json::from_str(&event).unwrap();
-    assert_eq!(event["data"]["callId"], next);
-    finish(&next).await;
+    assert_eq!(
+        event["data"],
+        serde_json::json!({"status":"requested","callId":next,"callerAddress":caller})
+    );
+    finish(next).await;
     json.close(None).await.unwrap();
     drop((rpc, social, _client));
     origin.jobs.shutdown(Duration::from_secs(2)).await;
     server.jobs.shutdown(Duration::from_secs(2)).await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_restored_social_link_keeps_its_hint_and_page_across_readiness_changes() {
+    let Some(database) =
+        crate::db::scratch::OwnedDatabase::new("ring_refence", crate::db::scratch::Schema::Full, 4)
+            .await
+    else {
+        return;
+    };
+    let jobs = Jobs::new();
+    let publisher = super::fanout::replica(&database.pool);
+    let recipient = super::fanout::replica(&database.pool);
+    let broker = Arc::new(InProcessBus::default());
+    let publisher_link = Arc::new(DelayedBus::new(broker.clone(), true));
+    let recipient_link = Arc::new(DelayedBus::new(broker.clone(), true));
+    publisher.start_fanout(&jobs, publisher_link.clone());
+    recipient.start_fanout(&jobs, recipient_link.clone());
+    assert!(
+        crate::shared::test_wait::until(
+            async || publisher.initial_fanout_ready() && recipient.initial_fanout_ready()
+        )
+        .await
+    );
+
+    let callee = addr("refence-callee");
+    let mut stream = recipient
+        .ctx
+        .pubsub()
+        .subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,$2,$3)",
+    )
+    .bind(id)
+    .bind(addr("refence-caller"))
+    .bind(&callee)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let budget = recipient.ctx.pubsub().ring_budget().unwrap();
+    let held = budget
+        .acquire_many(budget.available_permits() as u32)
+        .await
+        .unwrap();
+    let before = recipient_link.ready_checks.load(Ordering::SeqCst);
+    publisher_link.set_link(false);
+    publisher_link.set_link(true);
+    // This subscription revision invalidates readiness after the transport has
+    // signalled restoration. Completing the revision emits no second signal.
+    publisher_link.ready.store(false, Ordering::Release);
+    assert!(
+        crate::shared::test_wait::until(async || publisher_link
+            .unready_checks
+            .load(Ordering::SeqCst)
+            != 0)
+        .await
+    );
+    publisher_link.ready.store(true, Ordering::Release);
+    assert!(
+        crate::shared::test_wait::until(async || recipient_link
+            .ready_checks
+            .load(Ordering::SeqCst)
+            > before)
+        .await,
+        "peer missed the restored publisher's hint"
+    );
+    // Now invalidate the recipient's readiness during the SQL page itself.
+    recipient_link.ready.store(false, Ordering::Release);
+    drop(held);
+    assert!(
+        crate::shared::test_wait::until(async || recipient_link
+            .unready_checks
+            .load(Ordering::SeqCst)
+            != 0)
+        .await
+    );
+    recipient_link.ready.store(true, Ordering::Release);
+    let event = tokio::time::timeout(Duration::from_secs(3), stream.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&*event, SocialEvent::PendingPrivateRing(ring, _) if ring.call_id == id.to_string())
+    );
+    assert_eq!(broker.published().len(), 1);
+    jobs.shutdown(Duration::from_secs(2)).await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn reconnect_only_recovers_current_unanswered_calls() {
+    use crate::rpc::service::ops;
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "ring_terminal",
+        crate::db::scratch::Schema::Full,
+        6,
+    )
+    .await
+    else {
+        return;
+    };
+    let jobs = Jobs::new();
+    let origin = super::fanout::replica(&database.pool);
+    let receiver = super::fanout::replica(&database.pool);
+    let broker = Arc::new(InProcessBus::default());
+    let link = Arc::new(DelayedBus::new(broker.clone(), true));
+    origin.start_fanout(&jobs, broker.clone());
+    receiver.start_fanout(&jobs, link.clone());
+    assert!(
+        crate::shared::test_wait::until(
+            async || origin.initial_fanout_ready() && receiver.initial_fanout_ready()
+        )
+        .await
+    );
+    link.set_link(false);
+    let mut silent = Vec::new();
+    for terminal in ["expired", "ended", "accepted", "rejected"] {
+        let caller = addr("caller");
+        let callee = addr(terminal);
+        let stream = receiver
+            .ctx
+            .pubsub()
+            .subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
+        let id = ops::start_private_voice_chat(&origin.ctx, &caller, &callee)
+            .await
+            .unwrap();
+        match terminal {
+            "expired" => backdate(origin.ctx.db(), id, EXPIRATION_MS + 1000).await,
+            "ended" => ops::end_private_voice_chat(&origin.ctx, &caller, id)
+                .await
+                .unwrap(),
+            "accepted" => {
+                ops::accept_private_voice_chat(&origin.ctx, &callee, id)
+                    .await
+                    .unwrap();
+            }
+            "rejected" => ops::reject_private_voice_chat(&origin.ctx, &callee, id)
+                .await
+                .unwrap(),
+            _ => unreachable!(),
+        }
+        silent.push((terminal, stream));
+    }
+
+    // The last subscription in the same page still has a pending call. Its ring
+    // establishes that the reconnect inspected the preceding subscriptions.
+    let callee = addr("pending");
+    let mut pending = receiver
+        .ctx
+        .pubsub()
+        .subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
+    let id = ops::start_private_voice_chat(&origin.ctx, &addr("caller"), &callee)
+        .await
+        .unwrap();
+    // The five starts plus three terminal updates have all passed the disconnected receiver.
+    assert!(crate::shared::test_wait::until(async || broker.published().len() == 8).await);
+    link.set_link(true);
+    let ring = tokio::time::timeout(Duration::from_secs(5), pending.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&*ring, SocialEvent::PendingPrivateRing(update, _) if update.call_id == id.to_string())
+    );
+    for (terminal, stream) in silent {
+        assert_eq!(stream.len(), 0, "reconnect replayed an {terminal} call");
+    }
+    jobs.shutdown(Duration::from_secs(2)).await;
     database.drop().await;
 }
 
@@ -467,79 +672,46 @@ async fn closing_a_real_socket_with_a_withheld_ack_releases_its_staged_ring() {
 }
 
 #[tokio::test]
-async fn the_first_live_broker_ring_is_guarded_before_any_repair() {
-    let Some(database) =
-        crate::db::scratch::OwnedDatabase::new("first_ring", crate::db::scratch::Schema::Full, 4)
-            .await
-    else {
-        return;
-    };
-    let server = spawn_server(Some(database.pool.clone()), 5).await;
+async fn a_healthy_live_ring_reaches_the_private_stream_without_a_recovery_read() {
+    // Every SQL acquire fails on this server. Only a reconnect candidate needs a row.
+    let server = spawn_server(None, 5).await;
     let bus = Arc::new(InProcessBus::default());
-    bus.set_connected(true);
-    server.state.start_fanout(&server.jobs, bus);
-    let ctx = &server.state.ctx;
+    server.state.start_fanout(&server.jobs, bus.clone());
+    let pubsub = server.state.ctx.pubsub();
     let callee = addr("first-live");
-    let caller = addr("live-caller");
-    let mut stream = ctx
-        .pubsub()
-        .subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
-    let subscribers =
-        ctx.pubsub()
-            .private_subscription_page(0, ctx.pubsub().last_private_subscription(), 256);
-    let request = |id: Uuid| PrivateVoiceChatUpdate {
+    let mut stream = pubsub.subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
+    let subscriptions =
+        pubsub.private_subscription_page(0, pubsub.last_private_subscription(), 256);
+    let request = PrivateVoiceChatUpdate {
         status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
-        call_id: id.to_string(),
+        call_id: Uuid::new_v4().to_string(),
         caller: Some(User {
-            address: caller.clone(),
+            address: addr("live-caller"),
         }),
         ..Default::default()
     };
-    let current_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,$2,$3)",
-    )
-    .bind(current_id)
-    .bind(&caller)
-    .bind(&callee)
-    .execute(&database.pool)
-    .await
-    .unwrap();
-    let current = request(current_id);
-    ctx.pubsub()
-        .publish_local(&callee, SocialEvent::PrivateVoice(current.clone()));
-    let event = stream.recv().await.unwrap();
-    let SocialEvent::PendingPrivateRing(update, claim) = &*event else {
-        panic!("first live ring bypassed its handoff check")
-    };
-    assert!(
-        crate::rpc::private_rings::delivery_guard(ctx, &callee, update, claim)()
-            .await
+    let envelope =
+        crate::rpc::fanout::Event::target(&callee, &SocialEvent::PrivateVoice(request.clone()))
             .unwrap()
+            .encode(Uuid::new_v4())
+            .unwrap();
+    assert_eq!(
+        bus.publish(crate::comms::protocol::bus::SOCIAL_EVENTS_SUBJECT, envelope)
+            .await,
+        PublishOutcome::Submitted
     );
-    drop(event);
-    let ended = request(Uuid::new_v4());
-    ctx.pubsub()
-        .publish_local(&callee, SocialEvent::PrivateVoice(ended));
-    let event = stream.recv().await.unwrap();
-    let SocialEvent::PendingPrivateRing(update, claim) = &*event else {
-        panic!("late live ring unguarded")
-    };
-    assert!(
-        !crate::rpc::private_rings::delivery_guard(ctx, &callee, update, claim)()
-            .await
-            .unwrap()
-    );
-    drop(event);
-    subscribers[0].1.recover(&current);
+    let observed = tokio::time::timeout(Duration::from_secs(2), stream.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&*observed, SocialEvent::PrivateVoice(update) if update == &request));
+    subscriptions[0].1.recover(&request);
     assert_eq!(
         stream.len(),
         0,
-        "ended predecessor must not displace the delivered current call"
+        "an already delivered request must not ring twice"
     );
-    drop(stream);
     server.jobs.shutdown(Duration::from_secs(2)).await;
-    database.drop().await;
 }
 
 #[tokio::test]

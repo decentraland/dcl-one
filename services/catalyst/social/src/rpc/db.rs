@@ -947,12 +947,17 @@ impl Db {
     pub async fn incoming_private_voice_chat(
         &self,
         callee: &str,
+        expiration_ms: i64,
     ) -> Result<Option<PrivateVoiceChatRow>, DbError> {
         let row = sqlx::query(
-            "SELECT id, caller_address, callee_address FROM social.private_voice_chats \
-             WHERE callee_address = $1 AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id) ORDER BY created_at DESC LIMIT 1",
+            "SELECT id, caller_address, callee_address FROM social.private_voice_chats c
+             WHERE callee_address = $1
+               AND EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
+               AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = c.id)
+             ORDER BY created_at DESC, id LIMIT 1",
         )
         .bind(callee.to_lowercase())
+        .bind(expiration_ms)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(voice_row))

@@ -736,7 +736,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/pubsub/queue.rs",
-          "line": 197,
+          "line": 270,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [
@@ -1034,7 +1034,7 @@
       "candidate": [
         {
           "path": "services/catalyst/social/src/rpc/pubsub/queue.rs",
-          "line": 187,
+          "line": 260,
           "kind": "counter",
           "scope": "production_file_inline_test_possible",
           "labels": [

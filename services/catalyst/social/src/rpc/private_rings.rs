@@ -6,39 +6,45 @@ use crate::comms::gatekeeper::bus::NatsBus;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 const PAGE: usize = 256;
 const PAGE_DELAY: Duration = Duration::from_millis(25);
-const PASS_DELAY: Duration = Duration::from_secs(1);
+pub(super) const CATCH_UP_COOLDOWN: Duration = Duration::from_secs(1);
 const SQL_DEADLINE: Duration = Duration::from_secs(1);
 
-pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus) {
+pub(super) fn recovery_window(ctx: &Context) -> Duration {
+    let lifetime_ms = ctx.voice_settings().private_voice_chat_expiration_ms;
+    Duration::from_millis(u64::try_from(lifetime_ms).unwrap_or_default())
+}
+
+pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus, catch_up: &Notify) {
     let Some(budget) = ctx.pubsub().ring_budget() else {
         return std::future::pending().await;
     };
-    let mut after = 0;
-    let mut through = 0;
-    let mut delay = PASS_DELAY;
     loop {
-        tokio::time::sleep(delay).await;
-        delay = PASS_DELAY;
-        if !bus.is_ready() {
-            continue;
-        }
-        if after == 0 {
-            through = ctx.pubsub().last_private_subscription();
-        }
+        catch_up.notified().await;
+        // A readiness revision can finish on the same connection without
+        // another restoration notice. Keep this pass for the call lifetime.
+        let _ = tokio::time::timeout(
+            recovery_window(ctx),
+            recover_subscriptions(ctx, bus, budget),
+        )
+        .await;
+        // A burst during a pass leaves at most one more pass waiting.
+        tokio::time::sleep(CATCH_UP_COOLDOWN).await;
+    }
+}
+
+async fn recover_subscriptions(ctx: &Context, bus: &dyn NatsBus, budget: &Semaphore) {
+    let through = ctx.pubsub().last_private_subscription();
+    let mut after = 0;
+    loop {
         let page = ctx.pubsub().private_subscription_page(after, through, PAGE);
-        if page.len() == PAGE && page[PAGE - 1].0 < through {
-            after = page[PAGE - 1].0;
-            delay = PAGE_DELAY;
-        } else {
-            after = 0;
-        }
-        if page.is_empty() {
-            continue;
-        }
+        let Some((last, _)) = page.last() else { return };
+        let next = (page.len() == PAGE && *last < through).then_some(*last);
+        super::fanout::wait_for_ready(bus).await;
         let addresses: Vec<_> = page.iter().map(|(_, sub)| sub.address.as_str()).collect();
         let query = sqlx::query_as::<_, (Uuid, String, String)>(
             "SELECT DISTINCT ON (callee_address) id, caller_address, callee_address
@@ -49,33 +55,41 @@ pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus) {
         ).bind(&addresses).bind(ctx.voice_settings().private_voice_chat_expiration_ms).fetch_all(ctx.db().pool());
         let read = async {
             let _slot = budget.acquire().await.expect("ring budget stays open");
-            query.await
+            if bus.is_ready() {
+                query.await.map(Some)
+            } else {
+                Ok(None)
+            }
         };
-        let Ok(Ok(calls)) = tokio::time::timeout(SQL_DEADLINE, read).await else {
-            continue;
-        };
-        if !bus.is_ready() {
+        let result = tokio::time::timeout(SQL_DEADLINE, read).await;
+        if matches!(result, Ok(Ok(None))) || !bus.is_ready() {
+            // Retry the same registration page after the ready fence returns.
             continue;
         }
-        let calls: HashMap<_, _> = calls
-            .into_iter()
-            .map(|(id, caller, callee)| {
-                (
-                    callee,
-                    PrivateVoiceChatUpdate {
-                        call_id: id.to_string(),
-                        caller: Some(User { address: caller }),
-                        status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect();
-        for (_, subscription) in page {
-            if let Some(update) = calls.get(&subscription.address) {
-                subscription.recover(update);
+        if let Ok(Ok(Some(calls))) = result {
+            let calls: HashMap<_, _> = calls
+                .into_iter()
+                .map(|(id, caller, callee)| {
+                    (
+                        callee,
+                        PrivateVoiceChatUpdate {
+                            call_id: id.to_string(),
+                            caller: Some(User { address: caller }),
+                            status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
+            for (_, subscription) in page {
+                if let Some(update) = calls.get(&subscription.address) {
+                    subscription.recover(update);
+                }
             }
         }
+        let Some(next) = next else { return };
+        after = next;
+        tokio::time::sleep(PAGE_DELAY).await;
     }
 }
 
@@ -110,6 +124,9 @@ async fn claim_pending(
     id: Uuid,
     claim: &RingClaim,
 ) -> sqlx::Result<bool> {
+    if !claim.is_current() {
+        return Ok(false);
+    }
     let Some(budget) = ctx.pubsub().ring_budget() else {
         return Ok(false);
     };

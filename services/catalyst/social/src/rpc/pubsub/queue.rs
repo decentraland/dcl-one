@@ -11,6 +11,9 @@ use std::{
 use tokio::sync::{Notify, broadcast::error::RecvError};
 
 pub(crate) const CAPACITY: usize = 1000;
+// In addition to requests still in the queue, remember the 16 most recent distinct
+// call IDs handed off or observed accepted, rejected, ended or expired on this stream.
+const RECENT_CALLS: usize = 16;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum StreamKind {
     All,
@@ -89,10 +92,47 @@ pub(crate) enum OverflowPolicy {
 pub(super) type Registry = dashmap::DashMap<String, Mutex<Vec<Weak<Queue>>>>;
 struct Pending {
     values: VecDeque<Arc<SocialEvent>>,
-    last_ring: Option<uuid::Uuid>,
+    recent_calls: VecDeque<uuid::Uuid>,
     candidate: Weak<RingClaim>,
+    candidate_superseded: bool,
     overflow: bool,
     closed: bool,
+}
+impl Pending {
+    fn remember_call(&mut self, id: uuid::Uuid) {
+        if let Some(position) = self.recent_calls.iter().position(|&call| call == id) {
+            self.recent_calls.remove(position);
+        } else if self.recent_calls.len() == RECENT_CALLS {
+            self.recent_calls.pop_front();
+        }
+        self.recent_calls.push_back(id);
+    }
+
+    fn seen_or_queued(&self, id: uuid::Uuid) -> bool {
+        self.recent_calls.contains(&id)
+            || self
+                .values
+                .iter()
+                .any(|event| live_ring_id(event) == Some(id))
+    }
+
+    fn may_deliver(&self, id: uuid::Uuid) -> bool {
+        !self.closed
+            && !self.overflow
+            && !self.candidate_superseded
+            && !self.recent_calls.contains(&id)
+    }
+}
+
+fn live_ring_id(event: &SocialEvent) -> Option<uuid::Uuid> {
+    match event {
+        SocialEvent::PrivateVoice(update)
+            if update.status == PrivateVoiceChatStatus::VoiceChatRequested as i32 =>
+        {
+            update.call_id.parse().ok()
+        }
+        _ => None,
+    }
 }
 pub(super) struct Queue {
     kind: StreamKind,
@@ -108,15 +148,21 @@ pub struct RingClaim {
     id: uuid::Uuid,
 }
 impl RingClaim {
+    pub(crate) fn is_current(&self) -> bool {
+        self.queue
+            .upgrade()
+            .is_some_and(|queue| queue.pending.lock().may_deliver(self.id))
+    }
+
     pub(crate) fn deliver(&self) -> bool {
         let Some(queue) = self.queue.upgrade() else {
             return false;
         };
         let mut pending = queue.pending.lock();
-        if pending.closed || pending.overflow || pending.last_ring == Some(self.id) {
+        if !pending.may_deliver(self.id) {
             return false;
         }
-        pending.last_ring = Some(self.id);
+        pending.remember_call(self.id);
         true
     }
 }
@@ -135,9 +181,31 @@ impl PrivateSubscription {
     }
 
     pub(crate) fn recover(&self, update: &PrivateVoiceChatUpdate) {
-        if let Some(queue) = self.queue.upgrade() {
-            queue.enqueue(&Arc::new(SocialEvent::PrivateVoice(update.clone())), true);
+        let Some(queue) = self.queue.upgrade() else {
+            return;
+        };
+        let Ok(id) = update.call_id.parse() else {
+            return;
+        };
+        let mut pending = queue.pending.lock();
+        if pending.closed
+            || pending.overflow
+            || pending.seen_or_queued(id)
+            || pending.candidate.strong_count() > 0
+        {
+            return;
         }
+        // The queue, generator and writer share one reservation per stream.
+        let claim = Arc::new(RingClaim {
+            id,
+            queue: self.queue.clone(),
+        });
+        pending.candidate = Arc::downgrade(&claim);
+        pending.candidate_superseded = false;
+        queue.enqueue(
+            &mut pending,
+            Arc::new(SocialEvent::PendingPrivateRing(update.clone(), claim)),
+        );
     }
 }
 
@@ -148,10 +216,7 @@ pub(super) struct PrivateStreams {
 }
 
 impl Queue {
-    pub(super) fn push(self: &Arc<Self>, event: &Arc<SocialEvent>) {
-        self.enqueue(event, false);
-    }
-    fn enqueue(self: &Arc<Self>, event: &Arc<SocialEvent>, recovered: bool) {
+    pub(super) fn push(&self, event: &Arc<SocialEvent>) {
         if !self.kind.matches(event) {
             return;
         }
@@ -159,27 +224,35 @@ impl Queue {
         if pending.closed || pending.overflow {
             return;
         }
-        let mut event = event.clone();
         if matches!(self.kind, StreamKind::PrivateVoice)
-            && (recovered || self.ring_budget.get().is_some())
-            && let SocialEvent::PrivateVoice(update) = &*event
-            && update.status == PrivateVoiceChatStatus::VoiceChatRequested as i32
+            && self.ring_budget.get().is_some()
+            && let SocialEvent::PrivateVoice(update) = &**event
+            && let Ok(id) = update.call_id.parse()
         {
-            let Ok(id) = update.call_id.parse() else {
-                return;
-            };
-            if pending.last_ring == Some(id) || pending.candidate.strong_count() > 0 {
+            let requested = update.status == PrivateVoiceChatStatus::VoiceChatRequested as i32;
+            if requested && pending.seen_or_queued(id) {
                 return;
             }
-            // One candidate can be in the queue, generator or socket writer.
-            // A later pass picks up the current call when that reservation drops.
-            let claim = Arc::new(RingClaim {
-                id,
-                queue: Arc::downgrade(self),
-            });
-            pending.candidate = Arc::downgrade(&claim);
-            event = Arc::new(SocialEvent::PendingPrivateRing(update.clone(), claim));
+            if pending
+                .candidate
+                .upgrade()
+                .is_some_and(|claim| claim.id == id)
+            {
+                // A live update supersedes the pending repair. A staged writer
+                // holds the reservation until it observes that change.
+                pending.candidate_superseded = true;
+                pending
+                    .values
+                    .retain(|value| !matches!(&**value, SocialEvent::PendingPrivateRing(..)));
+            }
+            if !requested {
+                pending.remember_call(id);
+            }
         }
+        self.enqueue(&mut pending, event.clone());
+    }
+
+    fn enqueue(&self, pending: &mut Pending, event: Arc<SocialEvent>) {
         if pending.values.len() == CAPACITY {
             dcl_metrics::counter!("social_subscription_queue_overflow").increment(1);
             match &self.policy {
@@ -226,6 +299,12 @@ impl StreamReceiver {
                     return Err(RecvError::Lagged(1));
                 }
                 if let Some(value) = pending.values.pop_front() {
+                    if self.private_registration.is_some()
+                        && self.queue.ring_budget.get().is_some()
+                        && let Some(id) = live_ring_id(&value)
+                    {
+                        pending.remember_call(id);
+                    }
                     return Ok(value);
                 }
                 if pending.closed {
@@ -311,8 +390,9 @@ impl PubSub {
             policy,
             pending: Mutex::new(Pending {
                 values: VecDeque::new(),
-                last_ring: None,
+                recent_calls: VecDeque::new(),
                 candidate: Weak::new(),
+                candidate_superseded: false,
                 overflow: false,
                 closed: false,
             }),
@@ -411,9 +491,7 @@ mod tests {
             .unwrap();
         drop(staged);
         for _ in 0..2000 {
-            let update = request(uuid::Uuid::new_v4());
-            page[0].1.recover(&update);
-            ps.publish_local("callee", SocialEvent::PrivateVoice(update));
+            page[0].1.recover(&request(uuid::Uuid::new_v4()));
         }
         assert_eq!(
             rx.len(),
@@ -421,7 +499,13 @@ mod tests {
             "the one candidate behind the stalled ACK owns the only slot"
         );
         assert!(weak.upgrade().is_some());
-        // Other statuses remain on the ordinary event path.
+        // A later call and its other statuses still use the ordinary queue.
+        let next = request(uuid::Uuid::new_v4());
+        ps.publish_local("callee", SocialEvent::PrivateVoice(next.clone()));
+        assert!(matches!(
+            &*rx.recv().await.unwrap(),
+            SocialEvent::PrivateVoice(update) if update == &next
+        ));
         ps.publish_local(
             "callee",
             SocialEvent::PrivateVoice(PrivateVoiceChatUpdate {
@@ -486,7 +570,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_live_ring_and_an_evicted_candidate_can_be_reconciled_per_stream() {
+    async fn an_evicted_recovery_can_be_offered_again_and_deduplicates_a_delayed_live_hint() {
         let ps = PubSub::new();
         ps.enable_ring_recovery(4);
         let mut rx = ps.subscribe_updates::<PrivateVoiceChatUpdate>("a");
@@ -515,23 +599,152 @@ mod tests {
         };
         assert!(old_claim.deliver());
         drop(event);
-        sub.recover(&next);
         ps.publish_local("a", SocialEvent::PrivateVoice(next.clone()));
-        let event = rx.recv().await.unwrap();
-        let SocialEvent::PendingPrivateRing(_, next_claim) = &*event else {
-            panic!("new call")
-        };
-        assert!(next_claim.deliver());
-        drop(event);
-        // A delayed older REQUESTED must go through the database check, and may
-        // not overwrite the delivered newer call before it passes that check.
-        ps.publish_local("a", SocialEvent::PrivateVoice(old));
+        sub.recover(&next);
         assert!(matches!(
             &*rx.recv().await.unwrap(),
-            SocialEvent::PendingPrivateRing(..)
+            SocialEvent::PrivateVoice(update) if update == &next
         ));
+        ps.publish_local("a", SocialEvent::PrivateVoice(old));
         sub.recover(&next);
         assert_eq!(rx.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn reordered_requests_do_not_ring_again_after_successive_calls() {
+        for recovered in [false, true] {
+            let ps = PubSub::new();
+            ps.enable_ring_recovery(4);
+            let mut rx = ps.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+            let page = ps.private_subscription_page(0, ps.last_private_subscription(), 1);
+            let sub = &page[0].1;
+            let first = request(uuid::Uuid::new_v4());
+            let second = request(uuid::Uuid::new_v4());
+            for ring in [&first, &second] {
+                if recovered {
+                    sub.recover(ring);
+                    assert!(matches!(&*rx.recv().await.unwrap(),
+                        SocialEvent::PendingPrivateRing(update, claim) if update == ring && claim.deliver()));
+                } else {
+                    ps.publish_local("callee", SocialEvent::PrivateVoice(ring.clone()));
+                    assert!(matches!(&*rx.recv().await.unwrap(),
+                        SocialEvent::PrivateVoice(update) if update == ring));
+                }
+            }
+            for ring in [&first, &second] {
+                ps.publish_local("callee", SocialEvent::PrivateVoice(ring.clone()));
+                sub.recover(ring);
+            }
+            assert_eq!(rx.len(), 0, "delayed requests duplicated delivered calls");
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_requests_stay_unique_and_recent_history_is_bounded_after_handoff() {
+        let ps = PubSub::new();
+        ps.enable_ring_recovery(4);
+        let mut rx = ps.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+        let calls: Vec<_> = (0..=RECENT_CALLS)
+            .map(|_| request(uuid::Uuid::new_v4()))
+            .collect();
+        for update in &calls {
+            ps.publish_local("callee", SocialEvent::PrivateVoice(update.clone()));
+        }
+        ps.publish_local("callee", SocialEvent::PrivateVoice(calls[0].clone()));
+        assert_eq!(rx.len(), calls.len());
+        for expected in &calls {
+            assert!(
+                matches!(&*rx.recv().await.unwrap(), SocialEvent::PrivateVoice(update) if update == expected)
+            );
+        }
+        for update in &calls[1..] {
+            ps.publish_local("callee", SocialEvent::PrivateVoice(update.clone()));
+        }
+        assert_eq!(rx.len(), 0);
+        assert_eq!(rx.queue.pending.lock().recent_calls.len(), RECENT_CALLS);
+    }
+
+    #[tokio::test]
+    async fn eviction_allows_an_unheard_request_again_unless_its_terminal_update_was_seen() {
+        let ps = PubSub::new();
+        ps.enable_ring_recovery(4);
+        let mut rx = ps.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+        let page = ps.private_subscription_page(0, ps.last_private_subscription(), 1);
+        let sub = &page[0].1;
+        let unheard = request(uuid::Uuid::new_v4());
+        ps.publish_local("callee", SocialEvent::PrivateVoice(unheard.clone()));
+        let mut finished = Vec::new();
+        for status in [
+            PrivateVoiceChatStatus::VoiceChatEnded,
+            PrivateVoiceChatStatus::VoiceChatRejected,
+            PrivateVoiceChatStatus::VoiceChatAccepted,
+            PrivateVoiceChatStatus::VoiceChatExpired,
+        ] {
+            let ring = request(uuid::Uuid::new_v4());
+            ps.publish_local("callee", SocialEvent::PrivateVoice(ring.clone()));
+            ps.publish_local(
+                "callee",
+                SocialEvent::PrivateVoice(PrivateVoiceChatUpdate {
+                    status: status as i32,
+                    ..ring.clone()
+                }),
+            );
+            finished.push(ring);
+        }
+        for _ in 0..CAPACITY {
+            ps.publish_local(
+                "callee",
+                SocialEvent::PrivateVoice(PrivateVoiceChatUpdate::default()),
+            );
+        }
+        for _ in 0..CAPACITY {
+            rx.recv().await.unwrap();
+        }
+        for ring in finished {
+            ps.publish_local("callee", SocialEvent::PrivateVoice(ring.clone()));
+            sub.recover(&ring);
+        }
+        assert_eq!(
+            rx.len(),
+            0,
+            "terminal calls stayed suppressed after eviction"
+        );
+        sub.recover(&unheard);
+        assert!(matches!(&*rx.recv().await.unwrap(),
+            SocialEvent::PendingPrivateRing(update, claim) if update == &unheard && claim.deliver()));
+    }
+
+    #[tokio::test]
+    async fn a_live_update_supersedes_a_matching_staged_recovery() {
+        let ps = PubSub::new();
+        ps.enable_ring_recovery(4);
+        let mut rx = ps.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+        let page = ps.private_subscription_page(0, ps.last_private_subscription(), 1);
+        for status in [
+            PrivateVoiceChatStatus::VoiceChatRequested,
+            PrivateVoiceChatStatus::VoiceChatEnded,
+        ] {
+            let ring = request(uuid::Uuid::new_v4());
+            page[0].1.recover(&ring);
+            let staged = rx.recv().await.unwrap();
+            let SocialEvent::PendingPrivateRing(_, claim) = &*staged else {
+                panic!("recovered ring");
+            };
+            let live = PrivateVoiceChatUpdate {
+                status: status as i32,
+                ..ring
+            };
+            ps.publish_local("callee", SocialEvent::PrivateVoice(live.clone()));
+            let next = request(uuid::Uuid::new_v4());
+            ps.publish_local("callee", SocialEvent::PrivateVoice(next.clone()));
+            assert!(!claim.deliver());
+            for expected in [live, next] {
+                assert!(matches!(
+                    &*rx.recv().await.unwrap(),
+                    SocialEvent::PrivateVoice(update) if update == &expected
+                ));
+            }
+        }
     }
 
     fn event(n: usize) -> SocialEvent {

@@ -518,13 +518,13 @@ transition, valid RPC and JSON WebSocket upgrade requests receive an empty HTTP
 ordinary fallback requests, and local mode remain available. The retained Social
 subscription and readiness poll run in the existing fanout job. Admission stays
 open through later outages. Bus publication remains transient and at most once.
-On a ready link, each replica also checks PostgreSQL for unanswered calls
-addressed to its open private-voice subscriptions. It checks every brokered
-requested ring at delivery, including live hints. Calls already ended,
-rejected, accepted or past their lifetime stay
-silent. Each subscription can receive its own requested update with the original
-call ID and caller. A publisher-only interruption can be repaired while the
-recipient stays connected. See the [private-ring decision](../../../../docs/adr/2026-12-02-pending-private-call-rings.md).
+When an established Social subscription reconnects, its replica checks for
+unanswered private calls and signals peers on the existing Social subject.
+Each receiving replica checks its own open private-voice subscriptions. Ordinary
+rings use the live socket path. At delivery, a recovered ring checks that the
+original call is still pending for this recipient and within its lifetime.
+The incoming-call lookup on socket reconnect also checks expiry. If a
+catch-up signal is lost, the caller can redial. See the [private-ring decision](../../../../docs/adr/2026-12-02-pending-private-call-rings.md).
 
 The pinned source starts its standalone RPC listener only after Redis connects
 and all nine subscription registrations finish. Executed component/lifecycle

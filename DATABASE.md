@@ -3132,30 +3132,29 @@ one pending per normalized wallet; retained media depends on its connection and
 cleanup lifecycle. Capacity and production latency are not established by the
 functional tests.
 
-A serving replica with a ready NATS link reads up to 256 currently open private
-subscriptions per page in registration order. A pass ends at the greatest
-registration it saw at the start. Only those subscription identities receive the
-result, even if a wallet opens another socket during the query. The read probes
-the callee index and the participant primary key and compares creation time
-against PostgreSQL's UTC clock and the configured call lifetime. It runs one
-page query at a time on the existing pool, waits 25 ms between full pages and
-one second between passes, and skips a page that exceeds one second until its
-next pass. With no private subscriptions it issues no recovery query.
+A serving replica checks its open private subscriptions when its established
+Social subscription reconnects or another replica announces a reconnect.
+It reads up to 256 subscriptions per page in registration order. A pass ends
+at the greatest registration it saw at the start. Only those subscriptions
+receive the result. The read probes the callee index and the participant
+primary key and compares creation time against PostgreSQL's UTC clock and
+the configured call lifetime. There is one page query in flight, with 25 ms
+between full pages. A timeout skips that page. Concurrent hints can schedule
+one further pass after a one-second cooldown. Idle sockets generate no polling
+queries.
 
-Every brokered requested ring takes a shared row lock with `SKIP LOCKED` at
-transport handoff and checks participants and age in a fresh `READ COMMITTED`
-statement. Page reads and final checks share a FIFO budget per process of half
-the pool size, rounded down, with a minimum of one and a maximum of four.
-Their one-second deadline includes waiting for a slot. SQL failure, a busy row
-or a missed deadline leaves the pending call eligible for a later pass.
+Each recovered ring takes a shared row lock with `SKIP LOCKED` at transport
+handoff and checks participants and age in a fresh `READ COMMITTED` statement.
+Page reads and final checks share a FIFO budget per process of half the pool
+size, rounded down, with a minimum of one and a maximum of four. Their
+one-second deadline includes waiting for a slot. A busy row or missed
+deadline suppresses that attempt. Ordinary live rings go directly to the
+socket. The incoming-call lookup uses the callee index, participant existence
+and database-clock expiry when the client reconnects.
 
-Each private subscription holds its most recently admitted call ID and at most
-one candidate across the queue, generator and socket writer. Dropping a
-suppressed or evicted candidate lets the next pass offer the current call. A
-stalled acknowledgement holds one candidate on that stream. At 10,000 open
-private subscriptions a pass takes 40 pages. The scheduled pauses total 1.975 s
-per cycle, before SQL, scheduling and transport delays. The default call
-lifetime is 60 s. Production recovery latency and capacity remain unmeasured.
+At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
+The default call lifetime is 60 seconds. Production recovery latency and
+capacity remain unmeasured.
 
 Wallet-scoped media probes use `private_voice_chat_participants_address_idx`
 and `community_voice_chat_users_address_idx`, both nonunique B-trees on

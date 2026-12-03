@@ -1566,6 +1566,14 @@ async fn spawn_server_with(
         Db::new(pool.clone()),
         Arc::new(FakeVoiceRooms::new(pool.clone())),
     );
+    spawn_server_with_context(settings, ctx, eip1654).await
+}
+
+async fn spawn_server_with_context(
+    settings: Settings,
+    ctx: Context,
+    eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
+) -> Server {
     let state = Arc::new(State::with_context(settings, ctx, eip1654));
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
