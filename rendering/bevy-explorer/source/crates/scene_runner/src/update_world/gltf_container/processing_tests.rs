@@ -1055,3 +1055,86 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
     assert_drawable_without_joints(&app, drawn.handle().id());
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
+
+/// Whether each converted mesh in the cache has its shape.
+fn cached_shapes(app: &App) -> Vec<bool> {
+    app.world()
+        .resource::<SharedMeshes>()
+        .by_hash
+        .values()
+        .map(|data| data.shape.is_some())
+        .collect()
+}
+
+// without a renderer a visible mesh with mask 0 builds no shape
+#[test]
+fn a_lazy_visible_mesh_without_a_collider_builds_no_shape() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "wall", triangle());
+
+    assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
+    assert_eq!(cached_shapes(&app), vec![false]);
+}
+
+// a collider node still gets its shape and its default mask
+#[test]
+fn a_lazy_collider_node_builds_its_shape() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32)
+    );
+    assert_eq!(cached_shapes(&app), vec![true]);
+}
+
+// a mesh cached without a shape gets one once a later model makes a collider from it, as a
+// container whose mask turns non-zero does when it is processed again
+#[test]
+fn a_lazy_mesh_builds_its_shape_when_a_later_model_needs_a_collider() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    let root = scene_root(&mut app);
+    let first = spawn_mesh_node(&mut app, root, "wall", triangle());
+    give_context(&mut app, root);
+    app.update();
+    assert!(is_processed(&app, first));
+    let primitive = node(&mut app, PRIMITIVE);
+    assert!(app
+        .world()
+        .get::<MeshCollider<CtCollider>>(primitive)
+        .is_none());
+    assert_eq!(cached_shapes(&app), vec![false]);
+    let shared = app.world().get::<Mesh3d>(primitive).unwrap().0.clone();
+
+    // hold the second model back until its node has the same mesh
+    let context = app
+        .world_mut()
+        .entity_mut(root)
+        .take::<RendererSceneContext>()
+        .expect("the context");
+    let (second, _) = spawn_container(&mut app, root, &["wall2", "mesh2"]);
+    app.update();
+    let primitive2 = node(&mut app, "mesh2");
+    app.world_mut()
+        .entity_mut(primitive2)
+        .insert(Mesh3d(shared));
+    let pointer_only = ColliderLayer::ClPointer as u32;
+    set_container_masks(&mut app, second, Some(pointer_only), None);
+    app.world_mut().entity_mut(root).insert(context);
+    app.update();
+
+    assert!(is_processed(&app, second));
+    assert_eq!(
+        app.world()
+            .get::<MeshCollider<CtCollider>>(primitive2)
+            .map(|collider| collider.collision_mask),
+        Some(pointer_only)
+    );
+    assert_eq!(cached_shapes(&app), vec![true]);
+}

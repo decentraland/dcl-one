@@ -260,6 +260,9 @@ impl Plugin for GltfDefinitionPlugin {
         app.add_systems(Update, (maintain_gltf_name_cache, maintain_shared_meshes));
         if app.world().contains_resource::<NoRenderApp>() {
             app.add_systems(Update, release_gltf_sources);
+            if common::util::headless_switch("LAZY_VISIBLE_COLLIDERS") {
+                app.insert_resource(LazyColliderShapes);
+            }
         }
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
@@ -893,23 +896,43 @@ impl SharedMeshes {
 
         // a mesh a visuals part cached has no shape: build it for a part that may make
         // colliders, once, and keep it in the cache
-        if colliders && data.shape.is_none() {
-            if let Some(mesh_data) = meshes.get(&mesh.0) {
-                data.shape = Some(collider_shape(mesh_data));
-                if let Some(cached) =
-                    maybe_hash.and_then(|hash| self.by_hash.get_mut(&(hash, visuals)))
-                {
-                    cached.shape = data.shape.clone();
-                }
-            } else {
-                warn!("mesh for colliders is gone from the assets; its colliders are dropped");
-            }
+        if colliders {
+            self.ensure_shape(&mut data, source.id(), visuals, meshes);
         }
 
         if let (true, Some(hash)) = (record, maybe_hash) {
             lookup.mesh_ids_by_hash.insert((hash, visuals), mesh.0.id());
         }
         Some((mesh, data, converted))
+    }
+}
+
+impl SharedMeshes {
+    /// Builds `data`'s shape if it has none, and keeps it in the cache. `source` is the mesh
+    /// `data` was returned for.
+    pub(crate) fn ensure_shape(
+        &mut self,
+        data: &mut CachedMeshData,
+        source: AssetId<Mesh>,
+        visuals: bool,
+        meshes: &Assets<Mesh>,
+    ) {
+        if data.shape.is_some() {
+            return;
+        }
+        let Some(mesh_data) = meshes.get(data.mesh.id()) else {
+            warn!("mesh for colliders is gone from the assets; its colliders are dropped");
+            return;
+        };
+        data.shape = Some(collider_shape(mesh_data));
+        let cached = self
+            .hash_by_id
+            .get(&source)
+            .and_then(|hash| self.by_hash.get_mut(&(*hash, visuals)))
+            .filter(|cached| cached.mesh.id() == data.mesh.id());
+        if let Some(cached) = cached {
+            cached.shape = data.shape.clone();
+        }
     }
 }
 
@@ -1092,7 +1115,13 @@ pub(crate) struct NodeProcessing<'w, 's> {
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
+    lazy_shapes: Option<Res<'w, LazyColliderShapes>>,
 }
+
+/// A mesh's collision shape is built when a node first makes a collider from it, not when the
+/// mesh is first processed: most visible meshes get mask 0 and never need one.
+#[derive(Resource)]
+pub(crate) struct LazyColliderShapes;
 
 /// The model a node belongs to.
 #[derive(Clone, Copy)]
@@ -1140,6 +1169,7 @@ impl NodeProcessing<'_, '_> {
             shared_meshes,
             asset_server,
             config,
+            lazy_shapes,
         } = self;
 
         // special behaviours, mainly from ADR-215
@@ -1276,11 +1306,12 @@ impl NodeProcessing<'_, '_> {
                 return Ok(());
             }
 
-            let Some((mesh, data, converted)) = shared_meshes.get_or_convert(
+            // with lazy shapes, the nodes below that make a collider build the shape
+            let Some((mesh, mut data, converted)) = shared_meshes.get_or_convert(
                 &h_gltf_mesh.0,
                 maybe_skin.is_some(),
                 visuals,
-                colliders,
+                colliders && lazy_shapes.is_none(),
                 resource_lookup,
                 true,
                 meshes,
@@ -1441,10 +1472,12 @@ impl NodeProcessing<'_, '_> {
             let is_collider = is_collider || definition.0.visible_meshes_collision_mask.is_some();
 
             // a visuals part leaves its colliders to its scene's colliders part
-            if let (true, Some(shape)) = (
-                colliders && is_collider && collider_bits != Some(0),
-                &data.shape,
-            ) {
+            let makes_collider = colliders && is_collider && collider_bits != Some(0);
+            let makes_trigger = colliders && is_trigger && collider_bits != Some(0);
+            if makes_collider || makes_trigger {
+                shared_meshes.ensure_shape(&mut data, h_gltf_mesh.id(), visuals, meshes);
+            }
+            if let (true, Some(shape)) = (makes_collider, &data.shape) {
                 let collider_bits = collider_bits
                     .unwrap_or(ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32);
                 let index = progress
@@ -1470,10 +1503,7 @@ impl NodeProcessing<'_, '_> {
                     });
             }
 
-            if let (true, Some(shape)) = (
-                colliders && is_trigger && collider_bits != Some(0),
-                &data.shape,
-            ) {
+            if let (true, Some(shape)) = (makes_trigger, &data.shape) {
                 let collider_bits = collider_bits.unwrap_or(ColliderLayer::ClPlayer as u32);
                 let index = progress
                     .collider_counter
