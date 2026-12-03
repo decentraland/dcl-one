@@ -14,8 +14,9 @@ import { BOOK, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures
 import { itemAsset, type AssetId } from '@shop/model/asset'
 import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
-import { SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { cartStampFor, touchCart } from './cartRecordFixture'
+import { sharedClaims } from './tabLocks'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence } from '../shell/shop/manaEvidence'
 
@@ -143,6 +144,8 @@ function page(
     cartSplit?: boolean
     storage?: Storage
     services?: Partial<ShellShopServices>
+    /** Who is signed in (LOGIN unless said; null: a guest). */
+    login?: () => StoredLogin | null
   } = {}
 ) {
   const shown: { view: ShellPurchaseView; handlers: ShellPurchaseHandlers }[] = []
@@ -150,13 +153,14 @@ function page(
   const locks = createFakeLocks()
   let clock = 0
   const cents = opts.creditsCents ?? 150
+  const signIn = vi.fn()
   const shell = createShellShop({
-    login: () => LOGIN,
+    login: opts.login ?? (() => LOGIN),
     wallet: { kind: () => 'web3', provider: () => w.wallet },
     ui: { show: (view, handlers) => void shown.push({ view, handlers }), hide: () => {} },
     post: (e) => void events.push(e),
     openExternal: vi.fn(),
-    signIn: vi.fn(),
+    signIn,
     services: {
       client: () => w.shop.client,
       fetchItem: async (contract, itemId) => ({ id: `listing-${itemId}`, name: `Item ${itemId}`, creator: BOOK.creator, contractAddress: contract, itemId, chainId: 137, rarity: 'epic', category: 'wearable', wearableCategory: 'upper_body', available: 10 }) as unknown as CatalogItem,
@@ -205,7 +209,7 @@ function page(
       ...(o.receipts === false ? {} : { receipts: true })
     })
   }
-  return { shell, shown, events, until, open, locks }
+  return { shell, shown, events, until, open, locks, signIn }
 }
 
 const ledgerOf = (w: World) => createLedger(() => w.storage)
@@ -388,6 +392,18 @@ describe('a cart paid with Credits and MANA together', () => {
       nothingDispatched(w)
     })
 
+    it('asks a guest’s cart checkout, which has no stamp, to sign in, and spends nothing', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 300, login: () => null })
+      await p.open([BOTH_A, BOTH_B], { stamp: false })
+      const asked = await p.until('signIn')
+      asked.handlers.onSignIn?.()
+      expect(p.signIn).toHaveBeenCalledTimes(1)
+      expect(lastEvents(p.events).map((e) => e.state)).toEqual(['cancelled'])
+      expect(plansOf(w)).toHaveLength(0)
+      nothingDispatched(w)
+    })
+
     it('refuses a cart checkout in a browser without Web Locks, dispatching nothing', async () => {
       const w = world()
       const p = page(w, { creditsCents: 300, services: { locks: () => null } })
@@ -531,6 +547,48 @@ describe('a cart paid with Credits and MANA together', () => {
       const reloaded = (await page(w).shell.request('shop.status', { operation: first.opId })) as ShopItemOperation
       expect(reloaded.items).toEqual(first.items)
       expect(reloaded.cartReceipt?.items).toEqual(first.items)
+    })
+
+    it('holds a receipt that names other lines than its part: never proof, never said or answered, and every admission held', async () => {
+      const w = world()
+      const p = page(w)
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      const first = plan.parts[0]
+      const keys = Array.from({ length: w.storage.length }, (_, i) => w.storage.key(i)!)
+      const receiptKey = keys.find((k) => k.includes(':record:cart-receipt-v1:') && k.endsWith(first.opId))!
+      // Its operation and plan ids kept, its item changed to another, and the part's own record gone.
+      const kept = JSON.parse(w.storage.getItem(receiptKey)!) as { items: { itemId: string }[] }
+      w.storage.setItem(receiptKey, JSON.stringify({ ...kept, items: [{ contract: CONTRACT, itemId: '9', quantity: 1 }] }))
+      for (const key of keys) if (key.includes(':record:cart-op-v1:') && key.endsWith(first.opId)) w.storage.removeItem(key)
+      expect(ledgerOf(w).planState(BUYER)).toEqual({ ok: false })
+      expect(ledgerOf(w).receipt(BUYER, first.opId)).toBeNull()
+      expect(ledgerOf(w).deliverable(BUYER, first.opId, plan.planId)).toBeNull()
+      // A reload says nothing bought for it, by id or in the list, and takes no answer for it.
+      const again = page(w)
+      const byId = (await again.shell.request('shop.status', { operation: first.opId })) as ShopItemOperation | null
+      expect(byId?.cartReceipt).toBeUndefined()
+      expect(JSON.stringify(byId ?? {})).not.toContain('"itemId":"9"')
+      const listed = (await again.shell.request('shop.status', undefined)) as ShopItemOperation[]
+      expect(listed.some((o) => o.cartReceipt?.operation === first.opId)).toBe(false)
+      expect(again.events.some((e) => JSON.stringify(e).includes('"itemId":"9"'))).toBe(false)
+      expect(await again.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: first.opId })).toBeNull()
+      expect(w.storage.getItem(receiptKey.replace(':cart-receipt-v1:', ':cart-applied-v1:'))).toBeNull()
+      // A new checkout over the cart is held, with nothing more asked for or sent.
+      const relayed = w.relay.posts.length
+      const asked = authorizations(w).length
+      await again.open([BOTH_A])
+      const shown = await vi.waitFor(() => {
+        const at = again.shown.at(-1)
+        expect(at?.view.step).toMatch(/failed|method/)
+        return at!
+      })
+      if (shown.view.step === 'method') shown.handlers.onPay?.('credits')
+      expect((await again.until('failed')).view).toMatchObject({ message: expect.stringContaining("couldn't read its record of an earlier purchase") })
+      expect(w.relay.posts).toHaveLength(relayed)
+      expect(authorizations(w)).toHaveLength(asked)
     })
 
     it('refuses another tab’s confirmation of terms read before part of the cart was bought, and buys a fresh look at it', async () => {
@@ -767,6 +825,36 @@ describe('a cart paid with Credits and MANA together', () => {
       const parts = listed.filter((e) => e.cartReceipt)
       expect(parts).toHaveLength(2)
       for (const e of parts) expect(e.cartReceipt).toMatchObject({ acked: false, auto: false })
+    })
+  })
+
+  describe('a tab that read the checkout before it was confirmed', () => {
+    it('says its first part with its receipt and never as a cart purchase too, before and after, as the HUD reads it', async () => {
+      const w = world()
+      const claim = sharedClaims()
+      const locks = createFakeLocks()
+      const a = page(w, { creditsCents: 300, services: { claim, locks: () => locks } })
+      const b = page(w, { creditsCents: 300, services: { claim, locks: () => locks } })
+      await a.open([BOTH_A, BOTH_B])
+      const method = await a.until('method')
+      const op = (a.events[0] as ShopItemOperation).operation
+      const hud = (said: unknown) => parseOperationEvent({ type: SHOP_EVENT, ...(said as Record<string, unknown>) })
+      // Tab B reads it while tab A reviews it: the cart's purchase, held by A.
+      const before = (await b.shell.request('shop.status', { operation: op })) as ShopItemOperation
+      expect(before).toMatchObject({ operation: op, state: 'reviewing', cart: true })
+      expect(hud(before)).toMatchObject({ operation: op, cart: true })
+      // A confirms the whole cart in Credits: the operation becomes the plan's first part, bought with its receipt.
+      method.handlers.onPay?.('credits')
+      await a.until('success')
+      await vi.waitFor(async () => expect(((await b.shell.request('shop.status', { operation: op })) as ShopItemOperation).cartReceipt?.operation).toBe(op), { timeout: 5000 })
+      const after = (await b.shell.request('shop.status', { operation: op })) as ShopItemOperation
+      expect(after.state).toBe('succeeded')
+      expect(after.cart).toBeUndefined()
+      expect(hud(after)).toMatchObject({ operation: op, state: 'succeeded', cartReceipt: { operation: op } })
+      const listed = (await b.shell.request('shop.status', undefined)) as ShopItemOperation[]
+      for (const said of listed) expect(hud(said), JSON.stringify(said)).not.toBeNull()
+      // Every event either tab sent about it reads as the HUD takes it.
+      for (const e of [...a.events, ...b.events].filter((e) => (e as ShopItemOperation).operation === op)) expect(hud(e), JSON.stringify(e)).not.toBeNull()
     })
   })
 

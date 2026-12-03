@@ -239,6 +239,29 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     expect(JSON.parse(storage.getItem(key)!)).toEqual({ v: 2, lines: [line], applied: [OPERATION], adopted, stamp: (snapshot as { stamp: string }).stamp });
   });
 
+  it("buys nothing from a record it reads only in part, stamped or not, and leaves what storage holds as it was", async () => {
+    const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
+    const broken = [
+      // a line with no units beside a valid one, written by an older page (no stamp)
+      { v: 2, lines: [line, { ...line, itemId: "2", quantity: 0 }], applied: [] },
+      // the same item twice
+      { v: 2, lines: [line, line], applied: [], stamp: "0f3a9c2e-0000-4000-8000-000000000001" },
+      // a taken-out id or a transfer it can't read
+      { v: 2, lines: [line], applied: ["not an id"] },
+      { v: 2, lines: [line], applied: [], adopted: [{ id: "0f3a9c2e-0002", taken: [{ units: 1 }] }] },
+      { v: 2, lines: [line], applied: [], stamp: "not a stamp" }
+    ];
+    for (const record of broken) {
+      const storage = memory();
+      const raw = JSON.stringify(record);
+      storage.setItem(key, raw);
+      const c = cart(storage);
+      expect(await c.checkoutSnapshot(A), raw).toBe("unsaved");
+      expect(storage.getItem(key), raw).toBe(raw);
+      expect(readCartStamp(storage, A), raw).toBe("unreadable");
+    }
+  });
+
   it("tells another reader the stamp and lines, nothing where there is no cart, and that one it can't read can't be read", () => {
     const storage = memory();
     expect(readCartStamp(storage, A)).toBeNull();

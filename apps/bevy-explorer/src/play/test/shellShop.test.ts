@@ -12,7 +12,7 @@ import type { UsdCents } from '@shop/model/money'
 import type { GroupProgress } from '@shop/model/purchase'
 import { BOOK, creatorOrder, ITEM, storeMint } from '@shop/payment/fixtures'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
-import { SHOP_BUSY, SHOP_EVENT, SHOP_PROTOCOL, type ShopNamesMode, type ShopOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { SHOP_BUSY, SHOP_EVENT, SHOP_PROTOCOL, type ShopItemOperation, type ShopNamesMode, type ShopOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { claimLock, createShellShop, creditRecordOutcome, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices, type ShellShopWallet } from '../shell/shop/purchase'
 import { NAME_SIMULATION_MS } from '../shell/shop/namePurchase'
 import { createLedger, type OperationRecord } from '../shell/shop/ledger'
@@ -1418,6 +1418,69 @@ describe('a purchase of several items (the cart)', () => {
       await vi.waitFor(() => expect(t.shown.some((s) => s.view.step === 'pending' || s.view.step === 'failed')).toBe(true))
       expect(t.run).toHaveBeenCalledTimes(1)
       expect(t.events.some((e) => e.state === 'succeeded')).toBe(false)
+    })
+
+    it('recovers a whole-Credits plan whose second group was handed off when its page went, its first answered, rollout off', async () => {
+      const storage = memoryStorage()
+      // The first group (item 7's trade) is bought by its own call; the second (item 8's mint) is signed and handed off, and its
+      // page goes before anything is heard of it. The chain shows the second's own call only later.
+      const seen = { storeBuy: false }
+      const chain: ShellShopServices['manaEvidence'] = () =>
+        chainSays({ [hashOf('accept')]: argsFor('accept'), ...(seen.storeBuy ? { [hashOf('storeBuy')]: argsFor('storeBuy') } : {}) })()
+      const owner = setup({
+        storage,
+        items: ITEMS,
+        offers: mixed,
+        resolvers: trades,
+        evidence: chain,
+        run: async (deps, group) => {
+          const call = group.key.call.kind
+          deps.onCreditsCall?.(builtFor(call))
+          if (call === 'accept') return { status: 'confirmed', txHash: hashOf(call) }
+          deps.onCreditsEnvelope?.(encodeUseCredits(argsFor(call)))
+          // Signed and handed to the relay, its hash answered; then the page goes.
+          handedOff(deps, group, hashOf(call))
+          return new Promise<GroupResult>(() => {})
+        }
+      })
+      await owner.checkout('7', '8')
+      ;(await owner.until('confirm')).handlers.onConfirm?.()
+      const ledger = createLedger(() => storage)
+      await vi.waitFor(() => expect(ledger.plans(BUYER)[0]?.parts.map((p) => p.state)).toEqual(['bought', 'handedOff']))
+      const [plan] = ledger.plans(BUYER)
+      const [first, second] = plan.parts
+      expect(first.items.map((l) => l.itemId)).toEqual(['7'])
+      // The cart answers for the first group: its receipt is acknowledged.
+      expect(ledger.receipt(BUYER, first.opId)).toBeTruthy()
+      await owner.shop.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: first.opId })
+      expect(ledger.deliverable(BUYER, first.opId, plan.planId)).toMatchObject({ acked: true })
+
+      // The owner is gone. Another page, with the cart's rollout off (no remote flags here), takes the plan up.
+      const after = setup({ storage, items: ITEMS, offers: mixed, resolvers: trades, evidence: chain })
+      await after.shop.request('shop.capabilities', undefined)
+      const said = (id: string) => after.shop.request('shop.status', { operation: id }) as Promise<ShopItemOperation>
+      await vi.waitFor(async () => expect(await said(first.opId)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: first.opId, acked: true } }))
+      // Unsettled, as its record left it, and followed.
+      const unknown = await said(second.opId)
+      expect(['processing', 'pending']).toContain(unknown.state)
+      expect(unknown.cartReceipt).toBeUndefined()
+      expect(unknown.cart).toBeUndefined()
+      // Item 8's purchase is still running: CHECKOUT shows it. Item 7, bought and answered: a new purchase of it is held while
+      // the plan's second group may have gone. Nothing is asked for, signed or given back.
+      await after.checkout('8')
+      ;(await after.until('pending')).handlers.onClose?.()
+      await after.checkout('7')
+      ;(await after.until('confirm')).handlers.onConfirm?.()
+      expect((await after.until('failed')).view).toMatchObject({ message: 'An earlier purchase from your cart is still being confirmed. Check it in your purchases before buying the rest. Nothing was charged.' })
+      expect(after.run).not.toHaveBeenCalled()
+      expect([...owner.cancels, ...after.cancels]).toEqual([])
+      expect(ledger.plan(BUYER, plan.planId)).toMatchObject({ planId: plan.planId })
+      expect(ledger.plan(BUYER, plan.planId)?.closed).toBeUndefined()
+      // Once the chain shows the second group's own call, it is bought, with its receipt, once.
+      seen.storeBuy = true
+      await vi.waitFor(async () => expect(await said(second.opId)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: second.opId } }), { timeout: 5000 })
+      expect(owner.run).toHaveBeenCalledTimes(2)
+      expect(after.run).not.toHaveBeenCalled()
     })
 
     const FOREIGN = '0x' + 'f0'.repeat(32)

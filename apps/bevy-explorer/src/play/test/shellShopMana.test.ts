@@ -10,6 +10,7 @@ import { ASSET_TYPE, buildStoreUseCreditsArgs, encodeStoreBuy, encodeUseCredits,
 import { encodeExecuteMetaTransaction } from '@ui/shop/checkout/chain/metatx'
 import { manaFingerprint } from '../shell/shop/manaPurchase'
 import { createLedger } from '../shell/shop/ledger'
+import { sharedClaims } from './tabLocks'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
 import type { PurchaseOffer } from '@shop/model/purchase'
@@ -3644,60 +3645,127 @@ describe('the in-world purchase with MANA', () => {
       expect(ends(p)).toEqual(['succeeded', 'failed'])
     })
 
-    it('says on the step shown that part wasn’t sent, while an earlier sale awaits finality and a later one holds the rest', async () => {
+    it('keeps the rest unsent while the first sale awaits finality past the wait, and says so on the step shown', async () => {
       const w = world({ advancing: true })
       allowed(w, STORE, MARKET, MARKET_V2)
-      // The Store's sale lands (finality lags); the Marketplace's gets no receipt; the third never goes.
+      // The Store's sale lands; finality lags past the wait, so neither later sale goes.
       w.onChain.frozen = true
-      const noReceiptAtMarket = (async (url: string, init?: RequestInit) => {
-        const target = String((JSON.parse(String(init?.body)) as { transactionData: { params: unknown[] } }).transactionData.params[0]).toLowerCase()
-        w.relay.state.confirm = target === MARKET ? 'none' : 'success'
-        return w.relay.fetchImpl(url, init)
-      }) as unknown as typeof fetch
-      const p = cartPage(w, {
-        items: [BOOTS, String(ITEM), CAPE],
-        services: { rail: () => ({ relayerUrl: 'https://node.test/transactions-api/v1', fetchImpl: noReceiptAtMarket, gasless: true, wait: { timeoutMs: 30, pollMs: 10 } }) }
-      })
-      await p.openCart()
-      const method = await p.until('method')
-      expect(method.view).toMatchObject({ mana: { price: 3n * BigInt(PRICE) } })
-      method.handlers.onPay?.('mana')
+      const p = cartPage(w, { items: [BOOTS, String(ITEM), CAPE], services: { cartPartWaitMs: () => 50 } })
+      await p.payMana()
       const first = await p.until('pending')
-      expect(relayedTo(w)).toEqual([STORE, MARKET])
-      const [store, market] = [...new Set(p.events.map((e) => e.operation))]
-      // The Store's sale is the one shown (the first still in progress), and it says that part of the purchase never went.
+      expect(relayedTo(w)).toEqual([STORE])
+      const [store] = [...new Set(p.events.map((e) => e.operation))]
+      // The Store's sale is the one shown, and it says that part of the purchase never went.
       expect(first.view).toMatchObject({ check: 'ready', message: 'Checking your purchase. You can close this window. Part of this purchase wasn’t sent while another part is being confirmed; it’s still in your cart.' })
-      // Its CHECK AGAIN looks at the Store's sale: once final, it ends bought, and the Marketplace's is shown, saying the same.
+      // Its CHECK AGAIN looks at the Store's sale: once final, it ends bought, and the checkout says what wasn't sent.
       w.onChain.frozen = false
       first.handlers.onCheckAgain?.()
       await vi.waitFor(() => expect(p.events.filter((e) => e.operation === store).at(-1)?.state).toBe('succeeded'))
-      const second = await p.until('pending')
-      expect(second.view).toMatchObject({ message: 'Checking your purchase. You can close this window. Part of this purchase wasn’t sent while another part is being confirmed; it’s still in your cart.' })
-      expect(p.events.filter((e) => e.operation === market).at(-1)?.state).toBe('pending')
-      expect(relayedTo(w)).toEqual([STORE, MARKET])
+      const failed = await p.until('failed')
+      expect(failed.view).toMatchObject({
+        retry: false,
+        message: 'Part of this purchase went through, but not all of it: the rest wasn’t sent while an earlier part was still being confirmed; no MANA was spent for it. What wasn’t bought is still in your cart.'
+      })
+      expect(relayedTo(w)).toEqual([STORE])
+      expect(ends(p)).toEqual(['succeeded'])
     })
 
-    it('goes on once the executor sees a sale confirmed, and shows each one still being finalized until the chain settles all of it', async () => {
+    it('sends the next sale only once the first is final with its receipt kept, while finality lags', async () => {
       const w = world({ advancing: true })
       allowed(w, STORE, MARKET)
-      // Both sales confirm while finality lags: the cart runs both, and the chain hasn't settled either yet.
+      // The Store's sale lands while finality lags: the Marketplace's waits for it, and goes once the watch finds it final.
       w.onChain.frozen = true
-      const p = cartPage(w)
+      const sleepers: (() => void)[] = []
+      const wake = () => sleepers.splice(0).forEach((r) => r())
+      const p = cartPage(w, { services: { sleep: () => new Promise<void>((r) => sleepers.push(r)) } })
       await p.payMana()
-      const first = await p.until('pending')
-      expect(relayedTo(w)).toEqual([STORE, MARKET])
-      const [firstOp, secondOp] = [...new Set(p.events.map((e) => e.operation))]
+      await vi.waitFor(() => expect(relayedTo(w)).toEqual([STORE]))
+      const [store] = [...new Set(p.events.map((e) => e.operation))]
+      await vi.waitFor(() => expect(sleepers.length).toBeGreaterThan(0))
+      // Still on chain but not final: nothing more is sent, however often it is read.
+      wake()
+      await new Promise((r) => setTimeout(r, 50))
+      expect(relayedTo(w)).toEqual([STORE])
+      expect(p.events.filter((e) => e.operation === store).at(-1)?.state).toBe('pending')
+      expect(p.shown.some((s) => s.view.step === 'pending' || s.view.step === 'failed' || s.view.step === 'success')).toBe(false)
+      // Final now: the watch's next look buys it with its receipt, and only then does the Marketplace's sale go.
       w.onChain.frozen = false
-      first.handlers.onCheckAgain?.()
-      await vi.waitFor(() => expect(p.events.filter((e) => e.operation === firstOp).at(-1)).toMatchObject({ state: 'succeeded' }))
-      // The one still in progress now: the second, with its own CHECK AGAIN.
-      const second = await p.until('pending')
-      expect(second).not.toBe(first)
-      expect(p.events.filter((e) => e.operation === secondOp).at(-1)).toMatchObject({ state: 'pending' })
-      second.handlers.onCheckAgain?.()
+      await vi.waitFor(() => expect(sleepers.length).toBeGreaterThan(0))
+      wake()
+      await vi.waitFor(() => expect(p.events.filter((e) => e.operation === store).at(-1)?.state).toBe('succeeded'))
+      const plan = createLedger(() => w.storage).plans(BUYER)[0]
+      expect(createLedger(() => w.storage).receipt(BUYER, plan.parts[0].opId)).toBeTruthy()
       const done = await p.until('success')
       expect(done.view).toMatchObject({ items: [{ name: 'Silver Boots' }, { name: 'Golden Armour' }] })
+      expect(relayedTo(w)).toEqual([STORE, MARKET])
       expect(ends(p)).toEqual(['succeeded', 'succeeded'])
+    })
+
+    it('lets another tab close nothing of a plan while its runner holds it, waiting on the first sale; the rest goes once that is final', async () => {
+      const w = world({ advancing: true })
+      allowed(w, STORE, MARKET)
+      w.onChain.frozen = true
+      const sleepers: (() => void)[] = []
+      const wake = () => sleepers.splice(0).forEach((r) => r())
+      const locks = createFakeLocks()
+      const claim = sharedClaims()
+      const a = cartPage(w, { services: { locks: () => locks, claim, sleep: () => new Promise<void>((r) => sleepers.push(r)) } })
+      await a.payMana()
+      // A's runner waits on the Store's sale, on chain but not final, holding the plan's run lock: the Marketplace's is unsent.
+      await vi.waitFor(() => expect(relayedTo(w)).toEqual([STORE]))
+      const [plan] = createLedger(() => w.storage).plans(BUYER)
+      expect(plan.parts.map((p) => p.state)).toEqual(['handedOff', 'planned'])
+      // Tab B checks out the unsent part's item meanwhile: its admission can't take the plan's run lock, so it closes nothing of
+      // the plan and spends nothing.
+      const b = cartPage(w, { items: [String(ITEM)], services: { locks: () => locks, claim } })
+      await b.payMana()
+      expect((await b.until('failed')).view).toMatchObject({ message: 'A purchase from your cart is still running in another window. Nothing was charged here.' })
+      const held = createLedger(() => w.storage).plan(BUYER, plan.planId)!
+      expect(held.closed).toBeUndefined()
+      expect(held.parts.map((p) => p.state)).toEqual(['handedOff', 'planned'])
+      expect(createLedger(() => w.storage).plans(BUYER)).toHaveLength(1)
+      expect(relayedTo(w)).toEqual([STORE])
+      // Final now: A's watch buys the Store's sale with its receipt, and A sends the rest.
+      w.onChain.frozen = false
+      await vi.waitFor(() => expect(sleepers.length).toBeGreaterThan(0))
+      wake()
+      await a.until('success')
+      expect(relayedTo(w)).toEqual([STORE, MARKET])
+      for (const part of plan.parts) expect(createLedger(() => w.storage).receipt(BUYER, part.opId)).toBeTruthy()
+    })
+
+    it('keeps the Marketplace’s sale unsent while the Store’s receipt can’t be kept, final or not', async () => {
+      const w = world({ advancing: true })
+      allowed(w, STORE, MARKET)
+      // Receipt writes refused, and finality held back: the Store's sale lands, and nothing after it may go.
+      let refusing = true
+      const storage = memoryStorage((key) => refusing && key.includes(':record:cart-receipt-v1:'))
+      w.onChain.frozen = true
+      const sleepers: (() => void)[] = []
+      const wake = () => sleepers.splice(0).forEach((r) => r())
+      const p = cartPage(w, { storage, services: { cartPartWaitMs: () => 50, sleep: () => new Promise<void>((r) => sleepers.push(r)) } })
+      await p.payMana()
+      const first = await p.until('pending')
+      expect(relayedTo(w)).toEqual([STORE])
+      const [store] = [...new Set(p.events.map((e) => e.operation))]
+      expect(first.view).toMatchObject({ message: expect.stringContaining('Part of this purchase wasn’t sent while another part is being confirmed') })
+      // Final now, but its receipt still can't be kept: unsettled, said so, and still nothing more is sent.
+      w.onChain.frozen = false
+      first.handlers.onCheckAgain?.()
+      await vi.waitFor(() => expect(JSON.stringify(p.shown.at(-1)!.view)).toMatch(/couldn.t save its record yet/))
+      expect(p.events.filter((e) => e.operation === store).at(-1)?.state).toBe('pending')
+      expect(p.shown.some((s) => s.view.step === 'success')).toBe(false)
+      const plan = createLedger(() => storage).plans(BUYER)[0]
+      expect(createLedger(() => storage).receipt(BUYER, plan.parts[0].opId)).toBeFalsy()
+      expect(relayedTo(w)).toEqual([STORE])
+      // Writes taken again: its retry keeps the receipt and it ends bought; the Marketplace's sale was never sent.
+      refusing = false
+      await vi.waitFor(() => expect(sleepers.length).toBeGreaterThan(0))
+      wake()
+      await vi.waitFor(() => expect(p.events.filter((e) => e.operation === store).at(-1)?.state).toBe('succeeded'))
+      expect(createLedger(() => storage).receipt(BUYER, plan.parts[0].opId)).toBeTruthy()
+      expect(relayedTo(w)).toEqual([STORE])
+      expect(plan.parts.map((part) => part.kind)).toEqual(['mana', 'mana'])
     })
   })
 })

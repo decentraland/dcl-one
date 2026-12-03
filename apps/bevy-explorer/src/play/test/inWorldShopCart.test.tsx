@@ -487,6 +487,23 @@ describe('the in-world Shop’s cart', () => {
       )
     })
 
+    it('asks the shell to sign a guest in on CHECKOUT, with no stamp and their cart left as it is', async () => {
+      // A guest login, to a shell that buys a cart at its stamp: the guest's cart has none.
+      answerShell({ v: 1, buyer: '0x' + '55'.repeat(20), wallet: null, credits: false, reason: 'guest', cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      const kept = localStorage.getItem('dcl-inworld-shop:cart:v2:guest')
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+      const [, params] = shell.request.mock.calls.find(([m]) => m === 'shop.buy')!
+      expect(params).toMatchObject({ v: 1, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], method: 'credits', cart: true })
+      expect(params).not.toHaveProperty('cartStamp')
+      expect(screen.queryByText(/couldn't be saved/)).toBeNull()
+      expect(localStorage.getItem('dcl-inworld-shop:cart:v2:guest')).toBe(kept)
+    })
+
     it('asks the shell for nothing on CHECKOUT while a change of the cart isn’t saved', async () => {
       answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
       renderShop()
