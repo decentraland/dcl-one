@@ -45,7 +45,7 @@ import { quoteNameCredits } from '@shop/names/api'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@ui/shop/discovery/lib/remoteFlags'
 import { parseEvmAddress } from '@shop/model/address'
-import { chainLabel, type ChainId } from '@shop/model/chain'
+import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
 import { friendlyError, isRejection } from '@ui/shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@ui/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
@@ -953,13 +953,13 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     },
     sender: buyer => {
       if (!usable() || deps.wallet?.kind(buyer) !== 'web3') return null
-      const direct = deps.wallet.directNameSender?.(buyer, 1)
+      const direct = deps.wallet.directNameSender?.(buyer, CHAIN.ETHEREUM)
       return direct && direct === deps.wallet.provider(buyer) ? direct : null
     },
     enabled: () => productionNameManaBuild() && seesMana({ flag: svc.manaInWorld(), wallet: 'web3' }),
     refresh: svc.primeFlags,
-    balance: buyer => svc.manaBalance(buyer, 1),
-    code: buyer => svc.reader().code(1, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
+    balance: buyer => svc.manaBalance(buyer, CHAIN.ETHEREUM),
+    code: buyer => svc.reader().code(CHAIN.ETHEREUM, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
     storage: svc.storage, locks: svc.locks, slot,
     busy: () => starting || running || deps.otherDialogOpen?.() === true,
     post: deps.post, id: svc.newId, now: svc.now,

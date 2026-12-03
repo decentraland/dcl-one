@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { encodeAbiParameters, encodeEventTopics, parseAbiItem, toHex } from 'viem'
@@ -19,11 +19,14 @@ const network = landNetwork(1)
 const session = { buyer, login: 'test-login' }
 
 function lockManager() {
-  let tail = Promise.resolve()
-  return { request: (_key: string, _opts: unknown, run: (lock: object) => Promise<void>) => {
-    const next = tail.then(() => run({}))
-    tail = next.catch(() => {})
-    return next
+  const tails = new Map<string, Promise<void>>()
+  return { request: (key: string, opts: LockOptions, run: (lock: object | null) => Promise<void>) => {
+    const tail = tails.get(key)
+    if (tail && opts.ifAvailable) return Promise.resolve(run(null))
+    const next = (tail ?? Promise.resolve()).then(() => run({}))
+    const done = next.catch(() => {}).finally(() => { if (tails.get(key) === done) tails.delete(key) })
+    tails.set(key, done)
+    return done
   } } as unknown as LockManager
 }
 function storage() {
@@ -45,7 +48,7 @@ function evidenceChain(record: NameRecord) {
   const receipt = { ...inclusion, status: '0x1', logs: [log] }
   const rpc: NameReadRpc = async (method, args) => {
     if (method === 'eth_getTransactionReceipt' && args[0] === hash) return receipt
-    if (method === 'eth_getBlockByNumber' && args[0] === 'finalized') return { number: '0x2' }
+    if (method === 'eth_getBlockByNumber' && args[0] === 'finalized') return { number: '0x2', hash: '0x' + 'ed'.repeat(32) }
     if (method === 'eth_getBlockByNumber' && args[0] === '0x1' && args[1] === true) return { number: '0x1', hash: blockHash, transactions: [tx, { from: other }] }
     throw Error('method outside default relay or unexpected hash')
   }
@@ -171,6 +174,21 @@ describe('mainnet NAME registration', () => {
     expect(await nameEvidence(bound, rpc)).toBe('pending')
   })
 
+  it.each(['0x1', '0x0'])('requires consistent finalized head evidence for receipt status %s', async status => {
+    const { ctx } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const evidence = evidenceChain(bound)
+    evidence.receipt.status = status
+    const check = (head: unknown) => nameEvidence(bound, (method, args) =>
+      args[0] === 'finalized' ? Promise.resolve(head) : evidence.rpc(method, args))
+    for (const head of [{ number: '0x1', hash }, { number: '0x1' }, { number: '0x2', hash: '0x' }, { hash: blockHash }]) {
+      expect(await check(head)).toBe('pending')
+    }
+    expect(await check({ number: '0x1', hash: blockHash })).toBe(status === '0x1' ? 'confirmed' : 'reverted')
+  })
+
   it.each([undefined, null, {}, [1], ['Foo', false]])('requires a valid banned-name list for live purchases', async data => {
     await expect(fetchBannedNames({ base: '', strict: true, transport: async () => ({ status: 200, body: JSON.stringify({ data }) }) })).rejects.toThrow()
   })
@@ -293,6 +311,28 @@ describe('mainnet NAME registration', () => {
     await journal.update(buyer, inputA.id, inputA.attempt, { hash, outcome: 'confirmed' })
     await expect(journal.release(bound, 'missing', Date.now(), () => true)).rejects.toThrow()
     expect((await journal.read(buyer))[0].released).toBeUndefined()
+  })
+
+  it('identifies the last finalized ownership observation when a new read fails', async () => {
+    const { ctx, terms, slot } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const original = await journal.handoff(input(), async () => 'register')
+    await journal.release(original, 'hashless', Date.now(), () => true)
+    const observation = { height: '0x12', blockHash, owner: buyer }
+    await journal.observe(original, observation)
+    const rpc = vi.fn(async () => { throw Error('offline') })
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.buy({ ...request, name: original.name })
+    const historical = { message: expect.stringContaining('finalized Ethereum block 18') }
+    expect(slot.shown()?.view).toMatchObject(historical)
+    const before = slot.shown()?.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()?.view).not.toBe(before))
+    expect(rpc).toHaveBeenCalledOnce()
+    expect(slot.shown()?.view).toMatchObject(historical)
+    const [saved] = await journal.read(buyer)
+    expect(saved.ownership).toEqual(observation)
+    expect(nameSnapshot(saved)).toMatchObject({ state: 'pending', hold: 'label' })
   })
 
   it('observes independent ownership, a transfer away and availability without attributing a purchase', async () => {
@@ -519,10 +559,30 @@ describe('mainnet NAME registration', () => {
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
   })
 
-  it('refreshes an open hashless confirmation when its original hash is recovered', async ({ onTestFinished }) => {
+  it('allows an explicit exit after a wallet error with uncertain broadcast', async () => {
+    const { rail, ctx, slot, provider } = setup('direct')
+    const direct = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction'
+      ? Promise.reject(Object.assign(Error('provider disconnected'), { code: 4900 })) : direct(req))
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(true))
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    expect((await journal.read(buyer))[0].handoffs[0]).toMatchObject({ outcome: 'pending', hash: null })
+    slot.shown()!.handlers.onEndCheckout!()
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect((await journal.read(buyer))[0].released?.basis).toBe('hashless'))
+    await expect(journal.handoff(input('Another'), async () => 'register')).resolves.toMatchObject({ name: 'Another' })
+  })
+
+  it.each(['before', 'after'])('invalidates hashless consent when the warning is requested %s the hash write fails', async order => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
-    const { rail, ctx, slot } = setup('direct')
+    const { rail, ctx, slot, provider } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const direct = provider.request.getMockImplementation()!
+    let deliver!: (value: string) => void
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? new Promise(resolve => { deliver = resolve }) : direct(req))
     const db = ctx.storage(), write = db.setItem.bind(db)
     const set = vi.spyOn(db, 'setItem').mockImplementation((key, raw) => {
       if (JSON.parse(raw).handoffs[0].hash) throw Error('temporarily full')
@@ -530,18 +590,33 @@ describe('mainnet NAME registration', () => {
     })
     await rail.buy(request)
     slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(deliver).toBeTypeOf('function'))
+    const warn = slot.shown()!.handlers.onEndCheckout!
+    if (order === 'before') warn()
+    const stale = slot.shown()!.handlers.onEndCheckout!
+    deliver(hash)
     await vi.waitFor(() => expect(set.mock.calls.some(([, raw]) => JSON.parse(raw).handoffs[0].hash === hash)).toBe(true))
-    slot.shown()!.handlers.onEndCheckout!()
-    const staleConfirm = slot.shown()!.handlers.onEndCheckout!
     set.mockImplementation(write)
+    stale()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(slot.shown()!.view).toMatchObject({ step: 'pending', nameTransaction: { hash } })
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+    // A second tab only sees the durable hashless checkpoint and has no access to the first tab's bindings.
+    const [checkpoint] = await journal.read(buyer)
+    const otherTab = nameManaJournal(ctx.storage, ctx.locks)
+    await expect(otherTab.release(checkpoint, 'hashless', Date.now(), () => true)).rejects.toThrow()
+    expect(checkpoint.released).toBeUndefined()
     await vi.advanceTimersByTimeAsync(15_000)
     expect(slot.shown()!.view).toMatchObject({ nameTransaction: { hash, step: 'approve' } })
     expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
-    staleConfirm()
-    await vi.advanceTimersByTimeAsync(0)
-    const [bound] = await rail.status(session)
+    const [bound] = await journal.read(buyer)
     expect(bound.handoffs[0].hash).toBe(hash)
     expect(bound.released).toBeUndefined()
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function'))
+    slot.shown()!.handlers.onEndCheckout!()
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toMatchObject({ basis: 'missing', hash }))
   })
 
   it('requires a durable pre-handoff record and retries a failed hash write after close', async ({ onTestFinished }) => {

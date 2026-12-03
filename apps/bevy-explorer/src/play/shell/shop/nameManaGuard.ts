@@ -67,7 +67,8 @@ export async function checkNameEvidence(op: NameRecord, rpc: NameReadRpc): Promi
   if (height === null || index === null || index > BigInt(Number.MAX_SAFE_INTEGER) || typeof receipt.blockHash !== 'string' || !TX_HASH.test(receipt.blockHash)) return 'pending'
   const head = object(await rpc('eth_getBlockByNumber', ['finalized', false]))
   const finalized = quantity(head?.number)
-  if (finalized === null || (finalized < height && (typeof head?.hash !== 'string' || !TX_HASH.test(head.hash)))) return 'pending'
+  if (finalized === null || typeof head?.hash !== 'string' || !TX_HASH.test(head.hash)) return 'pending'
+  if (finalized === height && !eq(head.hash, receipt.blockHash)) return 'pending'
   const block = object(await rpc('eth_getBlockByNumber', [receipt.blockNumber, true]))
   if (!block || quantity(block.number) !== height || !eq(block.hash, receipt.blockHash) || !Array.isArray(block.transactions)) return 'pending'
   const tx = object(block.transactions[Number(index)])

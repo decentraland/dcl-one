@@ -107,12 +107,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   }
   // Keep the original wallet answer available for another storage attempt while this page lives.
   // The possibly-sent checkpoint already survives a reload even if saving the hash never succeeds.
-  type Binding = { buyer: string; id: string; attempt: string; hash: string }
+  type Binding = { buyer: string; id: string; attempt: string; hash: string; lock: Promise<(() => void) | null> }
   const bindings = new Map<string, Binding>()
   async function bind(answer: Binding) {
+    const unlock = await answer.lock
     const saved = await journal.update(answer.buyer, answer.id, answer.attempt, { hash: answer.hash }) ??
       (await journal.read(answer.buyer)).find(op => op.id === answer.id)
-    if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash)) bindings.delete(answer.attempt)
+    if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash) && bindings.delete(answer.attempt)) unlock?.()
     return saved
   }
   // One retry timer per original wallet answer. Persist it even if the dialog closed or
@@ -141,7 +142,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   function pendingMessage(saved: NameRecord, checked?: Evidence) {
     const last = saved.handoffs.at(-1)!
     if (saved.released) {
-      if (saved.ownership?.owner === saved.buyer) return 'This NAME is registered to your address.'
+      if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
       if (last.outcome === 'confirmed') return 'Your MANA approval was confirmed after you ended this checkout. This NAME stays on hold.'
       return 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
@@ -216,21 +217,24 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             const before = latest.handoffs.at(-1)!, after = fresh.handoffs.at(-1)!
             await display(fresh, before.id === after.id && before.hash === after.hash ? evidence : undefined)
           }
-          const basis: ExitBasis | undefined = !last.hash ? 'hashless'
-            : checked === 'missing' || checked === 'unfinalized' ? checked : undefined
+          const unboundAnswer = last.hash ? undefined : bindings.get(last.id)
+          const basis: ExitBasis | undefined = last.hash
+            ? checked === 'missing' || checked === 'unfinalized' ? checked : undefined
+            : unboundAnswer ? undefined : 'hashless'
+          const consentCurrent = () => active() && !(basis === 'hashless' && bindings.has(last.id))
           const warn = () => {
-            if (!active() || saved.v !== 2 || saved.released || !basis) return
+            if (!consentCurrent() || saved.v !== 2 || saved.released || !basis) return
             ctx.slot.show(op, { step: 'nameExit', name, buyer, stage: last.step, hash: last.hash, message: pendingMessage(saved, checked) }, {
               onClose: close,
               onEndCheckout: () => {
                 if (!active()) return
-                void journal.release(saved, basis, ctx.now(), active).then(report)
+                void journal.release(saved, basis, ctx.now(), consentCurrent).then(report)
                   .catch(() => reload().then(fresh => display(fresh)).catch(() => say('Reopen the NAME to check this request.')))
               }
             })
           }
-          const message = pendingMessage(saved, checked)
-          ctx.slot.show(op, { step: 'pending', message, nameTransaction: { step: last.step, hash: last.hash, name, buyer } }, {
+          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to save it and check the receipt.' : pendingMessage(saved, checked)
+          ctx.slot.show(op, { step: 'pending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer } }, {
             onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
             ...(saved.v === 2 && !saved.released && basis ? { onEndCheckout: warn } : {})
           })
@@ -302,8 +306,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             }
             return
           }
-          const answer = { buyer, id, attempt, hash }
+          const answer = { buyer, id, attempt, hash, lock: journal.holdBinding(buyer, attempt) }
           bindings.set(attempt, answer)
+          const holder = ctx.slot.holder()
+          const open = holder && openViews.get(holder)
+          if (open?.id === id && current(session)) void open.display(handed)
           const saved = await bind(answer).finally(() => retryBinding(answer))
           if (saved) {
             handed = saved

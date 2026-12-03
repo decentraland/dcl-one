@@ -137,13 +137,16 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       if (s?.getItem(key) !== raw) throw storageError()
     } catch { throw storageError() }
   }
-  async function locked<T>(buyer: string, use: (rows: NameRecord[]) => T, wait = true): Promise<T> {
+  // A wallet answer can outlive a failed journal write. Other tabs must see that this attempt has an answer.
+  const bindingLock = (buyer: string, attempt: string, wait: boolean) => webLock(locks() ?? undefined, prefix(buyer) + 'answer:' + attempt, wait)
+  async function locked<T>(buyer: string, use: (rows: NameRecord[]) => T | Promise<T>, wait = true): Promise<T> {
     const release = await webLock(locks() ?? undefined, prefix(buyer), wait)
     if (!release) throw storageError()
-    try { return use(list(buyer)) } finally { release() }
+    try { return await use(list(buyer)) } finally { release() }
   }
   return {
     // Ordinary shop.status is best-effort. Only a locked read can authorize a fallback.
+    holdBinding: (buyer: string, attempt: string) => bindingLock(buyer, attempt, true),
     peek: (buyer: string) => list(buyer, true),
     read: (buyer: string, wait = true) => locked(buyer, rows => rows, wait),
     async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>, assertCurrent?: () => void) {
@@ -192,17 +195,22 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       return answer
     },
     async release(record: NameRecord, basis: ExitBasis, now: number, current: () => boolean) {
-      return locked(record.buyer, rows => {
+      return locked(record.buyer, async rows => {
         const op = rows.find(row => row.id === record.id)
         const h = op?.handoffs.at(-1)
         const expected = record.handoffs.at(-1)!
-        if (!op || op.v !== 2 || !h || !current() || op.label !== record.label || h.id !== expected.id ||
-            h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
-        if (!op.released) {
-          op.released = { attempt: h.id, hash: h.hash, basis, at: now }
-          save(op)
-        }
-        return op
+        // A writer may hold the answer lock while waiting for this grant. Never wait for it here.
+        const unlock = basis === 'hashless' ? await bindingLock(record.buyer, expected.id, false) : undefined
+        if (unlock === null) throw shopBusy()
+        try {
+          if (!op || op.v !== 2 || !h || !current() || op.label !== record.label || h.id !== expected.id ||
+              h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
+          if (!op.released) {
+            op.released = { attempt: h.id, hash: h.hash, basis, at: now }
+            save(op)
+          }
+          return op
+        } finally { unlock?.() }
       })
     },
     async observe(record: NameRecord, observation: OwnershipObservation) {
