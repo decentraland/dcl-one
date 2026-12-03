@@ -39,10 +39,22 @@ async function clickControl(label: string) {
   })
 }
 
-async function escape() {
-  const key = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
+async function pressKey(name: string, virtualKeyCode: number, code = name) {
+  const key = { key: name, code, windowsVirtualKeyCode: virtualKeyCode }
   await browser.session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
   await browser.session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+}
+
+const escape = () => pressKey('Escape', 27)
+const dialogOpen = () => browser.evaluate('!!document.querySelector("dialog[open]")')
+
+async function setViewport(width: number) {
+  await browser.session.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false
+  })
 }
 
 describe('when opening an overlay inside a native modal', () => {
@@ -73,6 +85,81 @@ describe('when opening an overlay inside a native modal', () => {
       expect(await browser.evaluate('document.querySelector("dialog:modal") !== null')).toBe(false)
     }
   )
+
+  it('should let a second Escape close the dialog when a controlled tip stays open', async () => {
+    await browser.session.navigate(browser.origin + '?kind=controlled')
+    await clickControl('Open overlay')
+    expect(
+      await browser.evaluate('getComputedStyle(document.querySelector("[role=tooltip]")).textAlign')
+    ).toBe('start')
+    await escape()
+    expect(await dialogOpen()).toBe(true)
+    expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(true)
+    await escape()
+    expect(await dialogOpen()).toBe(false)
+  })
+
+  it('should let Escape close the dialog when a tip has no dismissal handler', async () => {
+    await browser.session.navigate(browser.origin + '?kind=passive')
+    await clickControl('Open overlay')
+    expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(true)
+    await escape()
+    expect(await dialogOpen()).toBe(false)
+  })
+
+  it('should dismiss stacked overlays in reverse opening order', async () => {
+    await browser.session.navigate(browser.origin + '?kind=stacked')
+    await clickControl('Open overlay')
+    await clickControl('Open inner overlay')
+    const tips = () => browser.evaluate('document.querySelectorAll("[role=tooltip]").length')
+    expect(await tips()).toBe(2)
+    await escape()
+    expect(await tips()).toBe(1)
+    expect(await browser.evaluate('document.querySelector("[role=tooltip]").textContent')).toBe(
+      'Open inner overlay'
+    )
+    expect(await dialogOpen()).toBe(true)
+    await escape()
+    expect(await tips()).toBe(0)
+    expect(await dialogOpen()).toBe(true)
+    await escape()
+    expect(await dialogOpen()).toBe(false)
+  })
+
+  it('should dismiss the overlay inside a dialog that must stay open', async () => {
+    await browser.session.navigate(browser.origin + '?kind=tooltip&locked')
+    await clickControl('Open overlay')
+    expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(true)
+    await escape()
+    expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(false)
+    await escape()
+    expect(await dialogOpen()).toBe(true)
+  })
+
+  it('should focus the first kebab action when activated from the keyboard and resume Tab order', async () => {
+    await browser.session.navigate(browser.origin + '?kind=kebab')
+    await browser.evaluate(`(async () => {
+      for (let i = 0; i < 60 && !document.querySelector('dialog:modal'); i++) await new Promise(requestAnimationFrame);
+      document.querySelector('[aria-label="Open overlay"]').focus();
+    })()`)
+    await pressKey(' ', 32, 'Space')
+    expect(await browser.evaluate('document.activeElement.getAttribute("role")')).toBe('menuitem')
+    await pressKey('Tab', 9)
+    expect(await browser.evaluate('document.activeElement.id')).toBe('after-overlay')
+    expect(await browser.evaluate('!!document.querySelector("[role=menu]")')).toBe(false)
+  })
+
+  it('should let Tab enter a kebab menu opened with the pointer', async () => {
+    await browser.session.navigate(browser.origin + '?kind=kebab')
+    await clickControl('Open overlay')
+    await pressKey('Tab', 9)
+    expect(await browser.evaluate('document.activeElement.getAttribute("role")')).toBe('menuitem')
+    await escape()
+    expect(await browser.evaluate('document.activeElement.getAttribute("aria-label")')).toBe(
+      'Open overlay'
+    )
+    expect(await dialogOpen()).toBe(true)
+  })
 })
 
 describe('when opening a portaled overlay outside a modal', () => {
@@ -84,5 +171,57 @@ describe('when opening a portaled overlay outside a modal', () => {
         `[...document.body.children].some(node => node.id !== 'root' && node.textContent.includes('Select'))`
       )
     ).toBe(true)
+  })
+})
+
+describe('when a scene dialog is in the page on a narrow screen', () => {
+  it.each(['outside', 'body'])(
+    'should dismiss a hovered tip on Escape with focus on %s',
+    async (focus) => {
+      await setViewport(480)
+      try {
+        await browser.session.navigate(browser.origin + '?page&kind=hover')
+        const point = await browser.evaluate<{ x: number; y: number }>(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('dialog[open]'); i++) await new Promise(requestAnimationFrame);
+        if (${JSON.stringify(focus)} === 'outside') document.getElementById('outside').focus();
+        else document.activeElement.blur();
+        const button = [...document.querySelectorAll('button')].find(node => node.textContent === 'Open overlay');
+        const { left, top, width, height } = button.getBoundingClientRect();
+        return { x: left + width / 2, y: top + height / 2 };
+      })()`)
+        await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+        expect(
+          await browser.evaluate(`(async () => {
+        for (let i = 0; i < 60 && !document.querySelector('[role=tooltip]'); i++) await new Promise(requestAnimationFrame);
+        return !!document.querySelector('[role=tooltip]') && !document.querySelector('dialog:modal');
+      })()`)
+        ).toBe(true)
+        await escape()
+        expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(false)
+        expect(await dialogOpen()).toBe(true)
+        expect(
+          await browser.evaluate('document.activeElement.id || document.activeElement.localName')
+        ).toBe(focus)
+      } finally {
+        await setViewport(1440)
+      }
+    }
+  )
+
+  it('should align a kebab menu with its trigger when the page has a scrollbar', async () => {
+    await setViewport(480)
+    try {
+      await browser.session.navigate(browser.origin + '?page&kind=kebab')
+      await clickControl('Open overlay')
+      const result = await browser.evaluate<{ scrollbar: number; offset: number }>(`(() => {
+        const trigger = document.querySelector('[aria-label="Open overlay"]').getBoundingClientRect();
+        const menu = document.querySelector('[role=menu]').getBoundingClientRect();
+        return { scrollbar: innerWidth - document.documentElement.clientWidth, offset: trigger.right - menu.right };
+      })()`)
+      expect(result.scrollbar).toBeGreaterThan(0)
+      expect(result.offset).toBeCloseTo(0, 0)
+    } finally {
+      await setViewport(1440)
+    }
   })
 })

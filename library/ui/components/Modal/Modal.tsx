@@ -148,10 +148,16 @@ export function Modal({
     }
   }, [])
   const modal = useMemo(() => ({ portal: dialog, register }), [dialog, register])
-  const dismissLayer = () => {
+  const dismissOverlay = useCallback(() => {
     const closeOverlay = Array.from(overlays.current).at(-1)
-    if (closeOverlay) closeOverlay()
-    else if (closeOnEscape) dismiss()
+    if (!closeOverlay) return false
+    // A controlled overlay can keep itself open after a dismissal request.
+    overlays.current.delete(closeOverlay)
+    closeOverlay()
+    return true
+  }, [])
+  const dismissLayer = () => {
+    if (!dismissOverlay() && closeOnEscape) dismiss()
   }
   const pressedOutside = useRef(false)
   const titleId = useId()
@@ -206,16 +212,31 @@ export function Modal({
       show(dialog)
       initialFocusRef?.current?.focus()
     }
+    const dismissOnPageEscape = (event: KeyboardEvent) => {
+      if (!phone?.matches || event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.target instanceof Node && dialog.contains(event.target)) return
+      if (dismissOverlay()) event.preventDefault()
+    }
     place()
     phone?.addEventListener('change', place)
+    if (phone) document.addEventListener('keydown', dismissOnPageEscape)
     return () => {
       phone?.removeEventListener('change', place)
+      if (phone) document.removeEventListener('keydown', dismissOnPageEscape)
       hide(dialog)
       unlock()
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }
-  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open])
+  }, [
+    dialog,
+    returnFocusRef,
+    returnFocusFallbackRef,
+    initialFocusRef,
+    inPage,
+    open,
+    dismissOverlay
+  ])
 
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)

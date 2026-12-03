@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { useModalEscape } from '../Modal/ModalPortalContext'
 import { Button } from '../Button/Button'
-import { ContextMenu, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
+import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
+import { pressedWith } from './pressedWith'
 import styles from './ContextMenu.module.css'
 
 export interface KebabMenuProps {
@@ -22,6 +23,8 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const surface = useRef<HTMLDivElement>(null)
+  const focusOnOpen = useRef(false)
+  const returnFocus = useRef(false)
   const [position, setPosition] = useState<{ top: number; right: number } | null>(null)
   const closed = useRef(onClosed)
   const opened = useRef(whileOpen)
@@ -30,6 +33,12 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
     opened.current = whileOpen
   })
   const close = useCallback(() => {
+    if (returnFocus.current && surface.current?.contains(document.activeElement)) {
+      trigger.current?.focus({ preventScroll: true })
+    }
+    focusOnOpen.current = false
+    returnFocus.current = false
+    setPosition(null)
     setOpen(false)
     closed.current?.()
   }, [])
@@ -38,12 +47,19 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
     trigger.current?.focus()
   })
   const portal = modal?.portal
+  const focusFirstRow = () => {
+    const row = surface.current?.querySelector<HTMLElement>(FIRST_ROW)
+    if (!row) return false
+    returnFocus.current = true
+    row.focus({ preventScroll: true })
+    return true
+  }
 
   useLayoutEffect(() => {
     if (!open || !portal) return
     const measure = () => {
       const rect = trigger.current?.getBoundingClientRect()
-      if (rect) setPosition({ top: rect.bottom, right: window.innerWidth - rect.right })
+      if (rect) setPosition({ top: rect.bottom, right: document.documentElement.clientWidth - rect.right })
     }
     measure()
     window.addEventListener('resize', measure)
@@ -53,6 +69,12 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
       window.removeEventListener('scroll', measure, true)
     }
   }, [open, portal])
+
+  useLayoutEffect(() => {
+    if (!open || !portal || !position || !focusOnOpen.current) return
+    focusOnOpen.current = false
+    focusFirstRow()
+  }, [open, portal, position])
 
   useEffect(() => {
     if (!open) return
@@ -73,6 +95,12 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
       ref={surface}
       className={portal ? styles.kebabPortal : styles.kebabMenu}
       style={portal ? position ?? { visibility: 'hidden' } : undefined}
+      onKeyDown={(event) => {
+        if (!portal || event.key !== 'Tab' || event.defaultPrevented) return
+        // Resume Tab order from the trigger, since the portal follows the dialog's other controls.
+        trigger.current?.focus({ preventScroll: true })
+        close()
+      }}
     >
       <ContextMenu items={items(close)} whileSubmenuOpen={whileOpen} />
     </div>
@@ -88,7 +116,18 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
         aria-label={label}
         aria-expanded={open}
         active={open}
-        onClick={() => (open ? close() : setOpen(true))}
+        onClick={(event) => {
+          if (open) close()
+          else {
+            focusOnOpen.current = pressedWith(event) === 'keyboard'
+            setOpen(true)
+          }
+        }}
+        onKeyDown={(event) => {
+          if (portal && open && event.key === 'Tab' && !event.shiftKey && focusFirstRow()) {
+            event.preventDefault()
+          }
+        }}
       >
         <svg viewBox="0 0 24 24" width={dots} height={dots} fill="currentColor" aria-hidden="true">
           <circle cx="12" cy="5" r="2" />

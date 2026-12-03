@@ -314,7 +314,10 @@ export function Tooltip({
     wanted.current = true
     request(false)
   }, [request])
-  const modal = useModalEscape(floating && open, closeFloatingTip)
+  const modal = useModalEscape(
+    floating && open && (!controlled || onOpenChange != null),
+    closeFloatingTip
+  )
   const portalTarget = modal?.portal ?? portalBody
 
   useEffect(() => {
@@ -440,6 +443,7 @@ export function Tooltip({
         } as CSSProperties)
   const tipClass = [
     styles.tip,
+    floating && modal?.portal && styles.modalTip,
     styles[placed],
     HOOK_TIP,
     `${HOOK_TIP}--${placed}`,

@@ -216,7 +216,7 @@
   position: fixed;
 }
 
-/* Opened from a point and portaled to the body, so it re-applies the scale its opener is drawn at. */
+/* Opened from a point and re-applies the scale its opener is drawn at. */
 .anchored {
   position: fixed;
   z-index: 10001; /* = HUD --z-popup + 1 */

@@ -1,4 +1,4 @@
-import { act } from 'react-dom/test-utils';
+import { act } from 'react';
 import { renderHook } from '@testing-library/react';
 import { createEmitter } from '../../lib/utils/emitter';
 import { CrdtMessageType } from '@dcl/ecs';

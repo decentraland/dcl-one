@@ -595,7 +595,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         push_patterns = re.findall(r"^      - '([^']+)'$", ci, re.M)
         pr_pattern = re.search(r"grep -qE '([^']+)'", ci)[1]
         roots = ['assets', 'components', 'foundations', 'hooks', 'apps/shop', 'apps/sites']
-        files = ['index.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
+        files = ['index.ts', 'css-modules.d.ts', 'text-styles.ts', 'content.helpers.ts', 'link.helpers.ts', 'package.json']
         shared_filter = {f'library/ui/{root}/**' for root in roots} | {f'library/ui/{file}' for file in files}
 
         def ui_paths(paths):
@@ -605,7 +605,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertEqual(ui_paths(push_patterns), renderer_filter)
         for path in ['library/ui/index.ts', 'library/ui/components/Button/Button.tsx',
                      'library/ui/components/Modal/ModalPortalContext.ts', 'library/ui/foundations/foundations.css',
-                     'library/ui/apps/sites/assets/video_landing.webm', 'library/ui/package.json']:
+                     'library/ui/apps/sites/assets/video_landing.webm', 'library/ui/package.json',
+                     'library/ui/css-modules.d.ts']:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
                 self.assertRegex(path, pr_pattern)
@@ -617,6 +618,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             cached = re.findall(r"'(library/ui/[^',]+)'", source)
             self.assertEqual(set(cached), renderer_filter if workflow == 'build' else shared_filter, workflow)
+            for shared_config in ['tsconfig.one-ui.json', 'pnpm-workspace.yaml']:
+                self.assertIn(f"'apps/creator-hub/{shared_config}'", source)
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()

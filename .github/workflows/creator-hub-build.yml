@@ -62,6 +62,7 @@ jobs:
               'library/ui/apps/shop/**',
               'library/ui/apps/sites/**',
               'library/ui/index.ts',
+              'library/ui/css-modules.d.ts',
               'library/ui/text-styles.ts',
               'library/ui/content.helpers.ts',
               'library/ui/link.helpers.ts',

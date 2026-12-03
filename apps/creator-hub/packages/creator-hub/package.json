@@ -34,7 +34,7 @@
     "@dcl/single-sign-on-client": "0.1.0",
     "@dcl/ui-env": "1.5.1",
     "@dcl/zip-extract": "workspace:*",
-    "@formatjs/icu-messageformat-parser": "2.7.8",
+    "@formatjs/icu-messageformat-parser": "3.5.18",
     "@gltf-transform/core": "^4.3.0",
     "@gltf-transform/extensions": "^4.3.0",
     "@gltf-transform/functions": "^4.3.0",
