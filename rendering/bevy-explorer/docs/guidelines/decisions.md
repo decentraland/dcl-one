@@ -1488,15 +1488,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
   are those of the gait the keys ask for, as in unity-explorer, so right after a gait change the
-  clip still playing steps at the new gait's interval. The interval counts between the marks, so
-  a low frame rate drops no step. Kept differences:
+  clip still playing steps at the new gait's interval. The interval counts between the marks,
+  not the frames that hear them, so every foot that lands steps at 20 to 60 fps and on uneven
+  8 and 45 ms frames, the rates its tests cover. Kept differences:
   - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
     clip in the blend and its interval collapses them, so both hear one step per foot.
   - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
   - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
-    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s, run 0.21 and 0.54 s). The
-    run's second mark lies past the end of its 0.533 s clip, so that step sounds on the loop's
-    wrap, and such an avatar steps at other times than the local player.
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is

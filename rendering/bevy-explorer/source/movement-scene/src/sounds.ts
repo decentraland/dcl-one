@@ -40,7 +40,9 @@ const LAND_DROP = 0.5;
 
 // One tick of the scene as its sounds read it.
 export type SoundTick = {
-  time: number; // s, the scene's clock at the end of the tick
+  // s, the scene's clock: the engine's previousStepTime summed over the ticks, each up to MAX_TICK_TIME. It stands at
+  // the frame of the `played` report this tick reads, before the frame this tick publishes for.
+  time: number;
   pose: Pose; // the base layer's pose of this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
   played: PlayedClip | undefined; // the engine's last report of the clip it plays
@@ -120,7 +122,7 @@ export class AvatarSounds {
 // or undefined when it crossed none. Backward motion (a playback time that goes back without a loop) is ignored so a
 // scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by its apparent reverse
 // jump spanning more than half the clip.
-function sinceMarkCrossed(prev: number, cur: number, duration: number, marks: number[]): number | undefined {
+export function sinceMarkCrossed(prev: number, cur: number, duration: number, marks: number[]): number | undefined {
   if (cur === prev) return undefined;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
   if (cur < prev && !isLoopWrap) return undefined;

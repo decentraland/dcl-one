@@ -5,7 +5,7 @@ import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-pa
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
-import { AvatarSounds } from '../src/sounds'
+import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
 import { DT, Player } from './player'
 
 const name = (src: string) => src.replace(/^.*\//, '')
@@ -28,7 +28,8 @@ const model = (o: Partial<ModelState> = {}): ModelState => ({
   jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
 })
 
-type Heard = { time: number; sounds: string[]; played: PlayedClip | undefined; state: string }
+// `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
+type Heard = { time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string }
 
 // The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
 // layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
@@ -50,7 +51,7 @@ class Scene {
       time: this.time - dt, pose, locomotion: tick.locomotion, played: this.played, gait: m.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
     })
-    this.heard.push({ time: this.time, sounds: sounds.map(name), played: this.played, state: pose.state })
+    this.heard.push({ time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state })
     const src = pose.scene === 'locomotion' ? tick.locomotion.src : pose.clip
     if (src === undefined) {
       this.played = undefined
@@ -110,14 +111,41 @@ test('a jog steps with the light footsteps, a walk with the walk\'s, a run with 
   assert.ok(run.length > 0 && run.every((s) => RUN.test(s)), `run: ${run}`)
 })
 
+// The scene's time at which the foot of a heard step landed: its report's clock, less the playback since the latest
+// mark at or before the report's playback time or, when none is, since the clip's last mark one loop back.
+function markTime(h: Heard): number {
+  const { src, playbackTime, duration, speed } = h.played!
+  const marks = FOOT_DOWN[src]
+  const before = marks.filter((m) => m <= playbackTime + 1e-9)
+  const since = before.length > 0 ? playbackTime - before[before.length - 1] : playbackTime + duration - marks[marks.length - 1]
+  return h.clock - since / speed
+}
+
 test('at 60 Hz steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
   // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so
   for (const [gait, speed, interval] of [['walk', 7.5, 0.37], ['jog', 40, 0.31], ['run', 50, 0.25]] as const) {
     const steps = hold(gait, speed)
     assert.ok(steps.length >= 3, `${gait}: ${steps.length} steps`)
-    const gaps = steps.slice(1).map((s, i) => s.time - steps[i].time)
-    assert.ok(Math.min(...gaps) >= interval - 1e-9, `${gait}: steps ${gaps.map((g) => g.toFixed(3))} s apart`)
+    // a tick hears a step up to a tick after its mark, so the interval holds between the marks' times
+    const marks = steps.map(markTime)
+    const gaps = marks.slice(1).map((m, i) => m - marks[i])
+    assert.ok(Math.min(...gaps) >= interval - 1e-9, `${gait}: marks ${gaps.map((g) => g.toFixed(3))} s apart`)
   }
+})
+
+test('a mark crossed by a loop wrap counts from its own time, before or after the clip\'s end', () => {
+  const marks = [0.1, 0.9]
+  // forward past a mark, then past none
+  assert.equal(sinceMarkCrossed(0.05, 0.12, 1, marks), 0.12 - 0.1)
+  assert.equal(sinceMarkCrossed(0.12, 0.2, 1, marks), undefined)
+  // wrapped from 0.95 to 0.15: the mark at 0.1 after the start
+  assert.ok(Math.abs(sinceMarkCrossed(0.95, 0.15, 1, marks)! - 0.05) < 1e-9)
+  // wrapped from 0.85 to 0.05: the mark at 0.9 before the clip's end, 0.15 s of playback ago
+  assert.ok(Math.abs(sinceMarkCrossed(0.85, 0.05, 1, marks)! - 0.15) < 1e-9)
+  // wrapped from 0.85 to 0.15: both marks, the one after the start the latest
+  assert.ok(Math.abs(sinceMarkCrossed(0.85, 0.15, 1, marks)! - 0.05) < 1e-9)
+  // a step back of less than half the clip is backward play, not a wrap
+  assert.equal(sinceMarkCrossed(0.4, 0.05, 1, marks), undefined)
 })
 
 test('at a low frame rate every foot that lands still steps, at the gait\'s default speed', () => {
