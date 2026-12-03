@@ -312,10 +312,7 @@ impl Sample {
             own.push(string_attr("dcl.sample.seq", seq));
         }
         if let Some(source) = &snapshot.source_execution {
-            own.push(KeyValue {
-                key: "dcl.sample.execution",
-                value: AnyValue::String(source),
-            });
+            own.push(string_attr("dcl.sample.execution", source));
         }
         if let Some(start) = &self.engine_start {
             own.push(string_attr("dcl.engine.start", start));
