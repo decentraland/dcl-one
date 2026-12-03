@@ -42,10 +42,11 @@ impl Plugin for VideoPlayerPlugin {
         app.add_systems(
             Update,
             (
-                publish_av_player_state::<AudioStream>.in_set(SceneSets::Input),
-                publish_av_player_state::<VideoPlayer>.in_set(SceneSets::Input),
+                publish_av_player_state::<AudioStream>,
+                publish_av_player_state::<VideoPlayer>,
                 publish_stream_state,
-            ),
+            )
+                .in_set(SceneSets::Input),
         );
         app.add_systems(
             Update,

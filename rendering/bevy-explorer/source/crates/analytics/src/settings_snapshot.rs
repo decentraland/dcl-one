@@ -379,14 +379,10 @@ mod tests {
         let quality = receiver.try_recv().unwrap();
         assert_eq!(quality.event, "quality_settings_report");
         assert_eq!(quality.properties["fps_limit"], 60);
-        assert_eq!(
-            quality
-                .properties
-                .get("vsync")
-                .and_then(serde_json::Value::as_bool),
-            system_bridge::settings::vsync_setting::AVAILABLE
-                .then_some(AppConfig::default().graphics.vsync),
-        );
+        #[cfg(target_arch = "wasm32")]
+        assert!(quality.properties.get("vsync").is_none());
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(quality.properties["vsync"], true);
         assert!(receiver.try_recv().is_err());
 
         let mut config = AppConfig::default();

@@ -1359,6 +1359,7 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
     let owner = world
         .spawn((
             Transform::default(),
+            PrimaryUser::default(),
             AvatarShape(PbAvatarShape::default()),
             AvatarSelection {
                 scene: None,
@@ -1380,7 +1381,7 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
     let build = avatar_build(world, owner);
     let loading = take_load_reports(world, &mut cursor);
     assert!(loading.iter().any(|report| report.owner == owner
-        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, profile_shape_tick: Some(_), .. } if actual == build)));
+        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, outfit_key: Some(_), .. } if actual == build)));
 
     world.run_system_once(spawn_scenes).unwrap();
     app.update();
@@ -1393,7 +1394,7 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
 }
 
 #[test]
-fn scene_selection_never_supplies_a_profile_revision_even_when_it_matches_the_player() {
+fn scene_selection_never_supplies_an_outfit_key_even_when_it_matches_the_player() {
     let mut app = app_with_avatar_scenes();
     let world = app.world_mut();
     let model = usable_body_gltf(world);
@@ -1402,6 +1403,7 @@ fn scene_selection_never_supplies_a_profile_revision_even_when_it_matches_the_pl
     let owner = world
         .spawn((
             Transform::default(),
+            PrimaryUser::default(),
             AvatarShape(PbAvatarShape::default()),
             AvatarSelection {
                 scene: Some(scene),
@@ -1417,10 +1419,56 @@ fn scene_selection_never_supplies_a_profile_revision_even_when_it_matches_the_pl
         && matches!(
             report.stage,
             AvatarLoadStage::Loading {
-                profile_shape_tick: None,
+                outfit_key: None,
                 ..
             }
         )));
+}
+
+#[test]
+fn restoring_a_refreshed_profile_reuses_the_rendered_outfit_key() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let base = AvatarShape(PbAvatarShape::default());
+    let other = AvatarShape(PbAvatarShape {
+        skin_color: Some(Color3 {
+            r: 0.1,
+            g: 0.2,
+            b: 0.3,
+        }),
+        ..default()
+    });
+    let owner = world
+        .spawn((Transform::default(), PrimaryUser::default(), base.clone()))
+        .id();
+    let scene = world.spawn_empty().id();
+    let mut cursor = Default::default();
+    let mut build = |world: &mut World, scene, shape| {
+        world.entity_mut(owner).insert(AvatarSelection {
+            scene,
+            shape,
+            automatic_delete: true,
+            disable_dither: false,
+        });
+        world.run_system_once(update_render_avatar).unwrap();
+        take_load_reports(world, &mut cursor)
+            .into_iter()
+            .find_map(|report| match report.stage {
+                AvatarLoadStage::Loading { outfit_key, .. } => Some(outfit_key),
+                _ => None,
+            })
+            .expect("the changed selection should build a new avatar")
+    };
+    let own = build(world, None, base.clone()).expect("player outfit");
+    assert_eq!(build(world, Some(scene), other.clone()), None);
+    // The profile system re-inserts AvatarShape when it refreshes, even if its contents are identical.
+    world.entity_mut(owner).insert(base.clone());
+    assert_eq!(build(world, None, base), Some(own));
+    world.entity_mut(owner).insert(other.clone());
+    let changed = build(world, None, other).expect("changed player outfit");
+    assert_ne!(changed, own);
 }
 
 fn exercise_gltf_fallback(

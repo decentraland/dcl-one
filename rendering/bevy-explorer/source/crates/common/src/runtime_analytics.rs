@@ -92,8 +92,8 @@ pub enum AvatarLoadStage {
     },
     Loading {
         build: Entity,
-        /// Change tick of the base avatar shape used by this build, absent for scene selections.
-        profile_shape_tick: Option<u32>,
+        /// In-process identity of the rendered profile outfit. Scene selections have no key.
+        outfit_key: Option<u64>,
         body_shape: String,
         wearables_count: usize,
         visible_wearables_count: usize,

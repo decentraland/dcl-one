@@ -100,14 +100,14 @@ fn reportable_scene_hash(hash: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct AvatarTiming {
     owner: Option<Entity>,
-    reported_profile_shape: Option<u32>,
+    last_reported_outfit: Option<u64>,
     resolving: Option<Instant>,
     assembling: Option<AvatarAssembly>,
 }
 
 struct AvatarAssembly {
     build: Entity,
-    profile_shape_tick: u32,
+    outfit_key: u64,
     started: Instant,
     resolution: std::time::Duration,
     wearables_count: usize,
@@ -147,26 +147,25 @@ impl AvatarTiming {
             }
             AvatarLoadStage::Loading {
                 build,
-                profile_shape_tick,
+                outfit_key,
                 wearables_count,
                 visible_wearables_count,
                 ..
             } => {
                 // Removing a scene override can rebuild the same profile repeatedly.
-                let unreported =
-                    profile_shape_tick.filter(|tick| Some(*tick) != self.reported_profile_shape);
-                self.assembling = self
-                    .resolving
-                    .take()
-                    .zip(unreported)
-                    .map(|(started, tick)| AvatarAssembly {
-                        build,
-                        profile_shape_tick: tick,
-                        started: report.at,
-                        resolution: report.at.saturating_duration_since(started),
-                        wearables_count,
-                        visible_wearables_count,
-                    });
+                let unreported = outfit_key.filter(|key| Some(*key) != self.last_reported_outfit);
+                self.assembling =
+                    self.resolving
+                        .take()
+                        .zip(unreported)
+                        .map(|(started, outfit_key)| AvatarAssembly {
+                            build,
+                            outfit_key,
+                            started: report.at,
+                            resolution: report.at.saturating_duration_since(started),
+                            wearables_count,
+                            visible_wearables_count,
+                        });
             }
             AvatarLoadStage::Finished { build, .. } => {
                 if self
@@ -175,7 +174,7 @@ impl AvatarTiming {
                     .is_some_and(|assembly| assembly.build == build)
                 {
                     let assembly = self.assembling.take().unwrap();
-                    self.reported_profile_shape = Some(assembly.profile_shape_tick);
+                    self.last_reported_outfit = Some(assembly.outfit_key);
                     return Some(RuntimeAnalytics::AvatarResolved {
                         wearables_count: assembly.wearables_count,
                         visible_wearables_count: assembly.visible_wearables_count,
@@ -348,7 +347,7 @@ mod tests {
         };
         let loading = |build| AvatarLoadStage::Loading {
             build,
-            profile_shape_tick: Some(1),
+            outfit_key: Some(1),
             body_shape: "body".into(),
             wearables_count: 7,
             visible_wearables_count: 5,
@@ -385,13 +384,13 @@ mod tests {
         let player = world.spawn_empty().id();
         let mut timing = AvatarTiming::default();
         timing.select_owner(Some(player));
-        let mut complete = |profile_shape_tick| {
+        let mut complete = |outfit_key| {
             let build = world.spawn_empty().id();
             for stage in [
                 AvatarLoadStage::Resolving,
                 AvatarLoadStage::Loading {
                     build,
-                    profile_shape_tick,
+                    outfit_key,
                     body_shape: "body".into(),
                     wearables_count: 7,
                     visible_wearables_count: 5,

@@ -698,6 +698,25 @@ pub struct AvatarRenderDefinition {
 }
 
 impl AvatarRenderDefinition {
+    /// Identity of the resolved outfit across profile refreshes and scene overrides.
+    /// The renderer already orders visible wearables by category after resolving conflicts.
+    fn outfit_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let mut hash = DefaultHasher::new();
+        self.body_shape.hash(&mut hash);
+        for (urn, _) in &self.wearables {
+            urn.as_str().hash(&mut hash);
+        }
+        let mut hides: Vec<_> = self.hides.iter().collect();
+        hides.sort_unstable();
+        hides.hash(&mut hash);
+        for color in [self.skin_color, self.hair_color, self.eyes_color] {
+            material_cache::color_bits(color).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
     /// The tag of a mesh of `model`. Avatars are always toon shaded; the outline follows the
     /// setting in the definition, and toggling it re-renders avatars (see
     /// retag_avatars_on_style_change). Wearables can opt out of the outline via
@@ -875,7 +894,8 @@ fn update_render_avatar(
         (
             Entity,
             Ref<AvatarSelection>,
-            Option<Ref<AvatarShape>>,
+            Option<&AvatarShape>,
+            Has<PrimaryUser>,
             Option<&Children>,
             Option<&AttachPoints>,
             Option<&AvatarSceneContext>,
@@ -917,6 +937,7 @@ fn update_render_avatar(
         entity,
         selection,
         base_shape,
+        primary_user,
         maybe_children,
         maybe_attach_points,
         maybe_scene_ctx,
@@ -1274,6 +1295,9 @@ fn update_render_avatar(
             commands.entity(entity).try_remove::<NametagHeadOffset>();
         }
 
+        let outfit_key = base_shape
+            .filter(|base| primary_user && selection.scene.is_none() && base.0 == selection.shape.0)
+            .map(|_| definition.render.outfit_key());
         commands.entity(entity).try_with_children(|children| {
             let build = children
                 .spawn((
@@ -1287,9 +1311,7 @@ fn update_render_avatar(
                 entity,
                 AvatarLoadStage::Loading {
                     build,
-                    profile_shape_tick: base_shape
-                        .filter(|base| selection.scene.is_none() && base.0 == selection.shape.0)
-                        .map(|base| base.last_changed().get()),
+                    outfit_key,
                     body_shape: body_urn.as_str().to_owned(),
                     wearables_count: initial_count,
                     visible_wearables_count,
