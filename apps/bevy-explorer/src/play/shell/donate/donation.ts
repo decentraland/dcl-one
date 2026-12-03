@@ -180,9 +180,8 @@ const LIVE: ShellDonateServices = {
   async place(place) {
     if ('world' in place) {
       const path = `/worlds-content-server/world/${encodeURIComponent(place.world)}/scenes`
-      // With the parcel the player stands on, only that parcel's scene is asked for; without one, the World's scenes.
-      const page = place.parcel ? await sendJSON(path, { method: 'POST', body: { coordinates: [parcelKey(place.parcel)] } }) : await getJSON(path)
-      return resolveWorldScene(place, page)
+      const read: WorldScenesRead = (coordinates) => (coordinates ? sendJSON(path, { method: 'POST', body: { coordinates } }) : getJSON(path))
+      return resolveWorldScene(place, await readWorldScenes(place, read))
     }
     return resolveParcelScene(place, await sendJSON('/content/entities/active', { method: 'POST', body: { pointers: [parcelKey(place.parcel)] } }))
   },
@@ -280,6 +279,25 @@ export function resolveParcelScene(place: ParcelPlace, entities: unknown): Resol
   const entity = list(entities).find((e) => list(record(e)?.pointers).includes(at))
   const creator = sceneCreator(entity)
   return creator ? { creator, title: placeTitle(place, sceneTitle(entity)) } : null
+}
+
+/** Reads a World's scenes from the node: those on the given parcels, or its first page of all of them. */
+export type WorldScenesRead = (coordinates?: string[]) => Promise<unknown>
+
+/**
+ * The page of a World's scenes its creator is resolved from. With the parcel the player stands on, only that parcel's
+ * scene is asked for; without one, the World's scenes. The node reads a World it does not hold yet only when asked
+ * for all its scenes, so an empty answer for a parcel is followed by that read: its page is the answer when it holds
+ * the whole World, else the parcel's scene is asked for again.
+ */
+export async function readWorldScenes(place: WorldPlace, read: WorldScenesRead): Promise<unknown> {
+  if (!place.parcel) return read()
+  const at = [parcelKey(place.parcel)]
+  const page = await read(at)
+  if (list(record(page)?.scenes).length > 0 || record(page)?.total !== 0) return page
+  const all = await read()
+  const scenes = list(record(all)?.scenes)
+  return scenes.length === 0 || record(all)?.total === scenes.length ? all : read(at)
 }
 
 /**

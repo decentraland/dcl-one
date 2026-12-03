@@ -15,7 +15,7 @@ import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { CatalystError } from '@web-core/catalyst/client'
 import { isShellError } from '@explorer-core/lib/shellReply'
 import { DONATE_BUSY, DONATE_EVENT, DONATE_UNAVAILABLE } from '../lib/donateProtocol'
-import { createShellDonate, parsePresets, placeTitle, resolveParcelScene, resolveWorldScene, sceneCreator, weiToMana, type DonateHandlers, type DonateView, type ShellDonateServices } from '../shell/donate/donation'
+import { createShellDonate, parsePresets, placeTitle, readWorldScenes, resolveParcelScene, resolveWorldScene, sceneCreator, weiToMana, type DonateHandlers, type DonateView, type ShellDonateServices } from '../shell/donate/donation'
 import type { ShellShopWallet } from '../shell/shop/purchase'
 import { safeCreator } from '../shell/safeDisplay'
 
@@ -259,6 +259,43 @@ describe('the panel', () => {
     expect(resolveWorldScene(world, { scenes: [scene(CREATOR)], total: 2 })).toBeNull()
     expect(resolveWorldScene(world, { scenes: [], total: 0 })).toBeNull()
     expect(resolveWorldScene(world, undefined)).toBeNull()
+  })
+
+  it('asks for the scene on the parcel, and for the whole World when the node holds none of it yet', async () => {
+    const hall = { parcels: ['0,0'], entity: { metadata: { creator: CREATOR } } }
+    const shop = { parcels: ['5,5'], entity: { metadata: { creator: OTHER } } }
+    const none = { scenes: [], total: 0 }
+    const here = { world: 'a.dcl.eth', parcel: { x: 0, y: 0 } }
+    /** A node whose reads answer in turn; `calls` are the parcels each read asked for (none: the whole World). */
+    const node = (...answers: unknown[]) => {
+      const calls: (string[] | undefined)[] = []
+      return { calls, read: async (coordinates?: string[]) => (calls.push(coordinates), answers[calls.length - 1]) }
+    }
+
+    // The scene is there: one read.
+    const held = node({ scenes: [hall], total: 1 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, held.read))?.creator).toBe(CREATOR)
+    expect(held.calls).toEqual([['0,0']])
+
+    // Nothing on the parcel: the read of the whole World makes the node fetch it, and its page answers.
+    const filled = node(none, { scenes: [hall, shop], total: 2 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, filled.read))?.creator).toBe(CREATOR)
+    expect(filled.calls).toEqual([['0,0'], undefined])
+
+    // A World larger than the page: the parcel's scene is asked for again.
+    const large = node(none, { scenes: [shop], total: 250 }, { scenes: [hall], total: 1 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, large.read))?.creator).toBe(CREATOR)
+    expect(large.calls).toEqual([['0,0'], undefined, ['0,0']])
+
+    // A World with no scene at all stays without Donate, after two reads.
+    const empty = node(none, none)
+    expect(resolveWorldScene(here, await readWorldScenes(here, empty.read))).toBeNull()
+    expect(empty.calls).toEqual([['0,0'], undefined])
+
+    // Without a parcel (the map's panel) the World's scenes are read once.
+    const listed = node({ scenes: [hall], total: 1 })
+    expect(resolveWorldScene({ world: 'a.dcl.eth' }, await readWorldScenes({ world: 'a.dcl.eth' }, listed.read))?.creator).toBe(CREATOR)
+    expect(listed.calls).toEqual([undefined])
   })
 
   it('reads the suggested amounts and the place name', () => {

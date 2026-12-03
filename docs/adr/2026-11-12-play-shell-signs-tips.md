@@ -25,8 +25,9 @@ Donate runs in the `/play` web shell, the same way the Shop's purchases do.
 - **The creator is the wallet the scene names.** The recipient is the `creator` of the deployed scene's
   metadata (scene.json; Creator Hub's "Creator wallet address"), read by the shell from the node: the content
   server's active entity for a parcel (`POST /content/entities/active`), and the World's scenes for a World
-  (`/worlds-content-server/world/{name}/scenes`, asked for the parcel stood on). A scene that names no valid
-  address has no Donate. A World picked on the map names no scene, so Donate shows there only when every scene of
+  (`/worlds-content-server/world/{name}/scenes`, asked for the parcel stood on). The node reads a World it does
+  not hold yet only when asked for all its scenes, so an empty answer for a parcel is followed by that read. A
+  scene that names no valid address has no Donate. A World picked on the map names no scene, so Donate shows there only when every scene of
   the World names the same creator.
 - **Nobody tips themselves.** Donate is not offered where the creator is the signed-in account, `donate.open`
   refuses it, and the guard refuses a transfer to the signer.
