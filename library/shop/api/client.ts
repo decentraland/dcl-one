@@ -146,7 +146,11 @@ export function createShopApi(opts: ShopApiOptions): ShopApi {
         if (signer) Object.assign(headers, await signer.sign(endpoint.method, signPath, input.metadata ?? {}));
         if (input.review) assertReviewLive(input.review);
         // The caller's last word, signed and not yet sent: a throw keeps it from going.
-        input.beforeSend?.();
+        if (input.beforeSend) {
+          input.beforeSend();
+          // The callback can end the review itself, and then the write must not go either.
+          if (input.review) assertReviewLive(input.review);
+        }
       } catch (e) {
         throw raisedLocally(e);
       }

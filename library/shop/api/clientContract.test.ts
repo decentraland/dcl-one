@@ -2,7 +2,7 @@
 // arguments for each endpoint kind in both modes, who signs, and what reaches the transport. A change to how
 // the client is configured must leave every one of these as it is.
 import { describe, expect, it } from "vitest";
-import { createShopApi, isShopApiError } from "./client";
+import { createShopApi, isShopApiError, raisedBeforeTransport } from "./client";
 import { ReviewEndedError, reviewAttempt } from "../model/review";
 import { ENDPOINTS } from "./endpoints";
 import type { ShopSigner, ShopTransport, TransportRequest } from "./signer";
@@ -119,6 +119,26 @@ describe("the client's wire contract", () => {
     expect(rec.log).toHaveLength(0);
     // A live review: signed and sent.
     await before.request(ENDPOINTS.authorizeCredit, { body: {}, review: reviewAttempt() });
+    expect(rec.log).toHaveLength(1);
+  });
+
+  it("a write whose review ends inside its last callback never reaches the transport; a live callback sends once", async () => {
+    const rec = recorder();
+    const api = createShopApi({ base: "https://node.test", mode: "canonical", signer: signerAs("0x1"), transport: rec.transport });
+    // The callback returns normally, but it ended the review on its way out.
+    const review = reviewAttempt();
+    let ran = 0;
+    const failure = await api
+      .request(ENDPOINTS.authorizeCredit, { body: {}, review, beforeSend: () => (ran++, review.revoke()) })
+      .then(() => null, (e: unknown) => e);
+    expect(ran).toBe(1);
+    expect(failure).toBeInstanceOf(ReviewEndedError);
+    expect(raisedBeforeTransport(failure)).toBe(true);
+    expect(rec.log).toHaveLength(0);
+    // The same callback that leaves the review live: sent once.
+    let live = 0;
+    await api.request(ENDPOINTS.authorizeCredit, { body: {}, review: reviewAttempt(), beforeSend: () => void live++ });
+    expect(live).toBe(1);
     expect(rec.log).toHaveLength(1);
   });
 
