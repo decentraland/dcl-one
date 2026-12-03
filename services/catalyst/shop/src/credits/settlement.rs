@@ -419,6 +419,20 @@ pub async fn settle(
     since: i64,
     through: i64,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    settle_fenced(credits, chain_id, contract, since, through, None).await
+}
+
+/// [`settle`] for the usage index's leased pass: each log's transaction checks
+/// `fence` before it commits, so a pass still running after another process
+/// took the lease settles nothing more and ends at its first refused log.
+pub async fn settle_fenced(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    since: i64,
+    through: i64,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
     let mut out = Vec::new();
     let (mut after_block, mut after_log) = (-1i64, -1i32);
     loop {
@@ -444,7 +458,11 @@ pub async fn settle(
             };
             after_block = candidate.block_number;
             after_log = candidate.log_index;
-            out.push(credits.settle_usage(chain_id, contract, &candidate).await?);
+            out.push(
+                credits
+                    .settle_usage(chain_id, contract, &candidate, fence)
+                    .await?,
+            );
         }
         if i64::try_from(n).is_ok_and(|n| n < SETTLE_BATCH) {
             return Ok(out);
@@ -568,6 +586,7 @@ impl Credits {
         chain_id: i64,
         contract: &str,
         c: &Candidate,
+        fence: Option<&crate::jobs::Fence>,
     ) -> Result<CreditUsageDiff, ApiError> {
         let mut tx = self.pool.begin().await?;
         // The settlement facts are read in their own statements once the lock
@@ -778,6 +797,17 @@ impl Credits {
                 recovered,
             )
             .await?;
+        }
+        // Last before the commit: a pass whose lease another process took
+        // moves no ledger row.
+        if let Some(fence) = fence {
+            fence
+                .check(&mut tx)
+                .await
+                .map_err(|refused| match refused {
+                    crate::jobs::FenceError::Database(e) => ApiError::from(e),
+                    fenced => ApiError::conflict(fenced.to_string()),
+                })?;
         }
         tx.commit().await?;
         // This pass inserted the log's settlement row (its key), so the log
