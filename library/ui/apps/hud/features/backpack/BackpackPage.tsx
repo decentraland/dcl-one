@@ -41,6 +41,7 @@ import { EngineViewport } from '../engine/EngineViewport'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { BackpackModal } from './BackpackModal'
 import { OutfitSlotCard } from './OutfitSlotCard'
+import { orderEmotes } from './emoteOrder'
 import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
@@ -83,7 +84,6 @@ const HINTS = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIco
 const HINTS_MODAL = [HINT_ROTATE, ...HINTS_CAMERA, { icon: <MaskIcon src={leftClickIcon} size={20} />, text: 'Double-click items to equip.' }, HINT_EMOTE]
 
 const RARITIES: Rarity[] = ['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic']
-const RARITY_RANK: Record<string, number> = Object.fromEntries(RARITIES.map((r, i) => [r, i]))
 const SHOP_URL = siteUrl('/shop')
 const MARKETPLACE_URL = siteUrl('/marketplace')
 
@@ -464,18 +464,10 @@ export function BackpackPage({
 
   // Emotes share the same search / sort / collectibles filter as wearables (no category — emotes
   // aren't grouped by body part). The wheel slot list on the left is unaffected.
-  const emoteItems = useMemo(() => {
-    const dir = sortDir === 'asc' ? 1 : -1
-    return emotes.list
-      .filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base'))
-      .sort((a, b) =>
-        sortBy === 'name'
-          ? dir * (a.name ?? '').localeCompare(b.name ?? '')
-          : sortBy === 'rarity'
-            ? dir * ((RARITY_RANK[a.rarity ?? 'base'] ?? 0) - (RARITY_RANK[b.rarity ?? 'base'] ?? 0))
-            : 0
-      )
-  }, [emotes.list, query, collectiblesOnly, sortBy, sortDir])
+  const emoteItems = useMemo(
+    () => orderEmotes(emotes.list.filter((e) => (!query || (e.name ?? '').toLowerCase().includes(query.toLowerCase())) && (!collectiblesOnly || (e.rarity ?? 'base') !== 'base')), sortBy, sortDir),
+    [emotes.list, query, collectiblesOnly, sortBy, sortDir]
+  )
   const emotePageCount = Math.max(1, Math.ceil(emoteItems.length / PAGE_SIZE))
   const safeEmotePage = Math.min(emotePage, emotePageCount - 1)
 

@@ -71,6 +71,20 @@ describe('backpack reopening', () => {
     expect(screen.getByRole('button', { name: 'Emote 00' })).toBeInTheDocument()
   })
 
+  it('Newest and Oldest order the owned emotes by when they were acquired', () => {
+    const s = fakeSession()
+    const list = [
+      { urn: 'urn:base', name: 'Wave', rarity: 'base' },
+      { urn: 'urn:old', name: 'Old', rarity: 'epic', firstAcquiredAt: 100, lastAcquiredAt: 100 },
+      { urn: 'urn:new', name: 'New', rarity: 'common', firstAcquiredAt: 300, lastAcquiredAt: 300 }
+    ]
+    render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={{ ...s.emotes, list }} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} initialTab="emotes" />)
+    const cards = (): string[] => screen.getAllByRole('button', { name: /^(Wave|Old|New)$/ }).map((card) => card.getAttribute('aria-label') ?? card.textContent ?? '')
+    expect(cards()).toEqual(['New', 'Old', 'Wave'])
+    pick('Oldest')
+    expect(cards()).toEqual(['Old', 'New', 'Wave'])
+  })
+
   it.each([
     ['the sort', () => pick('Name Z-A')],
     ['the view', () => pick('Collectibles only')],
