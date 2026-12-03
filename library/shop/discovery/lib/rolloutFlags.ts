@@ -3,7 +3,7 @@
 // `dapps.json`, so turning one on turns it on in both Shops), and how a host's own declarations combine with it. A
 // flag is off until the file says `true`. Reading the file goes through the transport a host passes; holding the
 // answer (its age, the retry and backoff, a primed answer, late answers, the hooks) is the host's
-// (ui3: discovery/lib/remoteFlags.ts).
+// (library/ui/apps/shop/remote-flags.ts).
 
 export const FLAGS_SERVICE = "https://feature-flags.decentraland.org";
 export const FLAGS_APP = "dapps";
@@ -43,6 +43,15 @@ export const REMOTE_FLAG = {
    * routes and marks no offer `splittable`, so the flag is turned on only where the node does.
    */
   creditsManaSplit: "shop-credits-mana-split",
+  /**
+   * Credits and MANA paying one in-world cart together (/play): the lines the balance covers in Credits, at most one line
+   * split between both, and the rest in MANA, each part its own purchase, in that order. Read only by the /play shell
+   * (play/shell/shop/purchase.ts), on top of `creditsManaSplit` and `manaInWorld`, and offered only to a HUD that takes the
+   * cart's parts by their receipts. Off, a cart pays all in Credits or all in MANA. Either way a cart's checkout runs as a plan
+   * of parts kept with receipts, which needs a HUD that sends the cart's stamp and takes receipts, and Web Locks: turning this
+   * off doesn't bring back the checkout from before it.
+   */
+  creditsManaCartSplit: "shop-credits-mana-cart-split",
   /**
    * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. On, the item page asks the
    * wearable-preview iframe for its Unity renderer (`unity`, `mode=marketplace`) where pickRenderer allows the full
