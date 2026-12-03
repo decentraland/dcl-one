@@ -481,6 +481,10 @@ pub struct SocialConfig {
     /// LiveKit API base when it differs from the host.
     #[arg(long, env = "LIVEKIT_API_HOST")]
     pub livekit_api_host: Option<String>,
+    /// Required for serve with Social writes enabled and configured LiveKit credentials.
+    /// Verify the server uses the live PSRPC participant reader, then set its HTTP API URL.
+    #[arg(long, env = "LIVEKIT_LIVE_PARTICIPANTS_API_URL")]
+    pub livekit_live_participants_api_url: Option<String>,
 
     /// Client-facing LiveKit signaling URL when it differs from the host.
     #[arg(long, env = "LIVEKIT_WS_URL")]

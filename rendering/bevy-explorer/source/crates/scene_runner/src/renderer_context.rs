@@ -6,6 +6,7 @@ use common::{
     structs::{PortableExperiencesToggle, SpawnPoint},
     util::{dcl_assert, RingBuffer},
 };
+use console::log_ring;
 use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
 };
@@ -122,7 +123,7 @@ pub struct RendererSceneContext {
     pub last_update_dt: f64,
 
     // message buffer
-    pub logs: RingBuffer<SceneLogMessage>,
+    pub logs: RingBuffer<SceneLogLine>,
     log_to_stdout: bool,
 
     // last time a pointer event occurred
@@ -143,6 +144,13 @@ pub struct RendererSceneContext {
     pub resource_counters: Option<SceneResourceCounters>,
     pub(crate) counter_sample_time: Option<web_time::Instant>,
     pub(crate) crdt_bytes_per_second: Option<f64>,
+}
+
+/// A scene's log line, with the seq `/scene_logs` reads it by.
+#[derive(Clone, Debug)]
+pub struct SceneLogLine {
+    pub seq: u64,
+    pub log: SceneLogMessage,
 }
 
 /// Block reason used by /freeze_scene and /tick_scene.
@@ -463,17 +471,38 @@ impl RendererSceneContext {
             };
             match log.level {
                 dcl_types::SceneLogLevel::Log => {
-                    info!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    info!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
                 dcl_types::SceneLogLevel::SceneError => {
-                    warn!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    warn!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
                 dcl_types::SceneLogLevel::SystemError => {
-                    error!("[{} {:.2}] {}", base, log.timestamp, log.message)
+                    error!(
+                        target: log_ring::SCENE_ECHO_TARGET,
+                        "[{} {:.2}] {}",
+                        base,
+                        log.timestamp,
+                        log.message
+                    )
                 }
             }
         }
 
-        self.logs.send(log);
+        self.logs.send(SceneLogLine {
+            seq: log_ring::next_seq(),
+            log,
+        });
     }
 }
