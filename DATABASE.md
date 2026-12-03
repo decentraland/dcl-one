@@ -8474,7 +8474,7 @@ this node's own scene publishes to the abgen function named by
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
 function answered 202: accepted, not converted), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
-`attempts` (claims of the current send), `sends` (accepted sends), `sent_at`
+`attempts` (claims of the current send that have not recorded an outcome), `sends` (accepted sends), `sent_at`
 (when the last send was accepted), `queued_at` (when the row was inserted or last
 queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
 `sent` row the next check), a capped `last_error` and the timestamps. The
@@ -8506,9 +8506,9 @@ Workload (expected, not measured): local publishes are tens a day; the first
 pass on a node with a backlog queues 100 entities a pass, a pass each five
 seconds while a source fills its bound, then one every 60 seconds and one soon
 after each wake-up (at most one every two seconds). Sends are serial and at
-most one a second, ten a pass, and a pass ends at its first retryable
-failure, so a node's history is sent over time and an unreachable function
-costs one bounded send each five seconds. A pass reads `content.local_entities` and its deployments by primary
+most one a second, ten a pass, and a pass ends at its first retryable or
+refused send, which also pauses all sending (below), so a node's history is
+sent over time and an unreachable function costs one bounded send each pause. A pass reads `content.local_entities` and its deployments by primary
 key and anti-joins the queue's primary key: a table of the node's active local
 scenes plus the open rows. The claim reads `abgen_conversion_due_idx`, which holds only
 `queued` and `sending` rows, and the open-row gauges read the same rows;
@@ -8530,7 +8530,11 @@ Invariants:
   reconcile reads the tables). It is a second subscriber beside root
   `serve_authority`, whose listener exists only when LiveKit or a scene host is
   configured. On a single-connection pool the job does not subscribe and the
-  periodic reconcile alone fills the queue.
+  periodic reconcile alone fills the queue. Each listener holds one connection
+  of the pool; the guard counts only this subscription and keeps the job from
+  taking the last connection, so a pool of two with the other listener also
+  running leaves none for queries, and the pool is sized above the number of
+  listeners (the default is far above).
 - An entity has at most one row. A `sent`, `converted` or `failed` row stays
   while its entity is active, because the reconcile inserts only an entity
   without a row and a deleted row would send it again. The catch-up reconcile
@@ -8567,23 +8571,26 @@ Invariants:
   quota is blocked is not held: that block has a two-day grace, lifts with the
   owner's quota and is resolved through the live name holder, which the job
   does not read.
-- A claim sets `sending`, counts the attempt and moves `next_attempt_at` to the
+- A claim sets `sending`, counts the attempt (`attempts + 1`) and moves `next_attempt_at` to the
   lease end (five minutes); a worker that died is retried then. `attempts` and
   `sends` together fence a late finish, skip or release (a resend starts the
-  attempts over, so `attempts` alone repeats): a stale write writes nothing. A send is
+  attempts over, so `attempts` alone repeats): a stale write writes nothing. A release
+  or a skip gives the attempt back, so `attempts` rises only for a claim whose outcome
+  was never recorded: a worker that died holding it. A send is
   bounded at about 20 s (a 5 s credentials read and a 15 s request) and the
   pacing wait is skipped on shutdown, so a send normally finishes before the
   process stops. Delivery is at least once: a process stopped mid-send, or a
   `finish` that fails after a 202, sends the entity again when its claim
-  expires, and the function treats a repeated entity as already converted. If
-  that was the row's last allowed attempt, the row ends `failed`, for an
-  operator to requeue.
+  expires, and the function treats a repeated entity as already converted. A row
+  claimed past 12 times that way ends `failed` unsent, for an operator to
+  requeue.
 - 202 is `sent`: `sends` is counted, `sent_at` set and the first check due five
-  minutes later. 429, 5xx, a timeout and a transport error are `queued` again
-  with a delay of 5 s doubling to five minutes, until 12 attempts, then
-  `failed`; a status that is no success, 4xx or 5xx (a 200, a redirect) is
-  `failed`. A 5xx answer keeps a capped body; the other answers, 429 included,
-  keep the status and the error type (`x-amzn-errortype`) only.
+  minutes later. 408, 429, 5xx, a timeout and a transport error describe the
+  function or the network, not the entity: the row returns to `queued` with its
+  attempt uncounted and all sending pauses (below); a status that is no success,
+  4xx or 5xx (a 200, a redirect) is `failed`. A 5xx answer keeps a capped body;
+  the other answers, 429 and 408 included, keep the status and the error type
+  (`x-amzn-errortype`) only.
 - Lambda drops a failed asynchronous event after two retries and tells nobody,
   so a `sent` row is verified, by the leased job only, against the upstream
   results CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, read
@@ -8593,7 +8600,9 @@ Invariants:
   which the converter writes after that platform's bundles, a scene with no
   convertible model included; a world scene uses the same keys. Both must
   answer 200 with an `exitCode` of 0 or 12 (assets tolerated as failed); a
-  failure tombstone carries another code and is not a result. The Bevy lane's
+  failure tombstone carries another code and is not a result. A tombstone whose
+  `Last-Modified` header is later than `sent_at` is the final answer for that send
+  (below); one with no readable date, or an earlier one, counts as not yet. The Bevy lane's
   manifest is not read: its failure does not fail the conversion. 404 and 403
   mean not yet; any other status, a transport error and an unreadable manifest
   mean unknown. The pass reads the due `sent` rows (`next_attempt_at <= now`,
@@ -8607,6 +8616,10 @@ Invariants:
     the claim, the held-entity check and the send are those of any `queued` row;
   - not yet, an hour or more after `sent_at`, three sends: `failed`, `last_error`
     "no result appeared after 3 sends";
+  - a failure tombstone newer than `sent_at`, at any time: fewer than three sends,
+    `queued` as above with `last_error` "the conversion failed after send n"; three
+    sends, `failed` with "the conversion failed after 3 sends". The row does not
+    hold an awaiting slot for the rest of the window;
   - unknown: `sent`, checked again in five minutes, nothing counted, and the
     pass ends at the first unknown. A window that passed with only unknown
     answers sends nothing again, but unknown three hours or more after
@@ -8614,13 +8627,16 @@ Invariants:
     the CDN never answers cleanly do not hold the 50 awaiting slots.
   No claim is more than 50 rows ahead of the results: while 50 rows are `sent`,
   no `queued` row is claimed.
-- A refused configuration (no credentials, or any 4xx other than 429: 400, 401,
-  403, 404, 408, 409, ...; the request is the same two strings for every
-  entity, so such an answer describes the function or the identity) is the node's, not
-  the entity's: the row returns to `queued` with its attempt uncounted and the
-  reason in `last_error`, and all sending pauses, the pause doubling from 10 s
-  to five minutes and starting over after the next 202. The reconcile and the
-  gauges go on during a pause.
+- A refused configuration (no credentials, or any 4xx other than 408 and 429: 400,
+  401, 403, 404, 409, ...; the request is the same two strings for every
+  entity, so such an answer describes the function or the identity) and a retryable
+  failure (408, 429, 5xx, a timeout, a transport error) are the node's or the
+  function's, not the entity's: the row returns to `queued` with its attempt
+  uncounted and the reason in `last_error`, and all sending pauses, the pause doubling
+  from 10 s to ten minutes and starting over after the next 202, so an outage of any
+  length spends no row's attempts and fails no row. The reconcile, the verification and
+  the gauges go on during a pause. The metric outcome is `retried` for a retryable failure and
+  `blocked` for a refusal.
 - A `failed` row is not retried by itself. An operator requeues it with
   `UPDATE ops.abgen_conversion SET status = 'queued', attempts = 0, sends = 0,
   queued_at = timezone('UTC', now()), next_attempt_at = timezone('UTC', now()) WHERE entity_id = $1`.

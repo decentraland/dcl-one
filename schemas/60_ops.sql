@@ -841,9 +841,12 @@ CREATE TABLE credits.usage_index_cursor (
 -- `abgen-conversion` job inserts the rows (a reconcile over
 -- content.local_entities with content.deployments, and worlds.world_scenes;
 -- the publish path is untouched), claims one due row at a time and invokes the
--- function; `attempts` fences a late finish. A refused configuration (no
--- credentials, 401, 403, 404) leaves a row 'queued' with its attempt uncounted
--- and the reason in `last_error`. `kind` picks the content address the
+-- function; `attempts` fences a late finish. A send that describes the function
+-- or the node's identity rather than the entity (no credentials, any 4xx but
+-- 408 and 429, or a 408, 429, 5xx, timeout or transport error) leaves a row
+-- 'queued' with its attempt uncounted and the reason in `last_error`, and
+-- pauses all sending with a doubling delay. `attempts` so counts claims whose
+-- outcome was never recorded: past 12 the row ends 'failed' unsent. `kind` picks the content address the
 -- function receives: 'content' for a Genesis scene, 'world' for a world
 -- scene. No FK: the entity lives in the content or worlds schema.
 --
@@ -854,7 +857,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- `sends` counts the accepted sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
 -- A result found ends the row 'converted'; none by the end of a verification
 -- window queues the row for another send (`attempts` back to 0) until the
--- sends are spent, then it ends 'failed'. A check that could not tell (a CDN
+-- sends are spent, then it ends 'failed'; a failure manifest on the CDN
+-- modified after the send ends that send's wait at once, the same way. A check that could not tell (a CDN
 -- error) is not counted until three hours after the send, when the row ends
 -- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
 -- and `sends` fence a send's outcome, `sends` fences a verification.
@@ -871,7 +875,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- list) is not sent: it ends 'skipped', its attempt uncounted and the reason
 -- in `last_error`, and the catch-up reconcile deletes it after an hour so the
 -- entity is queued and checked again. The reconcile does not queue a scene of
--- an operator-blocked world (worlds.worlds.blocked_since).
+-- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
+-- id (or, for a Genesis scene, a pointer) the operator's table content.denylist lists.
 CREATE TABLE ops.abgen_conversion (
     entity_id text NOT NULL,
     kind text NOT NULL,

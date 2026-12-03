@@ -34,6 +34,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const CREDENTIALS_BODY_CAP: usize = 64 * 1024;
 /// Lambda's answer is read up to this many bytes.
 const ANSWER_BODY_CAP: usize = 16 * 1024;
+/// A refused credentials answer has up to this many bytes read and dropped, so the
+/// connection returns to the pool.
+const DRAIN_CAP: usize = 4 * 1024;
 
 /// A Lambda function's ARN, `arn:aws:lambda:<region>:<account>:function:<name>`
 /// with an optional `:<qualifier>`.
@@ -284,6 +287,7 @@ async fn fetch_container(
         .map_err(|e| format!("container credentials request: {e}"))?;
     let status = response.status();
     if !status.is_success() {
+        let _ = http::read_body_capped(response, DRAIN_CAP).await;
         return Err(format!(
             "the container credentials endpoint answered {}",
             status.as_u16()
@@ -307,10 +311,12 @@ async fn fetch_container(
 pub enum Outcome {
     /// Lambda answered 202: the event is queued.
     Sent,
-    /// Try again later: Lambda throttled or failed, or nothing answered.
+    /// Try again later: Lambda throttled (429), timed out (408) or failed (5xx), or nothing
+    /// answered. This describes the function or the network, not the entity, so the
+    /// node pauses all sending.
     Retry(String),
     /// The configuration, not the entity, is refused (no credentials, or any
-    /// 4xx other than 429): the request is the same two strings for every entity, so
+    /// 4xx other than 408 and 429): the request is the same two strings for every entity, so
     /// a refusal describes the function or the node's identity, and no send can succeed
     /// until it is fixed.
     Blocked(String),
@@ -319,7 +325,7 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// 202 is the only success; 429 and 5xx are retried; every other 4xx blocks
+/// 202 is the only success; 408, 429 and 5xx are retried; every other 4xx blocks
 /// the node's sending; any other status is final for the entity. Only a 5xx
 /// answer keeps its body: the others keep the status and the error type Lambda
 /// names in `x-amzn-errortype`.
@@ -330,7 +336,7 @@ pub fn classify(status: u16, error_type: Option<&str>, body: &str) -> Outcome {
     };
     match status {
         202 => Outcome::Sent,
-        429 => Outcome::Retry(described),
+        408 | 429 => Outcome::Retry(described),
         500..=599 => Outcome::Retry(format!("status {status}: {body}")),
         400..=499 => Outcome::Blocked(described),
         _ => Outcome::Failed(described),
@@ -704,13 +710,17 @@ mod tests {
                 Outcome::Retry(format!("status {status}: busy"))
             );
         }
-        // A 429 keeps the status and the error type, never the body.
+        // A 429 keeps the status and the error type, never the body; a 408 is retried too.
         assert_eq!(
             classify(429, Some("TooManyRequestsException"), "secret-body-example"),
             Outcome::Retry("status 429: TooManyRequestsException".into())
         );
+        assert_eq!(
+            classify(408, None, "secret-body-example"),
+            Outcome::Retry("status 408".into())
+        );
         // A 4xx describes the function or the identity, whatever the entity.
-        for status in [400, 401, 403, 404, 408, 409, 413] {
+        for status in [400, 401, 403, 404, 409, 413] {
             assert_eq!(
                 classify(status, Some("AccessDeniedException"), "body"),
                 Outcome::Blocked(format!("status {status}: AccessDeniedException"))
@@ -828,9 +838,11 @@ mod tests {
         // No token file, no header; an unreadable file is an error that names no token.
         fetch_container(&client, &endpoint.url, None).await.unwrap();
         assert_eq!(endpoint.authorization.lock()[1], None);
-        assert!(fetch_container(&client, &endpoint.url, Some("/nonexistent/token"))
+        let error = fetch_container(&client, &endpoint.url, Some("/nonexistent/token"))
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(!error.contains("token-example"), "{error}");
+        assert!(!error.contains("session-example"), "{error}");
     }
 
     #[tokio::test]

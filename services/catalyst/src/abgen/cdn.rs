@@ -13,11 +13,14 @@
 //! that route, whose cache would keep an absent or failed answer. The address
 //! must be a passive store: a GET of a missing manifest must start no work. The
 //! layout is the same for a Genesis scene and a world scene. The Bevy lane's
-//! manifest is not read: its failure does not fail the conversion.
+//! manifest is not read: its failure does not fail the conversion. A failure tombstone
+//! whose `Last-Modified` is later than the send being verified ends that send's wait
+//! ([`Seen::Failed`]); one with no readable date, or an older one, is [`Seen::Absent`].
 
 use std::time::Duration;
 
 use anyhow::Context;
+use chrono::NaiveDateTime;
 
 use crate::http::{self, HttpClientCfg, Outbound};
 use crate::worlds::core::reprocess::PLATFORMS;
@@ -26,6 +29,9 @@ use crate::worlds::core::reprocess::PLATFORMS;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A manifest is read up to this many bytes.
 const MANIFEST_BODY_CAP: usize = 4 << 20;
+/// An answer that is no manifest has up to this many bytes read and dropped, so the
+/// connection returns to the pool instead of being closed.
+const DRAIN_CAP: usize = 4 * 1024;
 /// `exitCode` of a manifest whose conversion left bundles standing: all
 /// converted, or some assets tolerated as failed (the converter's `12`). A
 /// failure tombstone carries another code and names no bundle.
@@ -39,8 +45,13 @@ pub enum Seen {
     /// Every platform's manifest is there and stands.
     Converted,
     /// A manifest is missing (404, or 403 as a bucket answers a missing
-    /// key) or is a failure tombstone: the conversion has not finished.
+    /// key) or is a failure tombstone that is not known to follow the send: the
+    /// conversion has not finished.
     Absent,
+    /// A failure tombstone whose `Last-Modified` is later than the send being
+    /// verified: the conversion of that send ended without bundles, so waiting longer
+    /// changes nothing.
+    Failed,
     /// No answer to count: a transport error, another status or a manifest
     /// that does not parse. The reason names no URL.
     Unknown(String),
@@ -82,15 +93,16 @@ impl Cdn {
 
     /// Whether the conversion of `entity_id` has published its result. One
     /// request while the first platform's manifest is missing, one for each
-    /// platform once it is there.
-    pub async fn seen(&self, entity_id: &str) -> Seen {
+    /// platform once it is there. `sent` is when the send being verified was accepted
+    /// (UTC): a failure tombstone modified after it is [`Seen::Failed`].
+    pub async fn seen(&self, entity_id: &str, sent: NaiveDateTime) -> Seen {
         if entity_id.is_empty() || !entity_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Seen::Unknown("the entity id is not a content id".to_string());
         }
         // The converter publishes the platforms in this order, so the last one is written last:
         // checked first, a conversion still running is seen at the first request.
         for platform in PLATFORMS.iter().rev() {
-            match self.manifest(entity_id, platform).await {
+            match self.manifest(entity_id, platform, sent).await {
                 Seen::Converted => {}
                 other => return other,
             }
@@ -98,7 +110,7 @@ impl Cdn {
         Seen::Converted
     }
 
-    async fn manifest(&self, entity_id: &str, platform: &str) -> Seen {
+    async fn manifest(&self, entity_id: &str, platform: &str, sent: NaiveDateTime) -> Seen {
         let url = format!("{}/manifest/{entity_id}_{platform}.json", self.base);
         let response = match self.client.get(url).timeout(REQUEST_TIMEOUT).send().await {
             Ok(response) => response,
@@ -106,11 +118,20 @@ impl Cdn {
         };
         let status = response.status();
         if matches!(status.as_u16(), 403 | 404) {
+            drain(response).await;
             return Seen::Absent;
         }
         if status.as_u16() != 200 {
+            drain(response).await;
             return Seen::Unknown(format!("the CDN answered {}", status.as_u16()));
         }
+        // An HTTP date is read as an RFC 2822 one: `GMT` is a zone that format names.
+        let modified = response
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+            .map(|time| time.naive_utc());
         let body = match http::read_body_capped(response, MANIFEST_BODY_CAP).await {
             Ok(body) => body,
             Err(e) => return Seen::Unknown(format!("reading the manifest: {e}")),
@@ -120,10 +141,16 @@ impl Cdn {
             .and_then(|manifest| manifest.get("exitCode").and_then(serde_json::Value::as_i64));
         match code {
             Some(code) if standing(code) => Seen::Converted,
+            Some(_) if modified.is_some_and(|time| time > sent) => Seen::Failed,
             Some(_) => Seen::Absent,
             None => Seen::Unknown("the manifest has no exit code".to_string()),
         }
     }
+}
+
+/// Reads and drops a small, capped part of an answer that is not used.
+async fn drain(response: reqwest::Response) {
+    let _ = http::read_body_capped(response, DRAIN_CAP).await;
 }
 
 #[cfg(test)]
@@ -132,7 +159,7 @@ pub(super) mod fake {
     use std::sync::Arc;
 
     use axum::extract::{Path, State};
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
     use parking_lot::Mutex;
 
     /// A local stand-in for the CDN: serves `manifest/<name>` from a table
@@ -140,7 +167,7 @@ pub(super) mod fake {
     #[derive(Clone, Default)]
     pub struct Fake {
         pub origin: String,
-        objects: Arc<Mutex<HashMap<String, (u16, String)>>>,
+        objects: Arc<Mutex<HashMap<String, (u16, String, Option<String>)>>>,
         hits: Arc<Mutex<Vec<String>>>,
         fallback: Arc<Mutex<u16>>,
     }
@@ -176,7 +203,26 @@ pub(super) mod fake {
         pub fn answer(&self, entity_id: &str, platform: &str, status: u16, body: &str) {
             self.objects.lock().insert(
                 format!("{entity_id}_{platform}.json"),
-                (status, body.to_string()),
+                (status, body.to_string(), None),
+            );
+        }
+
+        /// Serves a manifest with `exit_code` and the `Last-Modified` header `modified`.
+        pub fn publish_modified(
+            &self,
+            entity_id: &str,
+            platform: &str,
+            exit_code: i64,
+            modified: &str,
+        ) {
+            self.objects.lock().insert(
+                format!("{entity_id}_{platform}.json"),
+                (
+                    200,
+                    serde_json::json!({ "version": "v1", "files": [], "exitCode": exit_code })
+                        .to_string(),
+                    Some(modified.to_string()),
+                ),
             );
         }
 
@@ -190,10 +236,18 @@ pub(super) mod fake {
         }
     }
 
-    async fn serve(State(fake): State<Fake>, Path(name): Path<String>) -> (StatusCode, String) {
+    async fn serve(
+        State(fake): State<Fake>,
+        Path(name): Path<String>,
+    ) -> (StatusCode, HeaderMap, String) {
         fake.hits.lock().push(name.clone());
         let held = fake.objects.lock().get(&name).cloned();
-        let (status, body) = held.unwrap_or((*fake.fallback.lock(), String::new()));
-        (StatusCode::from_u16(status).unwrap(), body)
+        let (status, body, modified) =
+            held.unwrap_or((*fake.fallback.lock(), String::new(), None));
+        let mut headers = HeaderMap::new();
+        if let Some(value) = modified.and_then(|text| HeaderValue::from_str(&text).ok()) {
+            headers.insert(axum::http::header::LAST_MODIFIED, value);
+        }
+        (StatusCode::from_u16(status).unwrap(), headers, body)
     }
 }

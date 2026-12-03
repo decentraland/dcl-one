@@ -227,32 +227,17 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
         "a claimed row is not claimed again within its lease"
     );
 
-    // A retryable answer queues it again after a delay.
-    let state = worker
-        .finish(&claimed, &Outcome::Retry("status 503: busy".into()))
-        .await
-        .unwrap();
-    assert_eq!(state, Some("queued"));
-    assert_eq!(
-        row(&pool, &entity).await,
-        ("queued".into(), 1, Some("status 503: busy".into()))
-    );
-    assert!(worker.claim().await.unwrap().is_none(), "the retry is not due yet");
-
-    // A refused configuration gives the claim back due, its attempt uncounted.
-    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now())")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let claimed = worker.claim().await.unwrap().unwrap();
-    assert_eq!(claimed.attempts, 2);
+    // A refused configuration or a retryable failure gives the claim back due, its attempt
+    // uncounted.
     worker.release(&claimed, "status 403").await.unwrap();
     assert_eq!(
         row(&pool, &entity).await,
-        ("queued".into(), 1, Some("status 403".into()))
+        ("queued".into(), 0, Some("status 403".into()))
     );
+    let claimed = worker.claim().await.unwrap().unwrap();
+    assert_eq!(claimed.attempts, 1);
 
-    // The attempts spent, a retryable answer ends the row.
+    // The attempts spent, any outcome that is finished ends the row.
     let last = Claimed {
         entity_id: entity.clone(),
         kind: "content".into(),
@@ -268,7 +253,7 @@ async fn a_row_is_claimed_once_retried_with_a_delay_then_ends() {
     .await
     .unwrap();
     let state = worker
-        .finish(&last, &Outcome::Retry("status 429: slow".into()))
+        .finish(&last, &Outcome::Failed("status 302".into()))
         .await
         .unwrap();
     assert_eq!(state, Some("failed"));
@@ -385,7 +370,7 @@ async fn a_409_pauses_sending_and_fails_no_row() {
 }
 
 #[tokio::test]
-async fn a_500_ends_the_pass_with_the_row_queued_for_later() {
+async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
@@ -394,16 +379,37 @@ async fn a_500_ends_the_pass_with_the_row_queued_for_later() {
     let (first, second) = (id("bafyretry"), id("bafyretry"));
     queue_active(&pool, &first).await;
     queue_active(&pool, &second).await;
+
+    // A 500, a 429 and a 408 each describe the function: the row stays queued with its attempt
+    // uncounted, the pass ends, and the pause doubles.
+    for (index, status) in [500u16, 429, 408].into_iter().enumerate() {
+        fake.answer(status);
+        worker.send_due(&CancellationToken::new()).await.unwrap();
+        assert_eq!(fake.hits(), index + 1, "a retryable send ends the pass");
+        for entity in [&first, &second] {
+            let (state, attempts, error) = row(&pool, entity).await;
+            assert_eq!((state.as_str(), attempts), ("queued", 0), "{entity}");
+            if let Some(error) = error {
+                assert!(error.starts_with(&format!("status {status}")), "{error}");
+            }
+        }
+        assert_eq!(worker.pause.lock().delay, PAUSE_BASE * (1u32 << index));
+        // Paused: nothing is sent until the pause ends.
+        worker.send_due(&CancellationToken::new()).await.unwrap();
+        assert_eq!(fake.hits(), index + 1, "paused");
+        worker.pause.lock().until = None;
+    }
+
+    // An accepted send ends the back-off.
+    fake.answer(202);
     worker.send_due(&CancellationToken::new()).await.unwrap();
-    assert_eq!(fake.hits(), 1, "an unreachable function costs one send a pass");
-    let later: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM ops.abgen_conversion \
-         WHERE status = 'queued' AND attempts = 1 AND next_attempt_at > timezone('UTC', now())",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(later, 1);
+    assert!(worker.pause.lock().delay.is_zero());
+    let sent: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sent, 2, "both rows are sent once the function answers");
 }
 
 #[tokio::test]
@@ -545,6 +551,32 @@ async fn a_world_an_operator_blocked_is_not_queued_until_it_is_unblocked() {
 }
 
 #[tokio::test]
+async fn a_world_scene_on_the_operators_denylist_table_is_not_queued() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let (denied, free) = (id("bafydeniedworld"), id("bafyfreeworld"));
+    world_scene(&pool, &(id("denied-") + ".dcl.eth"), &denied, None).await;
+    world_scene(&pool, &(id("free-") + ".dcl.eth"), &free, None).await;
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, '0xabc')")
+        .bind(&denied)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 0,
+            worlds: 1
+        }
+    );
+    assert_eq!(
+        queued(&pool).await,
+        vec![(free, "world".to_string(), "queued".to_string())]
+    );
+}
+
+#[tokio::test]
 async fn a_held_entity_is_skipped_without_an_invocation_and_does_not_count_as_failed() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
@@ -675,7 +707,7 @@ async fn the_subscription_needs_a_second_connection_of_the_pool() {
 fn start_config(args: &[&str]) -> Config {
     let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
     argv.extend_from_slice(args);
-    <Config as clap::Parser>::try_parse_from(argv).unwrap()
+    Config::parse_for_tests(&argv).unwrap()
 }
 
 #[tokio::test]
@@ -763,12 +795,6 @@ fn only_a_notice_of_a_local_kind_wakes_the_job() {
     for ignored in ["profile:bafy", "wearable:bafy", "emote:bafy", "store:bafy", "bafy", ""] {
         assert!(!wakes(ignored), "{ignored}");
     }
-}
-
-#[test]
-fn the_retry_delay_doubles_to_its_cap() {
-    let secs: Vec<u64> = (1..=9).map(|n| retry_delay(n).as_secs()).collect();
-    assert_eq!(secs, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
 }
 
 #[test]
@@ -968,6 +994,54 @@ async fn a_failure_tombstone_is_not_a_result() {
     worker.verify_due(&CancellationToken::new()).await.unwrap();
     let (status, _, sends, later, _) = verification(&pool, &entity).await;
     assert_eq!((status.as_str(), sends, later), ("sent", 1, true));
+}
+
+/// An HTTP date `minutes` from now, as a `Last-Modified` header carries it.
+fn http_date(minutes: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::minutes(minutes))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, &fake.origin), &cdn.origin);
+    let (newer, older, headerless, last) = (
+        id("bafynewer"),
+        id("bafyolder"),
+        id("bafyheaderless"),
+        id("bafylast"),
+    );
+    for (entity, sends) in [(&newer, 1), (&older, 1), (&headerless, 1), (&last, MAX_SENDS)] {
+        sent(&pool, entity, sends, 10).await;
+    }
+    // The send was 10 minutes ago: a tombstone from 5 minutes ago followed it.
+    cdn.publish_modified(&newer, "mac", 5, &http_date(-5));
+    cdn.publish_modified(&last, "mac", 5, &http_date(-5));
+    // One from 20 minutes ago is the previous send's, and one with no date is unknown.
+    cdn.publish_modified(&older, "mac", 5, &http_date(-20));
+    cdn.publish(&headerless, "mac", 5);
+
+    worker.verify_due(&CancellationToken::new()).await.unwrap();
+    let (status, attempts, sends, later, error) = verification(&pool, &newer).await;
+    assert_eq!((status.as_str(), attempts, sends, later), ("queued", 0, 1, false));
+    assert_eq!(error.as_deref(), Some("the conversion failed after send 1"));
+    let (status, _, sends, _, error) = verification(&pool, &last).await;
+    assert_eq!((status.as_str(), sends), ("failed", MAX_SENDS));
+    assert_eq!(error.as_deref(), Some("the conversion failed after 3 sends"));
+    for entity in [&older, &headerless] {
+        let (status, _, sends, later, error) = verification(&pool, entity).await;
+        assert_eq!((status.as_str(), sends, later, error), ("sent", 1, true, None), "{entity}");
+    }
+    // The resend is due at once, without the verification window.
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1);
+    assert_eq!(verification(&pool, &newer).await.2, 2);
 }
 
 #[tokio::test]
@@ -1254,10 +1328,10 @@ async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
     // The converter always writes `exitCode`; a body without it is not read as a result.
     cdn.answer("bafynocode", "mac", 200, r#"{"version":"v1","files":["dcl"]}"#);
-    assert!(matches!(reader.seen("bafynocode").await, Seen::Unknown(_)));
+    assert!(matches!(reader.seen("bafynocode", now()).await, Seen::Unknown(_)));
     cdn.publish("bafynocode", "mac", 0);
     cdn.publish("bafynocode", "windows", 0);
-    assert_eq!(reader.seen("bafynocode").await, Seen::Converted);
+    assert_eq!(reader.seen("bafynocode", now()).await, Seen::Converted);
 
     for bad in [
         "",
@@ -1281,9 +1355,9 @@ async fn an_oversized_body_and_a_redirect_are_no_answer() {
     let cdn = cdn::fake::Fake::start().await;
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
     cdn.answer("bafybig", "mac", 200, &"x".repeat((4 << 20) + 1));
-    assert!(matches!(reader.seen("bafybig").await, Seen::Unknown(_)));
+    assert!(matches!(reader.seen("bafybig", now()).await, Seen::Unknown(_)));
     cdn.answer("bafymoved", "mac", 302, "");
-    assert!(matches!(reader.seen("bafymoved").await, Seen::Unknown(_)));
+    assert!(matches!(reader.seen("bafymoved", now()).await, Seen::Unknown(_)));
 }
 
 #[tokio::test]
@@ -1332,15 +1406,15 @@ async fn a_status_query_that_fails_answers_503_without_caching() {
 async fn the_cdn_reader_asks_for_the_last_platform_first_and_for_both_when_it_is_there() {
     let cdn = cdn::fake::Fake::start().await;
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &format!("{}/", cdn.origin));
-    assert_eq!(reader.seen("bafyreader").await, Seen::Absent);
+    assert_eq!(reader.seen("bafyreader", now()).await, Seen::Absent);
     assert_eq!(cdn.hits(), 1);
     cdn.publish("bafyreader", "mac", 0);
-    assert_eq!(reader.seen("bafyreader").await, Seen::Absent);
+    assert_eq!(reader.seen("bafyreader", now()).await, Seen::Absent);
     cdn.publish("bafyreader", "windows", 0);
-    assert_eq!(reader.seen("bafyreader").await, Seen::Converted);
+    assert_eq!(reader.seen("bafyreader", now()).await, Seen::Converted);
     cdn.fall_back_to(403);
-    assert_eq!(reader.seen("bafyother").await, Seen::Absent);
+    assert_eq!(reader.seen("bafyother", now()).await, Seen::Absent);
     cdn.fall_back_to(500);
-    assert!(matches!(reader.seen("bafyother").await, Seen::Unknown(_)));
-    assert!(matches!(reader.seen("../etc").await, Seen::Unknown(_)));
+    assert!(matches!(reader.seen("bafyother", now()).await, Seen::Unknown(_)));
+    assert!(matches!(reader.seen("../etc", now()).await, Seen::Unknown(_)));
 }

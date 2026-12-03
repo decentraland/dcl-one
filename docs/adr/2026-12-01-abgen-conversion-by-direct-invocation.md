@@ -52,11 +52,12 @@ lists (id or pointer), so that cycle runs only for the remote lists, which exist
 `<PUBLIC_URL>/content` for a Genesis entity and `<PUBLIC_URL>/worlds-content-server` for a world
 scene. Lambda answers 202 once it queued the event. The node sends one request at a time, at most
 one a second; that gap paces the sends, not the conversions running in the function, whose
-concurrency the function's reserved cap bounds. 429, 5xx, a timeout and a transport error retry with a doubling delay up to 12
-attempts, and a pass ends at its first retryable failure. A refusal of the configuration (any 4xx
-other than 429, or no credentials) is not the entity's, since the request is the same two strings
-for every entity and such an answer describes the function or the identity: the row stays `queued`, its attempt uncounted, and all
-sending pauses with a delay that doubles to five minutes until a send succeeds. Any other answer
+concurrency the function's reserved cap bounds. A retryable failure (408, 429, 5xx, a timeout or a
+transport error) and a refusal of the configuration (any other 4xx, or no credentials) are not the
+entity's, since the request is the same two strings for every entity and such an answer describes
+the function, the network or the identity: the row stays `queued`, its attempt uncounted, and all
+sending pauses with a delay that doubles from 10 s to ten minutes and starts over after the next
+accepted send, so an outage of any length fails no row. A pass ends at its first paused send. Any other answer
 (a status that is no success, 4xx or 5xx) ends the row `failed`. A stored error for a 4xx answer
 holds the status and the error type only, never the body. The request is signed in the process,
 without an AWS SDK: the hand-off needs one operation, the dependency tree has no AWS SDK crate (the
@@ -69,8 +70,8 @@ not read), else from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 **Delivery is at least once.** A send is bounded at about 20 s (a 5 s credentials read and a 15 s
 request) and skips its pacing wait on shutdown, so it normally finishes before the process stops.
 A process stopped mid-send, or a `finish` that fails after a 202, sends the entity again when its
-claim expires; if that was the row's last allowed attempt, the row ends `failed`, for an operator
-to requeue. The function treats a repeated entity as already converted.
+claim expires. Only a claim whose outcome was never recorded keeps its attempt, so a row claimed
+more than 12 times that way ends `failed` unsent, for an operator to requeue. The function treats a repeated entity as already converted.
 
 **A 202 is acceptance, and the node verifies the result.** Lambda retries a failed asynchronous
 event twice and then drops it, and nothing tells the node, so `sent` only means the event was
@@ -84,7 +85,10 @@ finished. The rule comes from the converter, `decentraland/abgen` at commit `667
 `crate/src/manifest.rs` (manifest fields, exit codes), `crate/src/live.rs` (the manifest key and its
 write after each platform's bundles, whatever the bundle count), `lambda/src/output.rs` and
 `lambda/src/notify.rs` (the failure manifest). It has been checked against one published manifest,
-not against a full run. A failure tombstone has another code and is not a result. The Bevy lane's manifest is not
+not against a full run. A failure tombstone has another code and is not a result; one whose
+`Last-Modified` header is later than the send is that send's final answer, so the row is sent again
+or, after the last send, ends `failed` without waiting out the hour and without holding an awaiting
+slot meanwhile. A tombstone with no readable date, or an earlier one, counts as not yet. The Bevy lane's manifest is not
 read: its failure does not fail the job. The first check comes five minutes after the send, then
 one every five minutes, a few rows at a time and a bounded number of requests a second. A result
 found ends the row `converted`. None an hour after the send queues the row for another send; after
@@ -125,7 +129,7 @@ not share state, and both can ask for the same entity: each converter treats an 
 - A deploy to the write API records `content.local_entities` provenance for a scene only, so the
   hand-off covers locally published scenes and world scenes.
 - One request is in flight, at most one a second: a node's history is sent over time, and an
-  unreachable function costs one bounded send each five seconds. How many conversions run at once is
+  unreachable function costs one bounded send each pause, the pause doubling to ten minutes. How many conversions run at once is
   the dedicated function's reserved concurrency, not the send gap; events above it wait in Lambda.
 - Moving the node's public host needs the function's content host allowlist updated first.
 - The `abgen_conversion_*` series report sends and verifications by outcome, the open rows, the
