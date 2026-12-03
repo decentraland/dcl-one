@@ -631,6 +631,19 @@ mod mic_key_tests {
     }
 
     #[test]
+    fn hearing_off_press_in_a_scene_that_blocks_nearby_voice_is_the_scenes_refusal() {
+        let mut app = app();
+        let mut mic_state = app.world_mut().resource_mut::<MicState>();
+        mic_state.set_hearing_off(true);
+        mic_state.set_scene_disabled(true);
+        frame(&mut app, FRAME_SECS, true, false);
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert_eq!(mic_state.refusals, 1);
+        assert!(!mic_state.enabled && !mic_state.key_held());
+    }
+
+    #[test]
     fn hearing_off_leaves_the_call_mic_to_the_key() {
         let mut app = app();
         app.world_mut()

@@ -2814,7 +2814,7 @@ pub struct MicState {
     #[serde(default)]
     pub refusals: u32,
     /// The player turned "Hear others" off: nearby voice is off by choice, so the nearby mic
-    /// stays closed and no open is counted as refused. Calls are unaffected.
+    /// stays closed. Calls are unaffected.
     #[serde(skip)]
     hearing_off: bool,
     /// The mic key opened the nearby mic, this time or the last; false when the HUD did.
@@ -2909,7 +2909,7 @@ impl MicState {
         self.key_held = false;
     }
 
-    /// Closing the mic is never refused. An open while hearing is off does nothing.
+    /// Closing the mic is never refused.
     pub fn request_enabled(&mut self, enabled: bool) {
         if enabled && self.available && self.scene_blocked {
             self.refuse();
@@ -3517,6 +3517,19 @@ mod tests {
         assert!(!mic.enabled, "turning hearing on does not reopen the mic");
         mic.request_enabled(true);
         assert!(mic.enabled);
+    }
+
+    #[test]
+    fn hearing_off_in_a_scene_that_blocks_nearby_voice_counts_the_scenes_refusal() {
+        let mut mic = MicState {
+            available: true,
+            ..Default::default()
+        };
+        mic.set_hearing_off(true);
+        mic.set_scene_disabled(true);
+        mic.request_enabled(true);
+        assert!(!mic.enabled);
+        assert_eq!(mic.refusals, 1);
     }
 
     #[test]
