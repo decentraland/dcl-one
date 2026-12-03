@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
+use common::rpc::{RpcEventSender, RpcStreamSender};
 use dcl_types::{scene_message_fits, CommsMessageType};
 
 use crate::{scene_crdt::filter_scene_crdt, SceneRoomModeration};
@@ -17,6 +18,40 @@ pub struct SceneMessageTraffic {
     pub(crate) filtered_inbound: u64,
     pub(crate) filtered_outbound: u64,
     pub(crate) invalid: u64,
+}
+
+/// On a scene root: the peer messages handed to the scene's inbound queues (string bus, binary
+/// bus, topic inbox) since the component was inserted.
+#[derive(Component, Default)]
+pub struct SceneMessagesDelivered(pub u64);
+
+/// On a scene root: where the scene's string message bus messages go.
+#[derive(Component)]
+pub(crate) struct SceneStringBus {
+    pub(crate) hash: String,
+    pub(crate) sender: RpcEventSender,
+}
+
+/// On a scene root: where the scene's binary message bus messages go.
+#[derive(Component)]
+pub(crate) struct SceneBinaryBus {
+    pub(crate) hash: String,
+    pub(crate) sender: RpcStreamSender<(String, Vec<u8>)>,
+}
+
+/// Sends the message `message` builds to the first queue in `queues` (scene root, scene hash,
+/// sender) whose hash is `hash` and whose receiver is open; returns that scene root, or `None`
+/// when no such queue takes it. `message` runs only once such a queue is found.
+pub(crate) fn deliver_to_first_open<'a, T: serde::Serialize + 'a>(
+    queues: impl IntoIterator<Item = (Entity, &'a str, &'a RpcStreamSender<T>)>,
+    hash: &str,
+    message: impl FnOnce() -> T,
+) -> Option<Entity> {
+    queues
+        .into_iter()
+        .find(|(_, queue_hash, sender)| *queue_hash == hash && !sender.is_closed())
+        .filter(|(_, _, sender)| sender.send(message()).is_ok())
+        .map(|(root, _, _)| root)
 }
 
 impl SceneMessageTraffic {

@@ -10,11 +10,11 @@ use bevy::{
 };
 use bimap::BiMap;
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
+    rpc::RpcStreamSender,
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
-        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay,
+        PointAtSync, SceneDrivenAnimationRequest, TimeOfDay, SCENE_GLOBAL_UPDATE_CAPACITY,
     },
     util::{AsH160, ModifyComponentExt},
 };
@@ -38,6 +38,9 @@ use dcl_types::{
 
 use crate::{
     chat_reaction::{canonical_message_id, received_emoji, ChatReactionEvent},
+    scene_messages::{
+        deliver_to_first_open, SceneBinaryBus, SceneMessagesDelivered, SceneStringBus,
+    },
     scene_rooms::SceneRooms,
     scene_topics::SceneTopicRouter,
     Transport, TransportType,
@@ -314,12 +317,13 @@ pub struct GlobalCrdtState {
     pub(crate) realm_bounds: (IVec2, IVec2),
     // per-component localizer registry (populated as components are first sent)
     localizers: HashMap<SceneComponentId, Localizer>,
+    sent: u64,
 }
 
 impl GlobalCrdtState {
     pub fn new(room: Option<String>) -> Self {
         let (ext_sender, ext_receiver) = mpsc::channel(1000);
-        let (int_sender, _) = broadcast::channel(1000);
+        let (int_sender, _) = broadcast::channel(SCENE_GLOBAL_UPDATE_CAPACITY);
         Self {
             room,
             ext_receiver,
@@ -330,6 +334,7 @@ impl GlobalCrdtState {
             lookup: Default::default(),
             realm_bounds: (IVec2::MAX, IVec2::MIN),
             localizers: Default::default(),
+            sent: 0,
         }
     }
 }
@@ -431,11 +436,19 @@ impl GlobalCrdtState {
     }
 
     /// Get a clone of the current CRDT store (with position data localized for the given
-    /// scene origin) and a channel from which future updates can be received.
+    /// scene origin) and a channel from which future updates can be received. The time of day
+    /// and camera FOV are not in the store: the receiver gets them from the next time or FOV
+    /// update sent to this context.
     pub fn subscribe(
         &self,
         scene_origin: bevy::prelude::Vec3,
     ) -> (CrdtStore, broadcast::Receiver<GlobalCrdtStateUpdate>) {
+        (self.snapshot(scene_origin), self.int_sender.subscribe())
+    }
+
+    /// A clone of the current CRDT store, with position data localized for the given scene
+    /// origin.
+    pub fn snapshot(&self, scene_origin: bevy::prelude::Vec3) -> CrdtStore {
         let mut store = self.store.clone();
         let origin = SceneOrigin(scene_origin);
 
@@ -453,7 +466,21 @@ impl GlobalCrdtState {
             }
         }
 
-        (store, self.int_sender.subscribe())
+        store
+    }
+
+    /// Sends `time` and, when given, `camera_fov` to every receiver of this context, so the
+    /// receivers opened since by [`Self::subscribe`] hold them.
+    pub fn send_time_and_fov(&mut self, time: TimeOfDay, camera_fov: Option<f32>) {
+        self.update_time(time);
+        if let Some(fov_y) = camera_fov {
+            self.update_camera_fov(fov_y);
+        }
+    }
+
+    /// The updates sent to this context's scene hosts since it was created.
+    pub fn sent(&self) -> u64 {
+        self.sent
     }
 
     pub fn set_bounds(&mut self, min: IVec2, max: IVec2) {
@@ -523,12 +550,13 @@ impl GlobalCrdtState {
 
     // a broadcast send fails exactly when there are no subscribers, which is the
     // normal state whenever no scenes are live — not an error, just nobody listening
-    fn send_update(&self, update: GlobalCrdtStateUpdate, what: &str) {
+    fn send_update(&mut self, update: GlobalCrdtStateUpdate, what: &str) {
         if self.int_sender.receiver_count() == 0 {
             return;
         }
-        if let Err(e) = self.int_sender.send(update) {
-            error!("failed to send {what} update to scenes: {e}");
+        match self.int_sender.send(update) {
+            Ok(_) => self.sent += 1,
+            Err(e) => error!("failed to send {what} update to scenes: {e}"),
         }
     }
 }
@@ -902,7 +930,6 @@ pub fn process_transport_updates(
         EventWriter<ReactionEvent>,
     ),
     mut messagebus: SceneMessageBus,
-    mut subscribers: EventReader<RpcCallEvent>,
     mut duplicate_chat_filter: Local<HashMap<Entity, f64>>,
     mut remote_anim: Local<RemoteAnimState>,
     (discard_player_updates, transports): (
@@ -913,25 +940,6 @@ pub fn process_transport_updates(
         )>,
     ),
 ) {
-    // gather any event receivers
-    for ev in subscribers.read() {
-        match (&ev.origin, &ev.call) {
-            (RpcOrigin::Scene { hash, .. }, RpcCall::SubscribeMessageBus { sender }) => {
-                messagebus
-                    .string_senders
-                    .insert(hash.to_string(), sender.clone());
-            }
-            (RpcOrigin::Scene { hash, .. }, RpcCall::SubscribeBinaryBus { sender }) => {
-                messagebus
-                    .binary_senders
-                    .insert(hash.to_string(), sender.clone());
-            }
-            _ => (),
-        }
-    }
-    messagebus.string_senders.retain(|_, s| !s.is_closed());
-    messagebus.binary_senders.retain(|_, s| !s.is_closed());
-
     // forget per-player state for despawned players (cheap unless a map outgrew the live set)
     let live_players = players.iter().len();
     prune_player_map(&mut duplicate_chat_filter, live_players, |e| {
@@ -1437,8 +1445,9 @@ fn resolve_remote_anim(
 /// Scene bus subscriptions and delivery policy used by transport processing.
 #[derive(SystemParam)]
 pub struct SceneMessageBus<'w, 's> {
-    string_senders: Local<'s, HashMap<String, RpcEventSender>>,
-    binary_senders: Local<'s, HashMap<String, RpcStreamSender<(String, Vec<u8>)>>>,
+    string_buses: Query<'w, 's, (Entity, &'static SceneStringBus)>,
+    binary_buses: Query<'w, 's, (Entity, &'static SceneBinaryBus)>,
+    delivered: Query<'w, 's, &'static mut SceneMessagesDelivered>,
     scene_rooms: SceneRooms<'w, 's>,
     scene_topics: SceneTopicRouter<'w, 's>,
     realm: Res<'w, common::structs::CurrentRealm>,
@@ -1505,27 +1514,35 @@ impl SceneMessageBus<'_, '_> {
             address, scene.scene_id, comms_type, scene.data
         );
 
-        match comms_type {
-            CommsMessageType::String => {
-                if let Some(sender) = self.string_senders.get(&scene.scene_id) {
-                    let _ = sender.send(
-                        json!({
-                            "message": String::from_utf8(scene.data).unwrap_or_default(),
-                            "sender": address,
-                        })
-                        .to_string(),
-                    );
-                }
-            }
-            CommsMessageType::Binary => {
-                if let Some(sender) = self.binary_senders.get(&scene.scene_id) {
-                    let _ = sender.send((address, scene.data));
-                }
-            }
+        let delivered_to = match comms_type {
+            CommsMessageType::String => deliver_to_first_open(
+                self.string_buses
+                    .iter()
+                    .map(|(root, bus)| (root, bus.hash.as_str(), &bus.sender)),
+                &scene.scene_id,
+                || {
+                    json!({
+                        "message": String::from_utf8(scene.data).unwrap_or_default(),
+                        "sender": address,
+                    })
+                    .to_string()
+                },
+            ),
+            CommsMessageType::Binary => deliver_to_first_open(
+                self.binary_buses
+                    .iter()
+                    .map(|(root, bus)| (root, bus.hash.as_str(), &bus.sender)),
+                &scene.scene_id,
+                || (address, scene.data),
+            ),
             CommsMessageType::CommsData => {
                 self.scene_topics
-                    .deliver(&scene.scene_id, address, scene.data);
+                    .deliver(&scene.scene_id, address, scene.data)
             }
+        };
+        if let Some(mut delivered) = delivered_to.and_then(|root| self.delivered.get_mut(root).ok())
+        {
+            delivered.0 += 1;
         }
     }
 }
@@ -1733,6 +1750,7 @@ pub fn acceptable_emote_urn(urn: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::rpc::{RpcCall, RpcCallEvent, RpcOrigin};
 
     #[derive(Resource, Default)]
     struct Doomed(Option<String>);
@@ -2078,6 +2096,57 @@ mod tests {
             ("presentation-bot:session".to_owned(), frame[1..].to_vec())
         );
         assert!(bus_rx.try_recv().is_err());
+    }
+
+    /// A message handled in the frame a scene subscribes reaches its queue and is counted on its
+    /// root, for the string bus, the binary bus and the topic inbox.
+    #[test]
+    fn a_scene_receives_messages_from_the_frame_it_subscribes() {
+        use crate::scene_rooms::test_support::spawn_client_room;
+        let (mut app, context) = presence_app();
+        let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let (bus, mut bus_rx) = RpcStreamSender::<String>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (topics, mut topics_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let scene = app
+            .world_mut()
+            .spawn(crate::scene_messages::SceneMessagesDelivered::default())
+            .id();
+        for call in [
+            RpcCall::SubscribeMessageBus { sender: bus },
+            RpcCall::SubscribeBinaryBus { sender: binary },
+            RpcCall::SubscribeSceneTopics { sender: topics },
+        ] {
+            app.world_mut().send_event(RpcCallEvent {
+                origin: RpcOrigin::Scene {
+                    entity: scene,
+                    hash: "bafyscene".into(),
+                },
+                call,
+            });
+        }
+        let topic_frame = presentation_state_frame();
+        let mut string_frame = vec![CommsMessageType::String as u8];
+        string_frame.extend_from_slice(b"hello");
+        let binary_frame = vec![CommsMessageType::Binary as u8, 7, 8, 9];
+        for (identity, frame) in [
+            ("presentation-bot:session", topic_frame.clone()),
+            ("authoritative-server", string_frame),
+            ("authoritative-server", binary_frame.clone()),
+        ] {
+            queue_presenter_message(&app, context, room, identity, "bafyscene", frame);
+        }
+        app.update();
+        assert_eq!(topics_rx.try_recv().unwrap().1, topic_frame[1..].to_vec());
+        assert!(bus_rx.try_recv().unwrap().contains("hello"));
+        assert_eq!(binary_rx.try_recv().unwrap().1, binary_frame[1..].to_vec());
+        assert_eq!(
+            app.world()
+                .get::<crate::scene_messages::SceneMessagesDelivered>(scene)
+                .unwrap()
+                .0,
+            3
+        );
     }
 
     #[test]
@@ -2734,5 +2803,44 @@ mod tests {
         let source = sources.single(app.world()).unwrap();
         assert!(source.available_transports.contains(&transport));
         assert!(source.current_transport.is_none());
+    }
+
+    /// A spawning scene's receiver gets the time of day and camera fov, which the store does
+    /// not hold, from the send after its subscription; an update sent while the scene loaded
+    /// reaches it in the store, not again on the receiver.
+    #[test]
+    fn a_spawn_subscription_gets_the_time_and_fov_and_no_backlog() {
+        let mut state = GlobalCrdtState::new(None);
+        // held by the scenes already live, so every send below is delivered
+        let _live = state.subscribe(Vec3::ZERO);
+        let time = TimeOfDay {
+            time: 12.0 * 3600.0,
+            ..default()
+        };
+        state.update_time(TimeOfDay::default());
+        let joined = SceneEntityId::new(32, 0);
+        state.update_crdt(
+            SceneComponentId::PLAYER_IDENTITY_DATA,
+            CrdtType::LWW_ANY,
+            joined,
+            &PbPlayerIdentityData {
+                address: "0x1".to_owned(),
+                is_guest: true,
+            },
+        );
+
+        let (store, mut updates) = state.subscribe(Vec3::ZERO);
+        state.send_time_and_fov(time, Some(1.2));
+
+        assert!(store
+            .lww
+            .get(&SceneComponentId::PLAYER_IDENTITY_DATA)
+            .is_some_and(|component| component.last_write.contains_key(&joined)));
+        assert!(matches!(updates.try_recv(), Ok(GlobalCrdtStateUpdate::Time(t)) if t == time));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(GlobalCrdtStateUpdate::CameraFov(fov)) if fov == 1.2
+        ));
+        assert!(updates.try_recv().is_err());
     }
 }
