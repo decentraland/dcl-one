@@ -77,6 +77,9 @@ pub mod upstream;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod stored_nonce_tests;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,7 +108,19 @@ pub const QUOTA_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 /// The request clock every statement binds (UTC, `timestamp without time zone`).
 pub fn now() -> NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(test)]
+    let now = now + chrono::Duration::seconds(REPLICA_CLOCK_SKEW_SECS.with(std::cell::Cell::get));
+    now
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only skew of [`now`] on the current thread, as a replica whose
+    /// clock runs ahead of the database's would read it. A `#[tokio::test]`
+    /// runs its handlers on its own thread, so other tests never see it.
+    pub(crate) static REPLICA_CLOCK_SKEW_SECS: std::cell::Cell<i64> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// The old crate's env table, filled by `main.rs` from `Config` (the secrets

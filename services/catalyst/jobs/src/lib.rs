@@ -236,6 +236,15 @@ impl LeaseControl {
     }
 }
 
+/// [`Fence::check`] when there is a fence; `None` (no leases, or a caller
+/// outside a leased job) checks nothing.
+pub async fn check_fence(fence: Option<&Fence>, tx: &mut PgConnection) -> Result<(), FenceError> {
+    match fence {
+        Some(fence) => fence.check(tx).await,
+        None => Ok(()),
+    }
+}
+
 impl JobContext {
     /// The lease this body runs under, when the job is leased and this
     /// process has leases.
@@ -249,10 +258,7 @@ impl JobContext {
     /// statement of a transaction that writes. Without leases (tests, a node
     /// that never runs a second process) there is nothing to check.
     pub async fn check_fence(&self, tx: &mut PgConnection) -> Result<(), FenceError> {
-        match self.fence() {
-            Some(fence) => fence.check(tx).await,
-            None => Ok(()),
-        }
+        check_fence(self.fence(), tx).await
     }
 
     pub fn lease(&self) -> Option<&LeaseControl> {

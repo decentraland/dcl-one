@@ -4,7 +4,7 @@
 // chain, the relay and the wallet are the checkout's fakes.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { maxUint256, type Hex } from 'viem'
-import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet } from '@ui/shop/checkout/fakes'
+import { batchAuthorization, createFakeChain, createFakeLocks, createFakeRelay, createFakeShop, createFakeWallet } from '@dcl/one-ui/apps/shop/checkout/fakes'
 import { createLedger, type CartSplitRecord } from '../shell/shop/ledger'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'

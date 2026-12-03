@@ -46,6 +46,34 @@ describe("itemsGrid", () => {
     expect(key).toEqual(["catalog-items", expect.objectContaining({ isOnSale: false })]);
   });
 
+  it("reads Deals from the listings feed whatever the status, as a search defaults to All", () => {
+    const { key, isUnified } = itemsGrid({ ...itemsFilterDefaults("hat", true), deals: true }, "hat", true);
+    expect(isUnified).toBe(true);
+    expect(key).toEqual(["shop-items", expect.objectContaining({ discounted: true, onSale: true, search: "hat" })]);
+  });
+
+  it("selects nothing for Deals with Not for Sale, since every deal is on sale", () => {
+    const { key } = itemsGrid({ ...itemsFilterDefaults("", true), deals: true, status: "not_for_sale" }, "", true);
+    expect(key).toBeNull();
+  });
+
+  it("keys a page by the creator-sales rollout, so a page read before the switch is not the answer after it", () => {
+    for (const status of ["all", "on_sale"]) {
+      const filters = { ...itemsFilterDefaults("hat", false), status };
+      const off = itemsGrid(filters, "hat", false).key;
+      const on = itemsGrid(filters, "hat", true).key;
+      expect(off?.[0], status).toBe(on?.[0]);
+      expect(off, status).not.toEqual(on);
+      expect(on?.[1], status).toMatchObject({ creatorSales: true });
+    }
+  });
+
+  it("leaves Deals off the read while creator sales are off", () => {
+    const { key, isUnified } = itemsGrid({ ...itemsFilterDefaults("hat", false), deals: true }, "hat", false);
+    expect(isUnified).toBe(false);
+    expect(key?.[0]).toBe("catalog-items");
+  });
+
   it("without the Marketplace a ?listingType= selects nothing and the read asks for primary sales", () => {
     const resale = { ...itemsFilterDefaults("", false), status: "on_sale", listingType: "secondary" };
     const off = itemsGrid(resale, "", false);

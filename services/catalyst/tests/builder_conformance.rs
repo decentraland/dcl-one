@@ -2686,7 +2686,6 @@ async fn replay_setup() -> Option<Replay> {
     )
     .unwrap();
     state.items.clock.now = capture_clock;
-    state.content_sync.set_own_content_authority(true);
     let state = Arc::new(state);
     Some(Replay {
         scratch,
