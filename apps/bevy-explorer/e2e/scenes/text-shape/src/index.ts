@@ -237,7 +237,7 @@ export function main() {
     {
       x: 12.35,
       y: richRows[1],
-      text: 'x<sup>2</sup> <align=center>a</align> <link=go>go</link>',
+      text: 'x<sup>2</sup> <link=go>go</link>',
       hint: 'rich text · tags not drawn: shown as written',
     },
     {
