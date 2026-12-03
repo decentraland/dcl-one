@@ -35,10 +35,15 @@ export function usePopoverPosition({
     const place = () => {
       const a = anchorRef.current?.getBoundingClientRect();
       if (!a) return;
-      // The cap is written straight to the node rather than fed back through React: measuring an
-      // already-capped popover would report it as fitting and drop the cap on the next placement.
+      // The cap and the left edge are written straight to the node rather than fed back through
+      // React: measuring an already-capped popover would report it as fitting and drop the cap on
+      // the next placement, and a popover that sizes to its content, measured where the last
+      // placement pushed it (near the window's right edge), would come out squeezed.
       const popover = popoverRef.current;
-      if (popover) popover.style.maxHeight = '';
+      if (popover) {
+        popover.style.maxHeight = '';
+        if (width === undefined) popover.style.left = '0px';
+      }
       const box = popover?.getBoundingClientRect();
 
       const w = width ?? box?.width ?? 0;
@@ -55,9 +60,21 @@ export function usePopoverPosition({
       if (popover && !fitsBelow && !fitsAbove) popover.style.maxHeight = `${Math.max(gap, room)}px`;
 
       const top = above ? a.top - gap - Math.min(height, room) : a.bottom + gap;
-      setPos({ top: Math.max(gap, top), left });
+      if (popover) popover.style.left = `${left}px`;
+      setPos(prev =>
+        prev.top === Math.max(gap, top) && prev.left === left
+          ? prev
+          : { top: Math.max(gap, top), left },
+      );
     };
     place();
+    // A popover that sizes to its content changes size while open (a searchable list filtering
+    // its options), so it is placed again whenever its size changes.
+    const resizeObserver =
+      width === undefined && popoverRef.current && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(place)
+        : undefined;
+    if (resizeObserver && popoverRef.current) resizeObserver.observe(popoverRef.current);
     const onScroll = (e: Event) => {
       if (popoverRef.current?.contains(e.target as Node)) return;
       dismissRef.current();
@@ -71,6 +88,7 @@ export function usePopoverPosition({
     window.addEventListener('resize', place);
     document.addEventListener('mousedown', onDoc);
     return () => {
+      resizeObserver?.disconnect();
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', place);
       document.removeEventListener('mousedown', onDoc);

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { Dropdown } from '.';
@@ -280,5 +280,21 @@ describe('when the list has a search field', () => {
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(trigger);
     });
+  });
+});
+
+describe('when a field Dropdown opens', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // The list sizes to its options, so a long label can widen it past the field, never below it.
+  it('should make the list at least as wide as the field, border included', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(180);
+    const { trigger } = renderDropdown();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const list = screen.getByRole('listbox', { hidden: true });
+    expect(list.style.minWidth).toBe('180px');
+    expect(list.style.width).toBe('');
   });
 });
