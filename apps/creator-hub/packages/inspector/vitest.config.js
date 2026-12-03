@@ -16,11 +16,16 @@ export default defineConfig({
     testTimeout: 10000,
   },
   resolve: {
-    alias: {
-      '@': resolve(__dirname, './src'),
-      '@atoms': resolve(__dirname, '../creator-hub/renderer/src/atoms'),
-      '@dcl/one-ui': resolve(__dirname, '../../../../library/ui'),
-    },
+    alias: [
+      { find: '@', replacement: resolve(__dirname, './src') },
+      { find: '@atoms', replacement: resolve(__dirname, '../creator-hub/renderer/src/atoms') },
+      // The `@dcl/one-ui` entry gives this React 18 host its icon set only, as in build.js.
+      {
+        find: /^@dcl\/one-ui$/,
+        replacement: resolve(__dirname, '../../../../library/ui/foundations/icons/index.ts'),
+      },
+      { find: '@dcl/one-ui', replacement: resolve(__dirname, '../../../../library/ui') },
+    ],
     // The atom and library sources sit outside this package and must use the React installed here.
     dedupe: ['react', 'react-dom'],
   },
