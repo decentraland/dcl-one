@@ -42,7 +42,7 @@ jobs:
     if: vars.BEVY_PERF_REMOTE_ENABLED == 'true' && needs.gate.outputs.artifact_id != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    environment: bevy-benchmark-dispatch
+    environment: performance-testing-dispatch
     concurrency:
       group: bevy-benchmark-dispatch-${{ needs.gate.outputs.pr }}-${{ needs.gate.outputs.change_sha }}
       cancel-in-progress: false
@@ -71,8 +71,8 @@ jobs:
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
-          app-id: ${{ vars.BEVY_PERF_DISPATCH_APP_ID }}
-          private-key: ${{ secrets.BEVY_PERF_DISPATCH_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.PERF_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PERF_DISPATCH_APP_PRIVATE_KEY }}
           owner: decentraland
           repositories: performance-testing
           permission-actions: write

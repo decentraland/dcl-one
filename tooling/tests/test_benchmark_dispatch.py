@@ -207,9 +207,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("github.event.workflow_run.conclusion == 'success'", gate)
         self.assertIn('github.event.workflow_run.head_repository.full_name == github.repository', gate)
         self.assertNotIn('environment:', gate)
-        self.assertNotIn('BEVY_PERF_DISPATCH_APP_', gate)
+        self.assertNotIn('PERF_DISPATCH_APP_', gate)
         self.assertIn('name: "Dispatch PR #${{ needs.gate.outputs.pr }} at ${{ needs.gate.outputs.change_sha }}', protected)
-        self.assertIn('environment: bevy-benchmark-dispatch', protected)
+        self.assertIn('environment: performance-testing-dispatch\n', protected)
         self.assertIn('FROZEN_PR: ${{ needs.gate.outputs.pr }}', protected)
         self.assertIn('FROZEN_CHANGE_SHA: ${{ needs.gate.outputs.change_sha }}', protected)
         self.assertIn('FROZEN_ARTIFACT_ID: ${{ needs.gate.outputs.artifact_id }}', protected)
@@ -218,13 +218,20 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn('ref: ${{ github.workflow_sha }}', job)
             self.assertIn('persist-credentials: false', job)
             self.assertNotIn('download-artifact', job)
-            self.assertNotRegex(job, r'(?m)^\s+\w+: write$')
-        recheck, app = protected.split('      - name: Mint the dispatch App token\n', maxsplit=1)
+            self.assertNotRegex(job, r'(?m)^    permissions: write-all$|^      [\w-]+: write$')
+        recheck, after_recheck = protected.split('      - name: Mint the dispatch App token\n', maxsplit=1)
+        app, dispatch = after_recheck.split('      - name: Dispatch the private benchmark\n', maxsplit=1)
         self.assertIn('run: python3 tooling/benchmark-dispatch.py revalidate', recheck)
-        self.assertIn("if: steps.revalidate.outputs.change_sha != ''", app)
+        self.assertNotIn('PERF_DISPATCH_APP_', recheck + dispatch)
+        for step in (app, dispatch):
+            self.assertIn("if: steps.revalidate.outputs.change_sha != ''", step)
         self.assertIn('actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510', app)
-        self.assertIn('owner: decentraland', app)
-        self.assertIn('repositories: performance-testing', app)
-        self.assertIn('permission-actions: write', app)
-        self.assertIn('private-key: ${{ secrets.BEVY_PERF_DISPATCH_APP_PRIVATE_KEY }}', app)
-        self.assertIn('GH_TOKEN: ${{ steps.app.outputs.token }}', app)
+        inputs = app.split('        with:\n', maxsplit=1)[1]
+        self.assertCountEqual([line.strip() for line in inputs.splitlines()], [
+            'client-id: ${{ vars.PERF_DISPATCH_APP_CLIENT_ID }}',
+            'private-key: ${{ secrets.PERF_DISPATCH_APP_PRIVATE_KEY }}',
+            'owner: decentraland',
+            'repositories: performance-testing',
+            'permission-actions: write',
+        ])
+        self.assertIn('GH_TOKEN: ${{ steps.app.outputs.token }}', dispatch)

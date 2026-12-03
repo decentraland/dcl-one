@@ -109,27 +109,36 @@ existing workflow.
 
 ### Set up and pilot
 
-1. Use the **Decentraland Bevy Benchmark Dispatch App**. Scope its installation to
+1. Scope the `dcl-perf-dispatch` GitHub App installation to
    `decentraland/performance-testing` with repository **Actions: Read and write** permission.
-2. In dcl-one **Settings → Environments**, create `bevy-benchmark-dispatch` with a deployment
+2. In dcl-one **Settings → Environments**, configure `performance-testing-dispatch` with a deployment
    branch rule for `main` only. Add the authorized **Required reviewers**, select
    **Prevent self-review**, and clear **Allow administrators to bypass configured protection rules**.
-   Store the App ID as the environment variable `BEVY_PERF_DISPATCH_APP_ID` and the App's private
-   key as the environment secret `BEVY_PERF_DISPATCH_APP_PRIVATE_KEY`.
+   Store the App's **Client ID** in the environment variable `PERF_DISPATCH_APP_CLIENT_ID`
+   and its private key in the environment secret `PERF_DISPATCH_APP_PRIVATE_KEY`.
    [GitHub environment settings](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
-3. Configure the private Bevy workflow to use the **Results App**, installed on dcl-one with
-   **Actions: Read** and **Pull requests: Read and write**. Mint its token only in GitHub-hosted
-   jobs in the private repository for artifact access and PR status updates.
-4. Leave the dcl-one flag off during the manual pilot. Choose one available laptop in the private
-   workflow and an open, same-repository PR with a successful optimized CI artifact and an
-   available main baseline. A manual *Bevy Explorer / CI* run on the PR branch creates an
-   optimized artifact if the local fleet is off. In the private workflow, confirm it resolves the
-   intended head and artifacts, rejects stale inputs, produces a usable report from that laptop,
-   and updates the PR's *Performance* section.
-5. After the pilot and environment setup, set the dcl-one Actions repository variable
-   `BEVY_PERF_REMOTE_ENABLED` to `true` (case-insensitive). Wait for an eligible PR CI run,
-   confirm the dispatch job waits for a reviewer, and check its PR and full SHA before approving.
-   Verify the corresponding job in the private workflow's run list.
+3. Scope the `dcl-perf-results` GitHub App installation to `decentraland/dcl-one` with
+   **Actions: Read** and **Pull requests: Read and write**. In the private repository's
+   `dcl-one-results` environment, store its Client ID in the variable `DCL_ONE_RESULTS_APP_CLIENT_ID`
+   and its private key in the secret `DCL_ONE_RESULTS_APP_PRIVATE_KEY`. Only GitHub-hosted
+   jobs in the private workflow mint tokens for artifact access and PR status updates.
+4. Choose one available laptop in the private workflow, an open same-repository PR and an
+   optimized main baseline. Record the PR's existing CI status comment URL. If its current
+   head already has an optimized web artifact from a successful *Bevy Explorer / CI*
+   `pull_request` run, a reviewer can select that SHA for a manual run of the private
+   benchmark on `main` while `BEVY_PERF_REMOTE_ENABLED` is off.
+5. For the first dispatch from dcl-one, merge both workflows to their default branches and
+   verify the required reviewers and `main` deployment branch rule on `performance-testing-dispatch`.
+   Set the dcl-one Actions repository variable `BEVY_PERF_REMOTE_ENABLED` to `true` and
+   start a fresh `pull_request` CI run that builds the pilot PR's web app using the merged
+   workflow. This produces an optimized artifact even with `BENCHMARK_ENABLED_RUNNERS=none`.
+   Confirm the dispatch waits for approval. Approve only the pilot PR number and full head SHA,
+   then match them to the run in the private workflow's run list.
+6. Confirm the private workflow resolves the approved head and main artifacts, rejects stale
+   inputs and produces a usable one-laptop report. Open the recorded comment URL and verify
+   its *Performance* section contains the report and the other CI sections are intact.
+   If the results App is denied the edit, retain the private report, roll back remote dispatch
+   and resolve publication to that same comment before approving further runs.
 
 Remote dispatch is off by default. App installation, runner configuration and the
 first live dispatch are separate rollout steps. If a dispatch times out or returns an ambiguous
