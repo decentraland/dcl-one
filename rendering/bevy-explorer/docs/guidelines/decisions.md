@@ -1506,9 +1506,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lands the ground stops the fall first, so a pad whose trigger fires on contact launches
     alike at any landing speed, and one whose trigger fires above the surface does not (it
     varies in unity-explorer too).
-  - The 50 m/s cap on the speed sent is the only limit on a fall, so a free fall speeds up for
-    5 s, and horizontal knockbacks up to 50 m/s get through.
-    unity-explorer limits neither a fall nor the speed sent.
+  - The speed sent is capped at 50 m/s, and a fall, the player's own and the pushes' together,
+    stops speeding up at the same 50 m/s, after 5 s from rest, so the model falls as far as the
+    avatar. Gravity that a push balances is not part of that fall. Horizontal knockbacks up to
+    50 m/s get through. unity-explorer limits neither a fall nor the speed sent.
   - A steady upward force up to g takes that much of gravity, so at g the player holds its
     speed. Over g it lifts the player and settles at (F − g) × 0.55 m/s.
     unity-explorer hovers below 4g and accelerates without limit above it.

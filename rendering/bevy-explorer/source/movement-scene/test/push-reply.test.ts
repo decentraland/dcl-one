@@ -151,3 +151,22 @@ test('a push on the tick a jump leaves the ground lifts about as high at every f
     }
   }
 })
+
+test('a long fall stops speeding up at the speed the reply is capped at, and the model falls as far as the avatar', () => {
+  for (const fps of RATES) {
+    initParameters(undefined, undefined)
+    const dt = 1 / fps
+    const s: VState = initialVState()
+    let y = 0, speed = 0
+    for (let i = 0; i < 10 * fps; i++) {
+      beginTick(dt, dt)
+      // the scene caps the speed it sends (src/index.ts)
+      speed = Math.max(-MAX_SPEED, verticalTick(s, 0, false, false, false, false, false, dt, dt))
+      y += speed * dt
+    }
+    const reach = MAX_SPEED / G
+    close(y, -(0.5 * G * reach * reach + MAX_SPEED * (10 - reach)), 1e-6, `the avatar at ${fps} fps`)
+    close(s.y, y, 1e-6, `the model at ${fps} fps`)
+    close(speed, -MAX_SPEED, 1e-9, `the speed at ${fps} fps`)
+  }
+})
