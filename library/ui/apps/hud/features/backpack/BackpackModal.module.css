@@ -19,16 +19,15 @@
   top: 50%;
   width: 1600px;
   height: 1000px;
-  transform: translate(-50%, -50%) scale(var(--ui-scale));
+  /* The HUD's scale, or the frame's own where the viewport can't hold it at that (BackpackModal's fit). */
+  transform: translate(-50%, -50%) scale(var(--frame-scale, var(--ui-scale)));
   border-radius: var(--r-xl);
   overflow: hidden;
   font-family: var(--font-family);
 }
-/* No wider or taller than the viewport, once the HUD's scale floors (a window under 480px wide): its header, the cart
-   and Close with it, stays on screen. */
 .wide {
-  width: min(1740px, calc(100vw / var(--ui-scale)));
-  height: min(910px, calc(100vh / var(--ui-scale)));
+  width: 1740px;
+  height: 910px;
 }
 /* It takes focus when it opens (the focus trap); the ring is its controls', not the frame's. */
 .frame:focus {

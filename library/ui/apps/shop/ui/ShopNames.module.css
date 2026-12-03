@@ -22,6 +22,13 @@
 .fit .banner {
   width: calc(100% - 13px);
 }
+/* The banner's text ends 16px short of its art (491px wide, 28px past the banner's right edge), whose place a narrower
+   banner doesn't move. */
+.fit .bannerTitle,
+.fit .bannerBody {
+  right: 479px;
+  width: auto;
+}
 .chips {
   display: flex;
   flex: none;

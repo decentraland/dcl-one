@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { fireEvent, render, screen, cleanup } from '@testing-library/react'
+import { act, fireEvent, render, screen, cleanup } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BackpackModal } from '../features/backpack/BackpackModal'
 import { SessionProvider } from '../features/session/SessionContext'
@@ -51,6 +51,45 @@ describe('the lobby modal', () => {
     cleanup()
     render(frame())
     expect(screen.getByRole('dialog', { name: 'Backpack' }).className).not.toMatch(/wide/)
+  })
+
+  it('shrinks the wide frame whole where the window can’t hold it at the HUD’s scale, following the window', () => {
+    const was = { width: window.innerWidth, height: window.innerHeight }
+    const window_ = (width: number, height: number): void => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+    }
+    try {
+      // No HUD scale installed here: 1, so a window under 1740×910 shrinks the frame by the smaller ratio.
+      window_(870, 2000)
+      render(
+        <SessionProvider value={session}>
+          <BackpackModal label="Shop" size="wide" onClose={() => undefined}>
+            <span />
+          </BackpackModal>
+        </SessionProvider>
+      )
+      const frame = screen.getByRole('dialog', { name: 'Shop' })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
+      act(() => {
+        window_(870, 455)
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
+      act(() => {
+        window_(435, 2000)
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
+      // Room for it at the HUD's scale: the HUD's own, no frame scale.
+      act(() => {
+        window_(4000, 4000)
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
+    } finally {
+      window_(was.width, was.height)
+    }
   })
 
   it('moves focus into itself and gives it back to the opener on close', () => {
