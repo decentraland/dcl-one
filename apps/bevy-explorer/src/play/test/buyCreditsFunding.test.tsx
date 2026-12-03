@@ -1,24 +1,21 @@
-// The navigation bar's SHOP panel on /play: BUY CREDITS opens the same funding page as the in-world checkout's, the
-// site whose node holds the balance it reads, even when the Explorer runs against another deployment (?baseDomain=).
+// BUY CREDITS on /play (the lobby's, through useBuyCredits): it opens the same funding page as the in-world checkout's,
+// the site whose node holds the balance it reads, even when the Explorer runs against another deployment (?baseDomain=).
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, cleanup, renderHook } from '@testing-library/react'
 
-/** The panel with the /play host loaded on a page Sites serves at `search`; BUY CREDITS pressed. */
+/** BUY CREDITS pressed with the /play host loaded on a page Sites serves at `search`; the page it opened. */
 async function buyCreditsOnSites(search: string) {
   vi.resetModules()
   window.__DCL_PUBLIC__ = {}
   window.history.replaceState(null, '', search)
-  const { ShopPanel } = await import('@hud/features/sidebar/panels/ShopPanel')
+  const { useBuyCredits } = await import('@hud/features/credits/useCredits')
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  const onClose = vi.fn()
-  render(<ShopPanel credits={3} onClose={onClose} />)
-  await userEvent.click(screen.getByRole('button', { name: 'BUY CREDITS' }))
+  const { result } = renderHook(() => useBuyCredits())
+  act(() => result.current('pointer'))
   expect(open).toHaveBeenCalledTimes(1)
   const [url, target, features] = open.mock.calls[0]!
   expect(target).toBe('_blank')
   expect(features).toBe('noopener')
-  expect(onClose).toHaveBeenCalledTimes(1)
   const opened = new URL(String(url))
   expect(opened.searchParams.get('utm_source')).not.toBeNull()
   return opened
@@ -31,7 +28,7 @@ afterEach(() => {
   window.history.replaceState(null, '', '/')
 })
 
-describe('BUY CREDITS in the SHOP panel on /play', () => {
+describe('BUY CREDITS on /play', () => {
   it('opens this site’s Credits page while the Explorer runs against another deployment', async () => {
     const opened = await buyCreditsOnSites('/?baseDomain=decentraland.org')
     expect(`${opened.origin}${opened.pathname}`).toBe(`${window.location.origin}/shop/credits`)

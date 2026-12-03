@@ -12,9 +12,10 @@ use bevy::log::{
     Level,
 };
 
+use common::scrub::credentials;
+
 use crate::{
     format::{entry, exception, is_run_exit, run_exit, ExceptionKind},
-    scrub::credentials,
     sink::LogSink,
 };
 

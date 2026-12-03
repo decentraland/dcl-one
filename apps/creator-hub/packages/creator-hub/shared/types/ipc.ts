@@ -305,6 +305,7 @@ export interface Ipc {
   'analytics.getProjectId': (path: string) => Promise<string>;
   'feedback.send': (report: FeedbackReport) => Promise<FeedbackDelivery>;
   'npm.install': (path: string, packages?: string[]) => Promise<void>;
+  'npm.updateUnguardedProtocol': (path: string) => Promise<boolean>;
   'npm.getOutdatedDeps': (path: string, packages?: string[]) => Promise<Outdated>;
   'npm.getContextFiles': (path: string) => Promise<void>;
   'skills.getProjectStatus': (path: string) => Promise<SkillsUpdateStatus>;
@@ -405,7 +406,15 @@ export type DeploymentLogEntry =
       target: 'world' | 'land';
       baseParcel: string;
     }
-  | { outcome: 'failed'; error: string };
+  | { outcome: 'failed'; error: string }
+  | {
+      outcome: 'status';
+      rootCID: string;
+      /** The asset-bundle registry the status is read from. */
+      registry: string;
+      /** `polling` when the status starts being read from `registry`, then the final result. */
+      result: string;
+    };
 
 /** An error a screen crashed on, written to main.log so a user's log shows it. */
 export type RendererErrorLogEntry = {

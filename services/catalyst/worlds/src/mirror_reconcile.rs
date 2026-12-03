@@ -288,6 +288,18 @@ async fn refresh_listed_scenes(
     Ok(())
 }
 
+/// Last before a commit of the mirror pass: a pass still running after
+/// another process took the job's lease read an older listing than its
+/// successor, and committing it would delete the scenes that one stored and
+/// retire their storage identities. `None` (a signed import, a process
+/// without leases) checks nothing.
+async fn check_fence(
+    fence: Option<&crate::jobs::Fence>,
+    tx: &mut sqlx::PgConnection,
+) -> Result<()> {
+    Ok(crate::jobs::check_fence(fence, tx).await?)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the mirror pass takes its client, stores, policy and catalogue"
@@ -301,6 +313,7 @@ pub(super) async fn mirror_world(
     name: &str,
     catalogue_scene_ids: &[String],
     verify: Option<&Verify<'_>>,
+    fence: Option<&crate::jobs::Fence>,
 ) -> Result<Outcome> {
     let source = settings.source.as_str();
     let locally_published: bool = sqlx::query_scalar(
@@ -376,6 +389,7 @@ pub(super) async fn mirror_world(
                 apply_settings(&mut tx, &world, copy, holder.as_ref()).await?;
             }
             refresh_listed_scenes(&mut tx, name, &listed).await?;
+            check_fence(fence, &mut tx).await?;
             tx.commit().await.context("commit tx")?;
             return Ok(Outcome::Unchanged);
         }
@@ -745,6 +759,7 @@ pub(super) async fn mirror_world(
     scene_identity::retire_orphans(&mut tx, std::slice::from_ref(&world))
         .await
         .with_context(|| format!("retire the storage identities of {name}"))?;
+    check_fence(fence, &mut tx).await?;
     tx.commit().await.context("commit tx")?;
 
     Ok(Outcome::Synced {
