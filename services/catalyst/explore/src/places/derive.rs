@@ -1245,7 +1245,7 @@ mod tests {
         let mut derived = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
         apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
         let derived_id = derived.id.clone();
-        upsert_page(&pool, vec![derived]).await.unwrap();
+        upsert_page(&pool, vec![derived], None).await.unwrap();
         // A mirrored row carries no `metadata_creator`; its column (the owner)
         // and its document's `creator_address` match.
         let mirrored_id = uuid::Uuid::new_v4().to_string();
