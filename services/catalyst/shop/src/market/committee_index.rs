@@ -339,5 +339,50 @@ mod tests {
             None,
             "a stale publication is no publication"
         );
+        db.drop().await;
+    }
+
+    /// Two `MemberSet` events for one wallet in one block: the log index
+    /// decides, not the order the walk read them or the emitting contract.
+    #[tokio::test]
+    async fn the_last_event_of_a_block_decides_a_wallets_membership() {
+        let Some(db) = OwnDb::create("committee_index_one_block").await else {
+            return;
+        };
+        let (set_last, unset_last) = (
+            "0x00000000000000000000000000000000000000aa",
+            "0x00000000000000000000000000000000000000bb",
+        );
+        let logs = [
+            at(POLYGON.contracts[1], set_last, 1, 200, 3),
+            at(POLYGON.contracts[0], set_last, 0, 200, 1),
+            at(POLYGON.contracts[0], unset_last, 1, 200, 0),
+            at(POLYGON.contracts[1], unset_last, 0, 200, 2),
+        ];
+        let mut tx = db.pool.begin().await.unwrap();
+        assert_eq!(
+            POLYGON
+                .write(&mut tx, &logs, &HashMap::from([(200, 1)]))
+                .await
+                .unwrap(),
+            4
+        );
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', 137, 1, 200, true, 200, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_COMMITTEE)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(
+            members(&db.pool, 137).await.unwrap(),
+            Some(vec![set_last.to_owned()]),
+            "the wallet's highest log index in the block decides"
+        );
+        db.drop().await;
     }
 }
