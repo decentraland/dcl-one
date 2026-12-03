@@ -973,10 +973,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The MANA price comes from the deployment.** unity-explorer reads the MANA/USD rate from
   CoinGecko; the panel reads the catalyst's price service (`/price/api/v3/simple/price`), which
   answers in the same shape.
-- **The creator is the scene's deployer, or a World's owner.** The places service's
-  `creator_address`, which the tip goes to, is the deployer of the place's scene in Genesis City
-  and the owner of the World for a World, whichever of its scenes the player stands in. The minimap
-  and the map's place panel both offer Donate for a World.
+- **The shell reads the creator from the deployed scene, and offers no tip to oneself.** The tip
+  goes to the wallet the scene names as `creator`, as in unity-explorer, and a scene that names
+  none has no Donate. unity-explorer takes that address from the places service; here the shell
+  reads the scene's own metadata from the node's content routes, because this places service
+  fills `creator_address` with the deployer or the World's owner for every place. A World picked
+  on the map shows Donate only when all of its scenes name the same creator. unity-explorer also
+  offers Donate to the creator in their own scene; here it is hidden and refused.
 - **Donate's buttons.** The minimap's uses unity-explorer's tip icon, beside the collapse button;
   the map's place panel has it in its row of actions, between Home and Share, as there. The fourth
   amount choice reads OTHER, and the minimum reads "Tips must be ≥ 1 MANA".
@@ -1507,6 +1510,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
+  `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
+  entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
+  previous realm. Here the 2 minutes restart whenever the loading moves forward (a scene model
+  loaded, or the next stage began), so a slow connection that keeps loading never sees the
+  dialog, and any loading screen that stops, in-world teleports included, shows it. The loading
+  carries on behind it: a loading that moves again, or finishes, closes the dialog. Continue (the
+  web only) drops the place from the address and loads the page again, still signed in, so it
+  opens on the lobby, as unity-explorer's Continue runs its sign-in flow again. The desktop dialog
+  has only Exit Application: once a world is entered the engine can't return to the lobby without
+  a restart.
+- **A service that hasn't connected is named, and nothing waits for it.** unity-explorer's
+  `EnsureLivekitConnectionStartupOperation` holds the first entry for 30 s waiting for its rooms
+  and then fails it with Connection Error. Here the player enters at once, and each service the
+  realm uses that is still connecting after 30 s shows in the Multiplayer status as "not
+  connected": the avatar connection (Pulse, "Avatars"), and the realm, scene and island rooms.
+  Avatars travel over Pulse alone, and chat, voice and scene messages over the rooms, so a player
+  can be missing either one, and a hold on either-or would let the other fail silently; with
+  everything down it would block entry, where the player can still play alone. Nothing is named
+  where there is no multiplayer by design (a preview, a local realm, an offline adapter, disabled
+  comms), after Pulse stopped on purpose or for good (a ban, another device), or while the world
+  is held. unity-explorer's status check before sign-in (archipelago and gatekeeper, three tries)
+  is not ported.
+- **Session Ended follows `alfa-stop-on-duplicate-identity`.** With the flag on, another sign-in
+  of the account (Pulse's `DuplicateSession`, or LiveKit's `DuplicateIdentity`) shows Session
+  Ended with Exit Application only, and nothing closes it. With it off, the multiplayer status
+  line says the identity is connected elsewhere, as before. Either way the rooms stop reconnecting
+  until the next realm change, where unity-explorer stops them only under the flag. LiveKit's
+  `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
+  here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
+  unity-explorer's error popup with its connection-lost icon.
 
 ## Deliberate choices that look like mistakes
 

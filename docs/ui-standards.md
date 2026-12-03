@@ -149,7 +149,7 @@ values to pass arbitrary colours or palette values from props.
 - Which rule a path follows. A file that fits two groups follows the later one:
   - **Library first** (every rule of this section): `apps/sites`, `library/ui/components`, `library/ui/apps/sites`, the web Shop (`apps/ui3/src/shop` and `library/ui/apps/shop` outside the in-world Shop's files), and the rest of `apps/ui3/src` but for `atoms`, `components` and the files Creator Hub compiles.
   - **Explorer HUD kit, for now**: `library/ui/apps/hud`, `rendering/bevy-explorer/source/react-web`, its `/play` host `apps/bevy-explorer/src/play`, and the in-world Shop (`library/ui/apps/shop/ui`, `InWorldShop.tsx`, `ShopItems.tsx` and the modules only they and `/play` import). They build from `library/ui/apps/hud/design` and the HUD's tokens, under `rendering/bevy-explorer/source/react-web/AGENTS.md` and its `review.md`. The Explorer's own build cannot resolve the `@dcl/one-ui` entry yet; the `/play` host can, and the same HUD code runs in both.
-  - **`apps/ui3` atoms, for now**: Creator Hub and the inspector (`apps/creator-hub`), and the `apps/ui3/src` files Creator Hub compiles (those `apps/creator-hub/packages/creator-hub/renderer/tsconfig.ui3.json` includes, such as `apps/ui3/src/shop/land`). They run React 18, which the `@dcl/one-ui` entry does not support, and build from the `apps/ui3` atoms and the inspector's own `components/ui`, which keep receiving the components those two need. Their `@dcl/one-ui` imports reach `Tooltip` alone, through an alias, so they do not make them library-first paths.
+  - **`apps/ui3` atoms, for now**: Creator Hub and the inspector (`apps/creator-hub`), and the `apps/ui3/src` files Creator Hub compiles (those `apps/creator-hub/packages/creator-hub/renderer/tsconfig.ui3.json` includes, such as `apps/ui3/src/shop/land`). They run React 18, which the `@dcl/one-ui` entry does not support, and build from the `apps/ui3` atoms and the inspector's own `components/ui`, which keep receiving the components those two need. Their `@dcl/one-ui` imports for the renderer and inspector resolve through an alias that exposes `Tooltip` and `ParcelAtlas`.
   - The [single-source ADR](adr/2026-11-24-library-ui-single-source.md) records what keeps the last two groups on their kits, and each joins the first group in the change that makes the entry importable there. Until then, a component added to one of those kits for a need a shared component already covers says why in its PR.
 - Put components shared by multiple apps or the Bevy HUD in `library/ui/components`; the HUD imports them once the Explorer's build resolves the entry.
 - Once `library/ui` is implemented, put components and styles used by one app
@@ -280,17 +280,18 @@ The shared foundations are implemented in `library/ui/foundations`, with bundled
 - design foundations and tokens shared across surfaces;
 - React components used by more than one app, or by an app and the Bevy HUD
   (for example Button);
+- React hooks shared across surfaces, such as `useMediaQuery`;
 - the Figma MCP integration.
 
 The Figma MCP integration is Node-only tooling and is never imported by browser
-code; the shared runtime is foundations and components, with React as a peer
+code; the shared runtime contains foundations, components and hooks, with React as a peer
 dependency. "Bevy HUD" here means the Explorer's React DOM HUD: its source in
 `rendering/bevy-explorer/source/react-web` and its Sites adaptation in
 `apps/bevy-explorer/src/play` (see [Explorer HUD transition](#explorer-hud-transition)).
 Sharing components with it does not extend to Rust Bevy widgets or SDK scene
 UI.
 
-Use the public `@dcl/one-ui/foundations` entry for foundation-only consumers. The root `@dcl/one-ui` entry is the public foundation and component surface, and the Explorer HUD imports shared components from it ([ADR](adr/2026-11-24-explorer-hud-shared-entry.md)): everything the entry reaches is part of the HUD's compiled source and build fingerprint. Shared foundation CSS continues to use the existing CSS subpaths. Import shared UI from `@dcl/one-ui`, for example `import { Button, NavBar } from "@dcl/one-ui"`. Stylesheets (`foundations.css`, `text-styles.module.css` and the token sheets) keep their paths. Only the Inspector’s [Tooltip module](../apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts) imports Tooltip from its component subpath. Its browser bundle and declaration project compile the component in isolation. The Creator Hub renderer imports Tooltip from the public root. Its Vite and TypeScript aliases expose only the shared Tooltip module, which both hosts compile against their React 18 runtime.
+Use the public `@dcl/one-ui/foundations` entry for foundation-only consumers. The root `@dcl/one-ui` entry exports public foundations, components and hooks, and the Explorer HUD imports shared components from it ([ADR](adr/2026-11-24-explorer-hud-shared-entry.md)): everything the entry reaches is part of the HUD's compiled source and build fingerprint. Shared foundation CSS continues to use the existing CSS subpaths. Import shared UI from `@dcl/one-ui`, for example `import { Button, NavBar } from "@dcl/one-ui"`. Stylesheets (`foundations.css`, `text-styles.module.css` and the token sheets) keep their paths. Only the Inspector’s [Tooltip module](../apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts) imports Tooltip from its component subpath. Its browser bundle and declaration project compile the component in isolation. The Creator Hub renderer resolves the public root to its [React 18 entry](../library/ui/apps/creatorHub.ts) in Vite and TypeScript. It exposes Tooltip and the parcel atlas used by WorldAtlas.
 
 The Explorer HUD records its computed shared-library import closure in `rendering/bevy-explorer/source/react-web/shared-inputs.json`. The owned root inventory contains every tracked file under `rendering/bevy-explorer/source/react-web/src` plus `app.html` and `index.html`. Any edit, addition, deletion or rename of those roots, including comment-only edits, requires regenerating this manifest before CI planning or strict artifact acceptance. Other owned files, including bridge-scene and web-engine sources, become controls only when the actual compiler or Vite graph reaches them; changes to those recorded controls, shared imports or resolver configuration also require regeneration. Unreached owned files remain covered by the separate Explorer source fingerprint. From the repository root, run `pnpm --dir rendering/bevy-explorer/source/react-web run gen:shared-inputs` with locked dependencies and canonical Rust-generated bindings available. Local Vite/Vitest configuration still supports ordinary owned-source edits, and native staleness still invokes the existing rebuild without updating the manifest. `pnpm run check:shared-inputs` recomputes the compiler, web/native bundle and CSS-processor graphs in CI. The manifest binds all tracked HUD roots and resolver/font identity controls separately from the actually reached UI, Shop and Catalyst API source files. Selection and artifact checks validate each revision's own hashes, reject stale head metadata and conservatively rebuild when a historical revision has no contract. Vite, native stale checks and the pure Nix fileset read the same checked graph. The engine-generated bindings (`library/explorer-core/engine/generated`) are not in it: the engine build produces them and the Sites import compares the tracked copy with its own.
 
@@ -300,6 +301,7 @@ The manifest also witnesses the immediate names and kinds in the finite ancestor
 
 ```text
 library/ui/
+  hooks/                shared React hooks including useMediaQuery
   foundations/
     colors/             primitive and semantic colors; gradients
     typography/         font families, sizes and text styles
@@ -315,7 +317,7 @@ library/ui/
     AppChrome/          web chrome contexts and host adapters, imported by path
   apps/
     <app>/              app-specific UI: components and styles used by one app
-  index.ts              public foundation and component exports
+  index.ts              public foundation, component and hook exports
   figma/                Node-only Figma MCP server and CLI, config, verified cache
 ```
 
@@ -324,6 +326,7 @@ library/ui/
 - **Components:** use React and colocated CSS Modules, export public components
   from `index.ts`, and declare React and React DOM as peer dependencies. Each
   consumer bundles the shared source it imports.
+- **Hooks:** keep framework-level React hooks that more than one surface uses, such as `useMediaQuery`, in `hooks/` and export them from `index.ts`.
 - **App-specific UI:** keep components used by a single app in
   `apps/<app>/`, built from the shared foundations and components; only that
   app imports them. See [App-specific UI](#app-specific-ui).
@@ -404,7 +407,7 @@ Each host keeps only what is its own:
   `--hud-logo`;
 - what only one host has: react-web's benchmark autopilot
   (`engine/autopilot.ts`, `shell/localGuest.ts`) and Shop query client, and
-  `/play`'s in-world Shop and Creator Hub editor embed.
+  `/play`'s in-world Shop.
 
 Where the two copies had drifted, the shared copy kept the fix or feature
 either host had, for both.

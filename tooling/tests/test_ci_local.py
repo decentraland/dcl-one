@@ -131,7 +131,7 @@ class CiLocalTest(unittest.TestCase):
                      'library/ui/components/AppChrome/SiteLayout.tsx', 'library/ui/apps/sites/chrome/SitesFooter.tsx',
                      'library/ui/components/NavBar/NavMenuItem.tsx', 'library/ui/components/Button/Button.tsx',
                      'library/ui/apps/sites/shared/Carousel.tsx', 'library/ui/apps/sites/events/MyEvents.tsx',
-                     'library/ui/foundations/icons/index.ts', 'library/ui/index.ts'):
+                     'library/ui/foundations/icons/index.ts', 'library/ui/hooks/useMediaQuery.ts', 'library/ui/index.ts'):
             with self.subTest(path=path):
                 self.assertIn('ui3 unit tests', names({path}))
                 self.assertIn('sites unit tests', names({path}))
@@ -171,12 +171,11 @@ class CiLocalTest(unittest.TestCase):
         self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_zip_extract_edits_select_the_scenes_that_install_it(self):
-        # The bridge scene and the editor scene copy it (pnpm-workspace.yaml); Creator Hub CI builds neither.
         changed = {'apps/creator-hub/packages/zip-extract/index.js'}
         for event in ('push', 'pull_request'):
             self.assertTrue(ci.triggered('bevy-explorer-ci.yml', changed, event=event))
         self.assertTrue(ci.triggered('apis-sites-images.yml', changed))
-        self.assertTrue(ci.triggered('development.yml', changed, event='push'))
+        self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_root_cargo_and_toolchain_edits_select_sites_and_its_web_producer(self):
         for path in ('.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml'):
