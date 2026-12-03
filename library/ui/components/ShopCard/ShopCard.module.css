@@ -204,6 +204,9 @@
     height: 16px;
   }
 
+  /* The design system's discount-badge: a flame and the cut in label/tag, Feedback/Error on its
+     subtle fill with a hairline of the brand's ruby, 18px high, 6px over the thumbnail's bottom left.
+     The 0.5px hairline has no token. */
   .discount {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
 
@@ -211,10 +214,17 @@
     z-index: 3;
     bottom: 6px;
     left: 6px;
-    padding: 2px 6px;
-    border-radius: var(--dcl-radius-sm);
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    height: 18px;
+    padding: var(--dcl-space-4);
+    border: 0.5px solid var(--dcl-brand-ruby);
+    border-radius: var(--dcl-radius-xs);
     background: var(--dcl-feedback-error-subtle);
-    color: var(--dcl-brand-ruby);
+    color: var(--dcl-feedback-error);
+    white-space: nowrap;
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
