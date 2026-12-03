@@ -614,7 +614,7 @@ function StudioEditor({ outfitId }: { outfitId: string | null }) {
                           {COPY.playsInPreview}
                         </span>
                       ) : null}
-                      {item ? <PriceTag price={cardPrice(item, wallet.session)} compactView /> : null}
+                      {item ? <PriceTag price={cardPrice(item, wallet.session)} /> : null}
                       <button type="button" className="shop-studio__iconbtn" aria-label={COPY.remove} title={COPY.remove} onClick={() => update({ items: draft.items.filter((r) => outfitItemKey(r) !== key) })}>
                         <TrashIcon size={16} />
                       </button>
@@ -708,7 +708,7 @@ function OutfitItemPicker({ selectedKeys, onPick, canPick }: { selectedKeys: Rea
         const key = `${item.contractAddress.toLowerCase()}-${item.itemId}`;
         const selected = selectedKeys.has(key);
         return { key, name: item.name, image: item.thumbnail, selected, disabled: !selected && !canPick(item),
-          onSelect: () => onPick(item), price: <PriceTag price={cardPrice(item, session)} compactView /> };
+          onSelect: () => onPick(item), price: <PriceTag price={cardPrice(item, session)} /> };
       })}
       error={q.error && !q.data ? OUTFIT_ERRORS.generic : undefined}
       loading={q.isLoading && !q.data} loadingMore={q.isLoading}

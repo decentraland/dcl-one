@@ -402,6 +402,19 @@
     margin-left: auto;
   }
 
+  /* NOT FOR SALE is no price: right of the tags when it fits, else on its own line from the left, as the meta
+     row's space-between wraps it (shop-card type=not-for-sale). */
+  .catalogue .price:has(> [data-kind='not-for-sale']) {
+    margin-left: 0;
+  }
+
+  /* The web shop-card: the thumbnail fills the card's width at the design's fixed 188px height, the item image
+     centred in it, so a card is the same height in every grid and a wide column does not make it taller. */
+  .catalogue > .thumb {
+    height: 188px;
+    aspect-ratio: auto;
+  }
+
   /* The catalogue card's motion, as the web profile's card moved (decentraland-ui2 CatalogCard): on
      hover or keyboard focus it lifts 4px (200ms), its ring comes out from behind its edge to 4px off
      it (300ms), the actions slide up from the bottom of the info as the creator and price rows fade
@@ -592,14 +605,9 @@
     height: 14px;
   }
 
-  /* Web catalogue cards reserve a fixed minimum height as their grid columns change width. */
-  .skeletonCatalogue {
-    min-height: 300px;
-  }
-
+  /* A web catalogue card's place: the card's fixed 188px thumbnail over its info, whatever the column's width. */
   .skeletonCatalogue .skeletonTile {
-    flex: 1;
-    min-height: 0;
+    height: 188px;
     aspect-ratio: auto;
   }
 
@@ -619,10 +627,6 @@
   }
 
   @media (max-width: 720px) {
-    .skeletonCatalogue {
-      min-height: 250px;
-    }
-
     .skeletonCatalogue .skeletonInfo {
       flex-basis: 114px;
     }

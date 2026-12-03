@@ -12985,7 +12985,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "8ef7e7371cb721846f803b1359bf6a1c0c48a134180b233d75cdaf885dd778bf"
+      "sha256": "72b44512de0435071fc33caa295d4520cfa3deb158cadcbbe837727fac5d3fda"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -16977,11 +16977,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
-      "sha256": "7ee5592e7f7941221a75af463da6af77a4affd512ca5b909cdc16d2d0445d9f7"
+      "sha256": "7afa7c61a68b97aa1a78a596ac5f1e692b45f8a41605f004a82f983cad3f1359"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.tsx",
-      "sha256": "66ad934628f2bdc8426b760fc97fd8ba967b3d60c935e94172e423c92fe843d7"
+      "sha256": "be8d17c3abe16d7abd7f5bf269a8356ed9f142b086395017440afe246f08ff9b"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
@@ -17089,7 +17089,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
-      "sha256": "e9f0a5bc6f2875b9758f764682076bed516dd89ebe837333d69f0b0c474e439c"
+      "sha256": "eee9ceab5dcf7f2891cd48dd65187a2adb711ca1df4fb064ec4b7381b9604d5b"
     },
     {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
@@ -17121,7 +17121,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopMyItemsView.module.css",
-      "sha256": "b6ba4884af7b11da25bef8912f5d3a7e7238004d0ecf6ff710fd6b7d19bc9e54"
+      "sha256": "f22f881951b2a09d1c5bf5165c9934a276ef103aef571ba4a87c531dc9818da5"
     },
     {
       "path": "library/ui/apps/shop/ShopMyItemsView.tsx",
@@ -17293,7 +17293,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "5b28ffb4c067e8bede56c013713fb56360ce49e5974767ef61b7db6d45afc278"
+      "sha256": "b3f168403083a46753ca56b88b4154324349a6208371d3b4ec46b0884aeff994"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameArt.module.css",
@@ -19457,15 +19457,15 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "382966d9f413dcb5b972b6a99f971638c3c8c6339e6d79b924121a3fc75bc90d"
+      "sha256": "27e3c82954274c5c804da991f7c39cc737f779a62208abe95db2848c246dd540"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "1506b657b2d0abc4d3ac4e73fe3a534a61f1fcd16e36fe9f0be3e40d2056cf07"
+      "sha256": "f15fba57d074c9e6bf22cd084ff8b29e681713bddc6aeb6a09248c3af212ba4c"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "4c4226edf149be7a35181eb47520aff0682a96590c93326456d0b03b34beea78"
+      "sha256": "fc2cf778ac8b58ebab708afcc35d026370aca0f424be1a6afd04bba379aab5a9"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
@@ -58715,6 +58715,21 @@
     {
       "from": "library/ui/apps/shop/ShopInventory.tsx",
       "to": "library/ui/apps/shop/ShopCategoryFilter.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopInventory.tsx",
+      "to": "library/ui/apps/shop/ShopLoading.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopInventory.tsx",
+      "to": "library/ui/apps/shop/ShopLoading.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopInventory.tsx",
+      "to": "library/ui/apps/shop/ShopLoading.tsx",
       "kind": "test:runtime"
     },
     {

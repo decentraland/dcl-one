@@ -326,10 +326,11 @@
 .shop-lb-more { margin-top: 16px; }
 .shop-lb-sentinel { height: 1px; }
 
+/* The Shop's card grid (discovery/components/browselayout.css .shop-grid). */
 .shop-lb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
   margin: 0;
   padding: 0;
   list-style: none;
