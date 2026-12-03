@@ -2,11 +2,14 @@
 // TOAST_MS each in arrival order, like unity-explorer's NewNotificationController. Imperative like
 // design/Toast: queueNotificationToasts() from the session, <NotificationToastHost/> mounted once.
 // Clicking a toast opens where it leads (a friend request, a passport) or the notifications panel.
+// A gift's toast takes its turn in the same queue and is drawn as the gift pill, at the top centre.
 
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
-import { communityTarget, friendshipTarget, giftTarget, referralTarget, tipTarget, streamTarget, summarize } from './summary'
+import { giftOf } from '../gifting/GiftReceivedPopup'
+import { GiftToast } from '../gifting/GiftToast'
+import { communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -60,12 +63,21 @@ export function NotificationToastHost({
 }): React.JSX.Element | null {
   const n = useSyncExternalStore(subscribe, getSnapshot)
   if (n == null) return null
-  const { title, body, image } = summarize(n)
-  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
+  const { title, body, image, fitImage } = summarize(n)
+  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
   const open = (): void => {
     showNext()
     if (target != null) target()
     else if (!notifications.open) notifications.toggle()
+  }
+  const label = body != null ? `${title}. ${body}` : title
+  const gift = giftOf(n)
+  if (gift != null) {
+    return (
+      <div className={styles.hostCentre} aria-live="polite">
+        <GiftToast key={n.id} gift={gift} label={label} onClick={open} />
+      </div>
+    )
   }
   return (
     <div className={styles.host} aria-live="polite">
@@ -73,10 +85,10 @@ export function NotificationToastHost({
         key={n.id}
         type="button"
         className={styles.toast}
-        aria-label={body != null ? `${title}. ${body}` : title}
+        aria-label={label}
         onClick={open}
       >
-        <span className={styles.thumb}>{image ? <img className={styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
+        <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
         <span className={styles.info}>
           <span className={styles.title}>{title}</span>
           {body && <span className={styles.body}>{body}</span>}

@@ -325,7 +325,8 @@ class PlayImportTests(unittest.TestCase):
         for name in contract.REQUIRED:
             self.write('build/' + name, b'\0asm\x01\0\0\0fixture' if name.endswith('.wasm') else b'fixture')
         self.write('build/build-info.json', json.dumps({'revision': SHA, 'engine': {
-            'revision': SHA, 'inputs': contract.engine_inputs(self.root), 'optimized': True}}))
+            'revision': SHA, 'inputs': contract.engine_inputs(self.root), 'optimized': True}, 'preview': {
+            'revision': SHA, 'inputs': contract.preview_inputs(self.root), 'optimized': True}}))
         contract.pack(self.build, self.root)
         root_patch = patch.object(play, 'ROOT', self.root)
         root_patch.start()
@@ -384,6 +385,7 @@ class PlayImportTests(unittest.TestCase):
     def test_production_refuses_unoptimized_pr_build(self):
         info = contract.read_json(self.build / 'build-info.json')
         info['engine']['optimized'] = False
+        info['preview']['optimized'] = False
         self.write('build/build-info.json', json.dumps(info))
         contract.pack(self.build, self.root, optimized=False)
         play.install(self.build)
@@ -412,6 +414,46 @@ class PlayImportTests(unittest.TestCase):
             self.write('build/build-info.json', json.dumps({**info, 'engine': value}))
             with self.subTest(engine=value), self.assertRaises(ValueError):
                 contract.pack(self.build, self.root)
+
+    def test_avatar_preview_provenance_is_required_and_follows_its_own_inputs(self):
+        info = contract.read_json(self.build / 'build-info.json')
+        for value in (None, {}, {**info['preview'], 'inputs': 'bad'},
+                      {**info['preview'], 'revision': ''}, {**info['preview'], 'optimized': False}):
+            self.write('build/build-info.json', json.dumps({**info, 'preview': value}))
+            with self.subTest(preview=value), self.assertRaises(ValueError):
+                contract.pack(self.build, self.root)
+        # A PR that changes only the preview restores main's optimized engine and compiles its own:
+        # the artifact is unoptimized, which production refuses.
+        self.write('build/build-info.json', json.dumps({**info, 'preview': {**info['preview'], 'optimized': False}}))
+        with self.assertRaisesRegex(ValueError, 'optimization flag'):
+            contract.pack(self.build, self.root)
+        contract.pack(self.build, self.root, optimized=False)
+        play.install(self.build)
+        with self.assertRaisesRegex(ValueError, 'optimized'):
+            play.install(self.build, production=True)
+        self.write('build/build-info.json', json.dumps(info))
+        contract.pack(self.build, self.root)
+        engine, preview, whole = (contract.engine_inputs(self.root), contract.preview_inputs(self.root),
+                                  contract.inputs(self.root))
+        # The preview's crate recompiles the preview but never the engine; its page and packaging
+        # change only the assembled artifact; its build outputs and prose are no inputs.
+        self.write(contract.PREVIEW + 'src/lib.rs', 'fn preview() {}\n')
+        self.assertEqual(contract.engine_inputs(self.root), engine)
+        self.assertNotEqual(contract.preview_inputs(self.root), preview)
+        preview = contract.preview_inputs(self.root)
+        self.assertNotEqual(contract.inputs(self.root), whole)
+        whole = contract.inputs(self.root)
+        for name in ('web/preview.js', 'tools/package.py'):
+            self.write(contract.PREVIEW + name, 'changed')
+            self.assertEqual(contract.preview_inputs(self.root), preview)
+            self.assertNotEqual(contract.inputs(self.root), whole)
+            whole = contract.inputs(self.root)
+        for name in ('README.md', 'target/wasm32-unknown-unknown/release/x.wasm', 'web/pkg/x.wasm'):
+            self.write(contract.PREVIEW + name, 'ignored')
+            self.assertEqual((contract.inputs(self.root), contract.preview_inputs(self.root)), (whole, preview))
+        # An engine change recompiles the preview from the same crates.
+        self.write(contract.SOURCE + 'src/lib.rs', 'fn engine() { changed() }\n')
+        self.assertNotEqual(contract.preview_inputs(self.root), preview)
 
     def test_production_cannot_import_local_builds_or_only_print_a_path(self):
         for option in (['--from-build', str(self.build)], ['--print-directory']):
@@ -596,14 +638,26 @@ class PlayImportTests(unittest.TestCase):
         spec.loader.exec_module(smoke)
         entity = 'baf' + 'a' * 56
         self.write(f'build/bridge-scene/static/{entity}', '{"content": []}')
+        # The movement scene as scripts/scene-export.mjs exports it: content beside the realm.
+        movement = 'baf' + 'b' * 56
+        self.write(f'build/movement-scene/static/{movement}', '{"content": []}')
+        self.write('build/movement-scene/static/MovementScene/about', json.dumps({'configurations': {
+            'scenesUrn': [f'urn:decentraland:entity:{movement}?=&baseUrl=../']}}))
+        # A packaged avatar preview (rendering/avatar-preview/tools/package.py).
+        script, module = 'preview.0123456789abcdef.js', 'pkg.fedcba9876543210/dcl_avatar_preview_bg.wasm'
+        self.write('build/avatar-preview/index.html', f"<script>import('../assets/avatar-preview/{script}')</script>")
+        self.write('build/avatar-preview/assets/' + script, 'export {}')
+        self.write('build/avatar-preview/assets/' + module, b'\0asm\x01\0\0\0preview')
         meta = contract.pack(self.build, self.root)
-        self.assertEqual(meta['format'], 3)
+        self.assertEqual(meta['format'], 4)
         self.assertNotIn('upstream_revision', meta)
         self.write('apps/sites/content/docs/_media.json',
                    json.dumps({'/docs/media/fixture.png': {'bytes': 7}}))
         responses = {f'http://sites:5212/play/{name}': (self.build / name).read_bytes()
                      for name in (*meta['files'], contract.MANIFEST)}
         responses.update({
+            'http://sites:5212/avatar-preview/': (self.build / 'avatar-preview/index.html').read_bytes(),
+            f'http://sites:5212/assets/avatar-preview/{module}': (self.build / 'avatar-preview/assets' / module).read_bytes(),
             'http://api:5210/about': b'{}',
             'http://api:5210/places/api/places?limit=1': b'[]',
             'http://sites:5212/': b'fixture',
@@ -618,6 +672,7 @@ class PlayImportTests(unittest.TestCase):
             'http://sites:5212/ui-gallery/hud.html': b'fixture',
         })
         requested = []
+        headers = {}
         bootstraps = 0
         def docker(*args, check=True):
             nonlocal bootstraps
@@ -634,6 +689,9 @@ class PlayImportTests(unittest.TestCase):
                 if data is None:
                     return subprocess.CompletedProcess(args, 1, '', '')
                 stdout = json.dumps({'bytes': len(data), 'sha256': contract.digest(data),
+                                     'etag': f'W/"{contract.digest(data)[:32]}"', 'lastModified': None,
+                                     'cacheControl': headers.get(
+                                         url, 'public, max-age=31536000, immutable' if '/assets/' in url else 'public, max-age=0'),
                                      'body': json.loads(data) if mode == 'json'
                                      else data.decode() if mode == 'text' else None})
             elif args[-2:] == ('schema', 'apply'):
@@ -663,6 +721,24 @@ class PlayImportTests(unittest.TestCase):
                 responses[url] = broken
                 run()
         responses.update(gallery)
+        # The avatar preview: the same build's page, revalidated, and its immutable module.
+        preview = {url: responses[url] for url in responses if 'avatar-preview/' in url}
+        page, wasm = 'http://sites:5212/avatar-preview/', f'http://sites:5212/assets/avatar-preview/{module}'
+        for url, body, header, message in (
+                (page, b'another page', None, 'different avatar preview page'),
+                (page, None, 'public, max-age=31536000, immutable', 'page must revalidate'),
+                (wasm, b'\0asm\x01\0\0\0another', None, 'different avatar preview bytes'),
+                (wasm, None, 'public, max-age=0', 'modules must be immutable')):
+            with self.subTest(url=url, message=message), self.assertRaisesRegex(AssertionError, message):
+                responses.update(preview)
+                headers.clear()
+                if body is not None:
+                    responses[url] = body
+                if header is not None:
+                    headers[url] = header
+                run()
+        responses.update(preview)
+        headers.clear()
         requested.clear()
         output = run()
         for url in gallery:
@@ -670,8 +746,52 @@ class PlayImportTests(unittest.TestCase):
         self.assertIn('/nix/store/fixture-cast-bot/bin/cast-bot', requested)
         self.assertIn('http://sites:5212/play/bridge/about', requested)
         self.assertIn(f'http://sites:5212/play/bridge-scene/static/{entity}', requested)
+        self.assertIn('http://sites:5212/play/movement-scene/static/MovementScene/about', requested)
+        self.assertIn(f'http://sites:5212/play/movement-scene/static/{movement}', requested)
+        # A realm other than the one built, or a scene other than the one built behind it, fails the smoke.
+        about = 'http://sites:5212/play/movement-scene/static/MovementScene/about'
+        scene = f'http://sites:5212/play/movement-scene/static/{movement}'
+        built = {url: responses[url] for url in (about, scene)}
+        for url, broken, message in (
+                (about, json.dumps({'configurations': {'scenesUrn': [
+                    f'urn:decentraland:entity:{movement}?=&baseUrl=../']}, 'other': 1}).encode(), 'bundled movement scene'),
+                (scene, b'{"content": [{"file": "bin/game.js"}]}', 'not the compiled bundle')):
+            with self.subTest(url=url), self.assertRaisesRegex(AssertionError, message):
+                responses.update(built)
+                responses[url] = broken
+                run()
+        responses.update(built)
         self.assertIn(f'Sites serves verified Bevy producer {SHA}', output.getvalue())
         self.assertIn('Image smoke passed:', output.getvalue())
+
+    def test_movement_scene_edits_rebuild_the_artifact_but_not_the_engine(self):
+        # The engine loads the scene's export (scripts/scene-export.mjs); it compiles none of it.
+        engine = contract.engine_inputs(self.root)
+        for name in ('movement-scene/src/index.ts', 'scripts/scene-export.mjs'):
+            with self.subTest(name=name):
+                self.write(contract.SOURCE + name, 'export const step = 2;\n')
+                with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                    play.install(self.build)
+                self.assertEqual(engine, contract.engine_inputs(self.root))
+
+    def test_an_lfs_input_is_its_object_whether_pulled_or_a_pointer(self):
+        # The web build pulls the movement scene's Git LFS files before it packs; Sites checks out
+        # their pointers, and a commit's blobs are the pointers.
+        clip = contract.SOURCE + 'movement-scene/assets/clip.glb'
+        data = b'glTF pulled bytes'
+        self.write(clip, data)
+        produced = contract.inputs(self.root)
+        self.write(clip, f'version https://git-lfs.github.com/spec/v1\noid sha256:{contract.digest(data)}\n'
+                         f'size {len(data)}\n')
+        self.assertEqual(contract.inputs(self.root), produced)
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false']
+        subprocess.run([*git, 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run([*git, 'add', '-A'], cwd=self.root, check=True)
+        subprocess.run([*git, 'commit', '-q', '-m', 'pointers'], cwd=self.root, check=True)
+        self.assertEqual(contract.inputs(self.root, 'HEAD'), produced)
+        # another object is another input
+        self.write(clip, b'glTF other bytes')
+        self.assertNotEqual(contract.inputs(self.root), produced)
 
     def test_tooling_only_async_edits_do_not_invalidate_shipped_web_inputs(self):
         artifact = contract.inputs(self.root)
@@ -874,8 +994,12 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision else 'moved-on'
 
+        def preview_inputs(root=contract.ROOT, revision=None):
+            return meta['preview']['inputs'] if revision else 'moved-on'
+
         with patch.object(contract, 'inputs', side_effect=inputs), \
-                patch.object(contract, 'engine_inputs', side_effect=engine_inputs):
+                patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs):
             with self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(self.build, self.root)
             self.assertEqual(contract.verify(self.build, self.root, producer=SHA)['build_revision'], SHA)
@@ -891,12 +1015,14 @@ class PlayImportTests(unittest.TestCase):
             (destination / contract.PRODUCER_VALIDATION).write_text(json.dumps(record))
             with patch.object(contract, 'inputs', side_effect=inputs), \
                     patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                    patch.object(contract, 'preview_inputs', side_effect=preview_inputs), \
                     self.assertRaisesRegex(ValueError, 'inputs differ'):
                 contract.verify(destination, self.root, trust_inputs=True)
         # The bindings are still the tree's, whatever built the engine.
         self.write(contract.BINDINGS + '/Example.ts', 'different protocol')
         with patch.object(contract, 'inputs', side_effect=inputs), \
                 patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs), \
                 self.assertRaisesRegex(ValueError, 'bindings differ'):
             contract.verify(destination, self.root, producer=SHA)
 
@@ -934,13 +1060,17 @@ class PlayImportTests(unittest.TestCase):
         def engine_inputs(root=contract.ROOT, revision=None):
             return meta['engine']['inputs'] if revision == SHA else 'moved-on'
 
+        def preview_inputs(root=contract.ROOT, revision=None):
+            return meta['preview']['inputs'] if revision == SHA else 'moved-on'
+
         with patch.object(play, 'api', side_effect=[{'workflow_runs': [run()]}, {'total_count': 1, 'jobs': [passed]},
                                                     {'total_count': 1, 'artifacts': [record]}]) as api, \
                 patch.object(play, 'current_pr', return_value=pr), \
                 patch.object(play, 'engine_changed', return_value=False), \
                 patch.object(play.subprocess, 'run', side_effect=command), \
                 patch.object(contract, 'inputs', side_effect=inputs), \
-                patch.object(contract, 'engine_inputs', side_effect=engine_inputs):
+                patch.object(contract, 'engine_inputs', side_effect=engine_inputs), \
+                patch.object(contract, 'preview_inputs', side_effect=preview_inputs):
             destination = play.fetch()
         self.assertEqual(api.call_count, 3)
         self.assertEqual(json.loads((destination / contract.MANIFEST).read_text())['build_revision'], SHA)
@@ -1165,14 +1295,32 @@ class PlayImportTests(unittest.TestCase):
             play.verify_production(receipt, wait=60)
         sleep.assert_called_once()
 
-    def test_prepared_images_cannot_publish_after_failure_cancel_rerun_or_identity_change(self):
+    def test_prepared_images_cannot_publish_after_failure_cancel_or_identity_change(self):
         receipt, _, _ = self.production_receipt()
-        for candidate in (run(conclusion='failure'), run(conclusion='cancelled'), run(run_attempt=2),
-                          run(head_sha='b' * 40), run(head_branch='feature'), run(id=43),
+        for candidate in (run(conclusion='failure'), run(conclusion='cancelled'),
+                          run(conclusion='failure', run_attempt=2), run(head_sha='b' * 40),
+                          run(head_branch='feature'), run(id=43),
                           run(head_repository={'full_name': 'other/project'})):
             with self.subTest(candidate=candidate), patch.object(play, 'api', return_value=candidate), \
                     self.assertRaises(ValueError):
                 play.verify_production(receipt)
+
+    def test_rerun_of_failed_jobs_publishes_images_prepared_in_an_earlier_attempt(self):
+        receipt, jobs, record = self.production_receipt()
+        with patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
+                {'total_count': 1, 'artifacts': [record]}]):
+            play.verify_production(receipt)
+        with patch.object(play, 'api', return_value=run(run_attempt=2, status='in_progress', conclusion=None)), \
+                self.assertRaisesRegex(RuntimeError, 'still pending'):
+            play.verify_production(receipt)
+        for artifacts in ([{**record, 'id': 2}], [record, {**record, 'id': 2}]):
+            with self.subTest(artifacts=artifacts), patch.object(play, 'api', side_effect=[run(run_attempt=2), jobs,
+                    {'total_count': len(artifacts), 'artifacts': artifacts}]), \
+                    self.assertRaisesRegex(ValueError, 'missing, expired or changed'):
+                play.verify_production(receipt)
+        receipt.write_text(json.dumps({**json.loads(receipt.read_text()), 'run_attempt': 2}))
+        with patch.object(play, 'api', return_value=run()), self.assertRaisesRegex(ValueError, 'identity changed'):
+            play.verify_production(receipt)
 
     def test_recovered_github_read_still_rejects_a_failed_production_run(self):
         receipt, _, _ = self.production_receipt()

@@ -34,15 +34,15 @@ Design source of truth: the checked-in tokens and design primitives, together wi
 - **Primitives.** Reusable interactive elements and surfaces use the shared
   components from `@dcl/one-ui` (`Button`, `Tooltip`, `Switch`, `Checkbox`,
   `TabsBar`, `Spinner` and `Skeleton` with `appearance="hud"` or their HUD
-  variants; `Panel`, `MenuPanel`, `MaskIcon`, `Slider` and `EmptyState` as they
-  are) and the components still in `@hud/design` — `IconButton`,
-  `ControlButton`, `Icon`, and the adapters that pass the HUD's icons and the
+  variants; `Panel`, `MenuPanel`, `MaskIcon`, `Slider`, `DateField`, `KeyCap`,
+  `EquippedItemCard` and `EmptyState` as they are) and the components still in `@hud/design` —
+  `ControlButton`, `Icon`, and the adapters that pass the HUD's icons, its art and the
   engine's cancel layers to a shared component (`Chip`, `Pager`, `Dropdown`,
-  `ContextMenu`, `OptionMenu`), not a bespoke `<button>` + CSS for something
+  `ContextMenu`, `OptionMenu`, `IconButton`, `HintsButton`, `ColorPicker`, `WearableCard`, `Rail`), not a bespoke `<button>` + CSS for something
   a primitive already covers (close/back/menu/toggle buttons, nav controls,
   cards, popovers).
 
-- **Pull the shared UI's Git LFS assets once per clone**: `git lfs pull --include "library/ui/assets/**,library/ui/apps/sites/assets/**"`. The HUD's input graph lists them, and `pnpm dev`, the tests and the native build refuse a pointer.
+- **Pull the shared UI's and the movement scene's Git LFS assets once per clone**: `git lfs pull --include "library/ui/assets/**,library/ui/apps/sites/assets/**,rendering/bevy-explorer/source/movement-scene/**"`. The HUD's input graph lists the shared UI's, and `pnpm dev`, the tests and the native build refuse a pointer. `pnpm dev` runs the bridge and movement scenes' live previews, and builds ship their exports, with no switch; the movement scene's export, and with it the native build, fails on a pointer too.
 - **Use the shared component when one exists.** Import it from `@dcl/one-ui` (`library/ui/components`); do not add a HUD copy of a component the library already has. A look the HUD needs is a variant on the shared component (`docs/ui-standards.md`).
 - **If a primitive doesn't exist, CREATE it** in `library/ui/apps/hud/design/` — don't inline custom CSS
   for a pattern that will recur. A new primitive must:
@@ -93,7 +93,7 @@ The public tree omits the private gate specs and configurations. Follow
 `review.md` for suite availability, and report unavailable gates as not run.
 
 Agents that run gates in parallel must each use their own port set (`GATE_PORT`,
-`GATE_BRIDGE_PORT`, `GATE_SERVICE_PORT`; `e2e/README.md` "Running gates side by
+`GATE_BRIDGE_PORT`, `GATE_MOVEMENT_PORT`, `GATE_SERVICE_PORT`; `e2e/README.md` "Running gates side by
 side"), never the defaults while another run may be up, and never a port another session's dev
 server holds.
 

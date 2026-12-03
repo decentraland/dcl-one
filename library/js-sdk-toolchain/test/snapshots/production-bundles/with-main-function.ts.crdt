@@ -1,4 +1,4 @@
-SCENE_COMPILED_JS_SIZE_PROD=298.4k bytes
+SCENE_COMPILED_JS_SIZE_PROD=298.5k bytes
 (start empty vm 0.21.0-3680274614.commit-1808aa1)
   OPCODES ~= 0k
   MALLOC_COUNT = 1005
@@ -9,7 +9,7 @@ EVAL test/snapshots/production-bundles/with-main-function.js
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
   OPCODES ~= 76k
-  MALLOC_COUNT = 16838
+  MALLOC_COUNT = 16840
   ALIVE_OBJS_DELTA ~= 3.71k
 CALL onStart()
   OPCODES ~= 0k
@@ -38,4 +38,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 4k
   MALLOC_COUNT = 13
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1206.53k bytes
+  MEMORY_USAGE_COUNT ~= 1206.73k bytes

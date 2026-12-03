@@ -49,6 +49,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 
+use super::casts::{self, RowCount};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_TRADE_EVENTS, LogGroup};
 use super::listings::{
     self, OffChainMarketplace, TradeAssetInput, TradeChecksInput, TradeCreation,
@@ -296,7 +297,8 @@ pub enum DecodeError {
 /// One log as a row; `Ok(None)` for a topic this index does not model.
 pub fn decode_log(log: &RpcLog, block_time: i64) -> Result<Option<TradeEvent>, DecodeError> {
     let (block, index) = chain_walk::log_position(log);
-    let (block, index) = (block, index as i32);
+    // A missing index (`log_position`'s `i64::MAX`) reads -1.
+    let index = i32::try_from(index).unwrap_or(-1);
     let Some(topic0) = log.topics.first().map(|t| t.to_ascii_lowercase()) else {
         return Ok(None);
     };
@@ -414,7 +416,7 @@ pub async fn insert_events(
         .bind(chunk.iter().map(|r| r.tx_hash.clone()).collect::<Vec<_>>())
         .execute(&mut *conn)
         .await?;
-        written += r.rows_affected() as usize;
+        written += r.rows_usize();
     }
     Ok(written)
 }
@@ -715,7 +717,9 @@ pub async fn fold(
     upto: i64,
     owner: &chain_walk::Owner,
 ) -> anyhow::Result<u64> {
-    while fill_v3_digests(pool, net, chain_id, owner).await? as i64 >= DIGEST_BATCH {}
+    while i64::try_from(fill_v3_digests(pool, net, chain_id, owner).await?)
+        .map_or(true, |n| n >= DIGEST_BATCH)
+    {}
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '1800s'")
         .execute(&mut *tx)
@@ -882,7 +886,29 @@ pub fn unverifiable_sql(t: &str) -> String {
 /// verdict from a venue the index watches. A late import may already have
 /// closed in the log. For V3, the fold also needs its cancellation digest.
 /// A trade can arrive between the indexer's digest pass and verdict fold.
+///
+/// The three checks for events past the fold (the trade executed or cancelled, its signer's
+/// index or its venue's index raised) run only while the network's log holds an event past the
+/// fold ([`caught_up_sql`]): every one of them reads only such events.
 pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
+    listable_on_chain_with(t, now_p, &caught_up_sql("c"))
+}
+
+/// The SQL predicate "network `{c}.network`'s trade-event log holds no event past `{c}`'s
+/// fold", for `c` a `trade_events` row of `shop.chain_cursor`: its latest event by the primary
+/// key, if any, is at or below `{c}.folded_block`. In one statement's snapshot, no check of
+/// [`listable_on_chain_sql`] can then match. The log is written by the walk and folded in a
+/// later transaction, so in between it is false.
+pub(crate) fn caught_up_sql(c: &str) -> String {
+    format!(
+        "COALESCE((SELECT e.block_number FROM shop.trade_event e WHERE e.network = {c}.network \
+                   ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) <= {c}.folded_block, true)"
+    )
+}
+
+/// [`listable_on_chain_sql`] with `caught_up`, a predicate over the cursor `c`, in place of
+/// [`caught_up_sql`]: the checks for events past the fold run where it is not true.
+fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
     let watched = DEPLOYMENTS
         .iter()
         .flat_map(|(chain, deployments)| {
@@ -904,7 +930,8 @@ pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
                    AND s.status = 'open' AND s.digest_failed_at IS NULL
                    AND s.folded_block BETWEEN 0 AND c.folded_block
                    AND (NOT venue.requires_digest OR s.digest IS NOT NULL)
-                   AND NOT EXISTS (
+                   AND ({caught_up} OR (
+                   NOT EXISTS (
                        SELECT FROM shop.trade_event e
                        WHERE e.network = c.network AND e.marketplace_address = venue.address
                          AND e.block_number > c.folded_block
@@ -923,7 +950,7 @@ pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
                        WHERE e.network = c.network AND e.marketplace_address = venue.address
                          AND e.block_number > c.folded_block AND e.new_index IS NOT NULL
                          AND e.kind = 'contract_index_increased'
-                   ))",
+                   ))))",
         ready = verdicts_ready_sql("c", now_p),
     )
 }
@@ -1003,7 +1030,7 @@ fn unreadable(e: sqlx::Error) -> Response {
 }
 
 /// [`unreadable`]'s source and reason.
-fn unreadable_reason(e: sqlx::Error) -> (Source, String) {
+pub(super) fn unreadable_reason(e: sqlx::Error) -> (Source, String) {
     tracing::warn!(error = %e, "cannot read shop.chain_cursor; treating the trade-events index as not current");
     (
         Source::TradeEventsIndex,
@@ -1291,7 +1318,7 @@ pub(crate) async fn item_meta<'e>(
         .bind(network)
         .bind(contract)
         .bind(item_id)
-        .bind(chain_id as i32)
+        .bind(casts::to_i32(chain_id)?)
         .fetch_optional(conn)
         .await?;
     Ok(row.map(|r| AssetMeta {
@@ -1326,7 +1353,7 @@ pub(crate) async fn item_metas(
     .bind(network)
     .bind(&contracts)
     .bind(&items)
-    .bind(chain_id as i32)
+    .bind(casts::to_i32(chain_id)?)
     .fetch_all(conn)
     .await?;
     Ok(rows
@@ -1528,6 +1555,10 @@ pub async fn get_trade_accepted_event(
             ),
         );
     };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "float-to-int `as` saturates; an out-of-range request timestamp is clamped"
+    )]
     let timestamp = pairs
         .iter()
         .find(|(k, _)| k == "timestamp")
@@ -1917,5 +1948,190 @@ pub(crate) mod tests {
             "{sql}"
         );
         assert!(chain_status_sql("t", "$2").contains("tcs.status <> 'open'"));
+    }
+
+    /// The checks past the fold, as work as well as rows. With no event past a network's fold,
+    /// its trades' checks run zero times; with one, they run and decide. Only the trade's own
+    /// network decides:
+    /// - an event at the fold is not past it;
+    /// - the other network's tail neither starts this network's checks nor stops them.
+    ///
+    /// In every state the rows match the predicate with the checks always run.
+    #[tokio::test]
+    async fn the_checks_past_the_fold_run_only_while_the_log_is_past_it() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_event_caught_up").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        publish_cursors(pool).await; // both networks folded at block 10
+        let now = Utc::now().naive_utc();
+        const A: &str = "0x00000000000000000000000000000000000000a1";
+        const B: &str = "0x00000000000000000000000000000000000000b1";
+        let venue = |net: ChainNet| marketplaces(net)[0].0;
+        let mut trades = Vec::new();
+        for (n, (net, signer)) in [
+            (ChainNet::Matic, A),
+            (ChainNet::Matic, B),
+            (ChainNet::Ethereum, A),
+            (ChainNet::Ethereum, B),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            let hashed = format!("0x{:064x}", n + 1);
+            sqlx::query(
+                "INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, \
+                     expires_at, effective_since, created_at, contract) \
+                 VALUES ($1::uuid, upper($2), $3, $4, $4, '{\"signerSignatureIndex\":0,\"contractSignatureIndex\":0,\"uses\":1}', \
+                     $5, 'public_nft_order', timezone('UTC', now()) + interval '1 hour', \
+                     timezone('UTC', now()) - interval '1 hour', timezone('UTC', now()) - interval '1 hour', $6)",
+            )
+            .bind(&id)
+            .bind(net.db_name())
+            .bind(net.chain_id())
+            .bind(&hashed)
+            .bind(signer)
+            .bind(venue(net))
+            .execute(pool)
+            .await
+            .unwrap();
+            crate::test_db::open_trade_verdict(pool, &id).await;
+            trades.push((net, signer, id, hashed));
+        }
+        let listed = async || -> Vec<(String, bool)> {
+            let rows: Vec<(String, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT t.id::text, {guarded}, {checked} FROM shop.trades t",
+                guarded = listable_on_chain_sql("t", "$1"),
+                checked = listable_on_chain_with("t", "$1", "FALSE"),
+            )))
+            .bind(now)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            let mut out = Vec::new();
+            for (id, guarded, checked) in rows {
+                assert_eq!(guarded, checked, "{id}: the guard changed the answer");
+                out.push((id, guarded));
+            }
+            out.sort();
+            out
+        };
+        // The executions of the three checks for `net`'s trades, from the read's own plan: the
+        // scans of `trade_event` that read past the fold (the guard's own lookup does not).
+        let checks_run = async |net: ChainNet| -> f64 {
+            let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT t.id FROM shop.trades t WHERE lower(t.network) = $2 AND {}",
+                listable_on_chain_sql("t", "$1"),
+            )))
+            .bind(now)
+            .bind(net.db_name())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            fn loops(node: &Value) -> f64 {
+                let mut own = node.clone();
+                if let Some(own) = own.as_object_mut() {
+                    own.remove("Plans");
+                }
+                let check = node["Relation Name"] == "trade_event"
+                    && own.to_string().contains("folded_block");
+                let here = if check {
+                    node["Actual Loops"].as_f64().unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                here + node["Plans"]
+                    .as_array()
+                    .map_or(0.0, |plans| plans.iter().map(loops).sum())
+            }
+            loops(&plan[0]["Plan"])
+        };
+        let expect = |dropped: &[usize]| -> Vec<(String, bool)> {
+            let mut rows: Vec<(String, bool)> = trades
+                .iter()
+                .enumerate()
+                .map(|(i, (_, _, id, _))| (id.clone(), !dropped.contains(&i)))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let log = async |events: &[(ChainNet, i64, &str, &str, Option<&str>)]| {
+            sqlx::query("DELETE FROM shop.trade_event")
+                .execute(pool)
+                .await
+                .unwrap();
+            for (i, (net, block, kind, caller, hashed)) in events.iter().enumerate() {
+                let index = hashed.is_none().then_some(1_i64);
+                sqlx::query(
+                    "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, \
+                         caller, hashed_signature, new_index, signer, tx_hash) \
+                     VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8, CASE WHEN $5 = 'traded' THEN $6 END, 'tx')",
+                )
+                .bind(net.db_name())
+                .bind(block)
+                .bind(i32::try_from(i).unwrap())
+                .bind(venue(*net))
+                .bind(kind)
+                .bind(caller)
+                .bind(hashed)
+                .bind(index)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        };
+        let (matic_a, ethereum_a) = (trades[0].3.as_str(), trades[2].3.as_str());
+        let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
+
+        // No events: nothing is checked, everything is listed.
+        log(&[]).await;
+        assert_eq!(listed().await, expect(&[]));
+        assert_eq!((checks_run(m).await, checks_run(e).await), (0.0, 0.0));
+
+        // A cancellation at the fold is not past it.
+        log(&[(m, 10, "signature_cancelled", A, Some(matic_a))]).await;
+        assert_eq!(listed().await, expect(&[]));
+        assert_eq!(
+            checks_run(m).await,
+            0.0,
+            "an event at the fold is not past it"
+        );
+
+        // An unrelated event past Ethereum's fold: Ethereum's trades are checked and kept;
+        // Polygon's are not checked.
+        log(&[(e, 11, "signature_cancelled", A, Some("0xother"))]).await;
+        assert_eq!(listed().await, expect(&[]));
+        assert!(checks_run(e).await > 0.0, "Ethereum's tail runs its checks");
+        assert_eq!(
+            checks_run(m).await,
+            0.0,
+            "the other network's tail does not"
+        );
+
+        // Each withdrawal past Polygon's fold, with Ethereum quiet, drops its trades.
+        for (events, dropped) in [
+            (
+                vec![(m, 11, "signature_cancelled", A, Some(matic_a))],
+                vec![0],
+            ),
+            (vec![(m, 11, "traded", A, Some(matic_a))], vec![0]),
+            (vec![(m, 11, "signer_index_increased", A, None)], vec![0]),
+            (
+                vec![(m, 11, "contract_index_increased", B, None)],
+                vec![0, 1],
+            ),
+        ] {
+            log(&events).await;
+            assert_eq!(listed().await, expect(&dropped), "{events:?}");
+            assert!(checks_run(m).await > 0.0, "{events:?}");
+            assert_eq!(checks_run(e).await, 0.0, "{events:?}");
+        }
+
+        // A quiet Polygon never hides a withdrawal past Ethereum's fold.
+        log(&[(e, 11, "signature_cancelled", A, Some(ethereum_a))]).await;
+        assert_eq!(listed().await, expect(&[2]));
+        db.drop().await;
     }
 }

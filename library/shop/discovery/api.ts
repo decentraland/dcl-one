@@ -9,8 +9,9 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { catalogRowsByIds } from "./lib/catalogRows";
 import { catalogCategoryParams } from "./lib/categories";
-import { toCatalogItem, type CatalogItem, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
+import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
 
 /**
@@ -239,13 +240,17 @@ export async function fetchShopItems({ first = 100, ...filters }: ShopListingFil
   return { items: data.map((l) => shopItemToItem(l, opts.creatorSales())), total: json.total ?? data.length, meta: { freshness: readFreshness(json) } };
 }
 
+/**
+ * Items like the anchor, for the item page's rail. `network` names the anchor's network: Ethereum and Polygon contracts
+ * can share an address, and without it the route reads Polygon's item first.
+ */
 export async function fetchRelatedItems(
   contractAddress: string,
   itemId: string,
-  { first = 10, listingType }: { first?: number; listingType?: "primary" | "secondary" } = {},
+  { first = 10, listingType, network }: { first?: number; listingType?: "primary" | "secondary"; network?: CatalogNetwork } = {},
   opts: Opts,
 ): Promise<UnifiedListing[]> {
-  const json = await opts.client.catalog.related<{ data?: ShopItemRaw[] }>({ contractAddress, itemId, first, listingType }, o(opts));
+  const json = await opts.client.catalog.related<{ data?: ShopItemRaw[] }>({ contractAddress, itemId, first, listingType, network }, o(opts));
   return (json.data ?? []).map((l) => shopItemToItem(l, opts.creatorSales()));
 }
 
@@ -303,17 +308,11 @@ export async function fetchSuggestedItems(
 }
 
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  if (ids.length === 0) return [];
-  const CHUNK = 50;
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
-  const pages = await Promise.all(
-    chunks.map(async (chunk) => {
-      const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>({ first: chunk.length, id: chunk }, o(opts));
-      return (json.data ?? []).map(toCatalogItem);
-    }),
-  );
-  const byId = new Map(pages.flat().map((item) => [item.id, item]));
+  const rows = await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal);
+  const byId = new Map(rows.map(row => {
+    const item = toCatalogItem(row);
+    return [item.id, item] as const;
+  }));
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
@@ -337,29 +336,54 @@ export type CatalogItemsFilters = {
   maxPriceCredits?: number;
 } & EmoteAttributeFilters;
 
+/**
+ * The catalogue's rows with the sale each one's creator is running: `/v3/catalog/items` joins no coupon, so it knows list
+ * prices only. A page scoped to a creator or a collection reads that scope's primary listings; any other page (a search,
+ * the whole catalogue) asks for exactly the items on it, so a search result shows the same sale its item page does
+ * (upstream's shop#575). Only the listings feed takes `items=`.
+ *
+ * A sale is laid on a row only when it is for the listing that row names: the same trade on the same chain. The two
+ * reads are not one snapshot (the creator may have replaced the listing in between), and an Ethereum and a Polygon
+ * collection can share an address and an item id, so matching by those alone could price a row with another listing's
+ * sale. A row naming no trade (a classic MANA listing) carries no coupon here and keeps its price.
+ *
+ * Skipped with creator sales off, since the mapping strips every sale anyway, and asked again once the read is back, so
+ * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was.
+ */
 async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
-  if (!scope.creator && !scope.contractAddress) return items;
-  if (!items.some((i) => i.itemId != null)) return items;
+  const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
+  if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
-    const { listings, creatorSalesLive } = await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts);
-    if (!creatorSalesLive) return items;
-    const sales = new Map<string, { compareAtCredits: number; saleEndsAt?: number; priceCredits: number }>();
+    const listings: ShopListingRaw[] =
+      scope.creator || scope.contractAddress
+        ? (await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts)).listings
+        : await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
+    if (!opts.creatorSales()) return items;
+    const sales = new Map<string, ShopListingRaw>();
     for (const l of listings) {
-      if (l.itemId == null || l.compareAtCredits == null) continue;
-      sales.set(`${l.contractAddress.toLowerCase()}-${l.itemId}`, {
-        compareAtCredits: l.compareAtCredits,
-        priceCredits: l.priceCredits,
-        ...(l.saleEndsAt != null ? { saleEndsAt: l.saleEndsAt * 1000 } : {}),
-      });
+      if (l.listingType !== "primary" || l.itemId == null || !l.tradeId || l.compareAtCredits == null) continue;
+      sales.set(l.tradeId, l);
     }
     if (sales.size === 0) return items;
     return items.map((item) => {
-      const sale = item.itemId == null ? undefined : sales.get(`${item.contractAddress.toLowerCase()}-${item.itemId}`);
-      return sale ? { ...item, ...sale } : item;
+      const sale = item.tradeId == null ? undefined : sales.get(item.tradeId);
+      if (!sale || sale.chainId !== item.chainId || sale.itemId !== item.itemId || sale.contractAddress.toLowerCase() !== item.contractAddress.toLowerCase()) return item;
+      return {
+        ...item,
+        compareAtCredits: sale.compareAtCredits!,
+        priceCredits: sale.priceCredits,
+        ...(sale.saleEndsAt != null ? { saleEndsAt: sale.saleEndsAt * 1000 } : {}),
+      };
     });
   } catch {
     return items;
   }
+}
+
+/** The primary listings of these `<contract>-<itemId>` items, from the listings feed (one page of up to 1000 rows). */
+async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<UnifiedListingRaw[]> {
+  const json = await opts.client.catalog.unified<DataTotal<UnifiedListingRaw>>(unifiedQuery(1000, { itemIds, listingType: "primary" }), o(opts));
+  return json.data ?? [];
 }
 
 export async function fetchCatalogItems(
@@ -401,7 +425,9 @@ export async function fetchCatalogItems(
   if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   Object.assign(q, emoteAttributeParams(emote));
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
-  const items = await withRunningSales((json.data ?? []).map(toCatalogItem), { creator, contractAddress }, opts);
+  const rows = (json.data ?? []).map(toCatalogItem);
+  // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
+  const items = isOnSale === false ? rows : await withRunningSales(rows, { creator, contractAddress }, opts);
   return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
 }
 

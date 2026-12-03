@@ -19,11 +19,26 @@ use crate::world_identity::{Parcel, RealmId, SceneId, WorldName};
 
 const SCENE_SIGNER: &str = crate::gatekeeper::auth::SCENE_SIGNER;
 
+type PhysicalParticipants = HashMap<String, Vec<(String, i64, String)>>;
+
 #[derive(Default)]
 struct LiveKitFixture {
     rooms: Mutex<HashMap<String, String>>,
-    /// Connected participants per room: identity and join time (unix seconds).
-    participants: Mutex<HashMap<String, Vec<(String, i64)>>>,
+    room_sids: Mutex<HashMap<String, String>>,
+    create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    create_started: tokio::sync::Notify,
+    full_inventory_calls: AtomicUsize,
+    fail_inventory: std::sync::atomic::AtomicBool,
+    inventory_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    create_response: Mutex<Option<Value>>,
+    fail_metadata: std::sync::atomic::AtomicBool,
+    metadata_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    metadata_started: tokio::sync::Notify,
+    participants_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    participants_started: tokio::sync::Notify,
+    participant_states: Mutex<HashMap<String, Value>>,
+    /// Connected participants per room: identity, join time and physical SID.
+    participants: Mutex<PhysicalParticipants>,
     removed: Mutex<Vec<String>>,
     /// CreateIngress and CreateRoom answer 500 while set.
     fail_ingress: std::sync::atomic::AtomicBool,
@@ -58,18 +73,21 @@ impl LiveKitFixture {
     }
 
     fn join(&self, room: &str, identity: &str, joined_at: i64) {
-        self.participants
-            .lock()
-            .entry(room.to_owned())
-            .or_default()
-            .push((identity.to_owned(), joined_at));
+        self.join_session(room, identity, joined_at, &format!("PA_{}", Uuid::new_v4()));
+    }
+
+    fn join_session(&self, room: &str, identity: &str, joined_at: i64, sid: &str) {
+        let mut all = self.participants.lock();
+        let participants = all.entry(room.to_owned()).or_default();
+        participants.retain(|(id, _, _)| id != identity);
+        participants.push((identity.to_owned(), joined_at, sid.to_owned()));
     }
 
     fn connected(&self, room: &str) -> Vec<String> {
         self.participants
             .lock()
             .get(room)
-            .map(|p| p.iter().map(|(id, _)| id.clone()).collect())
+            .map(|p| p.iter().map(|(id, _, _)| id.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -137,7 +155,16 @@ impl LiveKitFixture {
                 "/twirp/livekit.RoomService/ListRooms",
                 axum::routing::post(move |Json(body): Json<Value>| {
                     let rooms = c.rooms.lock().clone();
+                    let sids = c.room_sids.lock().clone();
+                    let failing = c.fail_inventory.load(Ordering::SeqCst);
+                    let full = body.get("names").and_then(Value::as_array).is_none_or(Vec::is_empty);
+                    let gate = if full {
+                        c.full_inventory_calls.fetch_add(1, Ordering::SeqCst);
+                        c.inventory_gate.lock().take()
+                    } else { None };
                     async move {
+                        if failing { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+                        if let Some(gate) = gate { gate.notified().await; }
                         let names: Vec<String> = body["names"]
                             .as_array()
                             .map(|n| n.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
@@ -145,9 +172,9 @@ impl LiveKitFixture {
                         let listed: Vec<Value> = rooms
                             .iter()
                             .filter(|(name, _)| names.is_empty() || names.contains(name))
-                            .map(|(name, metadata)| json!({"name": name, "sid": "RM_cast", "metadata": metadata}))
+                            .map(|(name, metadata)| json!({"name": name, "sid": sids.get(name).map(String::as_str).unwrap_or("RM_cast"), "metadata": metadata}))
                             .collect();
-                        Json(json!({ "rooms": listed }))
+                        Ok(Json(json!({ "rooms": listed })))
                     }
                 }),
             )
@@ -159,11 +186,18 @@ impl LiveKitFixture {
                     if !failing {
                         d.rooms.lock().entry(name.clone()).or_default();
                     }
+                    let response = d.create_response.lock().clone().unwrap_or_else(|| {
+                        let sid = d.room_sids.lock().get(&name).cloned().unwrap_or_else(|| "RM_cast".into());
+                        let metadata = d.rooms.lock().get(&name).cloned().unwrap_or_default();
+                        json!({"name":name,"sid":sid,"metadata":metadata})
+                    });
+                    let gate = d.create_gate.lock().take();
+                    let api = d.clone();
                     async move {
-                        if failing {
-                            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-                        }
-                        Ok(Json(json!({"name": name, "sid": "RM_cast"})))
+                        api.create_started.notify_one();
+                        if let Some(gate) = gate { gate.notified().await; }
+                        if failing { return Err(StatusCode::INTERNAL_SERVER_ERROR); }
+                        Ok(Json(response))
                     }
                 }),
             )
@@ -172,10 +206,19 @@ impl LiveKitFixture {
                 axum::routing::post(move |Json(body): Json<Value>| {
                     let name = body["room"].as_str().unwrap().to_owned();
                     let metadata = body["metadata"].as_str().unwrap().to_owned();
-                    e.rooms
-                        .lock()
-                        .insert(name.clone(), metadata.clone());
-                    async move { Json(json!({"name": name, "sid": "RM_cast", "metadata": metadata})) }
+                    let failing = e.fail_metadata.load(Ordering::SeqCst);
+                    let sid = e.room_sids.lock().get(&name).cloned().unwrap_or_else(|| "RM_cast".to_owned());
+                    let gate=e.metadata_gate.lock().take();
+                    let fixture=e.clone();
+                    async move {
+                        if let Some(gate)=gate {
+                            fixture.metadata_started.notify_one();
+                            gate.notified().await;
+                        }
+                        if failing { return Err(StatusCode::INTERNAL_SERVER_ERROR); }
+                        fixture.rooms.lock().insert(name.clone(),metadata.clone());
+                        Ok(Json(json!({"name": name, "sid": sid, "metadata": metadata})))
+                    }
                 }),
             );
         let app = app
@@ -184,17 +227,24 @@ impl LiveKitFixture {
                 axum::routing::post(move |Json(body): Json<Value>| {
                     let room = body["room"].as_str().unwrap().to_owned();
                     let failing = f.fail_participants.load(Ordering::SeqCst);
+                    let states = f.participant_states.lock().clone();
                     let listed: Vec<Value> = f
                         .participants
                         .lock()
                         .get(&room)
                         .map(|p| {
                             p.iter()
-                                .map(|(id, at)| json!({"sid": format!("PA_{id}"), "identity": id, "metadata": "", "joinedAt": at.to_string()}))
+                                .map(|(id, at, sid)| json!({"sid": sid, "identity": id, "state":states.get(sid).cloned().unwrap_or_else(|| json!("ACTIVE")), "metadata": "", "joinedAt": at.to_string()}))
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let gate = f.participants_gate.lock().take();
+                    let fixture = f.clone();
                     async move {
+                        if let Some(gate) = gate {
+                            fixture.participants_started.notify_one();
+                            gate.notified().await;
+                        }
                         if failing {
                             return Err(StatusCode::INTERNAL_SERVER_ERROR);
                         }
@@ -209,7 +259,7 @@ impl LiveKitFixture {
                     let identity = body["identity"].as_str().unwrap().to_owned();
                     let removed = (!g.fail_participants.load(Ordering::SeqCst)).then(|| {
                         if let Some(p) = g.participants.lock().get_mut(&room) {
-                            p.retain(|(id, _)| *id != identity);
+                            p.retain(|(id, _, _)| *id != identity);
                         }
                         g.removed.lock().push(identity);
                         Json(json!({}))
@@ -345,6 +395,19 @@ impl Drop for Harness {
     }
 }
 
+// A neutral current owner makes the complete metadata projection answerable
+// without granting the test signers an owner role they did not request.
+const PROJECTION_OWNER: &str = "0x0000000000000000000000000000000000000001";
+fn projection_policy() -> StubPolicy {
+    StubPolicy {
+        world_owner: Ok(Some(Address::parse(PROJECTION_OWNER).unwrap())),
+        land: Ok(Some(Arc::new(Some(
+            serde_json::from_value(json!({"owner":PROJECTION_OWNER})).unwrap(),
+        )))),
+        ..Default::default()
+    }
+}
+
 async fn harness(
     pool: PgPool,
     room: Option<ResolvedRoom>,
@@ -353,7 +416,7 @@ async fn harness(
 ) -> Harness {
     let policy = StubPolicy {
         admin,
-        ..Default::default()
+        ..projection_policy()
     };
     harness_with(pool, room, policy, bans).await
 }
@@ -389,6 +452,7 @@ async fn harness_tuned(
         });
     }
     state.policy = Arc::new(policy);
+    state.settings.livekit_live_participants_api_url = Some(url.clone());
     state.livekit.api_url = url;
     tune(&mut state);
     let state = Arc::new(state);
@@ -1151,8 +1215,10 @@ async fn stream_links_are_refused_to_non_admins_and_platform_banned_callers() {
 #[tokio::test]
 async fn a_streaming_key_admits_a_streamer_who_becomes_a_presenter() {
     let Some(pool) = scratch().await else { return };
-    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
     let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
+    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
     let key = seed_access(
         &pool,
         &scene.place_id,
@@ -1395,7 +1461,7 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
     // Banned from the scene the stream runs in, on its place.
     h.state
         .moderation
-        .scene_ban(&scene.parcel, &viewer, &wallet(), &[], "Scene")
+        .scene_ban(&scene.parcel, &viewer, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     let (status, body) = h
@@ -2249,7 +2315,7 @@ async fn scene_admins_list_promote_and_demote_presenters() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         h.livekit.metadata(&scene.room),
-        json!({"sceneAdmins": ["0xadmin"], "presenters": [wallet_identity, streamer]})
+        json!({"sceneAdmins": [PROJECTION_OWNER], "bannedAddresses": [], "presenters": [wallet_identity, streamer]})
     );
     let (status, body) = h
         .signed(KEY, "GET", "/cast/presenters", &metadata, None)
@@ -2488,18 +2554,21 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
     ] {
         h.livekit.join(&scene.room, id, at);
     }
-    let mut meta = h.livekit.metadata(&scene.room);
-    // `pending` holds a token of the replacement and has not connected yet.
-    meta["presenters"] = json!([streamer_id, untagged, visitor, pending]);
-    h.livekit.set_metadata(&scene.room, meta);
+    for identity in [&untagged, &visitor] {
+        crate::gatekeeper::room_metadata::edit(&h.state, &scene.room, identity, true)
+            .await
+            .unwrap();
+    }
 
-    crate::gatekeeper::streaming::cast::evict_revoked_publishers(
-        &h.state,
-        &scene.room,
-        Some(replacement),
-    )
-    .await
-    .unwrap();
+    // Existing authority from another credential is deliberately retained here:
+    // exact cleanup must not erase unrelated facts, even if that credential is
+    // not the active one. A new manual grant would correctly refuse this ID.
+    sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) SELECT room_name,room_sid,$2,true FROM social.room_metadata_projection WHERE room_name=$1")
+        .bind(&scene.room).bind(&pending).execute(&pool).await.unwrap();
+
+    crate::gatekeeper::streaming::cast::evict_revoked_publishers(&h.state, &scene.room, current)
+        .await
+        .unwrap();
     let mut connected = h.livekit.connected(&scene.room);
     connected.sort();
     let mut expected = vec![fresh.clone(), visitor.clone()];
@@ -2643,6 +2712,7 @@ async fn an_expired_credential_does_not_promote_admins_on_join() {
         &h.state,
         &scene.room,
         &admin,
+        None,
     )
     .await
     .unwrap();
@@ -2947,7 +3017,7 @@ async fn a_scene_admin_joining_a_casting_room_becomes_a_presenter() {
     let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
 
     // No Cast credential for the room: nothing is read from LiveKit or written.
-    assert!(!add(&h.state, &scene.room, &admin).await.unwrap());
+    assert!(!add(&h.state, &scene.room, &admin, None).await.unwrap());
     assert_eq!(h.livekit.metadata(&scene.room), Value::Null);
 
     seed_access(
@@ -2961,12 +3031,12 @@ async fn a_scene_admin_joining_a_casting_room_becomes_a_presenter() {
         &scene.room,
         json!({"presenters": ["stream:p:x"], "sceneAdmins": []}),
     );
-    assert!(add(&h.state, &scene.room, &admin).await.unwrap());
+    assert!(add(&h.state, &scene.room, &admin, None).await.unwrap());
     // Twice is once, and the rest of the metadata survives.
-    assert!(add(&h.state, &scene.room, &admin).await.unwrap());
+    assert!(add(&h.state, &scene.room, &admin, None).await.unwrap());
     assert_eq!(
         h.livekit.metadata(&scene.room),
-        json!({"presenters": ["stream:p:x", admin.as_str()], "sceneAdmins": []})
+        json!({"presenters": ["stream:p:x", admin.as_str()], "sceneAdmins": [PROJECTION_OWNER], "bannedAddresses": []})
     );
 }
 
@@ -2993,7 +3063,7 @@ async fn a_visitor_joining_a_casting_room_is_not_a_presenter() {
     h.livekit.set_metadata(&scene.room, json!({}));
     let visitor = Address::parse(&address_of(OUTSIDER_KEY)).unwrap();
     let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
-    assert!(!add(&h.state, &scene.room, &visitor).await.unwrap());
+    assert!(!add(&h.state, &scene.room, &visitor, None).await.unwrap());
     assert_eq!(h.livekit.metadata(&scene.room), json!({}));
 }
 
@@ -3103,16 +3173,14 @@ fn display_names_drop_invisible_characters_and_never_carry_another_wallet() {
 
 /// A streamer identity of `place` whose token was minted `age_ms` ago, as
 /// `streamer_token` mints them (a version 7 UUID carries the time).
-fn streamer_minted_ago(place: &str, age_ms: i64) -> String {
+fn streamer_minted_ago(place: &str, access: Uuid, age_ms: i64) -> String {
     let mut bytes = *Uuid::new_v4().as_bytes();
-    let ms = ((chrono::Utc::now().timestamp_millis() - age_ms) as u64).to_be_bytes();
+    let ms = u64::try_from(chrono::Utc::now().timestamp_millis() - age_ms)
+        .unwrap()
+        .to_be_bytes();
     bytes[..6].copy_from_slice(&ms[2..]);
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
-    format!(
-        "stream:{place}:{}:{}",
-        Uuid::new_v4(),
-        Uuid::from_bytes(bytes)
-    )
+    format!("stream:{place}:{access}:{}", Uuid::from_bytes(bytes))
 }
 
 #[tokio::test]
@@ -3121,7 +3189,12 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     let scene = genesis_scene();
     seed_genesis_place(&pool, &scene, None).await;
     let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
-    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let mut policy = land_policy(LandOperators {
+        owner: address_of(KEY),
+        ..Default::default()
+    });
+    policy.admin = PermissionDecision::Allowed;
+    let h = harness_with(pool.clone(), Some(room), policy, None).await;
     let key = seed_access(
         &pool,
         &scene.place_id,
@@ -3129,12 +3202,18 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
         chrono::Duration::days(1),
     )
     .await;
+    let access: Uuid =
+        sqlx::query_scalar("SELECT id FROM social.scene_stream_access WHERE streaming_key=$1")
+            .bind(&key)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     // Ten ids whose token expired unused, 32 recent ones (the first connected), and a wallet.
     let expired: Vec<String> = (0..10)
-        .map(|_| streamer_minted_ago(&scene.place_id, 10 * 60 * 1000))
+        .map(|_| streamer_minted_ago(&scene.place_id, access, 10 * 60 * 1000))
         .collect();
     let recent: Vec<String> = (0..32)
-        .map(|_| streamer_minted_ago(&scene.place_id, 60 * 1000))
+        .map(|_| streamer_minted_ago(&scene.place_id, access, 60 * 1000))
         .collect();
     let admin = address_of(KEY);
     let mut listed: Vec<Value> = expired.iter().chain(&recent).map(|id| json!(id)).collect();
@@ -3173,12 +3252,12 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     // Through the LiveKit webhook: the old session of a full reconnect leaves
     // with DUPLICATE_IDENTITY and keeps the streamer; a real leave removes it,
     // and a rejoin with the live credential puts it back.
-    let event = |id: &str, kind: &str, at: i64, reason: Option<&str>| {
-        let mut participant = json!({"sid": format!("PA_{id}"), "identity": streamer});
+    let event = |id: &str, kind: &str, sid: &str, at: i64, reason: Option<&str>| {
+        let mut participant = json!({"sid": sid, "identity": streamer});
         if let Some(reason) = reason {
             participant["disconnectReason"] = json!(reason);
         }
-        json!({"id": id, "event": kind, "createdAt": at, "room": {"name": scene.room}, "participant": participant})
+        json!({"id": id, "event": kind, "createdAt": at, "room": {"name": scene.room,"sid":"RM_cast"}, "participant": participant})
     };
     let dispatch = crate::gatekeeper::webhook::dispatch_for_tests;
     let listed = |h: &Harness| {
@@ -3187,11 +3266,29 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
             .unwrap()
             .contains(&json!(streamer))
     };
+    let current_sid = format!("PA_current_{}", tag());
+    let previous_sid = format!("PA_previous_{}", tag());
+    let next_sid = format!("PA_next_{}", tag());
+    h.livekit
+        .join_session(&scene.room, &streamer, 99, &current_sid);
+    dispatch(
+        &h.state,
+        &event(
+            &format!("initial-{}", tag()),
+            "participant_joined",
+            &current_sid,
+            99,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
     dispatch(
         &h.state,
         &event(
             &format!("dup-{}", tag()),
             "participant_left",
+            &previous_sid,
             100,
             Some("DUPLICATE_IDENTITY"),
         ),
@@ -3207,6 +3304,7 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
         &event(
             &format!("left-{}", tag()),
             "participant_left",
+            &current_sid,
             101,
             Some("CLIENT_INITIATED"),
         ),
@@ -3214,9 +3312,17 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     .await
     .unwrap();
     assert!(!listed(&h), "a streamer that left is no longer a presenter");
+    h.livekit
+        .join_session(&scene.room, &streamer, 102, &next_sid);
     dispatch(
         &h.state,
-        &event(&format!("join-{}", tag()), "participant_joined", 102, None),
+        &event(
+            &format!("join-{}", tag()),
+            "participant_joined",
+            &next_sid,
+            102,
+            None,
+        ),
     )
     .await
     .unwrap();
@@ -3364,9 +3470,12 @@ async fn an_orphaned_reset_becomes_a_revocation_after_an_hour() {
 /// publisher is still connected.
 async fn revoked_publisher_joins(h: &Harness, sid: &str) -> (StatusCode, bool) {
     // A preview room: its joins write no scene metadata.
-    let room = "scene:preview:bafkreicast";
+    let room = format!(
+        "scene:preview:bafkreicast{}",
+        h.state.livekit.api_url.rsplit(':').next().unwrap()
+    );
     let identity = format!("stream:place:{0}:{0}", Uuid::nil());
-    participant_joins(h, room, &identity, json!({}), sid).await
+    participant_joins(h, &room, &identity, json!({}), sid).await
 }
 
 /// `identity` joins `room` as session `sid` with the token `attributes`, and
@@ -3379,9 +3488,14 @@ async fn participant_joins(
     attributes: Value,
     sid: &str,
 ) -> (StatusCode, bool) {
-    h.livekit.join(room, identity, 100);
-    let body = json!({"id": format!("{sid}:{identity}"), "event": "participant_joined",
-        "createdAt": 100, "room": {"name": room},
+    // Provider SIDs are unique across participants, not just this helper's sequence.
+    let sid = format!("{sid}_{}", identity.rsplit(':').next().unwrap());
+    h.livekit.join_session(room, identity, 100, &sid);
+    let mut event_hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(room, &sid, identity), &mut event_hash);
+    let event_id = format!("EV_{:016x}", std::hash::Hasher::finish(&event_hash));
+    let body = json!({"id": event_id, "event": "participant_joined",
+        "createdAt": 100, "room": {"name": room, "sid":"RM_cast"},
         "participant": {"sid": sid, "identity": identity, "attributes": attributes}})
     .to_string();
     let jwt = crate::gatekeeper::webhook::test_support::webhook_jwt(
@@ -3394,8 +3508,8 @@ async fn participant_joins(
     (status, connected)
 }
 
-/// LiveKit orders two joins of one identity in one second by session id
-/// alone, so the join guard also runs on the join the other one supersedes.
+/// Distinct physical joins within one emission second both run the guard;
+/// opaque SID spelling supplies no lifecycle order.
 #[tokio::test]
 async fn a_superseded_join_of_a_revoked_publisher_is_refused() {
     let Some(pool) = scratch().await else { return };
@@ -3421,6 +3535,17 @@ async fn a_failed_join_guard_is_not_acknowledged() {
         (StatusCode::INTERNAL_SERVER_ERROR, true)
     );
     h.livekit.fail_participants.store(false, Ordering::SeqCst);
+    assert_eq!(
+        revoked_publisher_joins(&h, "PA_a").await,
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE NOT completed AND session->>'room'=$1",
+    )
+    .bind(format!("scene:preview:bafkreicast{}", h.state.livekit.api_url.rsplit(':').next().unwrap()))
+    .execute(&h.state.pool)
+    .await
+    .unwrap();
     assert_eq!(
         revoked_publisher_joins(&h, "PA_a").await,
         (StatusCode::OK, false)
@@ -3698,7 +3823,7 @@ async fn a_streamer_that_joins_keeps_the_presenters_bounded() {
     h.livekit
         .join(&scene.room, &minted[0], chrono::Utc::now().timestamp());
     let joined = json!({"id": format!("join-{}", tag()), "event": "participant_joined",
-        "createdAt": 100, "room": {"name": scene.room},
+        "createdAt": 100, "room": {"name": scene.room, "sid": "RM_cast"},
         "participant": {"sid": "PA_first", "identity": minted[0]}});
     crate::gatekeeper::webhook::dispatch_for_tests(&h.state, &joined)
         .await
@@ -4702,11 +4827,11 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
         .await
         .unwrap();
     moderation
-        .scene_ban(&scene.id, &watchers[2].0, &wallet(), &[], "Scene")
+        .scene_ban(&scene.id, &watchers[2].0, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     for ((wallet, identity), stays) in watchers.iter().zip([true, false, false]) {
-        // The second join is the one LiveKit's order supersedes.
+        // Each SID is a new physical session, despite the equal emission second.
         for sid in ["PA_b", "PA_a"] {
             let attributes = json!({"dcl.castWatcher": wallet.as_str()});
             assert_eq!(
@@ -4819,7 +4944,7 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
     seed_genesis_place(&pool, &lease_scene, None).await;
     cases.push((
         "lease holder",
-        StubPolicy::default(),
+        projection_policy(),
         genesis(&lease_scene),
         Some(lease_url.clone()),
     ));
@@ -4827,7 +4952,7 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         "world grantee",
         StubPolicy {
             grantees: Ok([Address::parse(&holder).unwrap()].into_iter().collect()),
-            ..StubPolicy::default()
+            ..projection_policy()
         },
         (
             resolved_room(RealmId::World(world.clone()), &world_scene, "5,6"),
@@ -4886,11 +5011,14 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
         let stranger = Address::parse(&address_of(OUTSIDER_KEY)).unwrap();
         assert!(
-            !add(&h.state, &room_name, &stranger).await.unwrap(),
+            !add(&h.state, &room_name, &stranger, None).await.unwrap(),
             "{role}"
         );
         let joined = Address::parse(&holder).unwrap();
-        assert!(add(&h.state, &room_name, &joined).await.unwrap(), "{role}");
+        assert!(
+            add(&h.state, &room_name, &joined, None).await.unwrap(),
+            "{role}"
+        );
 
         // A revocation skips the ban checks but not the manager gate.
         outsider("DELETE", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
@@ -4959,7 +5087,1777 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
     }
     let add = crate::gatekeeper::streaming::cast::add_admin_presenter_on_join;
     let joined = Address::parse(&holder).unwrap();
-    assert!(!add(&h.state, &unleased.room, &joined).await.unwrap());
+    assert!(!add(&h.state, &unleased.room, &joined, None).await.unwrap());
     lease_server.abort();
     database.drop().await;
+}
+
+/// A concurrent edit invalidates an earlier provider observation; an explicit
+/// retry preserves both replicas' facts, and full readback repairs late writes.
+#[tokio::test]
+async fn presenter_facts_survive_two_replicas_restart_and_late_projection() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .set_metadata(&room, json!({"unowned":"kept","presenters":["seed"]}));
+    let second = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let mut b = comms_state(second.clone(), Settings::for_tests());
+    b.livekit.api_url = h.state.livekit.api_url.clone();
+    let b = Arc::new(b);
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    // B captures this revision before CreateRoom. A then commits an edit while
+    // B's same-SID response is held, so B must reject its stale observation.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.create_gate.lock() = Some(gate.clone());
+    let (state, target) = (b.clone(), room.clone());
+    let pending =
+        tokio::spawn(async move { metadata::edit(&state, &target, "second", true).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.livekit.create_started.notified(),
+    )
+    .await
+    .unwrap();
+    metadata::edit(&h.state, &room, "first", true)
+        .await
+        .unwrap();
+    gate.notify_one();
+    assert_eq!(pending.await.unwrap().unwrap_err().code, 503);
+    let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
+    facts.sort();
+    assert_eq!(facts, vec!["first", "seed"]);
+    // The caller explicitly retries after the conflict against the new
+    // revision. No stale observation may grant "second" on its own.
+    metadata::edit(&b, &room, "second", true).await.unwrap();
+    let mut facts = metadata::list(&second, &room, "RM_cast").await.unwrap();
+    facts.sort();
+    assert_eq!(facts, vec!["first", "second", "seed"]);
+    // This stands for a previously dispatched provider write completing late.
+    h.livekit
+        .set_metadata(&room, json!({"unowned":"kept","presenters":["seed"]}));
+    metadata::project(&b, &room, None).await.unwrap();
+    assert_eq!(h.livekit.metadata(&room)["unowned"], "kept");
+    assert_eq!(
+        h.livekit.metadata(&room)["presenters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    second.close().await;
+    let restarted = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    assert!(
+        metadata::is_presenter(&restarted, &room, "RM_cast", "FIRST")
+            .await
+            .unwrap()
+    );
+    // A new physical incarnation cannot import the stale copied presenter array.
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_successor".into());
+    assert!(metadata::project(&h.state, &room, None).await.is_err());
+    assert!(
+        metadata::is_presenter(&restarted, &room, "RM_cast", "first")
+            .await
+            .unwrap()
+    );
+    let identity = wallet().to_string();
+    h.livekit
+        .join_session(&room, &identity, 100, "PA_successor");
+    let (receipt, _) = presenter_join_receipt(
+        &h.state,
+        &room,
+        &identity,
+        "PA_successor",
+        Some("RM_successor"),
+        100,
+    )
+    .await;
+    crate::gatekeeper::moderation::maintenance::initialize_room(
+        &h.state,
+        &room,
+        Some("RM_successor"),
+        Some((receipt.session.as_ref().unwrap(), &identity)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        metadata::list(&restarted, &room, "RM_successor")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !metadata::is_presenter(&restarted, &room, "RM_cast", "first")
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+    restarted.close().await;
+}
+
+#[tokio::test]
+async fn failed_projection_retains_facts_and_captured_admin_lookup_cannot_undo_demotion() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit.set_metadata(&room, json!({"presenters":[]}));
+    h.livekit.fail_metadata.store(true, Ordering::SeqCst);
+    assert!(
+        metadata::edit(&h.state, &room, "presenter", true)
+            .await
+            .is_err()
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", "presenter")
+            .await
+            .unwrap()
+    );
+    let pending: bool = sqlx::query_scalar(
+        "SELECT revision>applied_revision FROM social.room_metadata_projection WHERE room_name=$1",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(pending);
+    h.livekit.fail_metadata.store(false, Ordering::SeqCst);
+    metadata::project(&h.state, &room, None).await.unwrap();
+    let capture = metadata::admission_revision(&h.state, &room, "presenter")
+        .await
+        .unwrap()
+        .unwrap();
+    metadata::edit(&h.state, &room, "presenter", false)
+        .await
+        .unwrap();
+    metadata::finish_admission(&h.state, &room, "presenter", &capture)
+        .await
+        .unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", "presenter")
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+}
+
+async fn presenter_join_receipt(
+    state: &CommsState,
+    room: &str,
+    identity: &str,
+    sid: &str,
+    room_sid: Option<&str>,
+    at: i64,
+) -> (crate::gatekeeper::webhook::durable::Receipt, Uuid) {
+    use crate::gatekeeper::webhook::{ValidatedEvent, durable};
+    let mut value = json!({"id":Uuid::new_v4().to_string(),"event":"participant_joined","createdAt":at,"room":{"name":room},"participant":{"identity":identity,"sid":sid}});
+    if let Some(room_sid) = room_sid {
+        value["room"]["sid"] = json!(room_sid);
+    }
+    let event = ValidatedEvent::parse(&value).unwrap();
+    durable::admit(state, &event, crate::casts::unix_secs() + 300)
+        .await
+        .unwrap();
+    let receipt = durable::claim(&state.pool, &event.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let attempt = durable::start_effect(&state.pool, &receipt, "cast_join", false)
+        .await
+        .unwrap()
+        .unwrap();
+    (receipt, attempt)
+}
+
+#[tokio::test]
+async fn manual_demotion_fences_admitted_and_physically_observed_pending_joins() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    for joining_state in [json!("ACTIVE"), json!("JOINED"), json!(1)] {
+        let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+        let room = format!("scene:preview:{}", tag());
+        let place = format!("presenter-{}", tag());
+        let key = seed_access(&pool, &place, Some(&room), chrono::Duration::days(1)).await;
+        let access: Uuid =
+            sqlx::query_scalar("SELECT id FROM social.scene_stream_access WHERE streaming_key=$1")
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let identity = format!("stream:{place}:{access}:{}", Uuid::new_v4());
+        h.livekit
+            .set_metadata(&room, json!({"presenters":[identity]}));
+        let (a, a_attempt) =
+            presenter_join_receipt(&h.state, &room, &identity, "PA_A", Some("RM_cast"), 100).await;
+        // B connected before the operator's edit, but its webhook has not arrived.
+        h.livekit.join(&room, &identity, 101);
+        h.livekit.join_session(&room, &identity, 101, "PA_B");
+        h.livekit
+            .participant_states
+            .lock()
+            .insert("PA_B".into(), joining_state);
+        metadata::edit(&h.state, &room, &identity, false)
+            .await
+            .unwrap();
+        let add = |mut ids: Vec<String>| {
+            ids.push(identity.clone());
+            ids
+        };
+        metadata::rewrite(
+            &h.state,
+            &room,
+            Some((a.session.as_ref().unwrap(), &identity, a_attempt)),
+            add,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+                .await
+                .unwrap()
+        );
+        // The operator saw B before this state transition and its delayed webhook.
+        h.livekit
+            .participant_states
+            .lock()
+            .insert("PA_B".into(), json!("ACTIVE"));
+        let (b, b_attempt) =
+            presenter_join_receipt(&h.state, &room, &identity, "PA_B", Some("RM_cast"), 101).await;
+        metadata::rewrite(
+            &h.state,
+            &room,
+            Some((b.session.as_ref().unwrap(), &identity, b_attempt)),
+            add,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+                .await
+                .unwrap()
+        );
+        // A fresh signature and event id for B remain a duplicate session and
+        // cannot undo the committed SQL demotion through the real webhook route.
+        let body=json!({"id":Uuid::new_v4().to_string(),"event":"participant_joined","createdAt":101,"room":{"name":room,"sid":"RM_cast"},"participant":{"identity":identity,"sid":"PA_B"}}).to_string();
+        let jwt = crate::gatekeeper::webhook::test_support::webhook_jwt(
+            body.as_bytes(),
+            &h.state.livekit.api_key,
+            &h.state.livekit.api_secret,
+        );
+        assert_eq!(
+            post_webhook(&h.app, Some(&jwt), body.as_bytes()).await,
+            StatusCode::OK
+        );
+        assert!(
+            !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+                .await
+                .unwrap()
+        );
+        // A genuinely subsequent participant SID can regain the eligible grant.
+        h.livekit.join_session(&room, &identity, 101, "PA_C");
+        let (c, c_attempt) =
+            presenter_join_receipt(&h.state, &room, &identity, "PA_C", Some("RM_cast"), 102).await;
+        metadata::rewrite(
+            &h.state,
+            &room,
+            Some((c.session.as_ref().unwrap(), &identity, c_attempt)),
+            add,
+        )
+        .await
+        .unwrap();
+        assert!(
+            metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_join_requires_established_binding_and_leave_keeps_exact_binding() {
+    use crate::gatekeeper::{
+        room_metadata as metadata,
+        webhook::{ValidatedEvent, durable},
+    };
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let identity = wallet().to_string();
+    h.livekit.set_metadata(&room, json!({"presenters":[]}));
+    let (absent, attempt) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_absent", None, 100).await;
+    let unknown = metadata::rewrite(
+        &h.state,
+        &room,
+        Some((absent.session.as_ref().unwrap(), &identity, attempt)),
+        |mut ids| {
+            ids.push(identity.clone());
+            ids
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown.code, 503);
+    let superseded:bool=sqlx::query_scalar("SELECT superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='cast_join'")
+        .bind(&absent.event.id).fetch_one(&pool).await.unwrap();
+    assert!(!superseded, "unknown historical binding remains pending");
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+            .await
+            .unwrap()
+    );
+    h.livekit.join(&room, &identity, 101);
+    h.livekit.join_session(&room, &identity, 101, "PA_live");
+    let (joined, attempt) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_live", Some("RM_cast"), 101).await;
+    metadata::rewrite(
+        &h.state,
+        &room,
+        Some((joined.session.as_ref().unwrap(), &identity, attempt)),
+        |mut ids| {
+            ids.push(identity.clone());
+            ids
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+            .await
+            .unwrap()
+    );
+    let event=ValidatedEvent::parse(&json!({"id":Uuid::new_v4().to_string(),"event":"participant_left","createdAt":102,"room":{"name":room},"participant":{"identity":identity,"sid":"PA_live"}})).unwrap();
+    durable::admit(&h.state, &event, crate::casts::unix_secs() + 300)
+        .await
+        .unwrap();
+    let receipt = durable::claim(&pool, &event.id).await.unwrap().unwrap();
+    let attempt = durable::start_effect(&pool, &receipt, "cast_leave", false)
+        .await
+        .unwrap()
+        .unwrap();
+    metadata::rewrite(
+        &h.state,
+        &room,
+        Some((receipt.session.as_ref().unwrap(), &identity, attempt)),
+        |ids| ids.into_iter().filter(|id| id != &identity).collect(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_rpc() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    let resolved = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
+    let h = harness(
+        pool.clone(),
+        Some(resolved.clone()),
+        PermissionDecision::Allowed,
+        None,
+    )
+    .await;
+    h.livekit
+        .set_metadata(&scene.room, json!({"other":"kept","presenters":[]}));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.metadata_gate.lock() = Some(gate.clone());
+    let state = h.state.clone();
+    let room = scene.room.clone();
+    let old = tokio::spawn(async move { metadata::edit(&state, &room, "first", true).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        h.livekit.metadata_started.notified(),
+    )
+    .await
+    .unwrap();
+    // This distinct one-slot process can read and commit while A's provider RPC
+    // is paused, proving the claim does not retain A's SQL transaction.
+    let second = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let mut b = comms_state(second.clone(), Settings::for_tests());
+    b.livekit.api_url = h.state.livekit.api_url.clone();
+    b.policy = Arc::new(projection_policy());
+    b.scenes = Arc::new(StubScenes {
+        room: Ok(resolved),
+        scene: Ok(None),
+    });
+    let admin = wallet().to_string();
+    let banned = wallet().to_string();
+    let mut tx = second.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO social.scene_admins(place_id,admin_address,added_by) VALUES($1,$2,$3)",
+    )
+    .bind(&scene.parcel)
+    .bind(&admin)
+    .bind(PROJECTION_OWNER)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.scene_bans(place_id,banned_address,banned_by) VALUES($1,$2,$3)",
+    )
+    .bind(&scene.parcel)
+    .bind(&banned)
+    .bind(PROJECTION_OWNER)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // Simulate lease time elapsing while the first process/provider is paused.
+    sqlx::query("UPDATE social.room_metadata_projection SET claim_until=now()-interval '1 second' WHERE room_name=$1")
+        .bind(&scene.room).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    metadata::edit(&b, &scene.room, "second", true)
+        .await
+        .unwrap();
+    let desired = h.livekit.metadata(&scene.room);
+    assert_eq!(desired["presenters"], json!(["first", "second"]));
+    assert_eq!(desired["bannedAddresses"], json!([banned]));
+    assert!(
+        desired["sceneAdmins"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(admin))
+    );
+    assert!(
+        desired["sceneAdmins"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(PROJECTION_OWNER))
+    );
+    gate.notify_one();
+    old.await.unwrap().unwrap();
+    assert_eq!(
+        h.livekit.metadata(&scene.room)["presenters"],
+        json!(["first"]),
+        "the old RPC actually overwrote the acknowledged newer projection"
+    );
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    let began = std::time::Instant::now();
+    metadata::spawn_recovery(&h.state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.livekit.metadata(&scene.room) != desired {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("inventory repair rechecks an apparently successful room with fleet jobs disabled");
+    eprintln!(
+        "metadata_repair scopes=1 replicas=2 observed_repair_ms={}",
+        began.elapsed().as_millis()
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    assert_eq!(h.livekit.metadata(&scene.room)["other"], "kept");
+    second.close().await;
+}
+
+#[tokio::test]
+async fn presenter_order_and_automatic_pruning_do_not_accumulate_token_tombstones() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["first","second"]}));
+    metadata::edit(&h.state, &room, "first", false)
+        .await
+        .unwrap();
+    metadata::edit(&h.state, &room, "first", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+        vec!["second", "first"]
+    );
+    metadata::rewrite(&h.state, &room, None, |current| {
+        current.into_iter().filter(|id| id != "second").collect()
+    })
+    .await
+    .unwrap();
+    let retained: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.room_presenters WHERE room_name=$1 AND identity='second'",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        retained, 0,
+        "an automatically pruned seed/token needs no permanent tombstone"
+    );
+    assert_eq!(
+        metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+        vec!["first"]
+    );
+}
+
+#[tokio::test]
+async fn stored_room_absence_or_changed_sid_cannot_erase_presenter_authority() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_B".into());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["retained"]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    h.livekit.rooms.lock().remove(&room);
+    assert_eq!(
+        metadata::project(&h.state, &room, None)
+            .await
+            .unwrap_err()
+            .code,
+        503
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_B", "retained")
+            .await
+            .unwrap()
+    );
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["copied-old"]}));
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_A".into());
+    assert_eq!(
+        metadata::project(&h.state, &room, None)
+            .await
+            .unwrap_err()
+            .code,
+        503
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_B", "retained")
+            .await
+            .unwrap()
+    );
+
+    // No webhook authority existed when the signed old A event arrived. Its
+    // valid proof alone cannot establish a successor to the existing B facts.
+    let identity = wallet().to_string();
+    h.livekit.join_session(&room, &identity, 101, "PA_B");
+    let (old, _) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_A", Some("RM_A"), 100).await;
+    let initialize = crate::gatekeeper::moderation::maintenance::initialize_room;
+    assert_eq!(
+        initialize(
+            &h.state,
+            &room,
+            Some("RM_A"),
+            Some((old.session.as_ref().unwrap(), &identity))
+        )
+        .await
+        .unwrap_err()
+        .code,
+        503
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_B", "retained")
+            .await
+            .unwrap()
+    );
+
+    // JOINED suffices only for demotion suppression, never successor proof.
+    h.livekit.join_session(&room, &identity, 101, "PA_A");
+    h.livekit
+        .participant_states
+        .lock()
+        .insert("PA_A".into(), json!("JOINED"));
+    assert_eq!(
+        initialize(
+            &h.state,
+            &room,
+            Some("RM_A"),
+            Some((old.session.as_ref().unwrap(), &identity))
+        )
+        .await
+        .unwrap_err()
+        .code,
+        503
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_B", "retained")
+            .await
+            .unwrap()
+    );
+
+    // An actually active new PA plus its signed RM can establish C. The stored
+    // copied array is never imported over a previously established projection.
+    h.livekit.join_session(&room, &identity, 102, "PA_C");
+    let (new, _) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_C", Some("RM_C"), 102).await;
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_C".into());
+    initialize(
+        &h.state,
+        &room,
+        Some("RM_C"),
+        Some((new.session.as_ref().unwrap(), &identity)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        metadata::list(&pool, &room, "RM_C")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_B", "retained")
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+}
+
+#[tokio::test]
+async fn presenter_successor_rechecks_projection_and_session_after_active_observation() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    for session_changes in [false, true] {
+        let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+        let room = format!("scene:preview:{}", tag());
+        let identity = wallet().to_string();
+        h.livekit
+            .room_sids
+            .lock()
+            .insert(room.clone(), "RM_B".into());
+        h.livekit
+            .set_metadata(&room, json!({"presenters":["retained"]}));
+        metadata::observe(&h.state, &room, None, true)
+            .await
+            .unwrap();
+        h.livekit.join_session(&room, &identity, 100, "PA_A");
+        let (first, _) =
+            presenter_join_receipt(&h.state, &room, &identity, "PA_A", Some("RM_A"), 100).await;
+        let proof = first.session.unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *h.livekit.participants_gate.lock() = Some(gate.clone());
+        let state = h.state.clone();
+        let candidate = identity.clone();
+        let attempt =
+            tokio::spawn(async move { metadata::prepare_join(&state, &proof, &candidate).await });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            h.livekit.participants_started.notified(),
+        )
+        .await
+        .unwrap();
+        if session_changes {
+            h.livekit.join_session(&room, &identity, 101, "PA_B");
+            presenter_join_receipt(&h.state, &room, &identity, "PA_B", Some("RM_B"), 101).await;
+        } else {
+            metadata::edit(&h.state, &room, "later-edit", true)
+                .await
+                .unwrap();
+        }
+        gate.notify_one();
+        let result = attempt.await.unwrap();
+        if session_changes {
+            assert!(
+                !result.unwrap(),
+                "the previous session can no longer establish authority"
+            );
+        } else {
+            assert_eq!(
+                result.unwrap_err().code,
+                503,
+                "a changed projection invalidates the captured observation"
+            );
+            assert!(
+                metadata::is_presenter(&pool, &room, "RM_B", "later-edit")
+                    .await
+                    .unwrap()
+            );
+        }
+        assert!(
+            metadata::is_presenter(&pool, &room, "RM_B", "retained")
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_live_read_capability_keeps_demotion_and_successor_pending() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness_tuned(pool.clone(), None, projection_policy(), None, |state| {
+        state.settings.livekit_live_participants_api_url = None;
+    })
+    .await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["retained"]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        metadata::edit(&h.state, &room, "retained", false)
+            .await
+            .unwrap_err()
+            .code,
+        503
+    );
+    let identity = wallet().to_string();
+    h.livekit.join_session(&room, &identity, 100, "PA_new");
+    let (receipt, _) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_new", Some("RM_new"), 100).await;
+    assert_eq!(
+        metadata::prepare_join(&h.state, receipt.session.as_ref().unwrap(), &identity)
+            .await
+            .unwrap_err()
+            .code,
+        503
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", "retained")
+            .await
+            .unwrap()
+    );
+}
+
+async fn seed_presenter_credential(pool: &PgPool, room: &str, id: Uuid) {
+    sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,room_id,generated_by,created_at,expiration_time,active) VALUES($1,$2,'rtmp://ingress.example/live',$2,$3,$4,timezone('UTC',now()),timezone('UTC',now())+interval '1 hour',true)")
+        .bind(id).bind(format!("presenter-{id}")).bind(room).bind(address_of(KEY)).execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn credential_revocation_prunes_sql_with_missing_inventory_and_repairs_a_late_projection() {
+    use crate::gatekeeper::{room_metadata as metadata, streaming::cast::evict_revoked_publishers};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let revoked = Uuid::new_v4();
+    let replacement = Uuid::new_v4();
+    let old = format!("stream:place:{revoked}:{}", Uuid::new_v4());
+    let kept = format!("stream:place:{replacement}:{}", Uuid::new_v4());
+    let moderator = wallet().to_string();
+    seed_presenter_credential(&pool, &room, revoked).await;
+    h.livekit
+        .set_metadata(&room, json!({"presenters":[old],"other":"retained"}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET active=false WHERE id=$1")
+        .bind(revoked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_presenter_credential(&pool, &room, replacement).await;
+    metadata::edit(&h.state, &room, &kept, true).await.unwrap();
+    metadata::edit(&h.state, &room, &moderator, true)
+        .await
+        .unwrap();
+    h.livekit.join(&room, &old, 100);
+    h.livekit.join(&room, &kept, 100);
+    // Capture a real old projection request, then let inventory omit the still
+    // active room while its in-flight UpdateRoomMetadata remains delayed.
+    h.livekit.set_metadata(&room, json!({"other":"retained"}));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.metadata_gate.lock() = Some(gate.clone());
+    let state = h.state.clone();
+    let target = room.clone();
+    let stale = tokio::spawn(async move { metadata::project(&state, &target, None).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        h.livekit.metadata_started.notified(),
+    )
+    .await
+    .unwrap();
+    h.livekit.rooms.lock().remove(&room);
+    evict_revoked_publishers(&h.state, &room, revoked)
+        .await
+        .unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &old)
+            .await
+            .unwrap()
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", &kept)
+            .await
+            .unwrap()
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", &moderator)
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.connected(&room), vec![kept.clone()]);
+    let pending: bool = sqlx::query_scalar(
+        "SELECT revision>applied_revision FROM social.room_metadata_projection WHERE room_name=$1",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        pending,
+        "derived repair is retained independently of credential cleanup"
+    );
+    gate.notify_one();
+    stale.await.unwrap().unwrap();
+    assert!(
+        h.livekit.metadata(&room)["presenters"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(old))
+    );
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &old)
+            .await
+            .unwrap(),
+        "stale metadata cannot restore SQL authority"
+    );
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    metadata::spawn_recovery(&h.state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        loop {
+            let projected = h.livekit.metadata(&room);
+            let complete: bool = sqlx::query_scalar("SELECT revision=applied_revision AND claim_id IS NULL FROM social.room_metadata_projection WHERE room_name=$1")
+                .bind(&room).fetch_one(&pool).await.unwrap();
+            if complete && projected["presenters"] == json!([kept,moderator]) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(h.livekit.metadata(&room)["other"], "retained");
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_new_credential_grant_survives_an_older_cleanup_observation() {
+    use crate::gatekeeper::{room_metadata as metadata, streaming::cast::evict_revoked_publishers};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let old_id = Uuid::new_v4();
+    let old = format!("stream:place:{old_id}:{}", Uuid::new_v4());
+    let new_id = Uuid::new_v4();
+    let new = format!("stream:place:{new_id}:{}", Uuid::new_v4());
+    seed_presenter_credential(&pool, &room, old_id).await;
+    h.livekit.set_metadata(&room, json!({"presenters":[old]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    h.livekit.join(&room, &old, 100);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.participants_gate.lock() = Some(gate.clone());
+    let state = h.state.clone();
+    let target = room.clone();
+    let cleanup =
+        tokio::spawn(async move { evict_revoked_publishers(&state, &target, old_id).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.livekit.participants_started.notified(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET active=false WHERE id=$1")
+        .bind(old_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_presenter_credential(&pool, &room, new_id).await;
+    metadata::edit(&h.state, &room, &new, true).await.unwrap();
+    h.livekit.join(&room, &new, 101);
+    gate.notify_one();
+    cleanup.await.unwrap().unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &old)
+            .await
+            .unwrap()
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", &new)
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.connected(&room), vec![new.clone()]);
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([new]));
+
+    // A failed physical kick must still close SQL authority and report failure
+    // so the durable credential cleanup retries the remaining safety work.
+    h.livekit.fail_participants.store(true, Ordering::SeqCst);
+    assert!(
+        evict_revoked_publishers(&h.state, &room, new_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &new)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_unconfigured_removal_worker_prunes_known_grants_but_retains_physical_cleanup() {
+    use crate::gatekeeper::{room_metadata as metadata, streaming};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let place = format!("removed-{}", tag());
+    let key = seed_access(&pool, &place, Some(&room), chrono::Duration::hours(1)).await;
+    let access: Uuid = sqlx::query_scalar(
+        "UPDATE social.scene_stream_access SET ingress_id=NULL WHERE streaming_key=$1 RETURNING id",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let publisher = format!("stream:{place}:{access}:{}", Uuid::new_v4());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":[publisher]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    h.livekit.join(&room, &publisher, 100);
+    let mut tx = pool.begin().await.unwrap();
+    let ended = streaming::end_removed_place(&mut tx, &place, None, chrono::Utc::now().naive_utc())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(ended, vec![access]);
+    let mut disabled = comms_state(pool.clone(), Settings::for_tests());
+    disabled.livekit.configured = false;
+    // Keep the real fixture URL so an accidental provider call would alter its
+    // physical participant or metadata and be visible below.
+    disabled.livekit.api_url = h.state.livekit.api_url.clone();
+    streaming::settle_cleanup(&Arc::new(disabled), access, &place);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let retried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.scene_stream_cleanup WHERE access_id=$1 AND attempts>0 AND claim_token IS NULL)")
+                .bind(access).fetch_one(&pool).await.unwrap();
+            if retried { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &publisher)
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.connected(&room), vec![publisher.clone()]);
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([publisher]));
+    let pending: bool = sqlx::query_scalar(
+        "SELECT revision>applied_revision FROM social.room_metadata_projection WHERE room_name=$1",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(pending);
+}
+
+#[tokio::test]
+async fn missing_inventory_cannot_complete_never_adopted_presenter_cleanup() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let error = crate::gatekeeper::streaming::cast::evict_revoked_publishers(
+        &h.state,
+        &room,
+        Uuid::new_v4(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, 503);
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1)",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !exists,
+        "missing inventory supplies no initial presenter scope"
+    );
+}
+
+#[tokio::test]
+async fn a_paused_publisher_join_cannot_restore_authority_after_cleanup_completes() {
+    use crate::gatekeeper::{room_metadata as metadata, streaming};
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let access = Uuid::new_v4();
+    let place = format!("presenter-{access}");
+    seed_presenter_credential(&pool, &room, access).await;
+    let identity = format!("stream:{place}:{access}:{}", Uuid::new_v4());
+    h.livekit.set_metadata(&room, json!({"presenters":[]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    h.livekit.join_session(&room, &identity, 100, "PA_delayed");
+    let (receipt, attempt) = presenter_join_receipt(
+        &h.state,
+        &room,
+        &identity,
+        "PA_delayed",
+        Some("RM_cast"),
+        100,
+    )
+    .await;
+    let proof = receipt.session.unwrap();
+    let event_id = proof.event_id.clone();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.participants_gate.lock() = Some(gate.clone());
+    let state = h.state.clone();
+    let target = room.clone();
+    let publisher = identity.clone();
+    let joined = tokio::spawn(async move {
+        streaming::cast::on_publisher_joined(&state, &target, &publisher, None, &proof, attempt)
+            .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.livekit.participants_started.notified(),
+    )
+    .await
+    .unwrap();
+    // The publisher already passed the early active-key check. Its provider
+    // response remains paused while the real deactivation and cleanup finish.
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        streaming::end_removed_place(&mut tx, &place, None, chrono::Utc::now().naive_utc())
+            .await
+            .unwrap(),
+        vec![access]
+    );
+    tx.commit().await.unwrap();
+    streaming::drain_cleanup_for_test(&h.state, access).await;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM social.scene_stream_cleanup WHERE access_id=$1)",
+    )
+    .bind(access)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !pending,
+        "the cleanup actually completed before the old join resumes"
+    );
+    let still_current: String = sqlx::query_scalar(
+        "SELECT event_id FROM social.livekit_webhook_sessions WHERE identity_key=$1",
+    )
+    .bind(crate::gatekeeper::webhook::identity_key(&room, &identity))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        still_current, event_id,
+        "no leave event fences this delayed join"
+    );
+    gate.notify_one();
+    joined.await.unwrap().unwrap();
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+            .await
+            .unwrap()
+    );
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+    let terminal: bool = sqlx::query_scalar("SELECT completed AND superseded FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='cast_join' AND attempt=$2")
+        .bind(&event_id).bind(attempt).fetch_one(&pool).await.unwrap();
+    assert!(terminal);
+    assert_eq!(
+        metadata::edit(&h.state, &room, &identity, true)
+            .await
+            .unwrap_err()
+            .code,
+        403
+    );
+    assert_eq!(
+        metadata::rewrite(&h.state, &room, None, |mut current| {
+            current.push(identity.clone());
+            current
+        })
+        .await
+        .unwrap_err()
+        .code,
+        403,
+        "the shared token-mint addition boundary refuses the same revoked credential"
+    );
+}
+
+#[tokio::test]
+async fn initial_presenter_adoption_rejects_revoked_expired_and_wrong_room_credentials() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let revoked = Uuid::new_v4();
+    let expired = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let valid = Uuid::new_v4();
+    seed_presenter_credential(&pool, &room, revoked).await;
+    sqlx::query("UPDATE social.scene_stream_access SET active=false WHERE id=$1")
+        .bind(revoked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_presenter_credential(&pool, &room, expired).await;
+    sqlx::query("UPDATE social.scene_stream_access SET expiration_time=timezone('UTC',now())-interval '1 second' WHERE id=$1").bind(expired).execute(&pool).await.unwrap();
+    seed_presenter_credential(&pool, &format!("{room}-other"), other).await;
+    seed_presenter_credential(&pool, &room, valid).await;
+    let identities: Vec<String> = [revoked, expired, other, valid]
+        .into_iter()
+        .map(|id| format!("stream:place:{id}:{}", Uuid::new_v4()))
+        .collect();
+    let mut seeds = identities.clone();
+    seeds.insert(0, "moderator".into());
+    h.livekit.set_metadata(&room, json!({"presenters":seeds}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+        vec!["moderator".to_owned(), identities.last().unwrap().clone()]
+    );
+    for denied in identities.iter().take(3) {
+        assert_eq!(
+            metadata::edit(&h.state, &room, denied, true)
+                .await
+                .unwrap_err()
+                .code,
+            403
+        );
+    }
+}
+
+#[tokio::test]
+async fn world_lobby_successor_keeps_logical_moderation_and_discards_old_presenters() {
+    use crate::gatekeeper::moderation::maintenance::initialize_room;
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("world-{}.dcl.eth", tag());
+    let target = wallet();
+    h.state
+        .moderation
+        .add_admin("scene", &target, &target, Some(&room))
+        .await
+        .unwrap();
+    h.livekit.set_metadata(
+        &room,
+        json!({"presenters":["old-presenter"],"other":"kept"}),
+    );
+    metadata::project(&h.state, &room, None).await.unwrap();
+    assert_eq!(
+        h.livekit.metadata(&room)["sceneAdmins"],
+        json!([target.as_str()])
+    );
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_next".into());
+    assert!(metadata::project(&h.state, &room, None).await.is_err());
+    assert!(
+        initialize_room(&h.state, &room, Some("RM_next"), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        metadata::is_presenter(&pool, &room, "RM_cast", "old-presenter")
+            .await
+            .unwrap()
+    );
+    let identity = wallet().to_string();
+    h.livekit.join_session(&room, &identity, 100, "PA_next");
+    let (receipt, _) =
+        presenter_join_receipt(&h.state, &room, &identity, "PA_next", Some("RM_next"), 100).await;
+    initialize_room(
+        &h.state,
+        &room,
+        Some("RM_next"),
+        Some((receipt.session.as_ref().unwrap(), &identity)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.livekit.metadata(&room)["sceneAdmins"],
+        json!([target.as_str()])
+    );
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+    assert_eq!(h.livekit.metadata(&room)["other"], "kept");
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", "old-presenter")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn explicit_live_create_replaces_empty_room_without_participant_reader_or_finish() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    let resolved = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
+    let h = harness_tuned(
+        pool.clone(),
+        Some(resolved),
+        StubPolicy {
+            admin: PermissionDecision::Allowed,
+            ..projection_policy()
+        },
+        None,
+        |state| {
+            state.settings.livekit_live_participants_api_url = None;
+        },
+    )
+    .await;
+    let key = seed_access(
+        &pool,
+        &scene.place_id,
+        Some(&scene.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let (status, old) = streamer_token(&h, &key).await;
+    assert_eq!(status, StatusCode::OK, "{old}");
+    let wallet = wallet().to_string();
+    metadata::edit(&h.state, &scene.room, &wallet, true)
+        .await
+        .unwrap();
+    metadata::create_or_get(&h.state, &scene.room)
+        .await
+        .unwrap();
+    assert!(
+        metadata::is_presenter(&pool, &scene.room, "RM_cast", &wallet)
+            .await
+            .unwrap()
+    );
+    assert!(
+        metadata::is_presenter(
+            &pool,
+            &scene.room,
+            "RM_cast",
+            old["identity"].as_str().unwrap()
+        )
+        .await
+        .unwrap()
+    );
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(scene.room.clone(), "RM_recreated".into());
+    // Stored metadata alone cannot replace the authority incarnation.
+    assert!(
+        metadata::observe(&h.state, &scene.room, None, true)
+            .await
+            .is_err()
+    );
+    let (status, next) = streamer_token(&h, &key).await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_eq!(
+        metadata::list(&pool, &scene.room, "RM_cast").await.unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        metadata::list(&pool, &scene.room, "RM_recreated")
+            .await
+            .unwrap(),
+        [next["identity"].as_str().unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn delayed_create_refuses_manual_successor_lifecycle_and_first_adoption_races() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    for race in ["edit", "successor", "finish", "join", "first"] {
+        let room = format!("scene:preview:{}", tag());
+        h.livekit.set_metadata(&room, json!({"presenters":["old"]}));
+        if race != "first" {
+            metadata::observe(&h.state, &room, None, true)
+                .await
+                .unwrap();
+        }
+        h.livekit
+            .room_sids
+            .lock()
+            .insert(room.clone(), "RM_next".into());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *h.livekit.create_gate.lock() = Some(gate.clone());
+        let (state, target) = (h.state.clone(), room.clone());
+        let pending = tokio::spawn(async move { metadata::create_or_get(&state, &target).await });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            h.livekit.create_started.notified(),
+        )
+        .await
+        .unwrap();
+        match race {
+            "edit" => {
+                sqlx::query("UPDATE social.room_metadata_projection SET revision=revision+1 WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
+            }
+            "successor" => {
+                sqlx::query("UPDATE social.room_metadata_projection SET room_sid='RM_newer',revision=revision+1 WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
+            }
+            "first" => {
+                sqlx::query("INSERT INTO social.room_metadata_projection(room_name,room_sid) VALUES($1,'RM_first')").bind(&room).execute(&pool).await.unwrap();
+            }
+            _ => {
+                use crate::gatekeeper::webhook::{ValidatedEvent, durable};
+                let mut value = json!({"id":Uuid::new_v4().to_string(),"event":"room_finished","createdAt":100,"room":{"name":room,"sid":"RM_next"}});
+                if race == "join" {
+                    value["event"] = json!("participant_joined");
+                    value["participant"] = json!({"identity":wallet().to_string(),"sid":"PA_next"});
+                }
+                let event = ValidatedEvent::parse(&value).unwrap();
+                durable::admit(&h.state, &event, crate::casts::unix_secs() + 300)
+                    .await
+                    .unwrap();
+            }
+        }
+        gate.notify_one();
+        assert!(pending.await.unwrap().is_err(), "{race}");
+        let sid: String = sqlx::query_scalar(
+            "SELECT room_sid FROM social.room_metadata_projection WHERE room_name=$1",
+        )
+        .bind(&room)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_ne!(sid, "RM_next", "{race}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_or_failed_create_preserves_authority_and_lobby_survives_successor() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("world-{}.dcl.eth", tag());
+    sqlx::query("INSERT INTO social.world_lobby_metadata(room_name) VALUES($1)")
+        .bind(&room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["old"],"sceneAdmins":["admin"]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    for response in [
+        json!({"name":"wrong","sid":"RM_next"}),
+        json!({"name":room,"sid":""}),
+        json!({"name":room,"sid":"x".repeat(129)}),
+    ] {
+        *h.livekit.create_response.lock() = Some(response);
+        assert!(metadata::create_or_get(&h.state, &room).await.is_err());
+        assert_eq!(
+            metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+            ["old"]
+        );
+    }
+    *h.livekit.create_response.lock() = None;
+    h.livekit.fail_rooms.store(true, Ordering::SeqCst);
+    assert!(metadata::create_or_get(&h.state, &room).await.is_err());
+    h.livekit.fail_rooms.store(false, Ordering::SeqCst);
+    h.livekit
+        .room_sids
+        .lock()
+        .insert(room.clone(), "RM_next".into());
+    metadata::create_or_get(&h.state, &room).await.unwrap();
+    assert!(
+        metadata::list(&pool, &room, "RM_next")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let admins: Vec<String> = sqlx::query_scalar(
+        "SELECT address FROM social.world_lobby_members WHERE room_name=$1 AND enabled",
+    )
+    .bind(&room)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(admins, ["admin"]);
+}
+
+#[tokio::test]
+async fn credential_revoked_during_live_create_cannot_grant_presenter() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    let access = Uuid::new_v4();
+    seed_presenter_credential(&pool, &room, access).await;
+    let identity = format!("stream:presenter-{access}:{access}:{}", Uuid::new_v4());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.create_gate.lock() = Some(gate.clone());
+    let (state, target, publisher) = (h.state.clone(), room.clone(), identity.clone());
+    let pending =
+        tokio::spawn(async move { metadata::edit(&state, &target, &publisher, true).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        h.livekit.create_started.notified(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET active=false WHERE id=$1")
+        .bind(access)
+        .execute(&pool)
+        .await
+        .unwrap();
+    gate.notify_one();
+    assert_eq!(pending.await.unwrap().unwrap_err().code, 403);
+    assert!(
+        !metadata::is_presenter(&pool, &room, "RM_cast", &identity)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn optional_admin_capture_releases_slow_provider_within_inline_budget() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    seed_presenter_credential(&pool, &room, Uuid::new_v4()).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.create_gate.lock() = Some(gate.clone());
+    let began = std::time::Instant::now();
+    crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join(
+        h.state.clone(),
+        room.clone(),
+        wallet(),
+    )
+    .await;
+    let elapsed = began.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    eprintln!("optional_admin_capture elapsed_ms={}", elapsed.as_millis());
+    gate.notify_one();
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM social.room_presenters WHERE room_name=$1")
+            .bind(&room)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty_seconds() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["removed"]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.room_presenters SET enabled=false WHERE room_name=$1")
+        .bind(&room)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.room_metadata_projection SET revision=revision+1,next_attempt_at=now() WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.livekit.inventory_gate.lock() = Some(gate.clone());
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    metadata::spawn_recovery(&h.state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if h.livekit.full_inventory_calls.load(Ordering::SeqCst) == 1
+                && h.livekit.metadata(&room)["presenters"] == json!([])
+                && jobs
+                    .report()
+                    .iter()
+                    .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("due repair completes while the full inventory response is held");
+    assert!(
+        jobs.report()
+            .iter()
+            .any(|job| job.name == "comms-room-inventory" && job.passes == 0)
+    );
+    gate.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "comms-room-inventory" && job.passes == 1)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::pause();
+    for tick in 1..=12 {
+        // Include one timer-wheel tick beyond each five-second boundary.
+        tokio::time::advance(std::time::Duration::from_millis(5001)).await;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let report = jobs.report();
+            let due_finished = report
+                .iter()
+                .any(|job| job.name == "comms-room-metadata" && job.passes > tick);
+            let inventory_finished = tick != 12
+                || report
+                    .iter()
+                    .any(|job| job.name == "comms-room-inventory" && job.passes == 2);
+            if due_finished && inventory_finished {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "I/O did not settle at controlled tick {tick}: {report:?}"
+            );
+            // Keep the runtime runnable so paused time cannot auto-advance while
+            // real PostgreSQL and HTTP responses are pending.
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            h.livekit.full_inventory_calls.load(Ordering::SeqCst),
+            if tick == 12 { 2 } else { 1 }
+        );
+    }
+    tokio::time::resume();
+    eprintln!(
+        "room_inventory controlled_ms=60012 full_http_calls=2 due_passes=13 fleet_jobs=false slow_inventory_due_repair=true"
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn contended_lobby_ban_rolls_back_canonical_and_logical_writes_then_retries_once() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("world-{}.dcl.eth", tag());
+    let place = format!("{}:0,0", room.trim_start_matches("world-"));
+    let target = wallet();
+    let mut held = pool.begin().await.unwrap();
+    crate::gatekeeper::webhook::durable::lock_room(&mut held, &room)
+        .await
+        .unwrap();
+    let began = std::time::Instant::now();
+    let blocked = h
+        .state
+        .moderation
+        .scene_ban(&place, &target, &target, &[], "Scene", Some(&room))
+        .await;
+    assert!(blocked.is_err());
+    assert!(began.elapsed() < std::time::Duration::from_secs(3));
+    assert!(
+        !h.state
+            .moderation
+            .is_scene_banned(&place, &target)
+            .await
+            .unwrap()
+    );
+    let members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM social.world_lobby_members WHERE room_name=$1")
+            .bind(&room)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(members, 0);
+    let blocked_ms = began.elapsed().as_millis();
+    held.rollback().await.unwrap();
+    h.state
+        .moderation
+        .scene_ban(&place, &target, &target, &[], "Scene", Some(&room))
+        .await
+        .unwrap();
+    assert!(
+        h.state
+            .moderation
+            .is_scene_banned(&place, &target)
+            .await
+            .unwrap()
+    );
+    let members: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.world_lobby_members WHERE room_name=$1 AND enabled",
+    )
+    .bind(&room)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(members, 1);
+    eprintln!(
+        "lobby_ban_contention blocked_ms={blocked_ms} canonical_partial=false logical_partial=false retry_members=1"
+    );
+}
+
+#[tokio::test]
+async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_never_park() {
+    use crate::gatekeeper::room_metadata as metadata;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let room = format!("scene:preview:{}", tag());
+    h.livekit
+        .set_metadata(&room, json!({"presenters":["retained"]}));
+    metadata::observe(&h.state, &room, None, true)
+        .await
+        .unwrap();
+    h.livekit.rooms.lock().remove(&room);
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    metadata::spawn_recovery(&h.state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let parked: bool = sqlx::query_scalar("SELECT next_attempt_at='infinity'::timestamptz FROM social.room_metadata_projection WHERE room_name=$1").bind(&room).fetch_one(&pool).await.unwrap();
+            if parked { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+        ["retained"]
+    );
+    h.livekit.set_metadata(&room, json!({"presenters":[]}));
+    crate::gatekeeper::moderation::maintenance::refresh(&h.state)
+        .await
+        .unwrap();
+    assert_eq!(h.livekit.metadata(&room)["presenters"], json!(["retained"]));
+    sqlx::query(
+        "UPDATE social.room_metadata_projection SET next_attempt_at=now() WHERE room_name=$1",
+    )
+    .bind(&room)
+    .execute(&pool)
+    .await
+    .unwrap();
+    h.livekit.fail_inventory.store(true, Ordering::SeqCst);
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    metadata::spawn_recovery(&h.state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let pending: bool = sqlx::query_scalar("SELECT next_attempt_at<>'infinity'::timestamptz AND next_attempt_at>now() FROM social.room_metadata_projection WHERE room_name=$1").bind(&room).fetch_one(&pool).await.unwrap();
+    assert!(pending);
+    assert_eq!(
+        metadata::list(&pool, &room, "RM_cast").await.unwrap(),
+        ["retained"]
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
 }

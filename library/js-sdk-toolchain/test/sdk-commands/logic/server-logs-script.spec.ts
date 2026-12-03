@@ -4,7 +4,8 @@ import os from 'os'
 import path from 'path'
 import esbuild from 'esbuild'
 import { createFsComponent } from '../../../packages/@dcl/sdk-commands/src/components/fs'
-import { bundleProject, BundleComponents, CompileOptions } from '../../../packages/@dcl/sdk-commands/src/logic/bundle'
+import type { BundleComponents, CompileOptions } from '../../../packages/@dcl/sdk-commands/src/logic/bundle'
+import { bundleProject } from '../../../packages/@dcl/sdk-commands/src/logic/bundle'
 
 jest.mock('esbuild', () => ({ context: jest.fn() }))
 

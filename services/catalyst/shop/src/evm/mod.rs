@@ -33,7 +33,11 @@
 //! - `/v1/payments/{config,nonce,balance,verify}`: config and JSON-RPC
 //!   readers over `RPC_ENDPOINT_POLYGON` (no table); `verify` stays open
 //!   under the write gate.
-//! - `/v1/broker/*`, `/v1/escrow/*`, `/v1/admin/*`: local ledgers
+//! - `/v1/admin/relayer{,/toggle,/signer}`: `shop.relayer_control`; edits
+//!   commit with `ops.admin_audit`. The economy bearer is required even while
+//!   DATA/OPS writes are disabled. This emergency exemption affects every
+//!   replica sharing the database.
+//! - `/v1/broker/*`, `/v1/escrow/*`, other `/v1/admin/*`: local ledgers
 //!   (`broker_purchases`, `escrow_actions`, `name_transfers`, claimed by
 //!   idempotency key before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
@@ -44,7 +48,8 @@
 //!
 //! Every write is local authority behind `DATA_WRITES_ENABLED`
 //! (`crate::shared::writes::DataWrites`, the social switch's twin): off, every
-//! non-GET route but `/v1/payments/verify` answers the 503 envelope.
+//! non-GET route except `/v1/payments/verify` and the authenticated emergency
+//! relayer controls answers the 503 envelope.
 
 pub mod abi;
 pub mod admin;
@@ -64,7 +69,19 @@ pub mod transfer_shortfall;
 pub mod upstream;
 
 #[cfg(test)]
+pub(crate) mod fake_chain;
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test support"
+)]
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stored_nonce_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,7 +95,7 @@ use sqlx::PgPool;
 use crate::http::Outbound;
 use crate::shared::writes::DataWrites;
 
-use admin::RuntimeConfig;
+use admin::RelayerControl;
 use chain::{ChainComponent, DEFAULT_RPC_TIMEOUT};
 use contracts::ContractsComponent;
 use relayer::Relayer;
@@ -94,7 +111,19 @@ pub const QUOTA_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 /// The request clock every statement binds (UTC, `timestamp without time zone`).
 pub fn now() -> NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(test)]
+    let now = now + chrono::Duration::seconds(REPLICA_CLOCK_SKEW_SECS.with(std::cell::Cell::get));
+    now
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only skew of [`now`] on the current thread, as a replica whose
+    /// clock runs ahead of the database's would read it. A `#[tokio::test]`
+    /// runs its handlers on its own thread, so other tests never see it.
+    pub(crate) static REPLICA_CLOCK_SKEW_SECS: std::cell::Cell<i64> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// The old crate's env table, filled by `main.rs` from `Config` (the secrets
@@ -416,7 +445,7 @@ pub struct State {
     pub contracts: ContractsComponent,
     /// The NAMEs chain signer (Ethereum), when the key and `ETH_RPC_URL` are set.
     pub eth_signer: Option<Arc<DirectSigner>>,
-    pub runtime: Arc<RuntimeConfig>,
+    pub relayer_control: Arc<RelayerControl>,
 }
 
 pub type SharedState = Arc<State>;
@@ -499,7 +528,8 @@ impl State {
                     settings.receipt_timeout,
                 )
                 .map_err(anyhow::Error::msg)?
-                .with_max_fee_per_gas(max_fee_per_gas),
+                .with_max_fee_per_gas(max_fee_per_gas)
+                .with_nonce_lock(pool.clone()),
             ))
         };
         let signer = match (&chain, key, settings.meta_tx_broadcast_enabled) {
@@ -582,14 +612,14 @@ impl State {
             settings.collections_fetch_interval,
         )
         .with_chain(chain.clone());
-        let runtime = RuntimeConfig::new();
+        let relayer_control = RelayerControl::new(pool.clone());
         let transaction = TransactionComponent::new(
             pool.clone(),
             relayer,
             signer,
             upstream,
             chain,
-            runtime.clone(),
+            relayer_control.clone(),
         );
         Ok(Self {
             pool,
@@ -598,7 +628,7 @@ impl State {
             transaction,
             contracts,
             eth_signer,
-            runtime,
+            relayer_control,
         })
     }
 }
@@ -679,8 +709,9 @@ fn writes_disabled(message: &'static str) -> axum::response::Response {
         .into_response()
 }
 
-/// The relayer controls: process-local atomics behind the admin bearer, open
-/// while the trial's gate is off, as `DataWrites` keeps them open.
+/// Emergency controls remain available behind the economy admin bearer with
+/// DATA and OPS writes disabled. They atomically write the shared control and
+/// its audit; their effect reaches every replica sharing the database.
 const RELAYER_CONTROLS: &[&str] = &["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"];
 
 /// `GET /contracts/addresses.json`, the contract map the old main vhost

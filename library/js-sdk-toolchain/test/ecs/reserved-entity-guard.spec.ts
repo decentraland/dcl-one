@@ -1,11 +1,12 @@
 import { Engine } from '../../packages/@dcl/ecs/src/engine'
-import {
+import type {
   GrowOnlyValueSetComponentDefinition,
   LastWriteWinElementSetComponentDefinition
 } from '../../packages/@dcl/ecs/src/engine/component'
 import { EntityUtils } from '../../packages/@dcl/ecs/src/engine/entity'
 import { Schemas } from '../../packages/@dcl/ecs/src/schemas'
-import { ByteBuffer, ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import type { ByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import { ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import {
   AppendValueOperation,
   AuthoritativePutComponentOperation,

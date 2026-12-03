@@ -137,7 +137,10 @@ pub(super) fn worlds_comms_online(livekit: &shared::livekit::LiveKit) -> bool {
 
 /// The upstream forwarder of one lane when `var` names an upstream (a public
 /// http(s) base URL that is not this node), its job spawned; `None` when unset.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the forwarder wires the shared node handles"
+)]
 pub(super) fn forwarder(
     var: &str,
     url: Option<&str>,
@@ -194,7 +197,10 @@ pub(super) fn reprocess_converter(
 /// permission core and job lifecycle; `worlds::app_router` owns their
 /// routes. `catalyst pulse` is the realtime process beside this one; they
 /// meet on `NATS_URL` and the room authority comms mounts.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the worlds state wires the shared node handles"
+)]
 pub(super) async fn worlds_states(
     config: &Config,
     pool: &sqlx::PgPool,
@@ -454,7 +460,10 @@ pub(super) struct CommsStage {
     pub(super) gatekeeper: crate::comms::gatekeeper::SharedState,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the comms state wires the shared node handles"
+)]
 pub(super) async fn comms_states(
     config: &Config,
     pool: &sqlx::PgPool,
@@ -468,6 +477,7 @@ pub(super) async fn comms_states(
     presence: Arc<comms::presence::Presence>,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     content_denylist: Arc<content::Denylist>,
+    logins: Arc<dyn comms::interfaces::LoginRecorder>,
     primary: bool,
     jobs: &Arc<jobs::Jobs>,
 ) -> anyhow::Result<CommsStage> {
@@ -533,9 +543,10 @@ pub(super) async fn comms_states(
     let gatekeeper = Arc::new(gatekeeper);
     gatekeeper.spawn_presence_recovery(jobs);
 
-    let archipelago = archipelago::build_state(archipelago_settings, gatekeeper.clone(), jobs)
-        .await
-        .context("wiring archipelago")?;
+    let archipelago =
+        archipelago::build_state(archipelago_settings, gatekeeper.clone(), logins, jobs)
+            .await
+            .context("wiring archipelago")?;
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
@@ -609,7 +620,10 @@ pub(super) fn social_analytics(
 /// `comms_states`) is also the social socket's voice runtime
 /// (`comms::gatekeeper::voice::rooms`), the local call that replaced the old
 /// `COMMS_GATEKEEPER_URL` hop.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the social state wires the shared node handles"
+)]
 pub(super) fn social_states(
     config: &Config,
     pool: &sqlx::PgPool,
@@ -622,6 +636,7 @@ pub(super) fn social_states(
     explore: &explore::SharedState,
     onboarding: Arc<explore::api::onboarding::OnboardingState>,
     analytics: Option<social::analytics::Analytics>,
+    referral: Arc<communities::referral::Referral>,
 ) -> anyhow::Result<social::States> {
     config
         .social
@@ -662,7 +677,7 @@ pub(super) fn social_states(
         profile_images_settings.derives_faces(),
     );
 
-    let communities = Arc::new(communities::State::new(
+    let communities = Arc::new(communities::State::with_referral(
         pool.clone(),
         storage.clone(),
         communities::Settings {
@@ -724,8 +739,8 @@ pub(super) fn social_states(
             referral: referral_settings(config),
         },
         eip1654.clone(),
-        http_client,
         explore.clone(),
+        referral,
     ));
 
     if let Some(analytics) = &analytics {
@@ -796,7 +811,6 @@ pub(super) fn social_states(
         },
         http_client.clone(),
         eip1654.clone(),
-        Some(market.index.clone()),
     ));
 
     if let Some(analytics) = analytics {
@@ -819,6 +833,10 @@ pub(super) fn social_states(
                 deployment_max_lag: (config.social.badges_deployment_max_lag_secs > 0)
                     .then(|| Duration::from_secs(config.social.badges_deployment_max_lag_secs)),
                 items_mirror_enabled: config.marketplace.marketplace_mirrors_enabled,
+                polygon_owned: crate::settings::collections_owned(
+                    &config.marketplace.marketplace_collections_index_owns,
+                )
+                .is_ok_and(|owned| owned.contains(&shop::market::chain_walk::ChainNet::Matic)),
                 ..badges::jobs::ProcessorSettings::default()
             },
         },
@@ -1023,8 +1041,22 @@ mod event_notice_configuration_tests {
             let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
             let onboarding = Arc::new(explore::api::onboarding::OnboardingState::new(pool.clone()));
             let social = social_states(
-                &config, &pool, &storage, &http, &content, &market, comms, None, &explore,
-                onboarding, None,
+                &config,
+                &pool,
+                &storage,
+                &http,
+                &content,
+                &market,
+                comms,
+                None,
+                &explore,
+                onboarding,
+                None,
+                Arc::new(communities::referral::Referral::new(
+                    pool.clone(),
+                    http.clone(),
+                    referral_settings(&config),
+                )),
             )
             .unwrap();
             let settings = &social.notifications.settings;

@@ -1,6 +1,6 @@
 //! Root HTTP server settings.
 use crate::social::communities;
-use crate::{comms, config::Config, explore, shared, shop};
+use crate::{builder, comms, config::Config, explore, shared, shop};
 use anyhow::Context;
 use std::time::Duration;
 
@@ -65,6 +65,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
             config.shop.mana_price_max_staleness_secs
         },
         credits_usd_pegged_feed_max_age_secs: config.shop.credits_usd_pegged_feed_max_age_secs,
+        daily_summary_hour_utc: config.shop.credits_daily_summary_hour_utc,
         checkout_fulfillment_mode: config.shop.checkout_fulfillment_mode.clone(),
         require_purchase_intent: config.shop.credits_require_purchase_intent,
         checkout_worker_interval_secs: config.shop.checkout_worker_interval_secs,
@@ -81,9 +82,11 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         checkout_cancel_url_builder: non_empty(&config.shop.credits_checkout_cancel_url_builder),
         public_url: config.node.public_url.clone(),
         daily_studio_deposit_limit_cents: config.shop.credits_daily_studio_deposit_limit_cents,
+        studio_grant_max_cents: config.shop.credits_studio_grant_max_cents,
         usage_index_enabled: config.shop.credits_usage_index_enabled,
         usage_rpc_url: non_empty(&config.economy.rpc_endpoint_polygon),
-        usage_chain_id: config.economy.collections_chain_id as i64,
+        usage_chain_id: i64::try_from(config.economy.collections_chain_id)
+            .context("the collections chain ID is out of range")?,
         usage_start_block: config.shop.credits_usage_start_block,
         topup_start_block: config.shop.credits_topup_start_block,
         topups_enabled: Config::non_empty(&config.economy.catalyrst_economy_admin_token).is_some()
@@ -98,6 +101,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credit_cap_headroom_pct: config.shop.credits_cap_headroom_pct,
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
+        credits_external_call_signer_key: non_empty(&config.shop.credits_external_call_signer_key),
         trial_mode: config.shop.credits_trial_mode,
         trial_buyers: non_empty(&config.shop.credits_trial_buyers),
         shop_base_url: config.shop.shop_base_url.clone(),
@@ -108,9 +112,12 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
 
 pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeeper::Settings> {
     let non_empty = Config::non_empty;
-    comms::gatekeeper::Settings::resolve(comms::gatekeeper::RawSettings {
+    let settings = comms::gatekeeper::Settings::resolve(comms::gatekeeper::RawSettings {
         livekit_host: config.social.livekit_host.clone(),
         livekit_api_host: non_empty(&config.social.livekit_api_host),
+        livekit_live_participants_api_url: non_empty(
+            &config.social.livekit_live_participants_api_url,
+        ),
         livekit_ws_url: non_empty(&config.social.livekit_ws_url),
         livekit_api_key: non_empty(&config.social.livekit_api_key).unwrap_or_default(),
         livekit_api_secret: non_empty(&config.social.livekit_api_secret).unwrap_or_default(),
@@ -134,7 +141,52 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
     })
-    .context("LIVEKIT_* / COMMS_* configuration")
+    .context("LIVEKIT_* / COMMS_* configuration")?;
+    settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
+    Ok(settings)
+}
+
+/// The builder's settings: its own `CREATE_*`, `BUILDER_*`, `NEWSLETTER_*` and `CORS_*` settings
+/// and the Slack bot token social is configured with.
+pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Settings> {
+    builder::Settings::parse(builder::RawSettings {
+        eth_network: Some(config.node.eth_network.clone()),
+        matic_collections_subgraph_url: config
+            .market_upstreams
+            .matic_collections_subgraph_url
+            .clone(),
+        third_party_registry_subgraph_url: config
+            .validator
+            .third_party_registry_l2_subgraph_url
+            .clone(),
+        writes_enabled: config.create.create_writes_enabled,
+        polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
+        admin_addresses: config.create.builder_admin_addresses.clone(),
+        admin_token: config.create.catalyrst_builder_admin_token.clone(),
+        newsletter_service_url: config.create.newsletter_service_url.clone(),
+        newsletter_publication_id: config.create.newsletter_publication_id.clone(),
+        newsletter_api_key: config.create.newsletter_service_api_key.clone(),
+        warehouse_url: config.create.warehouse_url.clone(),
+        warehouse_token: config.create.warehouse_token.clone(),
+        warehouse_context_prefix: config.create.warehouse_context_prefix.clone(),
+        slack_bot_token: config.social.referral_slack_token.clone(),
+        slack_curation_channel: config.create.slack_curation_channel.clone(),
+        creators_url: config.create.creators_url.clone(),
+        builder_url: Some(config.worlds.builder_url.clone()),
+        forum_url: config.create.forum_url.clone(),
+        forum_api_key: config.create.forum_api_key.clone(),
+        forum_api_username: config.create.forum_api_username.clone(),
+        forum_category: config.create.forum_category.clone(),
+        public_url: config.node.public_url.clone(),
+        builder_server_url: config.create.builder_server_url.clone(),
+        validator_secret: config.create.wearable_validator_callback_secret.clone(),
+        cors_origin: config.create.cors_origin.clone(),
+        cors_method: config.create.cors_method.clone(),
+        unpublished_max_bytes: config.create.builder_unpublished_max_bytes,
+        unpublished_max_files: config.create.builder_unpublished_max_files,
+        video_uploads_max: config.create.builder_video_uploads_max,
+    })
+    .context("BUILDER_* / NEWSLETTER_* / CORS_* configuration")
 }
 
 /// The referral settings `social_states` passes on, including the backend
@@ -195,8 +247,153 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
 
 #[cfg(test)]
 mod tests {
-    use super::comms_settings;
+    use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn a_node_running_socials_slack_bot_starts_with_the_curation_notices_off_until_their_channel_is_set()
+     {
+        let settings = |extra: &[(&'static str, &'static str)]| {
+            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
+            vars.extend_from_slice(extra);
+            builder_settings(&Config::parse_env_for_tests(vars).unwrap())
+        };
+        let social_only = settings(&[("SLACK_BOT_TOKEN", "xoxb-example")]).unwrap();
+        assert!(social_only.slack.is_none());
+        let both = settings(&[
+            ("SLACK_BOT_TOKEN", "xoxb-example"),
+            ("SLACK_CURATION_CHANNEL", "curation"),
+        ])
+        .unwrap();
+        assert_eq!(
+            both.slack.map(|slack| slack.channel).as_deref(),
+            Some("curation")
+        );
+        let err = format!(
+            "{:#}",
+            settings(&[("SLACK_CURATION_CHANNEL", "curation")]).unwrap_err()
+        );
+        assert!(err.contains("SLACK_BOT_TOKEN"), "{err}");
+    }
+
+    #[test]
+    fn a_node_without_a_public_url_names_no_token_metadata_base() {
+        let settings = |extra: &[(&'static str, &'static str)]| {
+            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
+            vars.extend_from_slice(extra);
+            builder_settings(&Config::parse_env_for_tests(vars).unwrap())
+                .unwrap()
+                .public_url
+        };
+        assert_eq!(settings(&[]), "", "the loopback address is not this node's");
+        assert_eq!(
+            settings(&[("PUBLIC_URL", "https://api.example.org/")]),
+            "https://api.example.org"
+        );
+    }
+
+    #[test]
+    fn the_builder_works_on_the_polygon_chain_eth_network_pairs() {
+        let settings = |extra: &[(&'static str, &'static str)]| {
+            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
+            vars.extend_from_slice(extra);
+            builder_settings(&Config::parse_env_for_tests(vars).unwrap())
+        };
+        assert_eq!(
+            settings(&[]).unwrap().network,
+            crate::builder::network::POLYGON
+        );
+        assert_eq!(
+            settings(&[("ETH_NETWORK", "sepolia")]).unwrap().network,
+            crate::builder::network::AMOY
+        );
+        let err = format!("{:#}", settings(&[("ETH_NETWORK", "goerli")]).unwrap_err());
+        assert!(err.contains("ETH_NETWORK=goerli"), "{err}");
+    }
+
+    #[test]
+    fn the_builder_reads_its_networks_subgraphs_unless_a_setting_names_one() {
+        let subgraphs = |extra: &[(&'static str, &'static str)]| {
+            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
+            vars.extend_from_slice(extra);
+            let settings = builder_settings(&Config::parse_env_for_tests(vars).unwrap()).unwrap();
+            (
+                settings.default_collections_subgraph,
+                settings.default_registry_subgraph,
+            )
+        };
+        let some = |url: &str| Some(url.to_string());
+        assert_eq!(
+            subgraphs(&[]),
+            (
+                some("https://subgraph.decentraland.org/collections-matic-mainnet"),
+                some("https://subgraph.decentraland.org/tpr-matic-mainnet")
+            )
+        );
+        assert_eq!(
+            subgraphs(&[("ETH_NETWORK", "sepolia")]),
+            (
+                some("https://subgraph.decentraland.org/collections-matic-amoy"),
+                some("https://subgraph.decentraland.org/tpr-matic-amoy")
+            )
+        );
+        for value in ["https://subgraph.example/set", ""] {
+            assert_eq!(
+                subgraphs(&[
+                    ("ETH_NETWORK", "sepolia"),
+                    ("MATIC_COLLECTIONS_SUBGRAPH_URL", value),
+                    ("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL", value),
+                ]),
+                (None, None),
+                "{value:?} is set: the node's settings answer"
+            );
+        }
+    }
+
+    #[test]
+    fn durable_webhook_startup_requires_the_declared_live_reader() {
+        let config = || {
+            Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("LIVEKIT_API_KEY", "APItest"),
+                ("LIVEKIT_API_SECRET", "test-secret"),
+                ("LIVEKIT_API_HOST", "https://livekit.example.org"),
+                ("SOCIAL_WRITES_ENABLED", "true"),
+            ])
+            .unwrap()
+        };
+        for declaration in [None, Some("https://another.example.org")] {
+            let mut config = config();
+            config.social.livekit_live_participants_api_url = declaration.map(str::to_owned);
+            let error = comms_settings(&config).unwrap_err().to_string();
+            assert!(
+                error.contains("LIVEKIT_LIVE_PARTICIPANTS_API_URL"),
+                "{error}"
+            );
+            assert!(
+                error.contains("enable_psrpc_for_get_list_participants=true"),
+                "{error}"
+            );
+        }
+        let mut declared = config();
+        declared.social.livekit_live_participants_api_url =
+            Some("https://livekit.example.org/".into());
+        assert!(comms_settings(&declared).is_ok());
+        declared.social.livekit_api_host = Some("https://changed.example.org".into());
+        assert!(
+            comms_settings(&declared).is_err(),
+            "a changed API needs its own declaration"
+        );
+
+        let mut read_only = config();
+        read_only.writes.social_writes_enabled = false;
+        assert!(comms_settings(&read_only).is_ok());
+        let mut dev = config();
+        dev.social.livekit_api_key = None;
+        dev.social.livekit_api_secret = None;
+        dev.social.livekit_allow_dev_creds = true;
+        assert!(!comms_settings(&dev).unwrap().livekit.configured);
+    }
 
     #[test]
     fn dev_only_lease_entries_count_only_on_a_test_network() {

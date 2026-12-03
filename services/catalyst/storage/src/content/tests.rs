@@ -1,3 +1,8 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
+
 use super::*;
 use crate::wait_for_staging_cleanup;
 
@@ -24,7 +29,9 @@ fn strings(ids: &[&str]) -> Vec<String> {
 }
 
 #[cfg(unix)]
+#[allow(unsafe_code, reason = "reads the effective uid through libc")]
 fn running_as_root() -> bool {
+    // SAFETY: geteuid(2) takes no arguments and cannot fail.
     unsafe { libc::geteuid() == 0 }
 }
 
@@ -482,6 +489,7 @@ async fn instances_over_one_root_agree_only_when_shared() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[allow(unsafe_code, reason = "makes a FIFO through libc")]
 async fn a_fifo_at_a_content_path_is_rejected_not_awaited() {
     let (tmp, storage) = fresh("fifo").await;
     let path = resolve_file_path(storage.root(), HASH).unwrap();
@@ -491,6 +499,7 @@ async fn a_fifo_at_a_content_path_is_rejected_not_awaited() {
 
     let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(
+        // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
         unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) },
         0,
         "failed to create the test FIFO"
@@ -543,9 +552,10 @@ async fn a_destroyed_shard_is_reported_to_every_concurrent_reader() {
 async fn cancelled_store_leaves_no_staging_file() {
     let (tmp, storage) = fresh("cancel").await;
     let tasks = tokio::runtime::Handle::current().metrics();
-    assert!(
-        catalyst_shared::test_wait::until(async || tasks.num_alive_tasks() == 0).await,
-        "the startup sweep never finished"
+    assert_eq!(
+        tasks.num_alive_tasks(),
+        0,
+        "opening the store spawns nothing"
     );
     let payload = Bytes::from(vec![3u8; 64 * 1024 * 1024]);
     let mut store = Box::pin(storage.store(HASH, payload));
@@ -751,7 +761,8 @@ async fn stored_content_hash_of_absent_id_is_none() {
 /// The moderation guard: a listed hash is a miss on every read that hands
 /// out bytes or their metadata, on both halves of the projection, while the
 /// presence probes keep seeing the file; the entity-aware read refuses on
-/// the entity too; a listed id that is no CID is a miss, not an `InvalidId`.
+/// the entity too. Point reads reject malformed CIDs before moderation, even
+/// when the malformed string appears in a denylist.
 #[tokio::test]
 async fn a_withheld_hash_is_absent_to_every_byte_read_and_present_to_the_probes() {
     let (tmp, storage) = fresh("withheld").await;
@@ -819,7 +830,11 @@ async fn a_withheld_hash_is_absent_to_every_byte_read_and_present_to_the_probes(
     );
 
     storage.denylist().operator_insert("not a cid");
-    assert!(storage.retrieve("not a cid").await.unwrap().is_none());
+    assert!(matches!(
+        storage.retrieve("not a cid").await,
+        Err(StorageError::InvalidId(_))
+    ));
+    assert!(storage.open("not a cid").await.unwrap().is_none());
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
@@ -918,4 +933,525 @@ async fn touch_needs_no_write_permission_on_an_owned_blob() {
     assert!(age < std::time::Duration::from_secs(60), "{age:?}");
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn committed_moderation_controls_independent_replica_byte_reads() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let (tmp, storage) = fresh("fleet-moderation").await;
+    storage.denylist().bind_authority(reader.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"photo"))
+        .await
+        .unwrap();
+    assert!(storage.retrieve(HASH).await.unwrap().is_some());
+    let image = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash, image_id, reason, withheld_at) VALUES ($1, $2, 'rejected', timezone('UTC', now()))")
+        .bind(HASH).bind(image).execute(&writer).await.unwrap();
+    assert!(storage.retrieve(HASH).await.unwrap().is_none());
+    assert!(storage.open(HASH).await.unwrap().is_none());
+    assert!(storage.read_range(HASH, 0, 1).await.unwrap().is_none());
+    assert!(storage.file_info(HASH).await.unwrap().is_none());
+    assert!(storage.file_path(HASH).await.unwrap().is_none());
+    assert!(
+        storage.exist(HASH).await.unwrap(),
+        "moderation retains the stored bytes"
+    );
+
+    sqlx::query("INSERT INTO content.denylist(id, added_by) VALUES ($1, 'test')")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM camera_reel.withheld_blobs WHERE hash = $1")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_none(),
+        "release preserves operator denial"
+    );
+    storage
+        .denylist()
+        .set_remote("test-source", [HASH.to_owned()]);
+    sqlx::query("DELETE FROM content.denylist WHERE id = $1")
+        .bind(HASH)
+        .execute(&writer)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_none(),
+        "operator release preserves remote denial"
+    );
+    storage.denylist().set_remote("test-source", []);
+    assert!(storage.retrieve(HASH).await.unwrap().is_some());
+
+    let mut rolled_back = writer.begin().await.unwrap();
+    sqlx::query("INSERT INTO content.denylist(id, added_by) VALUES ($1, 'test')")
+        .bind(HASH)
+        .execute(&mut *rolled_back)
+        .await
+        .unwrap();
+    assert!(
+        storage.retrieve(HASH).await.unwrap().is_some(),
+        "uncommitted moderation is invisible"
+    );
+    rolled_back.rollback().await.unwrap();
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash, image_id, reason, withheld_at) VALUES ($1, $2, 'deleted', timezone('UTC', now()))")
+        .bind(HASH).bind(image).execute(&writer).await.unwrap();
+    let restarted = Storage::from_config(&tmp).await.unwrap();
+    restarted.denylist().bind_authority(reader.clone());
+    assert!(
+        restarted.retrieve(HASH).await.unwrap().is_none(),
+        "restart needs no notification replay"
+    );
+    reader.close().await;
+    assert!(
+        storage.retrieve(HASH).await.is_err(),
+        "SQL failure is never permission to read bytes"
+    );
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn moderation_reuses_the_only_checked_out_database_connection() {
+    let Some(pool) = crate::db::scratch::pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("held-connection").await;
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(OTHER, Bytes::from_static(b"held"))
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        assert!(
+            storage
+                .retrieve_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .file_info_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .file_path_on(&mut conn, OTHER)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    })
+    .await
+    .expect("internal readers must not wait for a second pool connection");
+    drop(conn);
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn moderation_budget_recovers_a_saturated_pool_and_a_dropped_locked_query() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let denylist = std::sync::Arc::new(crate::Denylist::default());
+    denylist.bind_authority(reader.clone());
+    let held = reader.acquire().await.unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        denylist.contains_authoritative("missing").await,
+        Err(sqlx::Error::PoolTimedOut)
+    ));
+    assert!(started.elapsed() < std::time::Duration::from_secs(7));
+    drop(held);
+    let mut lock = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let reading = {
+        let denylist = denylist.clone();
+        tokio::spawn(async move { denylist.contains_authoritative("missing").await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation='content.denylist'::regclass AND NOT granted)")
+                .fetch_one(&writer).await.unwrap();
+            if waiting { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    reading.abort();
+    let _ = reading.await;
+    // The lock is still held. PostgreSQL's statement budget must finish the
+    // dropped read and queued rollback, allowing this same one-slot pool back.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        sqlx::query("SELECT 1").execute(&reader),
+    )
+    .await
+    .expect("dropped moderation must not pin the pool for its default timeout")
+    .unwrap();
+    lock.rollback().await.unwrap();
+    assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    let direct_started = std::time::Instant::now();
+    for _ in 0..100 {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM content.denylist WHERE id='missing') OR EXISTS(SELECT 1 FROM camera_reel.withheld_blobs WHERE hash='missing')")
+            .fetch_one(&reader).await.unwrap();
+    }
+    let direct = direct_started.elapsed();
+    let bounded_started = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    }
+    eprintln!(
+        "local sequential authority sample: 100 direct={direct:?}; 100 transaction-bounded={:?}; existing connection pool, empty moderation tables",
+        bounded_started.elapsed()
+    );
+    reader.close().await;
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn moderation_preserves_a_borrowed_transactions_shorter_statement_budget() {
+    let Some(writer) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*writer.connect_options()).clone())
+        .await
+        .unwrap();
+    let denylist = crate::Denylist::default();
+    denylist.bind_authority(reader.clone());
+    let mut tx = reader.begin().await.unwrap();
+    sqlx::query("SET LOCAL statement_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !denylist
+            .contains_authoritative_on(&mut tx, "missing")
+            .await
+            .unwrap()
+    );
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(timeout, "100ms");
+    tx.rollback().await.unwrap();
+    let mut lock = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut tx = reader.begin().await.unwrap();
+    sqlx::query("SET LOCAL statement_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = denylist
+        .contains_authoritative_on(&mut tx, "missing")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("57014")
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(
+        sqlx::query("SELECT 1").execute(&mut *tx).await.is_err(),
+        "caller must roll back the aborted transaction"
+    );
+    tx.rollback().await.unwrap();
+    lock.rollback().await.unwrap();
+    assert!(!denylist.contains_authoritative("missing").await.unwrap());
+    reader.close().await;
+    writer.close().await;
+}
+
+/// Two stores over one root stand for two processes sharing it: both counters start at the same
+/// sequence, and only the per-instance token keeps their staging names apart.
+#[tokio::test]
+async fn stores_sharing_a_root_never_share_a_staging_path() {
+    let (tmp, a) = fresh("shared-root").await;
+    let b = Storage::from_config(&tmp).await.unwrap();
+    let path = resolve_file_path(a.root(), HASH).unwrap();
+    assert_ne!(
+        a.staging_path(&path, "content"),
+        b.staging_path(&path, "content"),
+        "the same hash at the same sequence"
+    );
+
+    let scratch = a.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    let bytes = vec![7u8; 256 * 1024];
+    tokio::fs::write(&src, &bytes).await.unwrap();
+    let mut writes: Vec<futures::future::BoxFuture<'_, Result<(), StorageError>>> = Vec::new();
+    for _ in 0..16 {
+        for store in [&a, &b] {
+            writes.push(Box::pin(store.store(HASH, Bytes::from(bytes.clone()))));
+            writes.push(Box::pin(store.store_file(HASH, &src)));
+        }
+    }
+    for result in futures::future::join_all(writes).await {
+        result.unwrap();
+    }
+    assert_eq!(a.retrieve(HASH).await.unwrap().unwrap(), bytes);
+    let leaked = wait_for_staging_cleanup(&shard_dir_of(&a, HASH)).await;
+    assert!(leaked.is_empty(), "{leaked:?}");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A staging name that is already taken belongs to another writer: neither the link nor the
+/// copy may replace it.
+#[test]
+fn link_or_copy_never_replaces_an_existing_file() {
+    let dir = std::env::temp_dir().join(format!("catalyst-link-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, dst) = (dir.join("src"), dir.join("dst"));
+    std::fs::write(&src, b"mine").unwrap();
+    std::fs::write(&dst, b"theirs").unwrap();
+    let copies = store_file_copy_fallbacks();
+
+    let error = link_or_copy(|a, b| std::fs::hard_link(a, b), &src, &dst).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"theirs");
+    assert_eq!(
+        store_file_copy_fallbacks(),
+        copies,
+        "no copy over an existing file"
+    );
+
+    // The copy a store without hard links takes: a fresh name gets the bytes, a taken one is
+    // refused and keeps its own.
+    let fresh = dir.join("fresh");
+    copy_new(&src, &fresh).unwrap();
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"mine");
+    let error = copy_new(&src, &dst).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"theirs");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_errors_a_link_cannot_overcome_fall_back_to_a_copy() {
+    let os = std::io::Error::from_raw_os_error;
+    for code in [
+        libc::EXDEV,
+        libc::EPERM,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::ENOSYS,
+        libc::EMLINK,
+        // The Linux kernel's internal ENOTSUPP, which an NFS client can leak.
+        524,
+    ] {
+        assert!(link_unsupported(&os(code)), "{code}");
+    }
+    for code in [
+        libc::EEXIST,
+        libc::ENOENT,
+        libc::EACCES,
+        libc::EIO,
+        libc::ENOSPC,
+    ] {
+        assert!(!link_unsupported(&os(code)), "{code}");
+    }
+}
+
+/// On a store without hard links (`link(2)` answers `EPERM`), `store_file` copies: the blob holds
+/// the bytes in an inode of its own, the source stays, and no staging file is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn store_file_copies_where_a_hard_link_cannot_work() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, mut storage) = fresh("copy-fallback").await;
+    storage.hard_link = |_, _| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    tokio::fs::write(&src, b"copied bytes").await.unwrap();
+    let copies = store_file_copy_fallbacks();
+
+    storage.store_file(HASH, &src).await.unwrap();
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "copied bytes"
+    );
+    let stored = storage.file_path(HASH).await.unwrap().unwrap();
+    assert_ne!(
+        std::fs::metadata(&stored).unwrap().ino(),
+        std::fs::metadata(&src).unwrap().ino(),
+        "copied, not linked"
+    );
+    assert!(store_file_copy_fallbacks() > copies);
+    assert!(src.is_file());
+    let leaked = wait_for_staging_cleanup(&shard_dir_of(&storage, HASH)).await;
+    assert!(leaked.is_empty(), "{leaked:?}");
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+fn age_to_two_hours(path: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+        .unwrap();
+}
+
+fn age_of(path: &Path) -> std::time::Duration {
+    std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap_or_default()
+}
+
+/// Storing a hash that is already present keeps the live file (same inode, so a reader holding it
+/// open is undisturbed) and makes it young again for the collector, through both writers.
+#[cfg(unix)]
+#[tokio::test]
+async fn storing_a_present_hash_keeps_the_file_and_refreshes_its_age() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, storage) = fresh("keep").await;
+    let data = Bytes::from_static(b"stored once");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+
+    age_to_two_hours(&path);
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode, "kept");
+    assert!(age_of(&path) < std::time::Duration::from_secs(60));
+
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part-0");
+    tokio::fs::write(&src, &data).await.unwrap();
+    age_to_two_hours(&path);
+    storage.store_file(HASH, &src).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode, "kept");
+    assert!(age_of(&path) < std::time::Duration::from_secs(60));
+    assert!(
+        wait_for_staging_cleanup(&shard_dir_of(&storage, HASH))
+            .await
+            .is_empty()
+    );
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A stored file of another length (a truncated copy) is replaced, not kept.
+#[tokio::test]
+async fn storing_over_a_short_file_replaces_it() {
+    let (tmp, storage) = fresh("short").await;
+    storage
+        .store(HASH, Bytes::from_static(b"trunc"))
+        .await
+        .unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"truncated no more"))
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.retrieve(HASH).await.unwrap().unwrap(),
+        "truncated no more"
+    );
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A blob removed between the probe and the refresh is not kept: the refresh fails by path and
+/// the store writes the file again.
+#[tokio::test]
+async fn a_blob_removed_after_the_probe_is_written_again() {
+    let (tmp, storage) = fresh("vanish").await;
+    let data = Bytes::from_static(b"here, then gone");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let path = storage.file_path(HASH).await.unwrap().unwrap();
+
+    assert!(storage.holds(&path, data.len() as u64).await);
+    tokio::fs::remove_file(&path).await.unwrap();
+    assert!(!refresh_stored(&path).await, "nothing left to keep");
+
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let (tmp, storage) = fresh("checked-read").await;
+    storage.denylist().bind_authority(pool.clone());
+    storage
+        .store(HASH, Bytes::from_static(b"checked"))
+        .await
+        .unwrap();
+    let checked = storage.check(HASH).await.unwrap().unwrap();
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    assert!(
+        !checked.belongs_to(storage.item_files().unwrap()),
+        "a check cannot authorize the other tree"
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        storage.denylist(),
+        storage.item_files().unwrap().denylist()
+    ));
+    assert_eq!(checked.hash(), HASH);
+    assert!(checked.open().await.unwrap().is_some());
+    assert_eq!(
+        checked.retrieve().await.unwrap().unwrap(),
+        Bytes::from_static(b"checked")
+    );
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    for invalid in ["invalid", "../secret", ""] {
+        storage.denylist().operator_insert(invalid);
+        assert!(matches!(
+            storage.retrieve(invalid).await,
+            Err(StorageError::InvalidId(_) | StorageError::PathTraversal(_))
+        ));
+        assert!(storage.check(invalid).await.is_err());
+        assert!(storage.open(invalid).await.unwrap().is_none());
+    }
+    assert_eq!(storage.denylist().authority_statement_count(), 1);
+    pool.close().await;
+    assert!(matches!(
+        storage.check(HASH).await,
+        Err(StorageError::Authority(_))
+    ));
+    tokio::fs::remove_dir_all(tmp).await.unwrap();
 }

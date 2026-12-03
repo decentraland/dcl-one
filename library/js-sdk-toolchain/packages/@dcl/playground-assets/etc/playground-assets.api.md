@@ -1459,7 +1459,9 @@ export const enum ExplorerUi {
     // (undocumented)
     EU_PLACES = 5,
     // (undocumented)
-    EU_SETTINGS = 0
+    EU_SETTINGS = 0,
+    EU_SHOP = 8,
+    EU_SHOP_NAMES = 9
 }
 
 // @public (undocumented)

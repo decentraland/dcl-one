@@ -1,4 +1,4 @@
-import {
+import type {
   IEngine,
   Transform,
   NetworkEntity,
@@ -6,9 +6,9 @@ import {
   SyncComponents,
   EngineInfo,
   CrdtMessage,
-  Entity,
-  Engine
+  Entity
 } from '../../../packages/@dcl/ecs/dist'
+import { Engine } from '../../../packages/@dcl/ecs/dist'
 import * as components from '../../../packages/@dcl/ecs/src/components'
 import { addSyncTransport } from '../../../packages/@dcl/sdk/network/message-bus-sync'
 import { CommsMessage, encodeString } from '../../../packages/@dcl/sdk/network/binary-message-bus'

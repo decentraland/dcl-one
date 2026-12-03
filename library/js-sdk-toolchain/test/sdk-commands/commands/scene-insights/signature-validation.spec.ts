@@ -1,4 +1,5 @@
-import { Authenticator, AuthIdentity } from '@dcl/crypto'
+import type { AuthIdentity } from '@dcl/crypto'
+import { Authenticator } from '@dcl/crypto'
 import type { AuthChainProvider } from '@dcl/crypto-middleware'
 import { createEphemeralIdentity } from '../../../../packages/@dcl/sdk-commands/src/commands/scene-insights/session'
 import {

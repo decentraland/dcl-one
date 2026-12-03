@@ -37,10 +37,14 @@ pub(super) async fn uploaded_body(
     )
     .bind(hash)
     .bind(uploader)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(match cid {
-        Some(cid) => state.storage.retrieve(&cid).await.ok().flatten(),
+        Some(cid) => match state.storage.retrieve_on(conn, &cid).await {
+            Ok(body) => body,
+            Err(crate::storage::StorageError::Authority(error)) => return Err(error),
+            Err(_) => None,
+        },
         None => None,
     })
 }
@@ -309,7 +313,7 @@ pub(super) async fn collect(state: &CommunitiesState) -> anyhow::Result<Value> {
         if dropped.is_empty() {
             break;
         }
-        removed += dropped.len() as i64;
+        removed += crate::casts::len_i64(dropped.len());
         let held = crate::storage::gc::referenced_among_on(
             &mut tx,
             crate::storage::gc::Pins::new(&state.storage, &[]),

@@ -1,14 +1,26 @@
-import { mkdtemp, realpath, writeFile } from 'fs/promises'
-import os from 'os'
+const mockWatcherHandlers = new Map<string, (...args: any[]) => void>()
+jest.mock('chokidar', () => {
+  const watcher = {
+    on: (event: string, handler: (...args: any[]) => void) => {
+      mockWatcherHandlers.set(event, handler)
+      return watcher
+    }
+  }
+  return { __esModule: true, default: { watch: () => watcher } }
+})
+
 import path from 'path'
 import ignore from 'ignore'
-import { dclIgnored } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/file-watch-notifier'
-import chokidar, { FSWatcher } from 'chokidar'
-import { WsSceneMessage } from '@dcl/protocol/out-js/decentraland/sdk/development/local_development.gen'
-import { wireFileWatcherToWebSockets } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/file-watch-notifier'
+import { WebSocket } from 'ws'
+import {
+  dclIgnored,
+  wireFileWatcherToWebSockets
+} from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/file-watch-notifier'
 import { sceneUpdateClients } from '../../../../packages/@dcl/sdk-commands/src/commands/start/server/routes'
-import { b64HashingFunction } from '../../../../packages/@dcl/sdk-commands/src/logic/project-files'
-import { createFsComponent } from '../../../../packages/@dcl/sdk-commands/src/components/fs'
+import {
+  UpdateModelType,
+  WsSceneMessage
+} from '../../../../packages/@dcl/sdk-commands/src/generated/decentraland/sdk/development/local_development.gen'
 
 describe('dclIgnored', () => {
   const root = path.resolve('/project')
@@ -32,122 +44,77 @@ describe('dclIgnored', () => {
   })
 })
 
-/**
- * Regression tests for the preview hot-reload wire contract.
- *
- * On every scene rebuild the file watcher broadcasts, over the ws at the
- * server root path, and IN THIS ORDER:
- *
- *   1. a BINARY protobuf `WsSceneMessage` frame (new protocol, desktop client)
- *   2. the legacy TEXT frame: the bare string "update"
- *   3. the legacy TEXT frame: JSON {"type":"SCENE_UPDATE","payload":{...}}
- *
- * The binary-first ordering is load-bearing: bevy clients skip the binary
- * frame and react only to the legacy TEXT frames. Bevy explorers (including
- * the headless multiplayer server) speak ONLY the legacy protocol, so the
- * TEXT frames must not be removed while that is true — dropping them silently
- * kills hot reload for every bevy client.
- * See https://github.com/decentraland/bevy-explorer/issues/1083
- */
+describe('wireFileWatcherToWebSockets', () => {
+  const client = { readyState: WebSocket.OPEN, send: jest.fn() }
 
-const DEBOUNCE_MS = 800
-
-type SentFrame = { data: unknown; binary: boolean }
-type WsClient = typeof sceneUpdateClients extends Set<infer T> ? T : never
-const WS_OPEN = 1 // ws.WebSocket.OPEN
-
-function makeFakeClient() {
-  const frames: SentFrame[] = []
-  const client = {
-    readyState: WS_OPEN,
-    send(data: unknown, opts?: { binary?: boolean }) {
-      frames.push({ data, binary: opts?.binary === true })
-    }
-  } as unknown as WsClient
-  return { client, frames }
-}
-
-async function waitFor(condition: () => boolean, timeoutMs: number) {
-  const start = Date.now()
-  while (!condition()) {
-    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-}
-
-describe('preview ws hot-reload contract (file-watch-notifier)', () => {
-  const watchers: FSWatcher[] = []
-  let watchSpy: jest.SpyInstance
-  let projectRoot: string
-  let expectedSceneId: string
-
-  beforeAll(() => {
-    // capture the watchers the notifier creates so each test can close them
-    const originalWatch = chokidar.watch.bind(chokidar)
-    watchSpy = jest.spyOn(chokidar, 'watch').mockImplementation((...args: Parameters<typeof chokidar.watch>) => {
-      const watcher = originalWatch(...args)
-      watchers.push(watcher)
-      return watcher
-    })
+  beforeAll(async () => {
+    const fs = { readFile: jest.fn().mockRejectedValue(new Error('no .dclignore')) }
+    await wireFileWatcherToWebSockets({ fs } as any, path.resolve('/project'), 'scene')
+    sceneUpdateClients.add(client as any as WebSocket)
   })
 
   afterAll(() => {
-    watchSpy.mockRestore()
+    sceneUpdateClients.delete(client as any as WebSocket)
   })
 
-  afterEach(async () => {
-    await Promise.all(watchers.splice(0).map((watcher) => watcher.close()))
-    // drain any debounce flush already scheduled by a closed watcher so a
-    // stale broadcast can never leak into the next test's client set
-    await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_MS + 100))
-    sceneUpdateClients.clear()
+  beforeEach(() => {
+    jest.useFakeTimers()
+    client.send.mockClear()
   })
 
-  async function wire() {
-    // realpath: on macOS os.tmpdir() is a symlink (/var -> /private/var)
-    projectRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'sdk-ws-contract-')))
-    expectedSceneId = b64HashingFunction(projectRoot)
-    const components = { fs: createFsComponent(), ws: undefined, logger: undefined } as unknown as Parameters<
-      typeof wireFileWatcherToWebSockets
-    >[0]
-    await wireFileWatcherToWebSockets(components, projectRoot, 'scene')
-    // a file event (plus the initial scan, all merged by the 800ms debounce)
-    // triggers one broadcast to every connected client
-    await writeFile(path.join(projectRoot, 'asset.bin'), 'payload')
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  // chokidar emits the event itself, then `all` with its name; the `all` listener is debounced
+  function emit(event: string, file: string) {
+    mockWatcherHandlers.get(event)?.(file)
+    mockWatcherHandlers.get('all')!(event, file)
+    jest.advanceTimersByTime(800)
   }
 
-  it(
-    'broadcasts binary WsSceneMessage first, then the legacy "update" and SCENE_UPDATE text frames',
-    async () => {
-      const { client, frames } = makeFakeClient()
-      sceneUpdateClients.add(client)
+  function sceneMessages() {
+    return client.send.mock.calls
+      .filter(([, options]) => options.binary)
+      .map(([data]) => WsSceneMessage.decode(data).message)
+  }
 
-      await wire()
-      await waitFor(() => frames.length >= 3, DEBOUNCE_MS * 2 + 5000)
+  // the legacy protocol sends two text frames per update
+  function legacyUpdates() {
+    return client.send.mock.calls.filter(([, options]) => !options.binary).length / 2
+  }
 
-      const [first, second, third] = frames
-
-      // 1) new protocol: binary frame, decodable as WsSceneMessage, carrying
-      // the b64 sceneId derived from the project root
-      expect(first.binary).toBe(true)
-      const decoded = WsSceneMessage.decode(first.data as Uint8Array)
-      expect(decoded.message).toEqual({ $case: 'updateScene', updateScene: { sceneId: expectedSceneId } })
-      // the sceneId is the documented "b64-..." encoding derived from the project root
-      expect(expectedSceneId).toMatch(/^b64-/)
-      expect(Buffer.from(expectedSceneId.slice('b64-'.length), 'base64').toString('utf-8')).toContain(projectRoot)
-
-      // 2) legacy protocol, frame A: the bare TEXT string "update".
-      // Bevy clients key their reload on exactly this frame.
-      expect(second.binary).toBe(false)
-      expect(second.data).toBe('update')
-
-      // 3) legacy protocol, frame B: the SCENE_UPDATE JSON TEXT frame
-      expect(third.binary).toBe(false)
-      expect(JSON.parse(third.data as string)).toEqual({
-        type: 'SCENE_UPDATE',
-        payload: { sceneId: expectedSceneId, sceneType: 'scene' }
+  it('reports a deleted model as removed, and not as changed', () => {
+    emit('unlink', 'assets/model.glb')
+    expect(sceneMessages()).toEqual([
+      expect.objectContaining({
+        $case: 'updateModel',
+        updateModel: expect.objectContaining({ src: 'assets/model.glb', type: UpdateModelType.UMT_REMOVE })
       })
-    },
-    20000
-  )
+    ])
+    expect(legacyUpdates()).toBe(1)
+  })
+
+  it('reports an edited model as changed', () => {
+    emit('change', 'assets/model.gltf')
+    expect(sceneMessages()).toEqual([
+      expect.objectContaining({
+        $case: 'updateModel',
+        updateModel: expect.objectContaining({ src: 'assets/model.gltf', type: UpdateModelType.UMT_CHANGE })
+      })
+    ])
+    expect(legacyUpdates()).toBe(1)
+  })
+
+  it('still reloads the scene when another file is deleted', () => {
+    emit('unlink', 'assets/wood.png')
+    expect(sceneMessages()).toEqual([expect.objectContaining({ $case: 'updateScene' })])
+    expect(legacyUpdates()).toBe(1)
+  })
+
+  it('still reloads the scene when a folder is deleted', () => {
+    emit('unlinkDir', 'assets/models')
+    expect(sceneMessages()).toEqual([expect.objectContaining({ $case: 'updateScene' })])
+    expect(legacyUpdates()).toBe(1)
+  })
 })

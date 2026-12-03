@@ -47,6 +47,14 @@ use crate::jobs::JobContext;
 
 use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, RpcLog, hex_to_i64};
 use crate::chain_index::rpc::{Rpc, RpcError};
+use crate::shared::casts::{RowCount, len_i64, saturating_i64};
+
+/// A block height as its `bigint` column, saturated. Heights read from the
+/// chain are at most the head, which a pass checks against the `i64` range;
+/// only a `LAND_AUTHZ_REPLAY_FROM_BLOCK` past it can saturate.
+fn row_block(n: u64) -> i64 {
+    saturating_i64(n)
+}
 
 impl From<RpcError> for IndexError {
     fn from(error: RpcError) -> Self {
@@ -55,6 +63,7 @@ impl From<RpcError> for IndexError {
             RpcError::Budget { upper, requests } => Self::Budget { upper, requests },
             RpcError::Transport(message) => Self::Transport(message),
             RpcError::Rpc(message) | RpcError::Malformed(message) => Self::Rpc(message),
+            RpcError::BlockUnavailable(_) => Self::Rpc(error.to_string()),
             RpcError::Provider(error) => Self::Transport(error.to_string()),
         }
     }
@@ -93,6 +102,10 @@ pub enum IndexError {
     Rpc(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode a log at block {block} index {index}: {source}")]
     Decode {
         block: i64,
@@ -192,8 +205,8 @@ pub fn decode_logs(logs: &[RpcLog]) -> Result<Vec<AuthzEvent>, IndexError> {
         let block = hex_to_i64(&log.block_number)
             .ok_or_else(|| IndexError::Rpc(format!("bad blockNumber {}", log.block_number)))?;
         let index = hex_to_i64(&log.log_index)
-            .ok_or_else(|| IndexError::Rpc(format!("bad logIndex {}", log.log_index)))?
-            as i32;
+            .and_then(|i| i32::try_from(i).ok())
+            .ok_or_else(|| IndexError::Rpc(format!("bad logIndex {}", log.log_index)))?;
         let time = log
             .block_timestamp
             .as_deref()
@@ -245,13 +258,17 @@ fn tx_hash_of(log: &RpcLog) -> Option<String> {
 pub fn decode_estate_data_logs(logs: &[RpcLog], estate_registry: &str) -> Vec<EstateDataEvent> {
     logs.iter()
         .filter_map(|log| {
+            let Ok(index) = i32::try_from(hex_to_i64(&log.log_index)?) else {
+                tracing::warn!(index = %log.log_index, "land-authz: skipped a data document with an out-of-range log index");
+                return None;
+            };
             decode_estate_data(
                 estate_registry,
                 &log.address,
                 &log.topics,
                 &log.data,
                 hex_to_i64(&log.block_number)?,
-                hex_to_i64(&log.log_index)? as i32,
+                index,
             )
         })
         .collect()
@@ -294,7 +311,7 @@ pub async fn insert_estate_data(
         .bind(&descriptions)
         .execute(&mut *conn)
         .await?
-        .rows_affected() as usize;
+        .rows_usize();
     }
     Ok(written)
 }
@@ -307,7 +324,7 @@ fn timestamp_header(block: &Value, expected: u64) -> Option<BlockHeader> {
     let number = block["number"]
         .as_str()
         .and_then(hex_to_i64)
-        .filter(|n| *n >= 0)? as u64;
+        .and_then(|n| u64::try_from(n).ok())?;
     if number != expected {
         return None;
     }
@@ -348,8 +365,7 @@ async fn fill_missing_timestamps(
         })
         .map(|log| {
             hex_to_i64(&log.block_number)
-                .filter(|n| *n >= 0)
-                .map(|n| n as u64)
+                .and_then(|n| u64::try_from(n).ok())
                 .ok_or_else(|| IndexError::Rpc("invalid block number for timestamp lookup".into()))
         })
         .collect::<Result<_, _>>()?;
@@ -367,7 +383,10 @@ async fn fill_missing_timestamps(
         .copied()
         .find(|number| !headers.contains_key(number));
     for log in logs {
-        if let Some(header) = hex_to_i64(&log.block_number).and_then(|n| headers.get(&(n as u64))) {
+        if let Some(header) = hex_to_i64(&log.block_number)
+            .and_then(|n| u64::try_from(n).ok())
+            .and_then(|n| headers.get(&n))
+        {
             if !log
                 .block_hash
                 .as_deref()
@@ -410,7 +429,7 @@ async fn repair_timestamps(
     let start = *requests;
     loop {
         let blocks: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT block_number FROM land_authz.authz_event WHERE block_time <= 0 AND token_address IN ($1, $2) ORDER BY block_number LIMIT $3")
-            .bind(&settings.land_registry).bind(&settings.estate_registry).bind(HEADER_BATCH as i64).fetch_all(pool).await?;
+            .bind(&settings.land_registry).bind(&settings.estate_registry).bind(len_i64(HEADER_BATCH)).fetch_all(pool).await?;
         if blocks.is_empty() {
             sqlx::query("UPDATE land_authz.index_cursor SET history_timestamps_ready = true WHERE network = $1 AND land_registry = $2 AND estate_registry = $3")
                 .bind(&settings.network).bind(&settings.land_registry).bind(&settings.estate_registry).execute(pool).await?;
@@ -436,15 +455,10 @@ async fn repair_timestamps(
         if headers.is_empty() {
             return Ok(());
         }
-        let repaired: Vec<i64> = numbers
+        let (repaired, times): (Vec<i64>, Vec<i64>) = numbers
             .iter()
-            .filter(|n| headers.contains_key(n))
-            .map(|n| *n as i64)
-            .collect();
-        let times: Vec<i64> = repaired
-            .iter()
-            .map(|n| headers[&(*n as u64)].timestamp)
-            .collect();
+            .filter_map(|n| headers.get(n).map(|h| (row_block(*n), h.timestamp)))
+            .unzip();
         // One statement: the log's rewrite count moves with the times it
         // rewrote, so a reader comparing it sees the change (`rewrites`).
         sqlx::query("WITH fixed AS (UPDATE land_authz.authz_event e SET block_time = b.time FROM unnest($1::bigint[], $2::bigint[]) b(number, time) WHERE e.block_number = b.number AND e.block_time <= 0 AND e.token_address IN ($3, $4) RETURNING 1) \
@@ -511,12 +525,14 @@ async fn repair_transfer_parties(
         }
         let first = u64::try_from(first)
             .map_err(|_| IndexError::Rpc("negative historical block".into()))?;
+        let ceiling_block = u64::try_from(ceiling)
+            .map_err(|_| IndexError::Rpc("negative checkpoint block".into()))?;
         let upper = first
             .saturating_add(TRANSFER_REPAIR_WINDOW - 1)
-            .min(ceiling as u64);
+            .min(ceiling_block);
         let same = |header: &BlockHeader| header.hash.eq_ignore_ascii_case(&checkpoint);
         *requests += 1;
-        if !same(&rpc.block_header(ceiling as u64).await?) {
+        if !same(&rpc.block_header(ceiling_block).await?) {
             return Err(IndexError::Rpc(format!(
                 "checkpoint block {ceiling} changed; the transfer repair waits for the cursor check"
             )));
@@ -539,24 +555,24 @@ async fn repair_transfer_parties(
             Err(error) => return Err(error.into()),
         };
         *requests += used + 1;
-        if !same(&rpc.block_header(ceiling as u64).await?) {
+        if !same(&rpc.block_header(ceiling_block).await?) {
             return Err(IndexError::Rpc(format!(
                 "checkpoint block {ceiling} changed while blocks {first}..={reached} were read"
             )));
         }
         let mut read = Columns::default();
         for log in &logs {
-            let (Some(block), Some(index)) =
-                (hex_to_i64(&log.block_number), hex_to_i64(&log.log_index))
-            else {
+            let (Some(block), Some(index)) = (
+                hex_to_i64(&log.block_number),
+                hex_to_i64(&log.log_index).and_then(|i| i32::try_from(i).ok()),
+            ) else {
                 continue;
             };
-            let Ok(ev) = decode_log(&log.address, &log.topics, &log.data, block, index as i32, 0)
-            else {
+            let Ok(ev) = decode_log(&log.address, &log.topics, &log.data, block, index, 0) else {
                 continue;
             };
             read.blocks.push(block);
-            read.indexes.push(index as i32);
+            read.indexes.push(index);
             read.addrs.push(ev.token_address);
             read.token_ids.push(ev.token_id);
             read.accounts.push(ev.account);
@@ -588,8 +604,8 @@ async fn repair_transfer_parties(
              WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL) \
                AND block_number BETWEEN $1 AND $2 ORDER BY block_number, log_index LIMIT 1",
         )
-        .bind(first as i64)
-        .bind(reached as i64)
+        .bind(row_block(first))
+        .bind(row_block(reached))
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((block, index)) = unfilled {
@@ -678,7 +694,7 @@ pub async fn insert_events(
         .bind(&c.hashes)
         .execute(&mut *conn)
         .await?;
-        written += result.rows_affected() as usize;
+        written += result.rows_usize();
     }
     Ok(written)
 }
@@ -809,7 +825,7 @@ pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor,
         .bind(&settings.network)
         .bind(&settings.land_registry)
         .bind(&settings.estate_registry)
-        .bind(settings.start_block as i64 - 1)
+        .bind(row_block(settings.start_block) - 1)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -839,21 +855,28 @@ pub async fn ensure_cursor(pool: &PgPool, settings: &Settings) -> Result<Cursor,
 /// hash was `hash` when its logs were read (`None`: not known; the next pass
 /// records the chain's). A cursor rebound to other registries meanwhile is
 /// not this pass's: no row matches, and the range's transaction rolls back.
+/// The same holds for a cursor that no longer stands at `previous`, the block
+/// the range was read on top of: a rewind for a replay or a reorg, or another
+/// pass's advance, moved it, and committing this range would skip the replay
+/// or leave a gap. `None` moves the cursor wherever it stands.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     settings: &Settings,
+    previous: Option<i64>,
     block: i64,
     hash: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE land_authz.index_cursor SET last_block = $2, last_block_hash = $5, updated_at = timezone('UTC', now()) \
-         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4",
+         WHERE network = $1 AND land_registry = $3 AND estate_registry = $4 \
+           AND ($6::bigint IS NULL OR last_block = $6)",
     )
     .bind(&settings.network)
     .bind(block)
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
     .bind(hash)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -914,7 +937,7 @@ async fn rewind_for_replay(
     settings: &Settings,
     from: u64,
 ) -> Result<ReplayStart, sqlx::Error> {
-    let before = from as i64 - 1;
+    let before = row_block(from) - 1;
     let full = from <= settings.start_block;
     let mut tx = pool.begin().await?;
     let previous: Option<(String, String)> = sqlx::query_as(
@@ -1086,8 +1109,8 @@ pub(crate) fn shared_database(network: &str, other: &str) -> anyhow::Error {
 /// `last_block` is the block the fold covered and whose history was
 /// replayed in full. A failed or interrupted fold leaves the previous marker
 /// (or none) behind.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     settings: &Settings,
     head: u64,
 ) -> Result<bool, sqlx::Error> {
@@ -1097,7 +1120,7 @@ pub async fn mark_folded(
            AND land_registry = $3 AND estate_registry = $4",
     )
     .bind(&settings.network)
-    .bind(head as i64)
+    .bind(row_block(head))
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
     .execute(pool)
@@ -1352,6 +1375,15 @@ pub(crate) async fn fold_in_tx(
     if bound.is_none() {
         return Err(sqlx::Error::RowNotFound);
     }
+    // One fold of a network at a time. Two could only meet when a pass left
+    // running by a lost lease overlaps its successor's, and both would write
+    // the same rights rows from different reads of the log. The wait is under
+    // the pool's statement timeout; a fold that cannot start fails its pass,
+    // which retries.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
+        .bind(&settings.network)
+        .execute(&mut **tx)
+        .await?;
     // A job, not a request: the pool's 60 s statement_timeout is for the
     // routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
@@ -1436,7 +1468,7 @@ pub async fn sync_range(
     .bind(&state.settings.network)
     .bind(&state.settings.land_registry)
     .bind(&state.settings.estate_registry)
-    .bind(from as i64 - 1)
+    .bind(row_block(from) - 1)
     .fetch_optional(&state.pool)
     .await?
     .flatten();
@@ -1459,8 +1491,8 @@ pub async fn sync_range(
         // unresolved timestamp does; the next pass retries the range.
         let before = match rpc.block_header(upper).await {
             Ok(header) => header,
-            Err(RpcError::Rpc(message)) => {
-                tracing::warn!(network = %network, block = upper, %message, "land-authz: range header unavailable; retrying next pass");
+            Err(error @ (RpcError::Rpc(_) | RpcError::BlockUnavailable(_))) => {
+                tracing::warn!(network = %network, block = upper, %error, "land-authz: range header unavailable; retrying next pass");
                 outcome.paused = true;
                 return Ok(());
             }
@@ -1517,7 +1549,8 @@ pub async fn sync_range(
             .collect();
         let needs_headers = !missing.is_empty();
         if let Some(first_uncovered) = missing.into_iter().nth(HEADER_BATCH) {
-            reached = (first_uncovered - 1) as u64;
+            reached = u64::try_from(first_uncovered - 1)
+                .map_err(|_| IndexError::Rpc(format!("bad blockNumber {first_uncovered}")))?;
             logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n < first_uncovered));
         }
         outcome.requests += used;
@@ -1541,7 +1574,9 @@ pub async fn sync_range(
                 outcome.paused = true;
                 return Ok(());
             }
-            logs.retain(|log| hex_to_i64(&log.block_number).is_some_and(|n| n < unresolved as i64));
+            logs.retain(|log| {
+                hex_to_i64(&log.block_number).is_some_and(|n| n < row_block(unresolved))
+            });
         }
         let events = decode_logs(&logs)?;
         let documents = decode_estate_data_logs(&logs, &state.settings.estate_registry);
@@ -1562,7 +1597,7 @@ pub async fn sync_range(
         }
         let header = reached_header.unwrap_or(after);
         if logs.iter().any(|log| {
-            hex_to_i64(&log.block_number) == Some(reached as i64)
+            hex_to_i64(&log.block_number) == Some(row_block(reached))
                 && log
                     .block_hash
                     .as_deref()
@@ -1572,13 +1607,26 @@ pub async fn sync_range(
                 "block {reached} changed while its logs were read"
             )));
         }
+        let reached_row = row_block(reached);
         let mut tx = state.pool.begin().await?;
         let written = insert_events(&mut tx, &events).await?;
         insert_estate_data(&mut tx, &documents).await?;
-        set_cursor(&mut tx, &state.settings, reached as i64, Some(&header.hash)).await?;
+        set_cursor(
+            &mut tx,
+            &state.settings,
+            Some(row_block(next) - 1),
+            reached_row,
+            Some(&header.hash),
+        )
+        .await?;
+        // Last before the commit: a pass whose lease another process took
+        // commits nothing ([`crate::jobs::Fence::check`]).
+        if let Some(ctx) = ctx {
+            ctx.check_fence(&mut tx).await?;
+        }
         tx.commit().await?;
         outcome.events_written += written;
-        outcome.indexed_to = reached as i64;
+        outcome.indexed_to = reached_row;
         tracing::info!(network = %network, from = next, to = reached, logs = logs.len(), written, "land-authz: indexed range");
         if let Some(ctx) = ctx {
             ctx.progress(format!(
@@ -1610,9 +1658,11 @@ async fn check_cursor_block(
     last_block: i64,
 ) -> Result<Option<i64>, IndexError> {
     let settings = &state.settings;
-    if last_block < settings.start_block as i64 {
+    if last_block < row_block(settings.start_block) {
         return Ok(None);
     }
+    // At or past the start block, so non-negative.
+    let last_height = last_block.unsigned_abs();
     let Some((stored, checkpoint_block, checkpoint_hash)): Option<(
         Option<String>,
         Option<i64>,
@@ -1631,7 +1681,7 @@ async fn check_cursor_block(
         // Moved or rebound since it was read: the next pass checks it.
         return Ok(None);
     };
-    let header = rpc.block_header(last_block as u64).await?;
+    let header = rpc.block_header(last_height).await?;
     match stored {
         None => {
             sqlx::query(
@@ -1649,12 +1699,13 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) if stored.eq_ignore_ascii_case(&header.hash) => {
-            let depth = CHECKPOINT_DEPTH_BLOCKS as i64;
+            let depth = row_block(CHECKPOINT_DEPTH_BLOCKS);
             let candidate = last_block - depth;
             let stale = checkpoint_block.is_none_or(|block| last_block - block >= 2 * depth);
-            if stale && candidate >= settings.start_block as i64 {
-                let checkpoint = rpc.block_header(candidate as u64).await?;
-                let again = rpc.block_header(last_block as u64).await?;
+            if stale && candidate >= row_block(settings.start_block) {
+                // At or past the start block, so non-negative.
+                let checkpoint = rpc.block_header(candidate.unsigned_abs()).await?;
+                let again = rpc.block_header(last_height).await?;
                 if again.hash.eq_ignore_ascii_case(&stored) {
                     sqlx::query(
                         "UPDATE land_authz.index_cursor SET checkpoint_block = $5, checkpoint_hash = $6 \
@@ -1675,12 +1726,12 @@ async fn check_cursor_block(
             Ok(None)
         }
         Some(stored) => {
-            let mut to = (settings.start_block as i64 - 1, None);
+            let mut to = (row_block(settings.start_block) - 1, None);
             if let (Some(block), Some(hash)) = (checkpoint_block, checkpoint_hash)
                 && block < last_block
-                && block >= settings.start_block as i64
+                && block >= row_block(settings.start_block)
                 && rpc
-                    .block_header(block as u64)
+                    .block_header(block.unsigned_abs())
                     .await?
                     .hash
                     .eq_ignore_ascii_case(&hash)
@@ -1882,6 +1933,10 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         });
     }
     let head = rpc.head_block().await.context("eth_blockNumber")?;
+    // Every height the pass handles is at most the head ([`row_block`]).
+    if i64::try_from(head).is_err() {
+        bail!("eth_blockNumber {head} is past the bigint range");
+    }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
     let mut outcome = PassOutcome {
@@ -1889,7 +1944,8 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         indexed_to: row.last_block,
         ..Default::default()
     };
-    let from = (row.last_block + 1) as u64;
+    let from = u64::try_from(row.last_block + 1)
+        .with_context(|| format!("cursor block {} is below the start", row.last_block))?;
     if from <= target {
         sync_range(
             state,
@@ -1907,9 +1963,15 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         }
     }
     let since = row.folded_block;
-    let counts = fold(pool, settings, since)
-        .await
-        .context("folding the log")?;
+    let counts = async {
+        let mut tx = pool.begin().await?;
+        let counts = fold_in_tx(&mut tx, settings, since).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(counts)
+    }
+    .await
+    .context("folding the log")?;
     outcome.folded = Some(counts);
     let latest = rpc
         .head_block()
@@ -1927,9 +1989,17 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         ));
         return Ok(outcome);
     }
-    outcome.published = mark_folded(pool, settings, target)
-        .await
-        .context("publishing the fold")?;
+    // The publication commits under the fence too: a pass that lost its
+    // lease does not publish LAND rights on its own reading.
+    outcome.published = async {
+        let mut tx = pool.begin().await?;
+        let published = mark_folded(&mut *tx, settings, target).await?;
+        ctx.check_fence(&mut tx).await?;
+        tx.commit().await?;
+        Ok::<_, IndexError>(published)
+    }
+    .await
+    .context("publishing the fold")?;
     if !outcome.published {
         tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or no full replay recorded)");
     }

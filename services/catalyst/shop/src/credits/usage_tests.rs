@@ -8,6 +8,14 @@
 //! over a ready and a stale index and the reconciler's CreditUsed pass. The
 //! old test's `sql_capture` lock count is not carried (no capture hook).
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -1028,6 +1036,128 @@ async fn a_used_credit_above_half_the_balance_debits_once_in_one_pass() {
         "the second pass debits nothing"
     );
     assert_eq!(credit_used_spends(&pool, &pledge).await, 1);
+    db.drop().await;
+}
+
+/// A job context under a lease another process has since claimed: what a
+/// pass still running after its lease moved holds.
+pub(super) async fn superseded_ctx(
+    pool: &PgPool,
+    name: &'static str,
+) -> (crate::jobs::Jobs, crate::jobs::JobContext) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let jobs = crate::jobs::Jobs::with_leases(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.spawn_leased(name, move |ctx: crate::jobs::JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.expect("the leased body ran");
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, ctx)
+}
+
+/// A pass still running after another process took its lease commits no
+/// window, settles no usage and publishes no fold, and a window read on top
+/// of a block the cursor left is refused.
+#[tokio::test]
+async fn a_stale_usage_pass_commits_no_window() {
+    let Some(db) = OwnDatabase::create("usage_stale").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let wallet = scratch_wallet();
+    seed_wallet(&pool, &wallet.address, "0", "100").await;
+    let pledge = salt();
+    let later = super::store::now() + chrono::Duration::minutes(10);
+    authorization(&pool, &pledge, &wallet.address, 600, "authorized", later).await;
+    let index = one_used_credit_index(&pool, &wallet.address, &pledge).await;
+    let cursor = async || -> Option<(String, i64)> {
+        sqlx::query_as(
+            "SELECT contract, last_block FROM credits.usage_index_cursor WHERE chain_id = 137",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+
+    let (jobs, stale) = superseded_ctx(&pool, "credits-usage-index").await;
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    let (contract, standing) = cursor().await.expect("the pass created its cursor");
+    assert!(standing < 1_500, "no window was committed: {standing}");
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
+
+    // A window read on top of another block than the cursor's.
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        super::usage::set_cursor(&mut conn, 137, &contract, standing + 7, standing + 9).await,
+        Err(sqlx::Error::RowNotFound)
+    ));
+    drop(conn);
+    assert_eq!(cursor().await, Some((contract, standing)));
+
+    // The log is indexed but not settled (the operator plane's writes held):
+    // the cursor stands at the target with an unsettled usage behind it.
+    let out = index.run_pass(None, false).await.unwrap();
+    assert!(!out.published && out.consumed == 0, "{out:?}");
+    let (_, caught_up) = cursor().await.unwrap();
+    assert!(
+        caught_up >= 1_500,
+        "the log's block is indexed: {caught_up}"
+    );
+
+    // A stale pass with nothing to index goes straight to the fold: it
+    // settles nothing and publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    assert_eq!(auth_status(&pool, &pledge).await, "authorized");
+    assert_eq!(credit_used_spends(&pool, &pledge).await, 0);
+    assert!(balance_is(&pool, &wallet.address, "100").await);
+    let folded: Option<i64> = sqlx::query_scalar(
+        "SELECT folded_block FROM credits.usage_index_cursor WHERE chain_id = 137",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(folded, None, "nothing was published");
+
+    let out = index.run_pass(None, true).await.unwrap();
+    assert!(out.published && out.consumed == 1, "{out:?}");
+    assert_eq!(auth_status(&pool, &pledge).await, "consumed");
+
+    // With every log settled, the stale pass still publishes nothing.
+    let refused = format!(
+        "{:#}",
+        index.run_pass(Some(&stale), true).await.unwrap_err()
+    );
+    assert!(refused.contains("was taken again"), "{refused}");
+    jobs.shutdown(std::time::Duration::from_secs(5)).await;
     db.drop().await;
 }
 

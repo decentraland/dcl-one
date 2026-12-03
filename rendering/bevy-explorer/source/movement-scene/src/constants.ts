@@ -26,15 +26,12 @@ export const EXTERNAL_ENV_DRAG = 1.5;
 export const EXTERNAL_GROUND_FRICTION = 4;
 export const MAX_EXTERNAL_SPEED = 50;
 export const MAX_TICK_TIME = 0.25; // s, longest tick the model integrates
-// While the vertical speed of pushes and gravity points up, it fades with VERTICAL_DAMP_TIME (s) and slows by
-// VERTICAL_STOP_DECEL (m/s^2) on top of gravity. A fall is not damped.
-export const VERTICAL_DAMP_TIME = 0.75;
-export const VERTICAL_STOP_DECEL = 5;
+// While the vertical speed of pushes and gravity points up, it fades with VERTICAL_DAMP_TIME (s). Outside the glide a fall is not damped.
+export const VERTICAL_DAMP_TIME = 0.55;
 
-// Hard cap on total velocity magnitude — applied after external velocity is
-// added each frame, so runaway accumulation from repeated external impulses
-// can't produce absurd speeds.
-export const MAX_SPEED = 30;
+// m/s, cap on the speed sent each frame, the player's own and pushes together. It is the only
+// limit on a fall: a free fall reaches it after 5 s.
+export const MAX_SPEED = 50;
 
 // Apex (m) of a jump released at once, standing and at full sprint speed. AvatarLocomotionSettings overrides both.
 export const JUMP_HEIGHT = 1;
@@ -54,8 +51,9 @@ export const AIR_JUMP_COOLDOWN = 0.32; // s from the previous jump's press befor
 export const AIR_JUMP_HOVER_TIME = 0.2; // s the height is held from the end of the press step to the launch step
 export const AIR_JUMP_HOVER_SPEED = 0; // m/s
 export const AIR_JUMP_IMPULSE = 8; // m/s, the least horizontal speed of an air jump's launch
-export const GLIDE_FALL_SPEED = 1; // max fall speed while gliding (m/s)
-export const GLIDE_DAMP_TIME = 0.1; // s, time constant of the glider's drag on the vertical speed of scene pushes
+// m/s, the glide's sink speed: the glider fades the vertical speed, pushes included, with time constant sink / g
+// (src/vertical.ts, glideMove)
+export const GLIDE_FALL_SPEED = 1;
 export const GLIDE_HORIZONTAL_SPEED = 6; // horizontal speed limit while gliding (m/s)
 export const GLIDE_MIN_GROUND_DISTANCE = 0.12; // m above the ground that the glider needs to open and to stay open
 export const JUMP_TO_GLIDE_TIME = 0.52; // s from the latest jump's press before the glider can open
@@ -70,8 +68,9 @@ export const GLIDE_TILT_FULL_ANGLE = 20; // orientation delta (degrees) at which
 export const LANDING_STUN_DROP = 8; // m
 export const LANDING_STUN_TIME = 0.76; // s from the landing step
 
-export const TURN_MAX_DEGREES_SEC = 1040; // max degrees to turn (set to inf for TURN_FULL_TIME to apply)
-export const TURN_FULL_TIME = 0.1; // time to turn fully towards target
+// The facing takes TURN_SHARE of its remaining turn toward the heading every TURN_STEP (src/turn.ts)
+export const TURN_SHARE = 1 / 6;
+export const TURN_STEP = 1 / 60; // s
 
 export const GROUNDED_HEIGHT = 0.05; // distance from surface at which player is considered "grounded"
 // Steepest walkable slope in degrees (can jump, will not slide). The half degree absorbs single-precision normals, so
