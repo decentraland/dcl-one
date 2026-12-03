@@ -48,7 +48,11 @@ export function ChristmasBanner() {
           <path d="m71 83-19 23q8-5 14 1t13-1q7-5 13 1t13-1q7-5 13 1t10-1l-19-23q-19 11-38 0z" />
           <path d="m61 118-17 21q8-5 15 1t15-1q8-5 16 1t16-1q8-5 15 1t15-1l-17-21q-29 13-58 0z" />
         </g>
-        <path d="m90 10 5 13 14 1-11 9 4 14-12-8-12 8 4-14-11-9 14-1z" className={styles.gold} />
+        <path
+          d="m90 10 5 13 14 1-11 9 4 14-12-8-12 8 4-14-11-9 14-1z"
+          transform="translate(90 30) scale(1.2) translate(-90 -30)"
+          className={styles.gold}
+        />
         <path d="M68 78q22 17 44 0M56 113q34 22 68 0" className={styles.garland} />
         <g className={styles.ornaments}>
           <circle cx="83" cy="65" r="5" />
