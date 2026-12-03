@@ -308,6 +308,17 @@ function writeMovement() {
 }
 
 
+// Caps the horizontal speed and the vertical speed apart at MAX_SPEED, as the engine caps them, so the vertical model's
+// limited fall (vertical.ts) goes out in full whatever the sideways speed.
+export function capSpeed(v: Vector3.MutableVector3) {
+  const across = Math.hypot(v.x, v.z);
+  if (across > MAX_SPEED) {
+    v.x *= MAX_SPEED / across;
+    v.z *= MAX_SPEED / across;
+  }
+  v.y = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, v.y));
+}
+
 function applyMovement() {
   updateVerticalVelocity();
   updateHorizontalVelocity();
@@ -336,10 +347,7 @@ function applyMovement() {
   // Scene pushes are already in the velocity of the horizontal and vertical models.
 
   // The speed cap applies to movement, not to the ground snap's speed down.
-  const speed = Vector3.length(velocity);
-  if (speed > MAX_SPEED) {
-    Vector3.scaleToRef(velocity, MAX_SPEED / speed, velocity);
-  }
+  capSpeed(velocity);
   velocity.y -= ground.snap;
 
   if (Vector3.length(velocity) < 0.01 || Number.isNaN(Vector3.length(velocity))) {

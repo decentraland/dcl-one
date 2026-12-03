@@ -350,11 +350,13 @@ function glideMove(s: VState, noGravity: boolean, h: number): number {
 // The player's own vertical move over one step, in closed form. The step splits where the acceleration changes (the
 // apex, the end of the held window, the fall reaching its limit), so the height does not depend on the step length. The
 // fall stops speeding up where it and the pushes together fall at MAX_SPEED, the most the reply sends, so the model
-// falls as far as the avatar; gravity that a push balances is not part of that fall.
+// falls as far as the avatar; gravity that a push balances is not part of that fall. That push's speed rises at s.va
+// over the step (vstep), so the limit on the player's own speed moves down at s.va, and at the limit the fall holds
+// MAX_SPEED at any step length.
 // Updates s.vy and returns the height moved.
 function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number): number {
   const holdEnd = heldUntil(s, pressed);
-  const floor = -MAX_SPEED - s.ve;
+  const r = s.va;
   let dy = 0, t = 0;
   for (let k = 0; k < 6 && t < h - 1e-12; k++) {
     const held = t0 + t < holdEnd - 1e-12;
@@ -373,10 +375,13 @@ function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h:
       }
     } else if (!noGravity) {
       const a = G * scale;
-      const reach = Math.max(0, (s.vy - floor) / a);
+      // the limit at the start of the segment; the fall closes on it at a - r, and never while a <= r
+      const floor = -MAX_SPEED - s.ve - r * t;
+      const reach = a > r ? Math.max(0, (s.vy - floor) / (a - r)) : Infinity;
       if (reach < seg) {
-        dy += (s.vy - 0.5 * a * reach) * reach + floor * (seg - reach);
-        s.vy = floor;
+        const rest = seg - reach;
+        dy += (s.vy - 0.5 * a * reach) * reach + (floor - r * reach - 0.5 * r * rest) * rest;
+        s.vy = floor - r * seg;
       } else {
         dy += (s.vy - 0.5 * a * seg) * seg;
         s.vy -= a * seg;
