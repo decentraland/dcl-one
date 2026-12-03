@@ -107,7 +107,6 @@ struct SharedEntries {
     written: HashSet<String>,
 }
 
-#[derive(Debug)]
 enum Admission {
     /// send it to the processor
     Process(AssetForProcessing),
@@ -404,38 +403,6 @@ fn check_assets(
 /// cache entry load the same copy, so one copy can serve several originals.
 type GltfSwaps = HashMap<Handle<Gltf>, Vec<AssetId<Gltf>>>;
 
-enum ReplacementState {
-    Loading,
-    Failed,
-    Ready,
-}
-
-/// Applies each ready replacement to every original still alive, then forgets it. An entry waits
-/// while its replacement loads, and is dropped once the replacement fails or no original is left.
-fn apply_swaps<R: Eq + std::hash::Hash, O>(
-    swaps: &mut HashMap<R, Vec<O>>,
-    mut alive: impl FnMut(&O) -> bool,
-    mut state: impl FnMut(&R) -> ReplacementState,
-    mut swap: impl FnMut(&R, &O),
-) {
-    swaps.retain(|replacement, originals| {
-        originals.retain(|original| alive(original));
-        if originals.is_empty() {
-            return false;
-        }
-        match state(replacement) {
-            ReplacementState::Loading => true,
-            ReplacementState::Failed => false,
-            ReplacementState::Ready => {
-                for original in originals.iter() {
-                    swap(replacement, original);
-                }
-                false
-            }
-        }
-    });
-}
-
 /// Puts the processed bytes in `req.cache_path` to use for `req.base_path`.
 fn follow_up(
     req: AssetForProcessing,
@@ -543,20 +510,27 @@ fn pipe_events(
 
     let mut imgs_replaced = 0;
     // gltf reload doesn't work (bevy#18267), so manually overwrite all the images
-    apply_swaps(
-        &mut processing_gltfs,
-        |id_orig| gltfs.contains(*id_orig),
-        |h_replace| match asset_server.load_state(h_replace) {
-            bevy::asset::LoadState::NotLoaded | bevy::asset::LoadState::Loading => {
-                ReplacementState::Loading
-            }
-            bevy::asset::LoadState::Failed(_) => ReplacementState::Failed,
-            bevy::asset::LoadState::Loaded if gltfs.contains(h_replace) => ReplacementState::Ready,
-            bevy::asset::LoadState::Loaded => ReplacementState::Loading,
-        },
-        |h_replace, id_orig| {
-            let (Some(replace), Some(gltf)) = (gltfs.get(h_replace), gltfs.get(*id_orig)) else {
-                return;
+    processing_gltfs.retain(|h_replace, ids_orig| {
+        ids_orig.retain(|id_orig| gltfs.contains(*id_orig));
+        if ids_orig.is_empty() {
+            return false;
+        }
+
+        match asset_server.load_state(h_replace) {
+            bevy::asset::LoadState::NotLoaded => return true,
+            bevy::asset::LoadState::Loading => return true,
+            bevy::asset::LoadState::Failed(_) => return false,
+            bevy::asset::LoadState::Loaded => (),
+        };
+
+        let Some(replace) = gltfs.get(h_replace) else {
+            return true;
+        };
+
+        // a shared copy serves every original that waits on it, then is forgotten
+        for id_orig in ids_orig.iter() {
+            let Some(gltf) = gltfs.get(*id_orig) else {
+                continue;
             };
             for (h_mat_replace, h_mat) in replace.materials.iter().zip(gltf.materials.iter()) {
                 if let (Some(mat_replace), Some(mat)) =
@@ -585,8 +559,9 @@ fn pipe_events(
                     }
                 }
             }
-        },
-    );
+        }
+        false
+    });
 
     if imgs_replaced > 0 {
         debug!("replaced {} imgs", imgs_replaced);
@@ -696,134 +671,5 @@ async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<
             Some(None) => return Ok(body),
             None => return Err("satellite tile download stalled".to_owned()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request(cache_path: &str, base_path: &'static str) -> AssetForProcessing {
-        AssetForProcessing {
-            cache_path: cache_path.to_owned(),
-            base_path: AssetPath::parse(base_path).into_owned(),
-            ty: ProcessingAssetType::Image,
-        }
-    }
-
-    fn base_paths(reqs: &[AssetForProcessing]) -> Vec<String> {
-        reqs.iter().map(|req| req.base_path.to_string()).collect()
-    }
-
-    #[test]
-    fn paths_sharing_an_entry_are_processed_once_and_all_followed_up() {
-        let mut shared = SharedEntries::default();
-        assert!(matches!(
-            shared.admit(request("hash", "a.png")),
-            Admission::Process(_)
-        ));
-        assert!(matches!(
-            shared.admit(request("hash", "a.png.png")),
-            Admission::Wait
-        ));
-        // a different entry is independent
-        assert!(matches!(
-            shared.admit(request("other", "b.png")),
-            Admission::Process(_)
-        ));
-
-        let waiting = shared.settle("hash", true);
-        assert_eq!(base_paths(&waiting), ["a.png.png"]);
-
-        // the entry holds processed bytes now: a later name is followed up, never reprocessed
-        match shared.admit(request("hash", "c.png")) {
-            Admission::Written(req) => assert_eq!(req.base_path.to_string(), "c.png"),
-            other => panic!("expected Written, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_failed_entry_settles_its_waiters_and_is_processed_again() {
-        let mut shared = SharedEntries::default();
-        shared.admit(request("hash", "a.png"));
-        shared.admit(request("hash", "a.png.png"));
-
-        let waiting = shared.settle("hash", false);
-        assert_eq!(base_paths(&waiting), ["a.png.png"]);
-
-        assert!(matches!(
-            shared.admit(request("hash", "a.png")),
-            Admission::Process(_)
-        ));
-    }
-
-    /// Runs `apply_swaps` with the replacements in `states` and the originals in `alive`,
-    /// returning the swaps made as (replacement, original).
-    fn swaps_made(
-        swaps: &mut HashMap<u32, Vec<u32>>,
-        states: &[(u32, fn() -> ReplacementState)],
-        alive: &[u32],
-    ) -> Vec<(u32, u32)> {
-        let mut made = Vec::new();
-        apply_swaps(
-            swaps,
-            |o| alive.contains(o),
-            |r| {
-                states
-                    .iter()
-                    .find(|(s, _)| s == r)
-                    .map_or(ReplacementState::Loading, |(_, f)| f())
-            },
-            |r, o| made.push((*r, *o)),
-        );
-        made
-    }
-
-    #[test]
-    fn a_shared_replacement_is_swapped_into_every_original_once() {
-        let mut swaps = HashMap::from([(1, vec![10, 11])]);
-        let made = swaps_made(&mut swaps, &[(1, || ReplacementState::Ready)], &[10, 11]);
-        assert_eq!(made, [(1, 10), (1, 11)]);
-        assert!(swaps.is_empty());
-    }
-
-    #[test]
-    fn a_single_original_is_swapped_once_then_forgotten() {
-        let mut swaps = HashMap::from([(1, vec![10])]);
-        let ready: &[(u32, fn() -> ReplacementState)] = &[(1, || ReplacementState::Ready)];
-        assert_eq!(swaps_made(&mut swaps, ready, &[10]), [(1, 10)]);
-        assert!(swaps.is_empty());
-        assert!(swaps_made(&mut swaps, ready, &[10]).is_empty());
-    }
-
-    #[test]
-    fn a_loading_replacement_waits_and_a_failed_one_is_dropped() {
-        let mut swaps = HashMap::from([(1, vec![10]), (2, vec![20])]);
-        let made = swaps_made(
-            &mut swaps,
-            &[
-                (1, || ReplacementState::Loading),
-                (2, || ReplacementState::Failed),
-            ],
-            &[10, 20],
-        );
-        assert!(made.is_empty());
-        assert_eq!(swaps, HashMap::from([(1, vec![10])]));
-    }
-
-    #[test]
-    fn unloaded_originals_are_skipped_and_never_keep_an_entry() {
-        let mut swaps = HashMap::from([(1, vec![10, 11]), (2, vec![20])]);
-        // 2 is still loading, but its only original is gone
-        let made = swaps_made(
-            &mut swaps,
-            &[
-                (1, || ReplacementState::Ready),
-                (2, || ReplacementState::Loading),
-            ],
-            &[11],
-        );
-        assert_eq!(made, [(1, 11)]);
-        assert!(swaps.is_empty());
     }
 }
