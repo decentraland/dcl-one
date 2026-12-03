@@ -266,12 +266,18 @@ pub struct AvatarMovement {
     pub tilt_roll: f32,
 }
 
+/// m/s, the fastest a scene's velocity moves the player. The movement scene caps the velocity it
+/// sends at the same speed (`MAX_SPEED` in `movement-scene/src/constants.ts`).
+const MAX_SCENE_SPEED: f32 = 50.0;
+
 impl AvatarMovement {
-    /// The velocity a movement step applies: the scene's, or zero when it is not finite.
+    /// The velocity a movement step applies: the scene's, at most `MAX_SCENE_SPEED`, or zero when
+    /// it is not finite.
     fn requested_velocity(&self) -> Vec3 {
         Some(self.velocity)
             .filter(|velocity| velocity.is_finite())
             .unwrap_or(Vec3::ZERO)
+            .clamp_length_max(MAX_SCENE_SPEED)
     }
 }
 
@@ -582,9 +588,8 @@ pub fn apply_impulses(
             continue;
         }
 
-        info.0.external_velocity = Some(
-            info.0.external_velocity.unwrap_or_default() + impulse.0.vector.unwrap_or_default(),
-        );
+        info.0.external_velocity =
+            Some(info.0.external_velocity.unwrap_or_default() + finite_push(impulse.0.vector));
     }
 
     for (force, entity) in forces {
@@ -594,9 +599,17 @@ pub fn apply_impulses(
 
         info.0.external_velocity = Some(
             info.0.external_velocity.unwrap_or_default()
-                + force.0.vector.unwrap_or_default() * time.delta_secs(),
+                + finite_push(force.0.vector) * time.delta_secs(),
         );
     }
+}
+
+/// A scene's impulse or force, or none when it is not finite: summed into `external_velocity`, a
+/// NaN would reach every scene's movement info and stay in a movement scene's push speed.
+fn finite_push(vector: Option<Vector3>) -> Vector3 {
+    vector
+        .filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+        .unwrap_or_default()
 }
 
 // Whether scene-driven movement should be suppressed this frame: either an explicit
@@ -1282,6 +1295,56 @@ mod tests {
             app.update();
             let end = run_for(&mut app, player, velocity, 3);
             assert_eq!(end, start, "{velocity}");
+        }
+    }
+
+    #[test]
+    fn a_scene_velocity_over_the_cap_moves_the_player_at_the_cap() {
+        let fast = Vec3::new(300.0, 0.0, 400.0);
+        let movement = AvatarMovement {
+            velocity: fast,
+            ..default()
+        };
+        let capped = movement.requested_velocity();
+        assert!((capped.length() - MAX_SCENE_SPEED).abs() < 1e-4, "{capped}");
+        assert!(
+            capped.normalize().abs_diff_eq(fast.normalize(), 1e-6),
+            "{capped}"
+        );
+        let slow = AvatarMovement {
+            velocity: Vec3::new(3.0, 1.0, -4.0),
+            ..default()
+        };
+        assert_eq!(slow.requested_velocity(), slow.velocity);
+
+        let start = Vec3::new(8.0, 0.0, -8.0);
+        let moved = |velocity: Vec3| {
+            let (mut app, player) = movement_app(start);
+            app.update();
+            run_for(&mut app, player, velocity, 3) - start
+        };
+        let at_cap = moved(fast.normalize() * MAX_SCENE_SPEED);
+        assert!(at_cap.length() > 0.0);
+        assert!(moved(fast).abs_diff_eq(at_cap, 1e-4), "{at_cap}");
+    }
+
+    #[test]
+    fn a_scene_push_that_is_not_finite_adds_nothing() {
+        let finite = Vector3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        assert_eq!(finite_push(Some(finite)), finite);
+        assert_eq!(finite_push(None), Vector3::default());
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for push in [
+                Vector3 { x: bad, ..finite },
+                Vector3 { y: bad, ..finite },
+                Vector3 { z: bad, ..finite },
+            ] {
+                assert_eq!(finite_push(Some(push)), Vector3::default(), "{push:?}");
+            }
         }
     }
 
