@@ -632,10 +632,12 @@ fn check_posture(config: &Config) -> anyhow::Result<()> {
 }
 
 /// `serve`'s config refusals: the shared posture checks, then the DCL NAME
-/// reader that world writes need (`index` takes no world writes).
+/// reader that world writes need and the score API a mirror's user writes
+/// need (`index` takes neither write).
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
+    posture::unscored_votes(config)?;
     Ok(())
 }
 
