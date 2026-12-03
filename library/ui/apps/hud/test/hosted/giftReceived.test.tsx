@@ -4,7 +4,7 @@ import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { GiftItem } from '@explorer-core/features/gifting/giftItem'
 import { PopupHost, resetPopups } from '../../design'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
-import { GiftReceivedPopup, clearGiftPopups, giftOf, openGiftReceived, queueGiftPopups } from '../../features/gifting/GiftReceivedPopup'
+import { GIFT_POPUPS_MAX, GiftReceivedPopup, clearGiftPopups, giftOf, openGiftReceived, queueGiftPopups } from '../../features/gifting/GiftReceivedPopup'
 import { giftTarget, summarize } from '../../features/notifications/summary'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeSession } from '../harness'
@@ -144,6 +144,23 @@ describe('gift popups', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     act(() => giftTarget(gift())?.())
     expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('no more than GIFT_POPUPS_MAX are on screen or waiting; one over it still opens from its notification', () => {
+    render(<PopupHost />)
+    const many = Array.from({ length: GIFT_POPUPS_MAX + 2 }, (_, i) => named(`g${i}`, `Item${i}`))
+    act(() => queueGiftPopups(many))
+    act(() => queueGiftPopups([named('later', 'Later')]))
+    for (let i = 0; i < GIFT_POPUPS_MAX; i++) {
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      close()
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => queueGiftPopups([named('next', 'Next')]))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    act(() => giftTarget(many[GIFT_POPUPS_MAX])?.())
+    close()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
   it('clear closes the popup on screen and drops the ones waiting', () => {

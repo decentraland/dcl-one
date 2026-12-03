@@ -1,14 +1,14 @@
 // Reward popup, as unity-explorer's RewardPanel: a reward_in_progress notification from the poll
 // opens it on its own (RewardPanelPlugin.cs), next to the usual new-notification toast. It shows
 // the item on its rarity tile with rays in the rarity colour, and COLLECT closes it. Rewards that
-// arrive together open one after another, in turn with the gifts (./arrivalPopups). Imperative like
+// arrive together open one after another, in turn with the gifts (../notifications/arrivalPopups). Imperative like
 // the toasts: queueRewardPopups() from the session; the popup renders through the shared popup layer.
 
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import { rarityOf, rarityTile, type Rarity } from '../../design'
 import { nativeProfileImage } from '@hud-host'
 import { CategoryIcon } from '../backpack/categoryIcons'
-import { clearArrivalPopups, queueArrivalPopup } from './arrivalPopups'
+import { clearArrivalPopups, queueArrivalPopup } from '../notifications/arrivalPopups'
 import styles from './RewardPopup.module.css'
 import { Button } from '@dcl/one-ui'
 

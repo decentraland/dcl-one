@@ -2354,8 +2354,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // Newest first in the list; toasts, reward popups and gift popups play in arrival order.
           const arrived = [...fresh].reverse()
           queueNotificationToasts(arrived)
-          // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0).
-          if (!bootMode().hideHud) {
+          // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0). A backlog (the list never
+          // loaded) may hold rewards and gifts from before the session, which open no popup, as on a first load.
+          if (!bootMode().hideHud && !msg.backlog) {
             queueRewardPopups(arrived)
             queueGiftPopups(arrived)
           }

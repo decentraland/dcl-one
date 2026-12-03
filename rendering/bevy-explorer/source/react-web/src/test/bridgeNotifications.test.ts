@@ -38,6 +38,7 @@ function fakeCtx(): { sent: SceneToPage[]; req: (msg: PageToScene) => Promise<vo
 }
 
 const polls = (): string[] => signed.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('onlyUnread'))
+const backlogs = (sent: SceneToPage[]): boolean[] => sent.flatMap((m) => (m.kind === 'notificationsNew' ? [m.backlog === true] : []))
 const news = (sent: SceneToPage[]): string[][] =>
   sent.flatMap((m) => (m.kind === 'notificationsNew' ? [m.notifications.map((n) => n.id)] : []))
 
@@ -197,6 +198,39 @@ describe('bridge notifications poll', () => {
     await h.tick(POLL_INTERVAL_S)
     expect(polls()).toEqual(['https://notifications.decentraland.org/notifications?onlyUnread=true&limit=50'])
     expect(news(h.sent)).toEqual([['n']])
+  })
+
+  it('marks as a backlog the first poll after a failed list fetch, and no poll after it', async () => {
+    const h = fakeCtx()
+    signed.mockRejectedValueOnce(new Error('HTTP 503'))
+    await expect(h.req({ kind: 'getNotifications' })).rejects.toThrow('HTTP 503')
+    signed.mockResolvedValueOnce({ notifications: [raw('old', T)] })
+    await h.tick(POLL_INTERVAL_S)
+    signed.mockResolvedValueOnce({ notifications: [raw('new', T + 1000), raw('old', T)] })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['old'], ['new']])
+    expect(backlogs(h.sent)).toEqual([true, false])
+  })
+
+  it('a poll after the list loaded is no backlog, whether the list was empty or not', async () => {
+    const h = fakeCtx()
+    signed.mockResolvedValueOnce({ notifications: [] })
+    await h.req({ kind: 'getNotifications' })
+    signed.mockResolvedValueOnce({ notifications: [raw('n', T)] })
+    await h.tick(POLL_INTERVAL_S)
+    expect(backlogs(h.sent)).toEqual([false])
+  })
+
+  it('an empty first poll after a failed list fetch is the baseline: what comes next is no backlog', async () => {
+    const h = fakeCtx()
+    signed.mockRejectedValueOnce(new Error('HTTP 503'))
+    await expect(h.req({ kind: 'getNotifications' })).rejects.toThrow('HTTP 503')
+    signed.mockResolvedValueOnce({ notifications: [] })
+    await h.tick(POLL_INTERVAL_S)
+    signed.mockResolvedValueOnce({ notifications: [raw('n', T)] })
+    await h.tick(POLL_INTERVAL_S)
+    expect(news(h.sent)).toEqual([['n']])
+    expect(backlogs(h.sent)).toEqual([false])
   })
 
   it('an account switch stops the poll until the new account fetches its list', async () => {

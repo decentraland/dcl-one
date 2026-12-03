@@ -34,6 +34,11 @@ export function queueArrivalPopup(popup: ArrivalPopup): void {
   if (shown == null) showNext()
 }
 
+/** How many popups of this kind are on screen or waiting. */
+export function countArrivalPopups(kind: ArrivalPopup['kind']): number {
+  return queue.filter((q) => q.kind === kind).length + (shown?.popup.kind === kind ? 1 : 0)
+}
+
 /** Close the popup of this kind on screen and drop the ones of this kind waiting. */
 export function clearArrivalPopups(kind: ArrivalPopup['kind']): void {
   queue = queue.filter((q) => q.kind !== kind)

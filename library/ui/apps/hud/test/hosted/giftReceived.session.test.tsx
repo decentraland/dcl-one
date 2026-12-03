@@ -40,6 +40,20 @@ describe('gift popups in the session', () => {
     expect(screen.getByRole('dialog').textContent).toContain('ON ITS WAY TO YOUR BACKPACK')
   })
 
+  it('a backlog toasts its gift and reward and opens no popup', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    render(<PopupHost />)
+    render(<NotificationToastHost notifications={h.session().notifications} />)
+    const reward: AppNotification = { id: 'r', type: 'reward_in_progress', timestamp: String(Date.now()), read: false, metadata: { tokenName: 'Hat' } }
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('old')], backlog: true }))
+    expect(screen.getByRole('button', { name: /Gift received/ })).toBeTruthy()
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [reward], backlog: true }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => h.driver.emit({ kind: 'notificationsNew', notifications: [gift('new')] }))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  })
+
   it('gifts from two separate polls open one after another', async () => {
     const h = renderSession()
     await enterAsGuest(h)
