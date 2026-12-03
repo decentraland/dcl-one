@@ -15,7 +15,8 @@ const STATES: Record<string, string> = {
 /** The engine retries the scene room by itself and play goes on without it, so its drops sit in a corner. */
 const QUIET_SCENE = new Set(['reconnecting', 'failed', 'disconnected', 'not_connected'])
 
-/** The engine owns the dialog lifetime; recovery retracts it without signing out. */
+/** The engine owns the dialog lifetime; recovery retracts it without signing out. Exit Application
+ *  leaves the Explorer, as the loading's Connection Error does, so the dialog stays up meanwhile. */
 export function ConnectivityFeedback({ state, retry, exit }: { state: ConnectivityState | null; retry: () => void | Promise<void>; exit: () => void }) {
   const actions = useRef({ retry, exit })
   actions.current = { retry, exit }
@@ -28,6 +29,7 @@ export function ConnectivityFeedback({ state, retry, exit }: { state: Connectivi
       title: 'Connection Lost',
       description: 'You appear to be offline. Please check your internet connection and retry.',
       exit: () => actions.current.exit(),
+      stayOnExit: true,
       retry: { label: 'Retry', run: () => actions.current.retry() }
     })
     return dismiss
