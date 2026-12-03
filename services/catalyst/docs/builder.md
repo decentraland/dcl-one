@@ -125,11 +125,19 @@ the curation queue from that copy and the collections index's curations.
   publishing), read for `GET /v1/collections/curation`'s queue: the
   catalogue's completed, unapproved Polygon collections, newest first and
   at most 1,000 of them, each with the newest curation the index settled at
-  its published fold. While the collections mirror serves that catalogue
-  instead, the index has no current publication for the builder's chain, or
-  the read fails, the route answers its committee with `collections: null`,
-  never an empty queue. A collection whose curations the index has not
-  settled yet is listed without one.
+  its published fold. The queue is a listing, so a publication of any age
+  serves it; what answers its committee with `collections: null`, never an
+  empty queue, is the collections mirror serving that catalogue instead, an
+  index that cannot describe it for the builder's chain (no cursor, another
+  chain, quarantined, recovering from a divergence, its history not walked
+  whole, no published fold, or a catalogue not standing at it), and a read
+  that fails. A collection whose curations the index has not settled yet is
+  listed without one.
+- The queue follows whichever source serves that catalogue, so a node that
+  has not handed `matic` to the collections index, or has bounded its walk
+  with a replay start or stop block, lists no queue and answers its
+  committee alone. Handing the index `matic` on the node's own Polygon
+  chain is what gives such a node its queue.
 - `BUILDER_POLYGON_RPC_URL`: an `https` JSON-RPC of the builder's Polygon
   chain on a public host, with the `finalized` block tag. It verifies publication receipts, reads the
   rarities' prices and checks a collection's contract before a save that
