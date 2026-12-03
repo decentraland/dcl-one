@@ -112,9 +112,12 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
 
 pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeeper::Settings> {
     let non_empty = Config::non_empty;
-    comms::gatekeeper::Settings::resolve(comms::gatekeeper::RawSettings {
+    let settings = comms::gatekeeper::Settings::resolve(comms::gatekeeper::RawSettings {
         livekit_host: config.social.livekit_host.clone(),
         livekit_api_host: non_empty(&config.social.livekit_api_host),
+        livekit_live_participants_api_url: non_empty(
+            &config.social.livekit_live_participants_api_url,
+        ),
         livekit_ws_url: non_empty(&config.social.livekit_ws_url),
         livekit_api_key: non_empty(&config.social.livekit_api_key).unwrap_or_default(),
         livekit_api_secret: non_empty(&config.social.livekit_api_secret).unwrap_or_default(),
@@ -138,7 +141,9 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
     })
-    .context("LIVEKIT_* / COMMS_* configuration")
+    .context("LIVEKIT_* / COMMS_* configuration")?;
+    settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
+    Ok(settings)
 }
 
 /// The builder's settings: its own `CREATE_*`, `BUILDER_*`, `NEWSLETTER_*` and `CORS_*` settings
@@ -343,6 +348,51 @@ mod tests {
                 "{value:?} is set: the node's settings answer"
             );
         }
+    }
+
+    #[test]
+    fn durable_webhook_startup_requires_the_declared_live_reader() {
+        let config = || {
+            Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("LIVEKIT_API_KEY", "APItest"),
+                ("LIVEKIT_API_SECRET", "test-secret"),
+                ("LIVEKIT_API_HOST", "https://livekit.example.org"),
+                ("SOCIAL_WRITES_ENABLED", "true"),
+            ])
+            .unwrap()
+        };
+        for declaration in [None, Some("https://another.example.org")] {
+            let mut config = config();
+            config.social.livekit_live_participants_api_url = declaration.map(str::to_owned);
+            let error = comms_settings(&config).unwrap_err().to_string();
+            assert!(
+                error.contains("LIVEKIT_LIVE_PARTICIPANTS_API_URL"),
+                "{error}"
+            );
+            assert!(
+                error.contains("enable_psrpc_for_get_list_participants=true"),
+                "{error}"
+            );
+        }
+        let mut declared = config();
+        declared.social.livekit_live_participants_api_url =
+            Some("https://livekit.example.org/".into());
+        assert!(comms_settings(&declared).is_ok());
+        declared.social.livekit_api_host = Some("https://changed.example.org".into());
+        assert!(
+            comms_settings(&declared).is_err(),
+            "a changed API needs its own declaration"
+        );
+
+        let mut read_only = config();
+        read_only.writes.social_writes_enabled = false;
+        assert!(comms_settings(&read_only).is_ok());
+        let mut dev = config();
+        dev.social.livekit_api_key = None;
+        dev.social.livekit_api_secret = None;
+        dev.social.livekit_allow_dev_creds = true;
+        assert!(!comms_settings(&dev).unwrap().livekit.configured);
     }
 
     #[test]

@@ -433,7 +433,7 @@ fn uint_word(value: &str) -> Result<[u8; 32], SignatureError> {
     })?))
 }
 
-fn to_seconds(ms: i64) -> u64 {
+pub(crate) fn to_seconds(ms: i64) -> u64 {
     u64::try_from(ms / 1000).unwrap_or(0)
 }
 
