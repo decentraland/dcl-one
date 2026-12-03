@@ -579,7 +579,10 @@ async fn two_instances_send_every_money_operation_once() {
     // older build) takes the NAME transfer's nonce, so at least one recorded
     // send loses its nonce whatever the signer's nonce choice: it must wait
     // for finality and then be released, never sent beside the outside one.
-    let forced = &recorded[2];
+    let forced = recorded
+        .iter()
+        .find(|one| one.key == "transfer-1")
+        .expect("the NAME transfer is recorded");
 
     // Both instances take every request at once, beside overlapping passes.
     // The first two NAME sends the node takes lose their answers (no relay
