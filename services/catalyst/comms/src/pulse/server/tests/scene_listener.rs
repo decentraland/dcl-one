@@ -166,6 +166,58 @@ async fn the_environment_allow_list_admits_the_authoritative_host_listener() {
     }
 }
 
+#[tokio::test]
+async fn only_the_authoritative_wallet_bypasses_the_parcel_budget_on_handshake_and_update() {
+    let (base, wallet, now) = signed_handshake_request().await;
+    let other = "0x1111111111111111111111111111111111111111";
+    for host in [Some(wallet.as_str()), Some(other), None] {
+        let trusted = host == Some(wallet.as_str());
+        let mut srv = PulseServer::new();
+        srv.max_scene_listener_parcels = 16;
+        crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| match key {
+            "AUTHORITATIVE_SERVER_ADDRESS" => host.map(str::to_owned),
+            "PULSE_SCENE_LISTENER_WALLETS" => Some(wallet.clone()),
+            _ => None,
+        })
+        .unwrap();
+        srv.peers
+            .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+        let wide = || vec![aoi("realm", vec![rect(0, 0, 9, 9)])];
+        let msg = scene_listener_msg(&base, wide(), 0);
+        let action = srv.dispatch(1, channel::RELIABLE, &msg, now, 0);
+        if trusted {
+            assert!(matches!(action, Action::AuthenticatedListener { .. }));
+            let host = Host::bind(HostConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                max_peers: 2,
+                channel_limit: 3,
+            })
+            .await
+            .unwrap();
+            let mut transports = Transports::enet_only(host, 2);
+            srv.apply(&mut transports, 1, action, 0).await.unwrap();
+        } else {
+            expect_handshake_reject(action);
+            let origin = srv.encoder.encode(0, 0);
+            listener(&mut srv, 1, &wallet, "realm", &[origin]);
+        }
+
+        let action = srv.dispatch(1, channel::RELIABLE, &update_msg(wide()), now, 1000);
+        if trusted {
+            assert_eq!(action, Action::Applied);
+            assert_eq!(parcels_of(&srv, 1, "realm").len(), 100);
+        } else {
+            assert!(matches!(
+                action,
+                Action::Reject {
+                    reason: DisconnectReason::InvalidSceneListenerField,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
 fn rect(min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> ParcelRect {
     ParcelRect {
         min_x,
