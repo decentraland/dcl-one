@@ -685,7 +685,10 @@ class InventoryTests(unittest.TestCase):
     KILLED_FIXTURE = "printf '%s\\n' 'test b::slow has been running for over 60 seconds'\nkill -9 $$\n"
     PASSING_FIXTURE = "printf '%s\\n' 'test c::passes ... ok' 'test result: ok. 1 passed; 0 failed'\n"
 
-    def run_binaries(self, directory, fixtures, github_actions):
+    HANGING_FIXTURE = ("printf '%s\\n' 'test d::stalls has been running for over 60 seconds'\n"
+                       "sleep 60\n")
+
+    def run_binaries(self, directory, fixtures, github_actions, deadline="60"):
         # Runs the script's own report and run functions over the fixture binaries.
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
         body = script.split("run() {\n", 1)[1].split("\n}\n", 1)[0]
@@ -694,10 +697,12 @@ class InventoryTests(unittest.TestCase):
             (directory / name).write_text("#!/bin/sh\n" + text)
             (directory / name).chmod(0o755)
         env = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+        env["CATALYST_TEST_BINARY_TIMEOUT"] = deadline
         if github_actions:
             env["GITHUB_ACTIONS"] = "true"
         return subprocess.run(
-            [shutil.which("bash"), "-c", 'set -euo pipefail; logs="$1"; failures="$1/failures"; group_threads=1; socket_threads=1; shift; '
+            [shutil.which("bash"), "-c", 'set -euo pipefail; root="' + ROOT.as_posix() + '"; '
+             'logs="$1"; failures="$1/failures"; group_threads=1; socket_threads=1; shift; '
              ': > "$failures"; phase="running the test binaries"; report() {\n' + report + '\n}; trap report EXIT; '
              'run() {\n' + body + '\n}; printf "%s\\n" "$@" | run 3', "_", directory.as_posix(),
              *(str(directory / name) for name in fixtures)],
@@ -722,6 +727,17 @@ class InventoryTests(unittest.TestCase):
             summary = result.stdout.split(f"catalyst-test: failed with status {result.returncode}", 1)[1].splitlines()[1:]
             self.assertEqual(sorted(summary[:2]), [failing, killed])
             self.assertEqual(sorted(summary[2:]), ["::error title=Rust test binary failed::" + line for line in (failing, killed)])
+
+    def test_a_binary_past_its_deadline_is_killed_and_names_the_tests_it_left_running(self):
+        with tempfile.TemporaryDirectory(prefix="hanging-binaries-") as temporary:
+            directory = Path(temporary)
+            fixtures = {"hanging-fixture": self.HANGING_FIXTURE, "passing-fixture": self.PASSING_FIXTURE}
+            result = self.run_binaries(directory, fixtures, github_actions=True, deadline="1")
+            self.assertIn(result.returncode, (1, 123), result.stdout + result.stderr)
+            hanging = "catalyst-test: hanging-fixture ran past the 1s deadline; unfinished tests: d::stalls"
+            self.assertEqual((directory / "failures").read_text().splitlines(), [hanging])
+            self.assertIn("passing-fixture: ok. 1 passed; 0 failed", result.stdout)
+            self.assertIn("::error title=Rust test binary failed::" + hanging, result.stdout)
 
     def test_failing_binaries_outside_github_actions_print_no_annotations(self):
         with tempfile.TemporaryDirectory(prefix="failing-binaries-") as temporary:
@@ -852,7 +868,7 @@ class InventoryTests(unittest.TestCase):
         for bad in [script.replace("#!/usr/bin/env bash", "#!/usr/bin/env true"),
                     script.replace("set -euo pipefail", "set -uo pipefail"),
                     script.replace('"$@" --no-run', '"$@" --test unrelated --no-run'),
-                    script.replace('"$1" > "$log"', '"$1" --skip required > "$log"'),
+                    script.replace('"$root/tooling/catalyst-test-binary.sh" {}', '"$root/tooling/catalyst-test-binary.sh" --skip required {}'),
                     script.replace("shards[number % total].append(row)", "pass"),
                     script.replace("for number, row in enumerate(rows):", "for number, row in enumerate(rows[:1]):"),
                     script.replace("order = lambda shard: sorted(shard,", "order = lambda shard: sorted(shard[:1],"),
@@ -874,11 +890,24 @@ class InventoryTests(unittest.TestCase):
                     script.replace('${CATALYST_TEST_DOC_SHARD:-$index}', '${CATALYST_TEST_DOC_SHARD:-0}'),
                     script.replace(' && [ "$doc" -le "$total" ]', ''),
                     script.replace('if [ "$doc" -eq "$index" ]; then', 'if [ "$doc" -ne "$index" ]; then'),
-                    script.replace('echo "$line" >> "$2/failures"; exit 1', 'echo "$line" >> "$2/failures"'),
-                    script.replace('  cat "$log"\n', ''),
                     script.replace("cores=", "exit 0\ncores=")]:
             with self.subTest(bad=bad[-100:]), self.assertRaisesRegex(ValueError, "catalyst-test.sh"):
                 guard.validate_test_script(bad)
+
+    def test_actual_binary_runner_rejects_a_removed_deadline_or_a_silenced_report(self):
+        script = (ROOT / "tooling/catalyst-test.sh").read_text()
+        runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+        guard.validate_test_script(script, runner)
+        watchdog = '(sleep "$deadline"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &'
+        for bad in [runner.replace(watchdog, ""),
+                    runner.replace(watchdog, watchdog.replace("kill -9", "true")),
+                    runner.replace('deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"', "deadline=0"),
+                    runner.replace('"$binary" > "$log" 2>&1 &', '"$binary" > "$log" 2>&1'),
+                    runner.replace('wait "$running" || status=$?', "status=0"),
+                    runner.replace('echo "$line" >> "$logs/failures"', ""),
+                    runner.replace('\ncat "$log"\n', "\n")]:
+            with self.subTest(bad=bad[-100:]), self.assertRaisesRegex(ValueError, "catalyst-test-binary.sh"):
+                guard.validate_test_script(script, bad)
 
     def test_vendor_examples_compile_gate_cannot_be_removed_filtered_or_conditional(self):
         script = (ROOT / "tooling/dev-test.sh").read_text()

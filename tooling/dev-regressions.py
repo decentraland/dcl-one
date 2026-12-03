@@ -349,14 +349,20 @@ TEST_SCRIPT = [
     'if [ -n "$inventory" ]; then exit 0; fi',
     'grep -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/sockets" || [ $? -eq 1 ]',
     'grep -v -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/others" || [ $? -eq 1 ]',
-    'xargs -P "$1" -I{} sh -c \'',
-    '"$1" > "$log" 2>&1 || status=$?',
-    'cat "$log"',
-    'echo "$line" >> "$2/failures"; exit 1',
+    'xargs -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"',
     'run "$jobs" < "$logs/others"',
     'run "$socket_jobs" < "$logs/sockets"',
     'if [ "$doc" -eq "$index" ]; then',
     'cargo test --locked "$@" --doc',
+]
+BINARY_SCRIPT = [
+    'deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"',
+    '"$binary" > "$log" 2>&1 &',
+    '(sleep "$deadline"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &',
+    'wait "$running" || status=$?',
+    'sed -n "s|^test result|$name|p" "$log"',
+    'cat "$log"',
+    'echo "$line" >> "$logs/failures"',
 ]
 
 
@@ -452,11 +458,18 @@ def validate_auth_stress_workflow(workflow):
             "auth stress must follow ordinary backend tests")
 
 
-def validate_test_script(script):
+def validate_test_script(script, runner=None):
     # Pins the lines that keep the run complete: bash under set -e, the selected targets compiled,
     # every listed binary of the shard (all of them without CATALYST_TEST_SHARD) run
-    # without arguments in both phases, the doc-tests in one shard (every shard without
-    # CATALYST_TEST_DOC_SHARD), and an early return for inventory builds. Comment lines are inert.
+    # without arguments in both phases under the per-binary deadline, the doc-tests in one shard
+    # (every shard without CATALYST_TEST_DOC_SHARD), and an early return for inventory builds.
+    # Comment lines are inert.
+    if runner is None:
+        runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+    runner_lines = [line.strip() for line in runner.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    found = [[index for index, line in enumerate(runner_lines) if line == pinned] for pinned in BINARY_SCRIPT]
+    require(all(len(places) == 1 for places in found) and found == sorted(found),
+            "catalyst-test-binary.sh must run its binary under the deadline, kill it when it passes one and report its log; update the guard's pinned lines with the script")
     require(script.splitlines()[:1] == ["#!/usr/bin/env bash"], "catalyst-test.sh must run under bash")
     lines = [line.strip() for line in script.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     require(lines[:1] == ["set -euo pipefail"], "catalyst-test.sh must stop at the first failing step")
