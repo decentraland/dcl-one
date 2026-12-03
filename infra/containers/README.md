@@ -460,9 +460,10 @@ readers' ownership settings. Enable `MARKETPLACE_MIRRORS_ENABLED=true`
 on the mirror workers. The mirrors skip each network once its index
 publishes ownership. With both networks owned, the mainnet posture leaves
 the mirrors and `MARKETPLACE_SUBGRAPH_URL` off. It keeps both collections
-subgraphs for the Builder's on-chain routes (Builder and the web Shop's Sell
-page) until they read the collections index (#2806). `serve` logs one
-"mainnet subgraph fallbacks" line naming any still on and why. An explicit
+subgraphs for the lambdas catalogue, which falls back to them while the
+collections index refuses a read, and the Polygon one for the Builder's
+rarities read. `serve` logs one "mainnet subgraph fallbacks" line naming
+any still on and why. An explicit
 value wins over these defaults, including an inherited
 `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL. The runbook lists the
 direct reads that still use the collections subgraph URLs. A start or stop

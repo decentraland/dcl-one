@@ -227,16 +227,19 @@ fn collections_owned(lookup: &Lookup, network: CollectionsNetwork) -> bool {
 }
 
 /// Why a mainnet mirror node keeps the collections subgraphs although the
-/// collections index owns both networks: the Builder's on-chain routes
-/// (`builder/src/onchain.rs`) read them, for Builder and the web Shop's Sell
-/// page, until they read the collections index (#2806).
-pub const BUILDER_READS_COLLECTIONS: &str = "the Builder on-chain routes read it (Builder and the web \
-     Shop's Sell page) until they read the collections index (#2806)";
+/// collections index owns both networks: the lambdas catalogue falls back
+/// to whichever of them is set while the index's snapshot refuses a read
+/// (`shop/src/market/lambdas_catalog.rs`, over
+/// `chain_index::graph::any_collections_reader`). The Builder's own routes
+/// read the index, not these; its rarities read is the last one left on the
+/// Polygon one (#3301).
+pub const CATALOGUE_FALLBACK_READS: &str =
+    "the lambdas catalogue falls back to it while the collections index refuses a read";
 
 /// The chain pair's collections subgraph, on every mirror node. A testnet
 /// chain reads its own. On mainnet it feeds the mirror of a network the
-/// collections index leaves to it, and the Builder's on-chain routes
-/// ([`BUILDER_READS_COLLECTIONS`]), so it stays set even when the index owns
+/// collections index leaves to it, and the lambdas catalogue's fallback
+/// ([`CATALOGUE_FALLBACK_READS`]), so it stays set even when the index owns
 /// the network.
 fn collections_source(testnet: Option<&'static str>, mainnet_url: &'static str) -> Option<String> {
     Some(testnet.unwrap_or(mainnet_url).into())
@@ -470,7 +473,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "ETH_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served ethereum chain, for its mirror and, on mainnet, the Builder on-chain routes until #2806",
+            "collections subgraph of the served ethereum chain, for its mirror and, on mainnet, the lambdas catalogue's fallback",
             eth_collections_source,
         ),
         Is(""),
@@ -480,7 +483,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
         From(
-            "collections subgraph of the served matic chain, for its mirror and, on mainnet, the Builder on-chain routes until #2806",
+            "collections subgraph of the served matic chain, for its mirror, the lambdas catalogue's fallback and the Builder's rarities read",
             matic_collections_source,
         ),
         Is(""),
@@ -942,7 +945,7 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
                 network.names[0]
             )
         } else {
-            BUILDER_READS_COLLECTIONS.to_string()
+            CATALOGUE_FALLBACK_READS.to_string()
         };
         kept.push(format!("{key} ({why})"));
     }
