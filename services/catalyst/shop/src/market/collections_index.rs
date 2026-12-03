@@ -1840,6 +1840,11 @@ fn array_refusals<T>(f: impl FnOnce(&mut ArrayRefusals) -> T) -> Option<T> {
         .map(|mut learned| f(&mut learned))
 }
 
+/// The same clock that enforces the gate and RPC timeouts.
+fn time_left(deadline: std::time::Instant) -> std::time::Duration {
+    tokio::time::Instant::from_std(deadline).saturating_duration_since(tokio::time::Instant::now())
+}
+
 /// `requests` as one batch; when the endpoint refuses it, times out, or
 /// answers it in part or with nothing (an endpoint without batches), one
 /// plain request each, in order, for those it did not answer. A single
@@ -1861,7 +1866,7 @@ pub(super) async fn curation_envelopes(
     cap: std::time::Duration,
 ) -> Vec<Reply> {
     let mut out: Vec<Reply> = requests.iter().map(|_| Reply::Untried).collect();
-    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    let left = || time_left(deadline);
     if requests.is_empty() || left().is_zero() {
         return out;
     }
@@ -1963,7 +1968,7 @@ async fn resolve_curators_within(
     chunk: usize,
     budget: std::time::Duration,
 ) -> anyhow::Result<usize> {
-    let deadline = std::time::Instant::now() + budget;
+    let deadline = (tokio::time::Instant::now() + budget).into_std();
     resolve_curators_until(pool, rpc, page, chunk, deadline, budget / 3).await
 }
 
@@ -2052,7 +2057,7 @@ async fn resolve_share(
 ) -> anyhow::Result<()> {
     // The reads stop a tenth of the window before its end, so what they
     // read is saved within it.
-    let window = deadline.saturating_duration_since(std::time::Instant::now());
+    let window = time_left(deadline);
     let calls_end = deadline - window / 10;
     // The work: the due transactions, the one with the least tried, then the
     // oldest, due event first, `page` of them. A due event another writer
@@ -2141,7 +2146,7 @@ async fn resolve_share(
     }
     let mut txs = txs.into_iter().peekable();
     while txs.peek().is_some() {
-        if std::time::Instant::now() >= calls_end {
+        if time_left(calls_end).is_zero() {
             break;
         }
         let rows: Vec<Pending> = txs.by_ref().take(chunk.max(1)).flatten().collect();
@@ -2807,7 +2812,7 @@ async fn bounded(
     deadline: std::time::Instant,
     lock_cap: std::time::Duration,
 ) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = time_left(deadline);
     anyhow::ensure!(!left.is_zero(), "the gate's curation time has passed");
     let mut tx = pool.begin().await?;
     sqlx::query(
@@ -5616,6 +5621,8 @@ mod tests {
         poison: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose `eth_getLogs` stalls 5 s, then fails the request.
         stalled: std::sync::Mutex<BTreeSet<u64>>,
+        /// With a paused test clock, announce each held request and leave its reply pending.
+        held_stall: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
         /// Blocks whose transaction reads stall 5 s, then fail the request.
         tx_stalled: std::sync::Mutex<BTreeSet<u64>>,
         /// Blocks whose transaction reads answer a JSON-RPC error.
@@ -5816,6 +5823,11 @@ mod tests {
                             .contains(&number(&r["params"][0])))
             });
             if stalled {
+                let held = chain.held_stall.lock().unwrap().clone();
+                if let Some(held) = held {
+                    held.send(()).unwrap();
+                    return std::future::pending().await;
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
             if poisoned || stalled {
@@ -6466,13 +6478,17 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         chain
             .delay_ms
-            .store(50, std::sync::atomic::Ordering::SeqCst);
+            .store(200, std::sync::atomic::Ordering::SeqCst);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         // Two events a chunk: two logs and two transactions, one request
-        // each, 200 ms at least; the budget cuts a chunk short, which then
-        // waits for its retry (made due between attempts here).
-        let budget = std::time::Duration::from_millis(500);
+        // each, 800 ms at least. The reads stop at 2.7 s, so the six chunks'
+        // 4.8 s of reads never fit one attempt (nor the bound on its time
+        // below), while the first chunk leaves about 1.9 s for the
+        // selection, the saves and a slow runner; each request may wait 1 s,
+        // and a chunk the deadline cuts has 300 ms to save. A chunk cut short
+        // then waits for its retry (made due between attempts here).
+        let budget = std::time::Duration::from_secs(3);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 12 && passes.len() < 12 {
             let started = std::time::Instant::now();
@@ -6481,8 +6497,10 @@ mod tests {
                     .await
                     .unwrap(),
             );
+            // The resolver stops its reads at the deadline itself; this bound
+            // only catches work that overruns it afterwards, such as a save.
             assert!(
-                started.elapsed() < budget + std::time::Duration::from_millis(400),
+                started.elapsed() < budget + budget / 2,
                 "an attempt took {:?}",
                 started.elapsed()
             );
@@ -6490,6 +6508,51 @@ mod tests {
         }
         assert_eq!(passes.iter().sum::<usize>(), 12, "{passes:?}");
         assert!((2..12).contains(&passes[0]), "{passes:?}");
+    }
+
+    /// Advance only when the mock has received an RPC that will never reply.
+    /// The blocking guard prevents Tokio from advancing timers while PostgreSQL
+    /// or a healthy loopback request is doing real I/O.
+    async fn resolve_with_held_requests(
+        pool: &PgPool,
+        rpc: &Rpc<'_>,
+        chain: &CurationChain,
+    ) -> usize {
+        use tokio::time::{Duration, Instant};
+
+        let (held, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        *chain.held_stall.lock().unwrap() = Some(held);
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let watchdog =
+            tokio::task::spawn_blocking(move || guard.recv_timeout(Duration::from_secs(60)));
+        tokio::time::pause();
+        let start = Instant::now();
+        let budget = CURATION_BUDGET;
+        let tick = Duration::from_millis(1);
+        // Leave the last tenth of the gate for saving the observed outcomes.
+        let reads_end = start + budget - budget / 10 + tick;
+        let pass = resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget);
+        tokio::pin!(pass);
+        tokio::pin!(watchdog);
+        let resolved = loop {
+            tokio::select! {
+                result = &mut pass => break result.unwrap(),
+                Some(()) = requests.recv() => {
+                    let step = (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
+                    assert!(!step.is_zero(), "another RPC started after the read budget");
+                    tokio::time::advance(step).await;
+                }
+                _ = &mut watchdog => panic!("the resolver never released a held RPC"),
+            }
+        };
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed > Duration::ZERO && elapsed <= budget,
+            "held the gate for {elapsed:?}"
+        );
+        tokio::time::resume();
+        drop(release);
+        resolved
     }
 
     /// An endpoint that stalls (each answer longer than the whole budget)
@@ -6501,34 +6564,27 @@ mod tests {
             return;
         };
         let fixture = curation_fixture();
+        let events = curation_rows(&fixture);
         let mut conn = pool.acquire().await.unwrap();
-        insert_events(&mut conn, ChainNet::Matic, &curation_rows(&fixture))
+        insert_events(&mut conn, ChainNet::Matic, &events)
             .await
             .unwrap();
         drop(conn);
         let (url, chain) =
             curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
-        chain
-            .delay_ms
-            .store(5_000, std::sync::atomic::Ordering::SeqCst);
+        chain.stalled.lock().unwrap().extend(
+            events
+                .iter()
+                .map(|event| u64::try_from(event.block_number).unwrap()),
+        );
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let budget = std::time::Duration::from_millis(400);
-        let started = std::time::Instant::now();
-        assert_eq!(
-            resolve_curators_within(&pool, &rpc, 200, 10, budget)
-                .await
-                .unwrap(),
-            0
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "held the gate for {:?}",
-            started.elapsed()
-        );
+        assert_eq!(resolve_with_held_requests(&pool, &rpc, &chain).await, 0);
         let rows = tx_rows(&pool).await;
         assert!(
-            rows.iter().all(|r| !r.3) && rows.iter().any(|r| r.4 == 1),
+            rows.iter().all(|r| !r.3 && r.4 <= 1)
+                && rows.iter().any(|r| r.4 == 1)
+                && rows.iter().any(|r| r.4 == 0),
             "the stalled reads deferred, nothing resolved: {rows:?}"
         );
     }
@@ -6591,7 +6647,7 @@ mod tests {
     }
 
     /// At the gate's page and chunk sizes, a block whose `eth_getLogs`
-    /// stalls (5 s, then fails) past a short budget fails only its own
+    /// stalls past its request cap fails only its own
     /// event: the events read with it in the same chunk resolve within the
     /// budget, so the other collection's read is answered.
     #[tokio::test]
@@ -6610,14 +6666,9 @@ mod tests {
         chain.stalled.lock().unwrap().insert(97_163_148);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let budget = std::time::Duration::from_millis(300);
         let mut passes = Vec::new();
         for _ in 0..3 {
-            passes.push(
-                resolve_curators_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget)
-                    .await
-                    .unwrap(),
-            );
+            passes.push(resolve_with_held_requests(&pool, &rpc, &chain).await);
             retry_now(&pool).await;
         }
         assert_eq!(passes, [4, 0, 0]);
@@ -6656,13 +6707,17 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         chain
             .delay_ms
-            .store(100, std::sync::atomic::Ordering::SeqCst);
+            .store(600, std::sync::atomic::Ordering::SeqCst);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        // Four blocks' logs and three transactions, one 100 ms request each,
-        // take longer than the budget, whose last tenth is kept for the save;
-        // each request may wait a third of it.
-        let budget = std::time::Duration::from_millis(700);
+        // Four blocks' logs and four transactions, one 600 ms request each,
+        // 4.8 s, take longer than the reads' 4.14 s window (the
+        // budget's last tenth is kept for the save), so the first attempt is
+        // always cut short; its logs and first transaction leave about 1.1 s
+        // of that window for the selection and a slow runner. Each request
+        // may wait a third of the budget, about 1.5 s, so a slow answer is
+        // not a failed one.
+        let budget = std::time::Duration::from_millis(4_600);
         let mut passes = Vec::new();
         while passes.iter().sum::<usize>() < 5 && passes.len() < 4 {
             passes.push(
@@ -6673,7 +6728,7 @@ mod tests {
             retry_now(&pool).await;
         }
         assert_eq!(passes.iter().sum::<usize>(), 5, "{passes:?}");
-        assert!(passes[0] > 0, "{passes:?}");
+        assert!(passes[0] > 0 && passes.len() > 1, "{passes:?}");
         let mut asked = chain.asked.lock().unwrap().clone();
         asked.sort_unstable();
         asked.dedup();
@@ -11901,20 +11956,33 @@ mod tests {
         assert_eq!(counts(&pool).await.rowless, 0);
     }
 
-    /// The same refusal at one call an attempt (170 ms per subgraph read
-    /// and per request, a 320 ms window): the halved round is kept with
-    /// the refusal, so the next attempt asks fewer heights, and the healthy
-    /// negative settles within a bounded number of attempts.
+    /// A repair budget at which an attempt completes exactly one call that
+    /// takes [`ONE_CALL`]: its calls stop at four fifths of the budget,
+    /// 1.6 s, which two calls (1.64 s) always overrun, and each call may
+    /// wait half of it, 1 s. A slow runner thus has 180 ms per call before
+    /// the call counts as stalled (a late subgraph read backs the whole
+    /// repair off, a late request defers its events), and about 780 ms for
+    /// the attempt's own statements before its call no longer fits. Fourteen
+    /// attempts take 28 s at most, short of the 30 s an event a failed read
+    /// deferred waits, so no deferred event comes due within one test.
+    const ONE_CALL_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_000);
+    const ONE_CALL: std::time::Duration = std::time::Duration::from_millis(820);
+
+    /// The same refusal at one call an attempt ([`ONE_CALL`] per subgraph
+    /// read and per request, at [`ONE_CALL_BUDGET`]): the halved round is
+    /// kept with the refusal, so the next attempt asks fewer heights, and
+    /// the healthy negative settles within a bounded number of attempts.
     #[tokio::test]
     async fn a_refused_height_is_set_aside_at_one_call_an_attempt() {
-        use std::{sync::atomic::Ordering, time::Duration};
+        use std::sync::atomic::Ordering;
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
         let (rpc_url, chain, graph_url, graph) = all_negatives(&pool, false).await;
+        let call = u64::try_from(ONE_CALL.as_millis()).unwrap();
         graph.refuse_height.store(97_732_792, Ordering::SeqCst);
-        graph.read_delay.store(170, Ordering::SeqCst);
-        chain.delay_ms.store(170, Ordering::SeqCst);
+        graph.read_delay.store(call, Ordering::SeqCst);
+        chain.delay_ms.store(call, Ordering::SeqCst);
         let (mut attempts, mut negatives) = (0, 0);
         while negatives == 0 {
             attempts += 1;
@@ -11928,7 +11996,7 @@ mod tests {
                 &graph_url,
                 1000,
                 usize::MAX,
-                Duration::from_millis(400),
+                ONE_CALL_BUDGET,
             )
             .await
             .negatives;
@@ -13246,8 +13314,13 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
 
-        let (rechecked, resolved) =
-            curate_within(&pool, &rpc, page, 5, std::time::Duration::from_millis(1500)).await;
+        // The check's share is a third of the budget, 2 s, short of the 5 s
+        // stall, and each of its requests may wait a quarter of it: the batch
+        // and the first stalled request take 1 s of its 1.5 s of reads, which
+        // leaves 500 ms for its selection and a slow runner, and its save has
+        // the share's last 500 ms.
+        let budget = std::time::Duration::from_secs(6);
+        let (rechecked, resolved) = curate_within(&pool, &rpc, page, 5, budget).await;
         assert_eq!(
             resolved.unwrap(),
             5,
@@ -13278,8 +13351,7 @@ mod tests {
 
         chain.tx_stalled.lock().unwrap().clear();
         retry_now(&pool).await;
-        let (rechecked, _) =
-            curate_within(&pool, &rpc, page, 5, std::time::Duration::from_secs(3)).await;
+        let (rechecked, _) = curate_within(&pool, &rpc, page, 5, budget).await;
         let rechecked = rechecked.unwrap();
         assert_eq!(rechecked.checked, page / 2, "{rechecked:?}");
         assert_eq!(
@@ -13306,7 +13378,14 @@ mod tests {
         chain.tx_stalled.lock().unwrap().insert(97_163_148);
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let budget = std::time::Duration::from_millis(1500);
+        // As in `legacy_rows_never_starve_new_events`: the check's share is a
+        // third of the budget, 2 s, short of the 5 s stall, and each of its
+        // requests may wait a quarter of it, so the batch and the stalled
+        // request take 1 s of its 1.5 s of reads, leaving 500 ms for its
+        // selection and a slow runner, and its save has the share's last
+        // 500 ms. The row's backoff (30 s after its first attempt) outlasts
+        // the two later attempts, 6 s each at most.
+        let budget = std::time::Duration::from_secs(6);
         let (rechecked, resolved) =
             curate_within(&pool, &rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget).await;
         let rechecked = rechecked.unwrap();
