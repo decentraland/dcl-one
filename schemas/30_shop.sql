@@ -793,6 +793,10 @@ CREATE TABLE shop.nft_order (
 -- The open legacy orders of a contract set (the prices histogram, isOnSale,
 -- the estate stats): WHERE status = 'open' AND expires_at > $now.
 CREATE INDEX nft_order_open_idx ON shop.nft_order (network, contract_address, expires_at) WHERE status = 'open';
+-- A seller's open legacy orders with their keys: an owner's on-sale /v1/nfts
+-- read builds its listed tokens from that owner's orders alone (`on_sale`,
+-- WHERE status = 'open' AND expires_at > $now AND seller = $owner), index-only.
+CREATE INDEX nft_order_open_seller_idx ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open';
 
 -- How far each network's legacy order book (`shop.legacy_order`) is folded,
 -- and from which branch: the nft walk's last block and its hash when the
