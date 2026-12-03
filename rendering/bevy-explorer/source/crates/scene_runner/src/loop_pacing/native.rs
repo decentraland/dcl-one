@@ -16,7 +16,15 @@ pub struct LoopPacingPlugin;
 
 impl Plugin for LoopPacingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LoopPacing>();
+        // no frame to present: a plain sleep's late wake costs nothing, spinning costs a core
+        let plain_sleep = app
+            .world()
+            .contains_resource::<common::structs::NoRenderApp>()
+            && common::util::headless_switch("PLAIN_SLEEP");
+        app.insert_resource(LoopPacing {
+            plain_sleep,
+            ..Default::default()
+        });
     }
 }
 
@@ -24,6 +32,7 @@ impl Plugin for LoopPacingPlugin {
 pub struct LoopPacing {
     grid: FrameGrid,
     sleeper: SpinSleeper,
+    plain_sleep: bool,
 }
 
 impl LoopPacing {
@@ -44,7 +53,11 @@ impl LoopPacing {
     pub fn end(&mut self, paced: PacedLoop, _loop_end: Instant) {
         if paced.capped {
             if let Some(sleep_time) = paced.deadline.checked_duration_since(Instant::now()) {
-                self.sleeper.sleep(sleep_time);
+                if self.plain_sleep {
+                    std::thread::sleep(sleep_time);
+                } else {
+                    self.sleeper.sleep(sleep_time);
+                }
             }
         }
     }
