@@ -15,6 +15,7 @@ pub mod interactions;
 pub mod live;
 pub mod mirror;
 pub mod moderation;
+pub mod poi;
 pub mod query;
 pub mod ranking;
 pub mod reports;
@@ -1051,7 +1052,11 @@ mod list_sql_tests {
         let (sql, binds, live_binds) = list_sql(&f, false);
         assert!(sql.contains("WITH cand AS ("), "{sql}");
         assert_eq!(
-            sql.matches("LOWER(creator_address) = $1").count(),
+            sql.matches(
+                "(LOWER(creator_address) = $1 OR LOWER(raw->>'metadata_creator') = $1 \
+                 OR LOWER(raw->>'creator_address') = $1)"
+            )
+            .count(),
             4,
             "{sql}"
         );
