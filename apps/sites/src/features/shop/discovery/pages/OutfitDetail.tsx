@@ -265,7 +265,20 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
     [outfit, catalogRows, account, cartAssets],
   );
 
-  const resolved = useMemo(() => rows.map((r) => r.item).filter((i): i is CatalogItem => !!i), [rows]);
+  // Each item once, however many of the outfit's references name it (one saved without a network, and one with it): the
+  // two networks' items at a shared address are two items, and both count.
+  const resolved = useMemo(() => {
+    const seen = new Set<string>();
+    return rows.flatMap((r) => {
+      if (!r.item) return [];
+      const asset = assetOf(r.item);
+      if (asset) {
+        if (seen.has(assetKey(asset))) return [];
+        seen.add(assetKey(asset));
+      }
+      return [r.item];
+    });
+  }, [rows]);
   // An item once, however many of the outfit's references name it (one saved without a network, and one with it).
   const purchasable = useMemo(() => {
     const seen = new Set<string>();

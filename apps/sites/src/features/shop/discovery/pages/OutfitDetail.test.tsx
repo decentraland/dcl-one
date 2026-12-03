@@ -133,6 +133,10 @@ describe("an outfit", () => {
     const aliases = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7" }, { contractAddress: COLLECTION, itemId: "7", network: "MATIC" }] };
     outfit({ [`/v1/outfits/${OUTFIT.id}`]: { outfit: aliases } });
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
+    // The outfit's total counts it once too: the price the button adds.
+    const total = screen.getByTestId("outfit-total").textContent!;
+    expect(total).toMatch(/\d/);
+    expect(screen.getByTestId("outfit-detail-cta").textContent).toContain(total);
     fireEvent.click(screen.getByTestId("outfit-detail-cta"));
     await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
     await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).not.toHaveTextContent("Adding"));

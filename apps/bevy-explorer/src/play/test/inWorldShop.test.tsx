@@ -460,6 +460,40 @@ describe('in-world shop', () => {
     expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
   })
 
+  for (const [order, first, second, worn] of [
+    ['the Ethereum one first', 'ETHEREUM', 'MATIC', ETHEREUM_URN],
+    ['the Polygon one first', 'MATIC', 'ETHEREUM', ARMOR_URN]
+  ] as const) {
+    it(`dresses the avatar in one of two named twins in one slot (${order})`, async () => {
+      const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: first }, { contractAddress: CONTRACT, itemId: '1', network: second }] }
+      serve({ outfits: [twins], byIds: [catalogueRow(), ethereumTwin()] })
+      const { props } = renderShop()
+      await openTab('All')
+      await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+      await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, worn]))
+    })
+  }
+
+  it('dresses the avatar in both named twins when they sit in two slots', async () => {
+    const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: 'ETHEREUM' }, { contractAddress: CONTRACT, itemId: '1', network: 'MATIC' }] }
+    const hat = { ...ethereumTwin(), data: { wearable: { category: 'hat', bodyShapes: [], isSmart: false } } }
+    serve({ outfits: [twins], byIds: [catalogueRow(), hat] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN, ARMOR_URN]))
+  })
+
+  it('dresses the avatar in none of an Ethereum item the catalogue sends without a URN, never in its Polygon twin', async () => {
+    const { urn: _, ...bare } = ethereumTwin()
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), bare] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
   it('dresses the avatar in none of an outfit item saved without a network when both networks have one', async () => {
     serve({ outfits: [namedOutfit()], byIds: [catalogueRow(), ethereumTwin()] })
     const { props } = renderShop()
