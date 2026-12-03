@@ -14,14 +14,7 @@
 ), v1_item_evidence AS NOT MATERIALIZED (
     SELECT a.network,a.block_number,a.log_index,a.ordinal,i.creator
     FROM shop.sale_asset a
-    JOIN shop.v1_royalty_collection c ON c.contract_address=a.contract_address
-    CROSS JOIN LATERAL (
-        SELECT e.detail FROM shop.nft_event e
-        WHERE (e.network,e.contract_address,e.token_id)=(a.network,a.contract_address,a.token_id)
-          AND e.kind='issue_v1' AND (e.block_number,e.log_index)<=(a.block_number,a.log_index)
-        ORDER BY e.block_number DESC,e.log_index DESC LIMIT 1
-    ) issue
-    JOIN shop.v1_royalty_item i ON i.contract_address=c.contract_address AND i.urn=c.urn || ':' || issue.detail
+    CROSS JOIN LATERAL shop.sale_v1_item_at(a.contract_address,a.token_id,a.block_number,a.log_index) i
     WHERE a.network='ethereum' AND 'ethereum'=ANY($1) AND a.price>0
       AND a.kind IN ('order','bid') AND a.item_id IS NULL AND a.token_id IS NOT NULL
 ), v1_resale_items AS NOT MATERIALIZED (

@@ -8,8 +8,7 @@
            CASE WHEN a.network='ethereum' AND a.contract_address=$4 THEN 'parcel'
                 WHEN a.network='ethereum' AND a.contract_address=$5 THEN 'estate'
                 WHEN a.network='ethereum' AND a.contract_address=$6 THEN 'ens'
-                WHEN i.item_type='emote_v1' THEN 'emote'
-                WHEN i.item_type IS NOT NULL THEN 'wearable' END AS category
+                ELSE shop.sale_item_category(i.item_type) END AS category
     FROM scoped_assets a JOIN shop.sale_execution e USING(network,block_number,log_index)
     LEFT JOIN shop.items i ON (i.network,i.contract_address,i.item_id)=(a.network,a.contract_address,a.item_id)
       AND i.chain_id=CASE a.network WHEN 'ethereum' THEN 1 ELSE 137 END

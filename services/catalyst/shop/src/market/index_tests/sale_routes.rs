@@ -1289,6 +1289,29 @@ async fn sales_page_reads_one_published_network_and_refuses_a_withdrawn_warm_pag
     .await
     .unwrap();
     assert!(classified);
+    let (code, stored_v1) = get_json(&app, "/v1/sales?network=ETHEREUM&category=wearable").await;
+    assert_eq!(code, StatusCode::OK, "{stored_v1}");
+    assert_eq!(stored_v1["total"], 1);
+    assert_eq!(stored_v1["data"][0]["tokenId"], "42");
+    sqlx::query("UPDATE shop.v1_royalty_item SET urn=urn, contract_address=contract_address")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE shop.v1_royalty_collection SET urn=urn")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE shop.nft_event SET detail=detail WHERE kind='issue_v1'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let no_op_scans: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.sale_category_scan WHERE network='ethereum' AND NOT complete",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(no_op_scans, 0);
     let v1_wearables =
         format!("/v1/sales?network=ETHEREUM&contractAddress={CARL}&tokenId=42&category=wearable");
     let (code, wearable) = get_json(&app, &v1_wearables).await;
@@ -1640,6 +1663,48 @@ async fn a_projected_mint_keeps_the_published_category_page_available() {
     let before = get_json(&app, path).await;
     assert_eq!(before.0, StatusCode::OK, "{}", before.1);
     assert_eq!(before.1["total"], 1);
+    // A mirror page or an older projector can write a whole collection before
+    // a category worker runs. Nineteen items have no sales; one has a sale.
+    let mut churn = pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE saved_items ON COMMIT DROP AS SELECT * FROM shop.items WHERE network='matic'")
+        .execute(&mut *churn).await.unwrap();
+    sqlx::query("DELETE FROM shop.items WHERE network='matic'")
+        .execute(&mut *churn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.items SELECT * FROM saved_items")
+        .execute(&mut *churn)
+        .await
+        .unwrap();
+    churn.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, before, "bulk replacement");
+    let owed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.sale_category_scan WHERE network='matic' AND NOT complete",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        owed, 0,
+        "an older writer's same-transaction replacement is invisible to readers"
+    );
+    sqlx::query("DELETE FROM shop.items WHERE network='matic' AND item_id>1")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_json(&app, path).await,
+        before,
+        "bulk withdrawal of unsold items"
+    );
+    let mut restore = pool.begin().await.unwrap();
+    invalidate(&mut restore, net).await.unwrap();
+    project_in(&mut restore, net, 100).await.unwrap();
+    restore.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, before, "first items pass");
+    crate::market::category_jobs::refresh(pool, net)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address,item_id,account,amount)
         VALUES('matic',101,1,101,'issue',$1,1,$2,1)")
@@ -1691,6 +1756,141 @@ async fn a_projected_mint_keeps_the_published_category_page_available() {
     .await
     .unwrap();
     assert_eq!(queued, ["20"]);
+    // The catalogue writer cannot see a sale committed after its item write.
+    // The worker can classify that sale against the old type before commit.
+    let mut metadata = pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic' AND item_id=19")
+        .execute(&mut *metadata)
+        .await
+        .unwrap();
+    insert(
+        pool,
+        &Sale {
+            net,
+            block: 100,
+            log: 2,
+            ordinal: 0,
+            time: 100,
+            execution: "order",
+            kind: "order",
+            contract: DAVE.into(),
+            item_id: Some("19".into()),
+            token_id: Some("19".into()),
+            price: "10".into(),
+            currency: None,
+            buyer: ALICE.into(),
+            seller: Some(BOB.into()),
+        },
+    )
+    .await;
+    crate::market::category_jobs::refresh(pool, net)
+        .await
+        .unwrap();
+    let (status, old_page) = get_json(&app, path).await;
+    assert_eq!(status, StatusCode::OK, "{old_page}");
+    assert_eq!(old_page["total"], 2);
+    metadata.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, before);
+    let (status, emotes) = get_json(&app, "/v1/sales?network=MATIC&category=emote").await;
+    assert_eq!(status, StatusCode::OK, "{emotes}");
+    assert_eq!(emotes["total"], 1);
+    assert_eq!(emotes["data"][0]["itemId"], "19");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn sales_category_classifier_reads_the_catalogue_after_a_worker_handover() {
+    use sale_fold::test_support::{Sale, insert};
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let net = ChainNet::Matic;
+    sqlx::query("INSERT INTO shop.items(network,contract_address,item_id,chain_id,item_type,urn,creator,
+        rarity,total_supply,max_supply,available,price,name,category,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('matic',$1,1,137,'wearable_v2','hat',$2,'rare',1,10,9,1,'hat','hat',1,1,1,now())")
+        .bind(DAVE).bind(BOB).execute(pool).await.unwrap();
+    crate::market::category_jobs::refresh(pool, net)
+        .await
+        .unwrap();
+    let mut catalogue = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET item_type='emote_v1' WHERE network='matic' AND contract_address=$1",
+    )
+    .bind(DAVE)
+    .execute(&mut *catalogue)
+    .await
+    .unwrap();
+    insert(
+        pool,
+        &Sale {
+            net,
+            block: 100,
+            log: 1,
+            ordinal: 0,
+            time: 100,
+            execution: "order",
+            kind: "order",
+            contract: DAVE.into(),
+            item_id: Some("1".into()),
+            token_id: Some("1".into()),
+            price: "10".into(),
+            currency: None,
+            buyer: ALICE.into(),
+            seller: Some(BOB.into()),
+        },
+    )
+    .await;
+    let mut cleanup = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM shop.sale_category_scan WHERE network='matic' AND contract_address='' FOR UPDATE")
+        .fetch_one(&mut *cleanup).await.unwrap();
+    let mut next = pool.acquire().await.unwrap();
+    sqlx::query("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *next)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *next)
+        .await
+        .unwrap();
+    let classifier = tokio::spawn(async move {
+        crate::market::category_jobs::classify(&mut next, "matic")
+            .await
+            .unwrap();
+        next.close().await.unwrap();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>("SELECT cardinality(pg_blocking_pids($1))>0")
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the successor classifier must wait for the cleanup transaction");
+    catalogue.commit().await.unwrap();
+    assert_eq!(
+        sqlx::query(include_str!("../category_retire_empty_items.sql"))
+            .bind("matic")
+            .bind(512_i64)
+            .execute(&mut *cleanup)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    cleanup.commit().await.unwrap();
+    classifier.await.unwrap();
+    let stored: String = sqlx::query_scalar(
+        "SELECT category FROM shop.sale_category WHERE network='matic' AND block_number=100",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, "emote");
     db.drop().await;
 }
 
@@ -1793,6 +1993,24 @@ async fn sales_category_pages_count_only_classified_rows() {
     let (code, count) = get_json(&app, "/v1/sales?network=MATIC&category=emote&first=0").await;
     assert_eq!(code, StatusCode::OK, "{count}");
     assert_eq!(count, json!({"data": [], "total": 1}));
+    for filters in [
+        "type=order&from=2000&to=2000&minPrice=10&maxPrice=10",
+        "type=order&from=2001&to=3000&minPrice=10&maxPrice=10",
+        "type=order&from=2000&to=2000&minPrice=11&maxPrice=12",
+        "type=mint&from=2000&to=2000&minPrice=10&maxPrice=10",
+    ] {
+        let path = format!("{base}&category=emote&{filters}");
+        let indexed = get_json(&app, &path).await;
+        assert_eq!(indexed.0, StatusCode::OK, "{}", indexed.1);
+        assert_eq!(
+            indexed,
+            get_json(&app, &format!("{path}&contractAddress={DAVE}")).await
+        );
+        assert_eq!(
+            indexed.1["total"],
+            i64::from(filters.starts_with("type=order&from=2000&to=2000&minPrice=10"))
+        );
+    }
     let path = format!("{base}&category=emote&skip=1");
     let (code, empty) = get_json(&app, &path).await;
     assert_eq!(code, StatusCode::OK, "{empty}");
@@ -1880,6 +2098,32 @@ async fn sales_category_pages_count_only_classified_rows() {
     assert_eq!(before.0, StatusCode::OK, "{}", before.1);
     assert_eq!(before.1["total"], 2);
     assert_eq!(before.1["data"].as_array().unwrap().len(), 1);
+    let mut maintenance = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.sale_category IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *maintenance)
+        .await
+        .unwrap();
+    let client = app.clone();
+    let waiting = tokio::spawn(async move { get_json(&client, path).await });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='shop.sale_category'::regclass
+                AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *maintenance)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("category reader did not wait for short maintenance");
+    maintenance.rollback().await.unwrap();
+    assert_eq!(waiting.await.unwrap(), before);
     for truncate in ["TRUNCATE shop.items", "TRUNCATE shop.sale_asset"] {
         let mut blocker = db.pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE shop.chain_cursor IN ACCESS EXCLUSIVE MODE")
@@ -1980,9 +2224,11 @@ async fn sales_category_pages_count_only_classified_rows() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let (status, error) = get_json(&app, path).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error["source"], "sales-index");
+    assert_eq!(
+        get_json(&app, path).await,
+        before,
+        "no published sale uses these tokens"
+    );
     crate::market::category_jobs::refresh(&db.pool, eth)
         .await
         .unwrap();
@@ -1990,10 +2236,236 @@ async fn sales_category_pages_count_only_classified_rows() {
         .execute(&db.pool)
         .await
         .unwrap();
-    assert_eq!(
-        get_json(&app, path).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(get_json(&app, path).await, before);
+    db.drop().await;
+}
+
+async fn publish_category_emote_orders(pool: &PgPool, net: ChainNet, count: i32) {
+    sale_fold::test_support::publish(pool, net, 100).await;
+    seed_item(
+        pool,
+        net.db_name(),
+        DAVE,
+        1,
+        &format!("wave-{}", net.db_name()),
+        "Wave",
+        "emote_v1",
+        "dance",
+    )
+    .await;
+    sqlx::query("WITH executions AS (
+        INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time)
+        SELECT $1,100,i,'0x'||lpad(to_hex(i),64,'0'),$3,'order',10000-i/2 FROM generate_series(1,$2::int) i
+        RETURNING network,block_number,log_index,tx_hash)
+        INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,
+                    contract_address,item_id,token_id,seller,buyer,price,currency)
+        SELECT network,block_number,log_index,0,network||'-'||tx_hash,$4,'order',$3,1,log_index,$5,$4,10,$6 FROM executions")
+        .bind(net.db_name()).bind(count).bind(DAVE).bind(ALICE).bind(BOB)
+        .bind(crate::market::listings::mana_token(net.chain_id())).execute(pool).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            crate::market::category_jobs::refresh(pool, net)
+                .await
+                .unwrap();
+            let ready: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM shop.sale_category_scan WHERE network=$1 AND complete)
+            AND NOT EXISTS (SELECT FROM shop.sale_category_scan WHERE network=$1 AND NOT complete)
+            AND NOT EXISTS (SELECT FROM shop.sale_category_dirty WHERE network=$1)",
+            )
+            .bind(net.db_name())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if ready {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("category worker did not publish the fixture");
+}
+
+#[tokio::test]
+async fn standing_category_pages_match_the_ledger_across_networks_and_stop_the_count_at_5000() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let app = market_router(state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        settings,
+        false,
+    ));
+    publish_category_emote_orders(pool, ChainNet::Ethereum, 2).await;
+    publish_category_emote_orders(pool, ChainNet::Matic, 5001).await;
+    for (first, skip) in [(0, 0), (2, 0), (3, 4)] {
+        let path = format!("/v1/sales?category=emote&first={first}&skip={skip}");
+        let indexed = get_json(&app, &path).await;
+        assert_eq!(indexed.0, StatusCode::OK, "{}", indexed.1);
+        assert_eq!(indexed.1["total"], 5000);
+        assert_eq!(indexed.1["data"].as_array().unwrap().len(), first);
+        assert_eq!(
+            indexed,
+            get_json(&app, &format!("{path}&contractAddress={DAVE}")).await
+        );
+        if skip == 4 {
+            assert_eq!(indexed.1["data"][0]["network"], "MATIC");
+        }
+    }
+    let path = "/v1/sales?category=emote&first=1";
+    let before = get_json(&app, path).await;
+    sqlx::query("UPDATE shop.items SET item_type='wearable_v2' WHERE network='matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, error) = get_json(&app, path).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["source"], "sales-index");
+    // A replacement in a later transaction must preserve the older obligation.
+    let mut replace = pool.begin().await.unwrap();
+    sqlx::query(
+        "CREATE TEMP TABLE saved ON COMMIT DROP AS SELECT * FROM shop.items WHERE network='matic'",
+    )
+    .execute(&mut *replace)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM shop.items WHERE network='matic'")
+        .execute(&mut *replace)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.items SELECT * FROM saved")
+        .execute(&mut *replace)
+        .await
+        .unwrap();
+    replace.commit().await.unwrap();
+    assert_eq!(get_json(&app, path).await, (status, error));
+    // Once the original type returns, the stored keys for all 5,001 sales already agree.
+    sqlx::query("UPDATE shop.items SET item_type='emote_v1' WHERE network='matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, path).await, before);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn v1_category_proof_changes_overlay_only_resales_without_numeric_item_ids() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let mut settings = index_settings(100, 10);
+    settings.sales_enabled = true;
+    let app = market_router(state_over(
+        pool.clone(),
+        "http://127.0.0.1",
+        settings,
+        false,
+    ));
+    publish_category_emote_orders(pool, ChainNet::Ethereum, 129).await;
+    // The same Ethereum contract has 129 numeric-item orders before a v1 resale.
+    // Only the resale can enter or leave the wearable page through the v1 proof.
+    sqlx::query(
+        "INSERT INTO shop.mirror_state(mirror,network,chain_id,source_url,last_complete_pass_at)
+        VALUES ('collections','ethereum',1,'test',timezone('UTC',now()))",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,detail)
+        VALUES ('ethereum',99,1,99,'issue_v1',$1,$1,42,'hat')").bind(DAVE).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO shop.v1_royalty_item(urn,contract_address,creator) VALUES ('v1:hat',$1,$2)",
+    )
+    .bind(DAVE)
+    .bind(BOB)
+    .execute(pool)
+    .await
+    .unwrap();
+    sale_fold::test_support::insert(
+        pool,
+        &sale_fold::test_support::Sale {
+            net: ChainNet::Ethereum,
+            block: 100,
+            log: 1000,
+            ordinal: 0,
+            time: 100,
+            execution: "order",
+            kind: "order",
+            contract: DAVE.into(),
+            item_id: None,
+            token_id: Some("42".into()),
+            price: "10".into(),
+            currency: None,
+            buyer: ALICE.into(),
+            seller: Some(BOB.into()),
+        },
+    )
+    .await;
+    crate::market::category_jobs::refresh(pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    let v1 = "/v1/sales?network=ETHEREUM&category=wearable";
+    let empty = (StatusCode::OK, json!({"data":[],"total":0}));
+    assert_eq!(get_json(&app, v1).await, empty);
+    let insert_mapping =
+        "INSERT INTO shop.v1_royalty_collection(contract_address,urn,creator) VALUES ($1,'v1',$2)";
+    sqlx::query(insert_mapping)
+        .bind(DAVE)
+        .bind(BOB)
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, one) = get_json(&app, v1).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["total"], 1);
+    assert_eq!(one["data"][0]["tokenId"], "42");
+    crate::market::category_jobs::refresh(pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.v1_royalty_collection")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, v1).await, empty);
+    sqlx::query(insert_mapping)
+        .bind(DAVE)
+        .bind(BOB)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, v1).await, (StatusCode::OK, one));
+    sqlx::query("WITH executions AS (
+        INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time)
+        SELECT 'ethereum',100,n,'0x'||lpad(to_hex(n),64,'0'),$1,'order',100 FROM generate_series(1001,1128) n
+        RETURNING network,block_number,log_index,tx_hash)
+        INSERT INTO shop.sale_asset(network,block_number,log_index,ordinal,public_id,beneficiary,kind,
+                        contract_address,token_id,seller,buyer,price,currency)
+        SELECT network,block_number,log_index,0,network||'-'||tx_hash,$2,'order',$1,42,$3,$2,10,$4 FROM executions")
+        .bind(DAVE).bind(ALICE).bind(BOB).bind(crate::market::listings::mana_token(1)).execute(pool).await.unwrap();
+    crate::market::category_jobs::refresh(pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    let (status, matched) = get_json(&app, v1).await;
+    assert_eq!(status, StatusCode::OK, "{matched}");
+    assert_eq!(matched["total"], 129);
+    sqlx::query("DELETE FROM shop.v1_royalty_collection")
+        .execute(pool)
+        .await
+        .unwrap();
+    let (status, error) = get_json(&app, v1).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
+    assert_eq!(error["source"], "sales-index");
+    sqlx::query(insert_mapping)
+        .bind(DAVE)
+        .bind(BOB)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(get_json(&app, v1).await, (StatusCode::OK, matched));
     db.drop().await;
 }
 

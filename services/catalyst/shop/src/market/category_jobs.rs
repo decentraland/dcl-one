@@ -2,9 +2,17 @@
 //! publication row. Base writes and their dirty positions commit together.
 use super::{chain_walk::ChainNet, listings, nft_index};
 use crate::land_authz::{ESTATE_REGISTRY_MAINNET, LAND_REGISTRY_MAINNET};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 const BATCH: u16 = 512;
+// A worker waiting for its predecessor takes a new classification snapshot
+// after the network lock is granted, even on pools defaulting to repeatable read.
+const BEGIN_WORK: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+const FIXED_ETH_CATEGORIES: [&str; 3] = [
+    LAND_REGISTRY_MAINNET,
+    ESTATE_REGISTRY_MAINNET,
+    nft_index::DCL_REGISTRAR,
+];
 type Position = (i64, i32);
 
 #[derive(sqlx::FromRow)]
@@ -23,73 +31,74 @@ async fn positions(
     through: i64,
     limit: i64,
 ) -> Result<Vec<Position>, sqlx::Error> {
-    sqlx::query_as(include_str!("category_positions.sql"))
-        .bind(net.db_name())
-        .bind(&scan.contract_address)
-        .bind(scan.after_block)
-        .bind(scan.after_log)
-        .bind(limit)
-        .bind(through)
-        .bind(&scan.scope)
-        .bind(&scan.asset_id)
-        .fetch_all(c)
-        .await
+    sqlx::query_as(concat!(
+        "SELECT pos.* FROM (SELECT $2::text AS network,$3::text AS contract_address,
+         $4::text AS scope,$5::text::numeric AS asset_id,$6::bigint AS after_block,
+         $7::integer AS after_log,$8::bigint AS height,$9::text AS mana,$10::text[] AS fixed_contracts) s CROSS JOIN LATERAL (",
+        include_str!("category_positions.sql"),
+        ") pos"
+    ))
+    .bind(limit)
+    .bind(net.db_name())
+    .bind(&scan.contract_address)
+    .bind(&scan.scope)
+    .bind(&scan.asset_id)
+    .bind(scan.after_block)
+    .bind(scan.after_log)
+    .bind(through)
+    .bind(listings::mana_token(net.chain_id()))
+    .bind(&FIXED_ETH_CATEGORIES[..])
+    .fetch_all(c)
+    .await
 }
 
 // During catch-up a small unpublished tail can be classified from the same
-// read snapshot. Bound both the number of source scans and the sale positions.
+// read snapshot. The bound counts affected published executions.
 pub(super) async fn pending(
     c: &mut PgConnection,
     nets: &[ChainNet],
     published_through: &[i64],
 ) -> Result<Option<Vec<(String, i64, i32)>>, sqlx::Error> {
-    const LIMIT: i64 = 128;
+    const LIMIT: u16 = 128;
     let names: Vec<_> = nets.iter().map(|net| net.db_name()).collect();
     let standing: bool = sqlx::query_scalar(include_str!("category_standing.sql"))
-        .bind(names)
+        .bind(&names)
         .bind(published_through)
         .fetch_one(&mut *c)
         .await?;
     if standing {
         return Ok(Some(Vec::new()));
     }
-    let mut keys = std::collections::BTreeSet::new();
-    for (&net, &through) in nets.iter().zip(published_through) {
-        let scans: Vec<Scan> = sqlx::query_as(include_str!("category_scan.sql"))
-            .bind(net.db_name())
-            .bind(17_i64)
-            .bind(through)
-            .fetch_all(&mut *c)
-            .await?;
-        if scans.len() > 16 {
-            return Ok(None);
-        }
-        let mut rows: Vec<Position> = sqlx::query_as(include_str!("category_dirty_positions.sql"))
-            .bind(net.db_name())
-            .bind(LIMIT + 1)
-            .bind(through)
-            .fetch_all(&mut *c)
-            .await?;
-        if rows.first() == Some(&(-1, -1)) {
-            return Ok(None);
-        }
-        for scan in scans {
-            rows.extend(positions(c, net, &scan, through, LIMIT + 1).await?);
-        }
-        keys.extend(
-            rows.into_iter()
-                .map(|(b, l)| (net.db_name().to_owned(), b, l)),
-        );
-        if keys.len() > 128 {
-            return Ok(None);
-        }
+    // Keep metadata invalidations durable across overlapping catalogue and
+    // ledger writers. Only distinct executions in this snapshot need overlay.
+    let rows: Vec<(String, i64, i32)> = sqlx::query_as(concat!(
+        include_str!("category_scan.sql"),
+        " CROSS JOIN LATERAL (",
+        include_str!("category_positions.sql"),
+        ") pos",
+        ") candidates LIMIT $1"
+    ))
+    .bind(i64::from(LIMIT) + 1)
+    .bind(names)
+    .bind(published_through)
+    .bind(
+        nets.iter()
+            .map(|net| listings::mana_token(net.chain_id()))
+            .collect::<Vec<_>>(),
+    )
+    .bind(&FIXED_ETH_CATEGORIES[..])
+    .fetch_all(&mut *c)
+    .await?;
+    if rows.len() > usize::from(LIMIT) || rows.iter().any(|(_, block, _)| *block < 0) {
+        return Ok(None);
     }
-    Ok(Some(keys.into_iter().collect()))
+    Ok(Some(rows))
 }
 
 async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     let n = net.db_name();
-    let mut tx = pool.begin().await?;
+    let mut connection = pool.acquire().await?;
+    let mut tx = connection.begin_with(BEGIN_WORK).await?;
     // The scan cursor also serializes successor workers across a lease handover.
     sqlx::query("INSERT INTO shop.sale_category_scan(network,contract_address) VALUES($1,'') ON CONFLICT DO NOTHING")
         .bind(n).execute(&mut *tx).await?;
@@ -111,9 +120,17 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .execute(&mut *tx)
             .await?;
     }
+    // First-pass catalogue copies often contain whole collections without
+    // sales. Retire a bounded group under the same network worker lock.
+    let retired = sqlx::query(include_str!("category_retire_empty_items.sql"))
+        .bind(n)
+        .bind(i64::from(BATCH))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     let scans: Option<Scan> = sqlx::query_as(
         "SELECT contract_address,scope,asset_id::text,after_block,after_log FROM shop.sale_category_scan
-        WHERE network=$1 AND NOT complete ORDER BY contract_address LIMIT 1 FOR UPDATE",
+        WHERE network=$1 AND NOT complete ORDER BY contract_address LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .bind(n)
     .fetch_optional(&mut *tx)
@@ -152,7 +169,12 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     // Release the catalogue rescan row before classifying a batch. Catalogue
     // writers only contend with the position lookup and its checkpoint.
     tx.commit().await?;
-    let mut tx = pool.begin().await?;
+    let classified = classify(&mut connection, n).await?;
+    Ok(retired != 0 || scans.is_some() || classified)
+}
+
+pub(super) async fn classify(connection: &mut PgConnection, n: &str) -> anyhow::Result<bool> {
+    let mut tx = connection.begin_with(BEGIN_WORK).await?;
     sqlx::query(
         "SELECT 1 FROM shop.sale_category_scan WHERE network=$1 AND contract_address='' FOR UPDATE",
     )
@@ -163,8 +185,8 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
         SELECT ctid FROM shop.sale_category_dirty WHERE network=$1 AND block_number>=0 ORDER BY block_number,log_index LIMIT $2 FOR UPDATE
         ) p WHERE d.ctid=p.ctid RETURNING d.block_number,d.log_index")
         .bind(n).bind(i64::from(BATCH)).fetch_all(&mut *tx).await?;
-    let more = scans.is_some() || !rows.is_empty();
-    if !rows.is_empty() {
+    let classified = !rows.is_empty();
+    if classified {
         let (blocks, logs): (Vec<_>, Vec<_>) = rows
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -181,6 +203,7 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
         .await?;
         sqlx::query(concat!("WITH scoped_assets AS NOT MATERIALIZED (SELECT a.* FROM unnest($7::bigint[],$8::integer[]) AS p(b,l)
             JOIN shop.sale_asset a ON (a.network,a.block_number,a.log_index)=(($1::text[])[1],p.b,p.l))",
+            include_str!("category_stamp_items.sql"),
             include_str!("sale_reads/public_sales.sql"), include_str!("sale_reads/v1_resale_items.sql"), include_str!("sale_reads/classified_categories.sql"),
             " INSERT INTO shop.sale_category SELECT network,block_number,log_index,ordinal,public_id,sale_category,block_time,price
                FROM classified_categories WHERE sale_category IS NOT NULL"))
@@ -189,7 +212,7 @@ async fn batch(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .bind(blocks).bind(logs).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(more)
+    Ok(classified)
 }
 
 pub(super) async fn refresh(pool: &PgPool, net: ChainNet) -> anyhow::Result<()> {

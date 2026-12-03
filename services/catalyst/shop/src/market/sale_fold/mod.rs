@@ -356,18 +356,24 @@ pub(super) async fn page_snapshot(
     ensure!(!nets.is_empty(), "a sales snapshot needs a network");
     let mut tx = pool.begin().await?;
     if category {
-        // TRUNCATE bypasses MVCC. LOCK takes no transaction snapshot. NOWAIT
-        // avoids a lock-order dependency on maintenance and CASCADE.
+        // TRUNCATE bypasses MVCC. Before the first snapshot, allow a short
+        // autovacuum truncation to finish. Bound waiting on exclusive DDL.
+        sqlx::query("SET LOCAL lock_timeout='250ms'")
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "LOCK TABLE shop.sale_asset, shop.sale_execution, shop.sale_payment,
             shop.items, shop.nft_event, shop.v1_royalty_collection, shop.v1_royalty_item,
-            shop.sale_category, shop.sale_category_dirty, shop.sale_category_scan,
+            shop.sale_category, shop.sale_category_dirty, shop.sale_category_scan, shop.sale_category_item_epoch,
             shop.collections, shop.collection_seed, shop.collection_event,
             shop.mirror_state, shop.collection_projection, shop.sale_publication
-            IN ACCESS SHARE MODE NOWAIT",
+            IN ACCESS SHARE MODE",
         )
         .execute(&mut *tx)
         .await?;
+        sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
