@@ -589,6 +589,7 @@ impl ExploreState {
                 self.storage.clone(),
                 places::ingestion_notices::Notices::configured(&self.settings),
             );
+            places::poi::spawn_job(jobs, self.pool.clone());
         }
         if let Some(source) = self.settings.places_upstream.clone() {
             let (client, pool, interval) = (
