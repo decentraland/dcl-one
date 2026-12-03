@@ -220,6 +220,18 @@ pub struct Settings {
     /// `WORLD_MANIFEST_UPSTREAM_URL` / `WORLD_MANIFEST_MIRROR_INTERVAL_SECS`.
     pub world_manifest_upstream: String,
     pub world_manifest_interval: Duration,
+    /// `world_manifest::native::MIN_PUBLISH_INTERVAL`; a field so tests can
+    /// publish back to back.
+    pub world_manifest_min_publish_interval: Duration,
+    /// `world_manifest::native::SHRINK_HOLD`.
+    pub world_manifest_shrink_hold: Duration,
+    /// `SYNC_ENABLED`: this node follows other catalysts, so the computed
+    /// world manifest waits until content sync reports scenes ready.
+    pub content_sync_enabled: bool,
+    /// `READ_THROUGH_ENABLED`: content this node lacks is fetched from its
+    /// peers when read. Without a sync its scenes are never all here, so no
+    /// world manifest is computed from them.
+    pub content_read_through: bool,
     /// `EVENTS_POSTER_UPSTREAM_URL`, read through only while the events
     /// catalogue is mirrored (`EVENTS_MIRROR_UPSTREAM`, the old
     /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
@@ -300,6 +312,10 @@ impl Settings {
             world_manifest_interval: Duration::from_secs(
                 config.explore.world_manifest_mirror_interval_secs.max(60),
             ),
+            world_manifest_min_publish_interval: world_manifest::native::MIN_PUBLISH_INTERVAL,
+            world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
+            content_sync_enabled: config.node.sync_enabled,
+            content_read_through: config.content.read_through_enabled,
             poster_upstream: config
                 .explore
                 .events_mirror_upstream
@@ -357,6 +373,15 @@ impl Settings {
         }
     }
 
+    /// Whether the world manifest is the copy of `WORLD_MANIFEST_UPSTREAM_URL`.
+    /// A node that names an upstream keeps the copy, whatever the mirrors
+    /// switch says, and only compares the manifest it computes with it; a
+    /// node that names none writes and serves the computed one
+    /// ([`world_manifest::native`]).
+    pub fn world_manifest_copied(&self) -> bool {
+        !self.world_manifest_upstream.is_empty()
+    }
+
     pub fn for_tests(sources: Sources) -> Self {
         Self {
             sources,
@@ -391,6 +416,10 @@ impl Settings {
             satellite_output_entries: 256,
             world_manifest_upstream: String::new(),
             world_manifest_interval: world_manifest::DEFAULT_INTERVAL,
+            world_manifest_min_publish_interval: Duration::ZERO,
+            world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
+            content_sync_enabled: false,
+            content_read_through: false,
             poster_upstream: None,
             opensea: opensea::Settings {
                 fallback: None,
@@ -647,9 +676,11 @@ impl State {
     /// marker. Upstream mirrors require `EXPLORER_MIRRORS_ENABLED`; the tile
     /// grid is built from this node's own database whatever that switch says
     /// (`explorer-map-grid`, leased: a build when its inputs change, watched
-    /// every 5 s, a failed pass backing off to five minutes); local
-    /// maintenance, the denylist snapshot reload and the tile grid reload
-    /// (`explorer-map-grid-reload`, every 10 s) run on every process.
+    /// every 5 s, a failed pass backing off to five minutes), and so is the
+    /// world manifest (`explorer-world-manifest`, leased: recomputed every
+    /// 15 s); local maintenance, the denylist snapshot reload and the tile
+    /// grid reload (`explorer-map-grid-reload`, every 10 s) run on every
+    /// process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
         for projection in ["flags", "satellite", "manifest"] {
             let state = self.clone();
@@ -718,6 +749,13 @@ impl State {
             let s = s.clone();
             async move { map::watch(&s, &ctx).await }
         });
+        // Computed from this node's own rows, like the grid: above the
+        // mirrors gate, so a node with no upstream serves one.
+        let s = self.clone();
+        jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
+            let s = s.clone();
+            async move { world_manifest::native::watch(&s, &ctx).await }
+        });
         let s = self.clone();
         jobs.spawn_periodic(
             map::RELOAD_JOB,
@@ -767,7 +805,7 @@ impl State {
         if !self.settings.mirrors_enabled {
             tracing::info!(
                 "EXPLORER_MIRRORS_ENABLED=false: no explorer mirrors; dcl-lists, the denylist, the feature \
-                 flags, the satellite regions and the world manifest stay at their last mirrored state"
+                 flags, the satellite regions and a copied world manifest stay at their last mirrored state"
             );
             return;
         }

@@ -1398,3 +1398,522 @@ async fn opensea_serves_an_unread_land_document_without_storing_it() {
     assert_eq!(v["nft"]["name"], "Stored");
     db.teardown().await;
 }
+
+/// A scene's parcels become its active pointers, taking each from the scene
+/// that held it, as a deployment's transaction does.
+async fn deploy_scene(pool: &PgPool, entity: &str, parcels: &[&str]) {
+    let parcels: Vec<String> = parcels.iter().map(|p| p.to_string()).collect();
+    sqlx::query(
+        "DELETE FROM content.active_pointers WHERE entity_id IN
+             (SELECT entity_id FROM content.active_pointers WHERE pointer = ANY($1))",
+    )
+    .bind(&parcels)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO content.active_pointers (pointer, entity_id, entity_type)
+         SELECT pointer, $2, 'scene' FROM unnest($1::text[]) AS pointer",
+    )
+    .bind(&parcels)
+    .bind(entity)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn unpublish_scene(pool: &PgPool, entity: &str) {
+    sqlx::query("DELETE FROM content.active_pointers WHERE entity_id = $1")
+        .bind(entity)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// `GET /world-manifest.json` as its ETag and lists.
+async fn served_manifest(app: &Router) -> (String, Vec<String>, usize, usize) {
+    let (status, headers, body) = call(app, "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let doc: Value = serde_json::from_slice(&body).unwrap();
+    let list = |key: &str| -> Vec<String> {
+        doc[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    };
+    (
+        headers["etag"].to_str().unwrap().to_string(),
+        list("occupied"),
+        list("roads").len(),
+        list("empty").len(),
+    )
+}
+
+async fn manifest_row(pool: &PgPool) -> Option<(String, i32, Option<String>)> {
+    sqlx::query_as("SELECT blob_cid, occupied_count, etag FROM explore.world_manifest")
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes() {
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    // No upstream is named and no sync worker runs: the node publishes what
+    // it holds, whatever its sync state says.
+    let settings = || Settings::for_tests(Sources::defaults());
+    let node = node_at(settings(), db.pool.clone(), &dir.0).await;
+    assert_eq!(
+        node.content.sync.state(),
+        crate::content::SyncState::Bootstrapping
+    );
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let now = std::time::Instant::now();
+
+    // No Genesis scene: no manifest, and the answer does not send the
+    // operator to the mirrors switch.
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Empty);
+    assert_eq!(manifest_row(&db.pool).await, None);
+    let (status, _, body) = call(&app, "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["source"], "world-manifest");
+    assert!(v.get("configure").is_none(), "{v}");
+    assert!(v["message"].as_str().unwrap().contains("computed"), "{v}");
+
+    // A deployment: its parcels are occupied, out of `empty`.
+    deploy_scene(&db.pool, "bafy-a", &["0,0", "0,1"]).await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    let (status, headers, _) = call(&app, "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            headers["content-type"].to_str().unwrap(),
+            headers["cache-control"].to_str().unwrap()
+        ),
+        ("application/json", "no-cache")
+    );
+    assert!(!headers.contains_key("expires") && headers.contains_key("last-modified"));
+    let (etag_a, occupied, roads, empty) = served_manifest(&app).await;
+    assert_eq!(occupied, ["0,0", "0,1"]);
+    assert_eq!((roads, empty), (9_434, 92_598 - 9_434 - 2));
+    assert_eq!(
+        call(&app, "/world-manifest.json", &[("if-none-match", &etag_a)])
+            .await
+            .0,
+        StatusCode::NOT_MODIFIED
+    );
+    let (cid_a, occupied_count, etag) = manifest_row(&db.pool).await.unwrap();
+    assert_eq!(etag_a, format!("\"{cid_a}\""));
+    assert_eq!((occupied_count, etag), (2, None), "no upstream validators");
+
+    // Other entity types leave it alone, even one whose pointer reads as a parcel.
+    for (pointer, entity, kind) in [
+        ("0xabc", "bafy-profile", "profile"),
+        (
+            "urn:decentraland:off-chain:base-avatars:example",
+            "bafy-wearable",
+            "wearable",
+        ),
+        ("5,5", "bafy-odd", "emote"),
+    ] {
+        sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, $3)")
+            .bind(pointer)
+            .bind(entity)
+            .bind(kind)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Current);
+    assert_eq!(manifest_row(&db.pool).await.unwrap().0, cid_a);
+
+    // An overwrite: the replaced scene's other parcel is free again.
+    deploy_scene(&db.pool, "bafy-b", &["0,1", "0,2"]).await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    let (etag_b, occupied, _, empty) = served_manifest(&app).await;
+    assert_eq!(occupied, ["0,1", "0,2"]);
+    assert_eq!(empty, 92_598 - 9_434 - 2);
+    assert_ne!(etag_b, etag_a);
+
+    // Another scene on the same parcels: equal sets, equal bytes, one blob id.
+    deploy_scene(&db.pool, "bafy-c", &["0,2", "0,1"]).await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Current);
+    assert_eq!(served_manifest(&app).await.0, etag_b);
+
+    // A road scene and a parcel outside the city: both occupied, as the
+    // places server lists them, and `empty` loses neither a second time.
+    deploy_scene(&db.pool, "bafy-road", &["-150,62", "500,500"]).await;
+    watcher.tick(&node, &ctx, now).await.unwrap();
+    let (etag_road, occupied, roads, empty) = served_manifest(&app).await;
+    assert_eq!(occupied, ["-150,62", "0,1", "0,2", "500,500"]);
+    assert_eq!((roads, empty), (9_434, 92_598 - 9_434 - 2));
+
+    // An unpublish frees its parcels: the earlier set, the earlier blob id.
+    unpublish_scene(&db.pool, "bafy-road").await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_ne!(etag_road, etag_b);
+    assert_eq!(served_manifest(&app).await.0, etag_b);
+
+    // The held manifest is not replaced before it is old enough.
+    let mut slow = settings();
+    slow.world_manifest_min_publish_interval = Duration::from_secs(3600);
+    let slow = node_at(slow, db.pool.clone(), &dir.0).await;
+    deploy_scene(&db.pool, "bafy-d", &["7,7"]).await;
+    let report = Watcher::default().tick(&slow, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::HeldBack);
+    assert_eq!(served_manifest(&router(slow)).await.0, etag_b);
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+
+    // Every process reads the pass from the marker.
+    let (status, _, body) = call(&app, "/mirrors", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let cid = manifest_row(&db.pool).await.unwrap().0;
+    assert_eq!(
+        v["worldManifestNative"],
+        json!({
+            "mode": "serve", "state": "published",
+            "native": {"blob": cid, "occupied": 3, "roads": 9_434, "empty": 92_598 - 9_434 - 3}
+        })
+    );
+    assert_eq!(v["worldManifest"]["blob"], cid);
+
+    // A restarted node serves it before its first pass, and a pass brings
+    // back bytes the store lost.
+    let restarted = node_at(settings(), db.pool.clone(), &dir.0).await;
+    assert_eq!(
+        served_manifest(&router(restarted)).await.0,
+        format!("\"{cid}\"")
+    );
+    let path = node.content.storage.file_path(&cid).await.unwrap().unwrap();
+    tokio::fs::remove_file(path).await.unwrap();
+    let restarted = node_at(settings(), db.pool.clone(), &dir.0).await;
+    assert!(restarted.world_manifest.snapshot().is_none());
+    let report = Watcher::default()
+        .tick(&restarted, &ctx, now)
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::Current);
+    assert_eq!(
+        served_manifest(&router(restarted)).await.0,
+        format!("\"{cid}\"")
+    );
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_node_that_keeps_the_copy_compares_the_computed_manifest_and_writes_nothing() {
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let copy =
+        br#"{"roads":["-150,62"],"occupied":["0,0","9,9"],"empty":["3,3","500,500"]}"#.to_vec();
+    *stub.world.lock() = Some((copy.clone(), "\"v1\"".into()));
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let now = std::time::Instant::now();
+    deploy_scene(&db.pool, "bafy-a", &["0,0", "1,1"]).await;
+
+    // Before the first copy there is nothing to compare with, and the
+    // computed manifest is not served in its place.
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!((report.state, report.copy), (Outcome::Compared, None));
+    assert_eq!(manifest_row(&db.pool).await, None);
+    let (status, _, body) = call(&app, "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["configure"], "EXPLORER_MIRRORS_ENABLED");
+
+    world_manifest::run_pass(&node, &ctx).await.unwrap();
+    let copy_cid = crate::auth::hash::hash_bytes_v1(&copy);
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Compared);
+    let native = report.native.unwrap();
+    assert_eq!(
+        (native.occupied, native.roads, native.empty),
+        (2, 9_434, 92_598 - 9_434 - 2)
+    );
+    let compared = report.copy.unwrap();
+    assert_eq!(compared.blob, copy_cid);
+    // Only native: 1,1; every road but one; every empty parcel but 3,3.
+    assert_eq!(
+        (
+            compared.only_native.occupied,
+            compared.only_native.roads,
+            compared.only_native.empty
+        ),
+        (1, 9_433, 92_598 - 9_434 - 2 - 1)
+    );
+    // Only the copy: 9,9, and 500,500, which is outside the city.
+    assert_eq!(
+        (
+            compared.only_copy.occupied,
+            compared.only_copy.roads,
+            compared.only_copy.empty,
+            compared.unparsed
+        ),
+        (1, 0, 1, 0)
+    );
+
+    // The copy still owns the row and the route, with its own headers.
+    assert_eq!(
+        manifest_row(&db.pool).await,
+        Some((copy_cid.clone(), 2, Some("\"v1\"".into())))
+    );
+    assert!(!node.content.storage.exist(&native.blob).await.unwrap());
+    let (status, headers, body) = call(&app, "/world-manifest.json", &[]).await;
+    assert_eq!((status, body.as_ref()), (StatusCode::OK, copy.as_slice()));
+    assert_eq!(headers["cache-control"], "max-age=86400");
+    assert!(headers.contains_key("expires"));
+
+    // The difference is on the marker, for any process's `/mirrors`.
+    let (_, _, body) = call(&app, "/mirrors", &[]).await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let block = &v["worldManifestNative"];
+    assert_eq!(
+        (block["mode"].as_str(), block["state"].as_str()),
+        (Some("compare"), Some("compared"))
+    );
+    assert_eq!(block["copy"]["blob"], copy_cid);
+    assert_eq!(
+        block["copy"]["onlyNative"],
+        json!({"occupied": 1, "roads": 9_433, "empty": 92_598 - 9_434 - 3})
+    );
+    assert_eq!(
+        block["copy"]["onlyCopy"],
+        json!({"occupied": 1, "roads": 0, "empty": 1})
+    );
+
+    // It follows the scenes: the copy's missing parcel deployed here.
+    deploy_scene(&db.pool, "bafy-b", &["9,9"]).await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.copy.unwrap().only_copy.occupied, 0);
+    assert_eq!(manifest_row(&db.pool).await.unwrap().0, copy_cid);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_syncing_node_computes_no_world_manifest_until_its_scenes_are_ready() {
+    use crate::content::SyncState;
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.content_sync_enabled = true;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let now = std::time::Instant::now();
+    // What a bootstrap has brought so far: a corner of the city.
+    deploy_scene(&db.pool, "bafy-a", &["0,0"]).await;
+
+    for state in [
+        SyncState::Bootstrapping,
+        SyncState::PartiallySynced {
+            ready_types: vec!["profile".into()],
+        },
+        SyncState::Failed,
+    ] {
+        node.content.sync.set_state(state.clone());
+        let report = watcher.tick(&node, &ctx, now).await.unwrap();
+        assert_eq!(report.state, Outcome::Waiting, "{state:?}");
+        assert!(report.native.is_none());
+        assert_eq!(manifest_row(&db.pool).await, None);
+        assert_eq!(
+            call(&app, "/world-manifest.json", &[]).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    let (_, _, body) = call(&app, "/mirrors", &[]).await;
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["worldManifestNative"]["state"], "waiting");
+
+    // Scenes are ready while profiles still bootstrap: that is enough.
+    node.content.sync.set_state(SyncState::PartiallySynced {
+        ready_types: vec!["scene".into(), "wearable".into()],
+    });
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1, ["0,0"]);
+
+    // A sync that falls back keeps the held manifest.
+    node.content.sync.set_state(SyncState::Bootstrapping);
+    deploy_scene(&db.pool, "bafy-b", &["1,1"]).await;
+    let report = watcher.tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Waiting);
+    assert_eq!(served_manifest(&app).await.1, ["0,0"]);
+
+    // Content read through on demand, with no sync, is a part of the peers'
+    // city for good: that node computes none either.
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.content_read_through = true;
+    let reader = node_at(settings, db.pool.clone(), &dir.0).await;
+    let report = Watcher::default().tick(&reader, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Waiting);
+    assert!(report.detail.unwrap().contains("READ_THROUGH_ENABLED"));
+    assert_eq!(served_manifest(&app).await.1, ["0,0"]);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_world_manifest_with_under_half_the_occupied_parcels_is_held_then_accepted() {
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let hold = Duration::from_secs(600);
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.world_manifest_shrink_hold = hold;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let t0 = std::time::Instant::now();
+    let parcels: Vec<String> = (20..30).map(|y| format!("20,{y}")).collect();
+    for (i, parcel) in parcels.iter().enumerate() {
+        deploy_scene(&db.pool, &format!("bafy-{i}"), &[parcel]).await;
+    }
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    let (etag_ten, occupied, ..) = served_manifest(&app).await;
+    assert_eq!(occupied.len(), 10);
+
+    // Half is not a drastic shrink.
+    for i in 0..5 {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    for (i, parcel) in parcels.iter().enumerate().take(5) {
+        deploy_scene(&db.pool, &format!("bafy-{i}"), &[parcel]).await;
+    }
+    watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(served_manifest(&app).await.0, etag_ten);
+
+    // Under half is: the held manifest stays, for the whole hold.
+    for i in 0..6 {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+    for at in [t0, t0 + hold - Duration::from_secs(1)] {
+        let report = watcher.tick(&node, &ctx, at).await.unwrap();
+        assert_eq!(report.state, Outcome::ShrinkHeld);
+        assert_eq!(report.native.unwrap().occupied, 4);
+        assert_eq!(served_manifest(&app).await.0, etag_ten);
+    }
+    assert_eq!(manifest_row(&db.pool).await.unwrap().1, 10);
+
+    // A pass that no longer shrinks ends the count: the next shrink starts its own.
+    deploy_scene(&db.pool, "bafy-0", &[&parcels[0]]).await;
+    let report = watcher
+        .tick(&node, &ctx, t0 + hold - Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1.len(), 5);
+    for i in [0, 6, 7, 8] {
+        unpublish_scene(&db.pool, &format!("bafy-{i}")).await;
+    }
+    let again = t0 + hold;
+    let report = watcher.tick(&node, &ctx, again).await.unwrap();
+    assert_eq!(
+        report.state,
+        Outcome::ShrinkHeld,
+        "1 of 5, counted from here"
+    );
+    let report = watcher
+        .tick(&node, &ctx, again + hold - Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+
+    // It persisted for the hold: the city did shrink, and the node is not stuck.
+    let report = watcher.tick(&node, &ctx, again + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1, ["20,29"]);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_node_whose_last_genesis_scene_is_unpublished_withdraws_its_world_manifest() {
+    use world_manifest::native::{Outcome, Watcher};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let dir = tmp_dir();
+    let hold = Duration::from_secs(600);
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.world_manifest_shrink_hold = hold;
+    let node = node_at(settings, db.pool.clone(), &dir.0).await;
+    let app = router(node.clone());
+    let (jobs, ctx) = job_ctx().await;
+    let mut watcher = Watcher::default();
+    let t0 = std::time::Instant::now();
+
+    deploy_scene(&db.pool, "bafy-a", &["0,0"]).await;
+    assert_eq!(
+        watcher.tick(&node, &ctx, t0).await.unwrap().state,
+        Outcome::Published
+    );
+    let (etag, ..) = served_manifest(&app).await;
+
+    // No occupied parcel is under half of any: the guard holds it first.
+    unpublish_scene(&db.pool, "bafy-a").await;
+    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld);
+    assert_eq!(served_manifest(&app).await.0, etag);
+
+    // Then the manifest goes: the table admits none without an occupied
+    // parcel, and the route says there is none.
+    let report = watcher.tick(&node, &ctx, t0 + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Withdrawn);
+    assert_eq!(manifest_row(&db.pool).await, None);
+    let (status, _, body) = call(&app, "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert!(v.get("configure").is_none(), "{v}");
+    let report = watcher.tick(&node, &ctx, t0 + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Empty);
+
+    // A scene deployed later is published at once: nothing is held to guard.
+    deploy_scene(&db.pool, "bafy-b", &["1,1"]).await;
+    let report = watcher.tick(&node, &ctx, t0 + hold).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    assert_eq!(served_manifest(&app).await.1, ["1,1"]);
+
+    jobs.shutdown(Duration::from_secs(1)).await;
+    db.teardown().await;
+}

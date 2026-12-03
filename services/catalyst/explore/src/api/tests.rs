@@ -4381,6 +4381,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
             "explorer-satellite-reload",
+            "explorer-world-manifest",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",
         ]
