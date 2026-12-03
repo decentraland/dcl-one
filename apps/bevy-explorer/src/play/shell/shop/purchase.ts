@@ -46,7 +46,7 @@ import { quoteNameCredits } from '@shop/names/api'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@dcl/one-ui/apps/shop/remote-flags'
 import { parseEvmAddress } from '@shop/model/address'
-import { chainLabel, type ChainId } from '@shop/model/chain'
+import { CHAIN, chainLabel, type ChainId } from '@shop/model/chain'
 import { friendlyError, isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
@@ -93,6 +93,8 @@ import { readShellBalance, signedInBuyer } from './balance'
 import { createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
 import { seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
+import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
+import { nameSnapshot } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
 import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
 import { hostApiOptions } from '../../shop/api/host'
@@ -108,6 +110,8 @@ export interface ShellShopWallet {
   provider(account: string): Eip1193Provider | null
   /** Whether `account` may use the Marketplace: a web3 wallet recorded as its sign-in, here to sign. Absent: never. */
   marketplace?(account: string): boolean
+  /** Same selected provider in a qualified direct EOA mode on Ethereum mainnet. */
+  directNameSender?(account: string, chain: 1): Eip1193Provider | null
 }
 
 /** The dialog's item without its glyph: the overlay draws the category's. */
@@ -118,6 +122,7 @@ export type ShellPurchaseView = WithItems<ShopPurchaseStep>
 export interface ShellPurchaseHandlers {
   onClose: () => void
   onConfirm?: () => void
+  onEndCheckout?: () => void
   onBuyCredits?: () => void
   onBackpack?: () => void
   /** A simulated NAME's success: see it over the avatar. */
@@ -1204,8 +1209,32 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const mode = who ? svc.namesMode() : null
     return who && mode ? { buyer: who.buyer, login: loginKey(who.login), mode } : null
   }
+  const liveNames = createLiveNamePurchase({
+    session: () => {
+      const who = signedIn()
+      return who ? { buyer: who.buyer, login: loginKey(who.login) } : null
+    },
+    sender: buyer => {
+      if (!usable() || deps.wallet?.kind(buyer) !== 'web3') return null
+      const direct = deps.wallet.directNameSender?.(buyer, CHAIN.ETHEREUM)
+      return direct && direct === deps.wallet.provider(buyer) ? direct : null
+    },
+    enabled: () => productionNameManaBuild() && remoteFlag(REMOTE_FLAG.nameEthereumMana) === true,
+    refresh: svc.primeFlags,
+    balance: buyer => svc.manaBalance(buyer, CHAIN.ETHEREUM),
+    code: buyer => svc.reader().code(CHAIN.ETHEREUM, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
+    storage: svc.storage, locks: svc.locks, slot,
+    busy: () => starting || running || deps.otherDialogOpen?.() === true,
+    post: deps.post, id: svc.newId, now: svc.now,
+  })
+  const liveStatus = async () => {
+    const who = signedIn()
+    if (!who) return { v: SHOP_PROTOCOL, buyer: null, operations: [] }
+    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: await liveNames.statusSnapshots({ buyer: who.buyer, login: loginKey(who.login) }) }
+  }
   /** BUY NAME (./namePurchase): its own operations, in memory only, in the same dialog as the items'. */
   const names = createNamePurchase({
+    live: req => liveNames.buy(req),
     session: nameSession,
     client: (key) => confirmedClient(key),
     slot,
@@ -3517,6 +3546,13 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const status = async (params: unknown): Promise<ShopOperation | ShopOperation[] | null> => {
     const who = signedIn()
     if (who) await restore(who.buyer)
+    // Legacy status is best-effort. Only nameStatus attests that the durable journal was read.
+    let live: ReturnType<typeof nameSnapshot>[] = []
+    if (who) {
+      try { live = liveNames.peek(who.buyer).map(op => nameSnapshot(op)) } catch { /* Item status remains available. */ }
+    }
+    const after = signedIn()
+    if (who && (!after || loginKey(after.login) !== loginKey(who.login))) throw new Error('Your sign-in changed.')
     const empty = params == null || (typeof params === 'object' && Object.keys(params as object).length === 0)
     if (empty) {
       if (!who) return []
@@ -3529,7 +3565,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         const said = receiptOnly(who.buyer, kept)
         if (said) mine.push({ ...said, createdAt: kept.boughtAt })
       }
-      return [...mine, ...names.list(who.buyer)]
+      return [...mine, ...names.list(who.buyer), ...live]
         .reverse()
         .sort((a, b) => b.createdAt - a.createdAt)
         .map(({ createdAt: _c, ...op }) => op)
@@ -3540,7 +3576,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (!who) return null
     if (op && op.buyer === who.buyer) return told(op)
     const kept = ledger.receipt(who.buyer, id)
-    return (kept ? receiptOnly(who.buyer, kept) : null) ?? names.get(id, who.buyer)
+    return (kept ? receiptOnly(who.buyer, kept) : null) ?? names.get(id, who.buyer) ?? live.find(row => row.operation === id) ?? null
   }
 
   /**
@@ -3580,8 +3616,14 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           if (who) await restore(who.buyer)
           // The MANA rule reads the flags file: it is read before the answer, once for the page.
           await readFlagsOnce()
-          return capabilities()
+          const caps = capabilities()
+          const live = await liveNames.eligible()
+          if (signedIn()?.buyer !== who?.buyer) return capabilities()
+          if (live) caps.nameEthereumMana = true
+          return caps
         }
+        case SHOP_METHODS.nameStatus:
+          return liveStatus()
         case SHOP_METHODS.balance:
           return balance()
         case SHOP_METHODS.buy:
