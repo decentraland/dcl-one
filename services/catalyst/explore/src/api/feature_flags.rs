@@ -70,6 +70,32 @@ pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Resu
 }
 
 pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) -> sqlx::Result<()> {
+    store_on(pool, app, doc, etag).await
+}
+
+/// [`store`], committed only while `fence` is the lease's latest claim: a
+/// document read before another process took the lease does not replace the
+/// one that process stored after it.
+pub async fn store_fenced(
+    pool: &PgPool,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    store_on(&mut *tx, app, doc, etag).await?;
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn store_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.feature_flags (app, document, etag, fetched_at)
          VALUES ($1, $2, $3, timezone('UTC', now()))
@@ -79,7 +105,7 @@ pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) ->
     .bind(app)
     .bind(doc)
     .bind(etag)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -151,11 +177,33 @@ pub async fn refresh_app(
     referer: &str,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
+    refresh_app_fenced(state, snapshot, app, url, referer, timeout, None).await
+}
+
+/// [`refresh_app`] for a leased job: the store checks `fence`
+/// ([`store_fenced`]).
+pub async fn refresh_app_fenced(
+    state: &Shared,
+    snapshot: &Snapshot,
+    app: &str,
+    url: &str,
+    referer: &str,
+    timeout: std::time::Duration,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
     let target = state.settings.guarded_url(url)?;
     let doc = fetch_document(&state.http, target, referer, timeout).await?;
-    store(&state.pool, app, &doc, None).await?;
+    store_fenced(&state.pool, app, &doc, None, fence).await?;
     reload(snapshot, &state.pool, app).await?;
     Ok(())
+}
+
+/// When the stored document of `app` was last fetched; `None` before any.
+pub async fn fetched_at(pool: &PgPool, app: &str) -> sqlx::Result<Option<chrono::NaiveDateTime>> {
+    sqlx::query_scalar("SELECT fetched_at FROM explore_api.feature_flags WHERE app = $1")
+        .bind(app)
+        .fetch_optional(pool)
+        .await
 }
 
 /// One pass of the explorer document, served by this mirror's routes. The
