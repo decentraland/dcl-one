@@ -64,19 +64,19 @@
   scroll-snap-align: start;
   min-width: 0;
 }
-/* As many cards as the Shop's card grid fits in the rail's width (.shop-grid: columns of 240px at least, 16px
-   apart), n columns from n * 240px + (n - 1) * 16px, up to the design's five (shop-carousel/desktop). */
-@container (min-width: 752px) {
+/* As many cards as the Shop's card grid fits in the rail's width (.shop-grid: columns of 220px at least, 16px
+   apart), n columns from n * 220px + (n - 1) * 16px, up to the design's five (shop-carousel/desktop). */
+@container (min-width: 692px) {
   .shop-rail__track {
     grid-auto-columns: calc((100% - 2 * 16px) / 3);
   }
 }
-@container (min-width: 1008px) {
+@container (min-width: 928px) {
   .shop-rail__track {
     grid-auto-columns: calc((100% - 3 * 16px) / 4);
   }
 }
-@container (min-width: 1264px) {
+@container (min-width: 1164px) {
   .shop-rail__track {
     grid-auto-columns: calc((100% - 4 * 16px) / 5);
   }

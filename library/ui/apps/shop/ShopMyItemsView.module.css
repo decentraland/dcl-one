@@ -42,11 +42,11 @@
   }
 }
 
-/* The Shop's card grid, as the catalogue's (Sites' .shop-grid): columns of 240px at least that share the row,
+/* The Shop's card grid, as the catalogue's (Sites' .shop-grid): columns of 220px at least that share the row,
    16px apart; two columns 12px apart on a phone. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
 @media (max-width: 720px) {

@@ -11,7 +11,7 @@
 /* The Shop's card grid (discovery/components/browselayout.css .shop-grid); two columns on a phone. */
 .shop-names-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--dcl-space-16);
   margin: 0;
   padding: 0;

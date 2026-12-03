@@ -409,6 +409,12 @@
     margin-left: 0;
   }
 
+  /* The web shop-card is responsive from the design's 220px to 420px wide: the grids keep their columns at 220px at
+     least, and the card stops at 420px in a wider one. */
+  .catalogue {
+    max-width: 420px;
+  }
+
   /* The web shop-card: the thumbnail fills the card's width at the design's fixed 188px height, the item image
      centred in it, so a card is the same height in every grid and a wide column does not make it taller. */
   .catalogue > .thumb {

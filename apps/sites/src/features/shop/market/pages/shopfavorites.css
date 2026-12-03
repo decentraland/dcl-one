@@ -17,7 +17,7 @@
 /* The Shop's card grid (discovery/components/browselayout.css .shop-grid). */
 .shop-fav__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
 @media (max-width: 720px) {

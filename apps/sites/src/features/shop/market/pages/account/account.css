@@ -301,10 +301,10 @@
 }
 
 /* The Shop's card grid (discovery/components/browselayout.css .shop-grid), for items and NFTs alike: columns of
-   240px at least, 16px apart; two columns 12px apart on a phone (below). */
+   220px at least, 16px apart; two columns 12px apart on a phone (below). */
 .acct-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 16px;
 }
 /* A card's place while the grid loads: the shop card's 188px thumbnail and 113px info. */
