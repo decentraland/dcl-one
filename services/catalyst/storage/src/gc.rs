@@ -331,6 +331,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
     ("shop.trades.hashed_signature", "an order digest"),
     (
+        "shop.trade_listing_legs.hashed_signature",
+        "a copy of an order digest",
+    ),
+    (
         "shop.trade_cancellations.target_hashed_signature",
         "an order digest",
     ),
@@ -421,6 +425,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "transaction hashes",
     ),
     ("shop.name_transfers.tx_hash", "a transaction hash"),
+    (
+        "shop.relayer_sent_nonces.tx_hash",
+        "the transaction hash a relayer sent at a nonce",
+    ),
     ("shop.rental_event.tx_hash", "a transaction hash"),
     ("shop.executions.tx_hash", "a transaction hash"),
     (

@@ -42,7 +42,9 @@ events and places services answer a signed read's CORS preflight for a `localhos
 for `127.0.0.1`), with the isolation headers the app's
 own dev server sets per path: the shell plain, the app frame isolated on its own; and the bundled
 bridge scene's realm document with this origin's absolute content url, as Sites serves it, since
-the build's root-relative one is no url to the engine and the bridge scene would never load), starts Chrome
+the build's root-relative one is no url to the engine and the bridge scene would never load; the
+bundled movement scene, which the page names as the engine's default portable, is served as built,
+its content url relative to its realm), starts Chrome
 through the web driver (`rendering/bevy-explorer/source/local-harness/web-driver`), opens
 `/?baseDomain=<domain>` (no realm or position on the url: a destination there makes the HUD launch
 the engine only once a sign-in is submitted on its start page, and the console the sign-in needs
@@ -544,7 +546,7 @@ credentials or raw server responses. The HUD exposes one `alertdialog` named `Co
 with `Retry` and `Exit Application` buttons, and a `status` named `Multiplayer status` for scoped room
 degradation. Retry is disabled and `aria-busy` while its command is pending. The dialog
 follows engine state through retry, reopening or remaining available when a probe fails.
-Recovery retracts it automatically; Exit follows session sign-out.
+Recovery retracts it automatically; Exit Application leaves the Explorer and the dialog stays up.
 
 Connectivity and voice diagnostics share room states: `connecting` for first admission,
 `connected`, `reconnecting`, `disconnected`, `failed`, `paused`, and the terminal reasons
