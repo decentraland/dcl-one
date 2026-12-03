@@ -1,9 +1,9 @@
 # Mesh-sharing benchmark
 
-Measures what #2816 claims: a mesh repeated across scenes is converted, uploaded to the GPU and
-given a collision shape once, not once per scene. It compares the merge base with the PR head
-on synthetic scenes, on native and on web. glTF sharing (#2191) and load-time CPU are out of
-scope.
+Measures how many times a mesh repeated across scenes is converted, uploaded to the GPU and
+given a collision shape, and whether those meshes and shapes are released when the scenes
+unload. It compares two builds, a branch head and its merge base, on synthetic scenes, on native
+and on web. glTF sharing and load-time CPU are out of scope.
 
 ## What it measures
 
@@ -20,8 +20,9 @@ one JSON object:
 | `scenes_live`, `live_scenes`, `gltf_containers`, `gltf_containers_loaded` | that a cell has loaded |
 | `process_rss_bytes`, `gpu_bytes` | engine process memory, and GPU memory where the platform reports it (a sanity check) |
 
-The mesh readings move only with the change; process memory is dominated by textures. The
-counters move into the engine in #3091, after which the benchmark needs no patch.
+Process memory is dominated by textures, so the mesh readings are the ones to compare. The
+patch edits engine files and applies only while they keep their current shape; it is removed
+once the engine has these counters (#3091).
 
 ## The scenes
 
