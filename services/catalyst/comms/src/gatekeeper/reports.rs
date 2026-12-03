@@ -43,7 +43,7 @@ use super::auth::{ModeratorMode, authorize_moderator, verify_wallet_signed_fetch
 use super::errors::{ApiError, forbidden};
 use super::moderation::handlers::moderator_creds;
 use super::{CommsState, SharedState};
-use crate::limits::{RateLimitReceipt, RateLimiter};
+use crate::shared::fleet_limit::{FleetLimiter, FleetReceipt};
 use crate::shared::identity::is_valid_eth_address;
 use crate::shared::signed_fetch::SignedPath;
 use crate::shared::{cors, nul_guard};
@@ -89,6 +89,8 @@ const SOURCE_SLOTS_PER_DAY: u32 = 4 * PENDING_SLOTS_PER_REPORTER as u32;
 /// spends its size, also one the slot then refuses.
 const SOURCE_KIB_PER_DAY: u32 = SOURCE_SLOTS_PER_DAY * (MAX_FILE_BYTES_U32 / 1024);
 const SOURCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+const SLOTS_SCOPE: &str = "comms.report_evidence_slots";
+const KIB_SCOPE: &str = "comms.report_evidence_kib";
 /// What one slot counts for at least in the node's bound, whatever size it
 /// declares. A slot may declare one byte, so the declared sizes alone do
 /// not bound the slots of a window; with this floor the bound divided by it
@@ -146,10 +148,14 @@ const ACCEPTED_TYPES: [&str; 7] = [
 struct ReportsState {
     comms: SharedState,
     storage: Arc<Storage>,
-    /// The per-address budgets, in this process's memory: every `serve`
-    /// process counts its own requests.
-    source_slots: RateLimiter,
-    source_kib: RateLimiter,
+    /// The per-address budgets, one of each for the node
+    /// (`ops.rate_limit_buckets`).
+    source_slots: FleetLimiter,
+    source_kib: FleetLimiter,
+    /// Set apart from every other state over the same database, as each
+    /// state's budgets were while they lived in its memory.
+    #[cfg(test)]
+    budget_salt: String,
 }
 
 type Shared = Arc<ReportsState>;
@@ -159,9 +165,19 @@ impl ReportsState {
         Self {
             comms,
             storage,
-            source_slots: RateLimiter::new(SOURCE_SLOTS_PER_DAY, SOURCE_WINDOW),
-            source_kib: RateLimiter::new(SOURCE_KIB_PER_DAY, SOURCE_WINDOW),
+            source_slots: FleetLimiter::new(SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, SOURCE_WINDOW),
+            source_kib: FleetLimiter::new(KIB_SCOPE, SOURCE_KIB_PER_DAY, SOURCE_WINDOW),
+            #[cfg(test)]
+            budget_salt: format!("{}:", Uuid::new_v4().simple()),
         }
+    }
+
+    /// The key `source` spends its budgets under.
+    fn budget_key(&self, source: &str) -> String {
+        #[cfg(test)]
+        return format!("{}{source}", self.budget_salt);
+        #[cfg(not(test))]
+        source.to_owned()
     }
 
     fn routes(self) -> Router {
@@ -287,13 +303,14 @@ fn source_of(headers: &HeaderMap) -> String {
 }
 
 /// Spends `cost` of the address's budget, or refuses with `429`.
-fn spend<'a>(
-    budget: &'a RateLimiter,
+async fn spend<'a>(
+    pool: &PgPool,
+    budget: &'a FleetLimiter,
     source: &str,
     cost: u32,
     what: &str,
-) -> Result<RateLimitReceipt<'a>, ApiError> {
-    budget.reserve(source, cost).map_err(|_| {
+) -> Result<FleetReceipt<'a>, ApiError> {
+    budget.reserve(pool, source, cost).await.map_err(|_| {
         ApiError::http(
             429,
             format!("Too many {what} from this address, try again later"),
@@ -550,12 +567,16 @@ async fn presign(
         ));
     }
     let source = source_of(&headers);
-    drop(spend(
-        &state.source_slots,
-        &source,
-        u32::try_from(slots.len()).unwrap_or(u32::MAX),
-        "evidence files",
-    )?);
+    drop(
+        spend(
+            &state.comms.pool,
+            &state.source_slots,
+            &state.budget_key(&source),
+            u32::try_from(slots.len()).unwrap_or(u32::MAX),
+            "evidence files",
+        )
+        .await?,
+    );
     check_node_bound(
         &mut tx,
         state.comms.settings.report_evidence_daily_bytes,
@@ -765,12 +786,19 @@ async fn upload(
 
     let source = source_of(&headers);
     let cost = kib(body.len());
-    let spend = spend(&state.source_kib, &source, cost, "evidence bytes")?;
+    let spend = spend(
+        &state.comms.pool,
+        &state.source_kib,
+        &state.budget_key(&source),
+        cost,
+        "evidence bytes",
+    )
+    .await?;
     let hash = crate::auth::hash_bytes_v1(&body);
     if let Err(refused) = store_once(state.clone(), id, key.clone(), hash, body).await {
         // A failure of the node gives the bytes back; a refusal keeps the spend.
         if refused.code >= 500 {
-            spend.refund();
+            spend.refund(&state.comms.pool).await;
         }
         return Err(refused);
     }
@@ -1935,26 +1963,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn an_upload_spends_its_size_from_the_address_budget() {
-        let budget = RateLimiter::new(kib(2 * MAX_FILE_BYTES), SOURCE_WINDOW);
+    #[tokio::test]
+    async fn an_upload_spends_its_size_from_the_address_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), SOURCE_WINDOW);
         assert_eq!(kib(1), 1);
         assert_eq!(kib(1024), 1);
         assert_eq!(kib(1025), 2);
-        let spent = |source, cost| spend(&budget, source, cost, "evidence bytes").is_ok();
+        let salt = Uuid::new_v4().simple().to_string();
+        let (first, second) = (format!("{salt}:203.0.113.7"), format!("{salt}:203.0.113.8"));
+        let spent = |source: String, cost| {
+            let (pool, budget) = (pool.clone(), &budget);
+            async move {
+                spend(&pool, budget, &source, cost, "evidence bytes")
+                    .await
+                    .is_ok()
+            }
+        };
         let charge = spend(
+            &pool,
             &budget,
-            "203.0.113.7",
+            &first,
             kib(MAX_FILE_BYTES),
             "evidence bytes",
         )
+        .await
         .unwrap();
-        assert!(spent("203.0.113.7", kib(MAX_FILE_BYTES)));
-        assert!(!spent("203.0.113.7", 1));
-        assert!(spent("203.0.113.8", 1));
+        assert!(spent(first.clone(), kib(MAX_FILE_BYTES)).await);
+        assert!(!spent(first.clone(), 1).await);
+        assert!(spent(second, 1).await);
         // A failed store gives the bytes back.
-        charge.refund();
-        assert!(spent("203.0.113.7", 1));
+        charge.refund(&pool).await;
+        assert!(spent(first, 1).await);
+    }
+
+    /// Two processes over one database give an address one budget of slots
+    /// and one of bytes between them: each limiter here stands for a
+    /// process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_evidence_budget_per_address() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let source = format!("{}:203.0.113.9", Uuid::new_v4().simple());
+        let files = u32::try_from(MAX_FILES).unwrap();
+        for (scope, budget, cost) in [
+            (SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, files),
+            (KIB_SCOPE, SOURCE_KIB_PER_DAY, kib(MAX_FILE_BYTES)),
+        ] {
+            let processes = [
+                FleetLimiter::new(scope, budget, SOURCE_WINDOW),
+                FleetLimiter::new(scope, budget, SOURCE_WINDOW),
+            ];
+            let mut admitted = 0;
+            for attempt in 0..(2 * (budget / cost) as usize) {
+                if processes[attempt % 2]
+                    .reserve(&pool, &source, cost)
+                    .await
+                    .is_ok()
+                {
+                    admitted += 1;
+                }
+            }
+            assert_eq!(
+                admitted,
+                budget / cost,
+                "{scope}: the day's budget, not twice it"
+            );
+        }
     }
 
     #[tokio::test]
