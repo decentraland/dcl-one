@@ -1405,6 +1405,18 @@ fn ensure_prop(
     }
     let fresh = !spawned.scene_initialized;
     if fresh {
+        // a mesh is drawn only with its scene material, so the prop stays hidden and loading
+        // until every material it replaces is in, as a scene's glTF model is spawned again
+        let materials_loaded = params
+            .scene_spawner
+            .iter_instance_entities(instance)
+            .filter_map(|ent| params.prop_meshes.get(ent).ok())
+            .all(|(_, material)| {
+                material.is_none_or(|material| params.std_materials.contains(material))
+            });
+        if !materials_loaded {
+            return PropState::Loading;
+        }
         let bound = SceneBound::new(&render.bounds, params.config.graphics.oob)
             .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
             .with_capsule_dither();
@@ -2813,6 +2825,41 @@ mod prop_tests {
                 Some(SCENE_MATERIAL_NO_DITHERING_MESH_TAG)
             );
         }
+    }
+
+    /// whether `mesh` is drawn: neither it nor an ancestor is hidden
+    fn drawn(app: &App, mesh: Entity) -> bool {
+        let world = app.world();
+        std::iter::successors(Some(mesh), |ent| {
+            world.get::<ChildOf>(*ent).map(ChildOf::parent)
+        })
+        .all(|ent| world.get::<Visibility>(ent) != Some(&Visibility::Hidden))
+    }
+
+    #[test]
+    fn an_emote_prop_waits_for_its_materials_rather_than_drawing_unbounded() {
+        let (mut app, lit_material) = prop_app(SceneBounds::unbounded(), false);
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .remove(lit_material)
+            .unwrap();
+        app.update();
+        app.update();
+        app.update();
+        let lit = named(&mut app, "Glider");
+        assert!(
+            !drawn(&app, lit),
+            "a prop mesh is not drawn without its scene material"
+        );
+
+        // set up once the material is in
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .insert(lit_material, material);
+        app.update();
+        prop_material(&app, lit);
+        assert!(drawn(&app, lit));
     }
 
     #[test]
