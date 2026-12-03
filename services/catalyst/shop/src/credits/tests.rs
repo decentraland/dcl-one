@@ -8520,10 +8520,10 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
 }
 
 /// A listener whose lease another process took is still subscribed. The flag
-/// it receives after the takeover is refused, unaudited, and ends it, so it
+/// it receives after the takeover is refused and unaudited, so it
 /// cannot put a flag back after the unflag the new holder applied.
 #[tokio::test]
-async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing_and_stops() {
+async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
     let Some(pool) = pool().await else { return };
     let credits = Credits::new(pool.clone());
     let addr = scratch_wallet().address;
@@ -8555,26 +8555,87 @@ async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing_and_stops()
             .await
             .unwrap();
     assert_eq!(audited, 0);
+}
 
-    // The channel reaches every listener on the database, so what the stale
-    // one is sent here is an unflag of a wallet with no flag.
-    let listener = super::wallet_flags::subscribe(&pool).await.unwrap();
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let stale = tokio::spawn({
-        let (credits, cancel, fence) = (credits.clone(), cancel.clone(), fence.clone());
-        async move { super::wallet_flags::run_fenced(&credits, listener, cancel, Some(&fence)).await }
-    });
-    sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(super::wallet_flags::CHANNEL)
-        .bind(&unflag)
-        .execute(&pool)
+#[tokio::test]
+async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
+    use std::time::Duration;
+
+    const JOB: &str = "credits-wallet-flags";
+    let Some(db) = OwnedDatabase::new("wallet_flags_lease", Schema::Full, 8).await else {
+        return;
+    };
+    let settings = LeaseSettings {
+        poll: Duration::from_millis(100),
+        // The notification must reach the listener before the keeper detects the lost session.
+        keepalive: Duration::from_secs(300),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+
+    let addr = scratch_wallet().address;
+    let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();
+    let unflag = json!({"action": "unflag", "address": addr}).to_string();
+    let notify = |payload| {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(super::wallet_flags::CHANNEL)
+            .bind(payload)
+            .execute(&db.pool)
+    };
+    wait_until(
+        "the first listener has subscribed and applied a flag",
+        || async {
+            notify(flag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 1
+        },
+    )
+    .await;
+
+    let pid = jobs.leases().unwrap().backend_pid().await.unwrap();
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(pid)
+        .fetch_one(&db.pool)
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), stale)
+    assert!(terminated);
+    let successor = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = successor
+        .try_acquire(JOB)
         .await
-        .expect("the stale listener stops at its first refused write")
         .unwrap()
-        .unwrap();
+        .expect("lease is free");
+    notify(unflag.as_str()).await.unwrap();
+    wait_until("the refused listener returns to standby", || async {
+        let job = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == JOB)
+            .unwrap();
+        assert_ne!(
+            job.state,
+            JobState::Finished,
+            "the listener must compete again"
+        );
+        job.state == JobState::Standby
+    })
+    .await;
+    assert_eq!(flag_count(&db.pool, &addr).await, 1);
+
+    held.release().await;
+    wait_until(
+        "the same process reacquires the lease and applies an unflag",
+        || async {
+            notify(unflag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 0
+        },
+    )
+    .await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    drop(successor);
+    db.drop().await;
 }
 
 #[tokio::test]

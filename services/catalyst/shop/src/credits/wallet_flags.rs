@@ -9,9 +9,9 @@
 //! notifications gone. Each write checks the lease's fence: a listener whose
 //! lease another process took is still subscribed until it notices, and would
 //! apply every notification a second time, a flag possibly after the unflag
-//! that followed it. Its write is refused and it stops; a notification that
-//! commits after the new holder's claim and before its `LISTEN` is not
-//! applied by either.
+//! that followed it. A refusal drops the subscription. The job backs off and
+//! returns to standby. Notifications committed between the new holder's claim
+//! and its `LISTEN` can still be lost.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -67,8 +67,7 @@ pub async fn run(
     run_fenced(credits, listener, cancel, None).await
 }
 
-/// [`run`] under a lease: it also ends, with `Ok`, at the first write the
-/// fence refuses.
+/// A refused write ends this subscription with an error so the leased job retries.
 pub async fn run_fenced(
     credits: &Credits,
     mut listener: PgListener,
@@ -84,8 +83,7 @@ pub async fn run_fenced(
         match apply_fenced(credits, notification.payload(), fence).await {
             Ok(()) => {}
             Err(ApiError::Conflict(refused)) if fence.is_some() => {
-                tracing::warn!(%refused, "wallet flags: the lease was taken; the listener stops");
-                return Ok(());
+                anyhow::bail!("wallet flags: lease taken: {refused}");
             }
             Err(error) => tracing::warn!(?error, "wallet flags: notification not applied"),
         }
