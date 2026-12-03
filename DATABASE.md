@@ -4434,7 +4434,10 @@ Invariants:
 - A listing needs a published open verdict from a marketplace the trade
   events index watches on its chain. An event in
   `shop.trade_event` past that publication withholds the matching order,
-  signer's orders at that venue, or venue's orders, according to the event. A trade also needs its own folded verdict, and
+  signer's orders at that venue, or venue's orders, according to the event.
+  The read looks for those events only while the network's latest
+  `shop.trade_event`, read in the same statement, is past that publication.
+  Otherwise none can match. A trade also needs its own folded verdict, and
   a V3 verdict needs a verified cancellation digest. An item order's
   creator and minter evidence must match its chain. Testnet rows must
   also be verified.
@@ -7186,6 +7189,28 @@ shorten the interval and trigger a fresh read. The partial
 `legacy_order_open_expiry_idx (network, expires_at)` supplies the first
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
+
+Unless the same setting is 0, the Shop's default feeds are read every 60 s
+(`shop::market::feed_warmer`). The database's cache is shared, so one process
+in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
+that runs under its lease. An API replica, which runs no fleet jobs, stands
+it down.
+- **The feeds** are the first pages the Shop's clients open on
+  `/v3/catalog/unified`: All, wearable and emote, newest first, on sale, one
+  row per item, 48 to a page. Each is read twice: as is, and with
+  `listingType=primary`, which the clients send for a visitor without the
+  Marketplace.
+- **How it reads.** It is the route's own read, one feed at a time. The first
+  pass runs within 60 s of taking the lease, at a random point. Its page
+  statement runs under a 60 s bound, where a request's is 10 s, so a cold
+  page is read in full.
+- **Pass outcome.** A pass is the job's success only when it read all six
+  feeds. A failed read, or a pass cut short by shutdown, is a failed pass.
+  After failures the wait doubles, up to 15 minutes.
+- **What it does and doesn't do.** It answers no request: every request
+  still reads live under its own bound, with its own gate and proofs. It only
+  keeps the pages those feeds touch in the database's cache, so a request
+  finds them cold less often.
 
 The transaction holds a pooled connection, so a reader never waits on
 anything else while it holds it:

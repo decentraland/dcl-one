@@ -183,7 +183,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "TRANSAK_REFERRER_DOMAIN")]
     pub transak_referrer_domain: Option<String>,
 
-    /// 0 disables the catalog page cache.
+    /// 0 disables the catalog page cache and the Shop feed warmer (`shop::market::feed_warmer`).
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
 
