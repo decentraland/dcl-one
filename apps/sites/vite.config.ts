@@ -202,7 +202,7 @@ export function playWebDir(root = fileURLToPath(new URL("../..", import.meta.url
   return join(root, ".cache/play/current");
 }
 function servePlayWeb(): Plugin {
-  const served = new Set(["engine", "bridge-scene", "service_worker.js", "preview_realm.js", "sites-play.json"]);
+  const served = new Set(["engine", "bridge-scene", "movement-scene", "service_worker.js", "preview_realm.js", "sites-play.json"]);
   return {
     name: "serve-play-web",
     apply: "serve",
@@ -361,8 +361,6 @@ export default defineConfig({
   },
   optimizeDeps: {
     include: ["@xstate/react", "xstate", "zod", "viem/accounts"],
-    // The shared dev sandbox is also a public browsing surface. Compact vendor
-    // code while keeping development React, named stacks and application HMR.
     rolldownOptions: { output: { minify: true, keepNames: true } },
   },
 });
