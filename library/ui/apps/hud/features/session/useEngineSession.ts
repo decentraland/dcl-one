@@ -32,7 +32,7 @@ import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
-import { clearGiftPopups, queueGiftPopups } from '../gifting/GiftReceivedPopup'
+import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
@@ -2351,15 +2351,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
             }
           }
-          // Newest first in the list; toasts, reward popups and gift popups play in arrival order.
+          // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
+          // which opens its popup.
           const arrived = [...fresh].reverse()
           queueNotificationToasts(arrived)
           // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0). A backlog (the list never
-          // loaded) may hold rewards and gifts from before the session, which open no popup, as on a first load.
-          if (!bootMode().hideHud && !msg.backlog) {
-            queueRewardPopups(arrived)
-            queueGiftPopups(arrived)
-          }
+          // loaded) may hold rewards from before the session, which open no popup, as on a first load.
+          if (!bootMode().hideHud && !msg.backlog) queueRewardPopups(arrived)
           break
         }
         case 'emotes':
