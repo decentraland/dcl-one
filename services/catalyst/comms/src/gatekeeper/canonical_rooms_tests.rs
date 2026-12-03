@@ -665,11 +665,14 @@ async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
             "SceneA",
         ),
     ];
-    let mut at = 1718900000;
+    let mut at = 1718900000u64;
+    let mut posted = Vec::new();
     for (room, ..) in rooms {
         for kind in ["participant_joined", "participant_left"] {
             at += 1;
-            let raw = serde_json::to_vec(&serde_json::json!({"id":format!("{room}-{kind}"),"createdAt":at,"event":kind,"room":{"name":room},"participant":{"identity":"0xAaAa","sid":format!("PA_{room}")}})).unwrap();
+            let id = format!("{room}-{kind}");
+            let raw = serde_json::to_vec(&serde_json::json!({"id":id,"createdAt":at,"event":kind,"room":{"name":room},"participant":{"identity":"0xAaAa","sid":format!("PA_{room}")}})).unwrap();
+            posted.push((id, at));
             let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
             assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
             // A redelivery is not published again.
@@ -683,9 +686,13 @@ async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
         .map(|(_, payload)| RoomEvent::decode(&payload).unwrap())
         .collect();
     assert_eq!(published.len(), 4);
-    for (pair, (room, room_type, realm, scene)) in published.chunks(2).zip(rooms) {
-        for (event, kind) in pair
+    assert_eq!(posted.len(), 4);
+    for ((pair, posts), (room, room_type, realm, scene)) in
+        published.chunks(2).zip(posted.chunks(2)).zip(rooms)
+    {
+        for ((event, (id, at)), kind) in pair
             .iter()
+            .zip(posts)
             .zip([RoomEventKind::Joined, RoomEventKind::Left])
         {
             assert_eq!(event.kind(), kind);
@@ -695,8 +702,9 @@ async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
             assert_eq!(event.scene_id, scene);
             assert_eq!(event.identity, "0xAaAa");
             assert_eq!(event.participant_sid, format!("PA_{room}"));
+            assert_eq!(event.event_id, *id);
+            assert_eq!(event.event_time_ms, at * 1000);
         }
-        assert_eq!(pair[1].event_id, format!("{room}-participant_left"));
     }
 }
 
