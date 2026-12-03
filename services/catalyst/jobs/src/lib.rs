@@ -2268,7 +2268,7 @@ mod lease_tests {
         LeaseSettings {
             namespace: format!("test-{namespace}-{}", uuid::Uuid::new_v4().simple()),
             poll: Duration::from_millis(100),
-            keepalive: Duration::from_millis(100),
+            keepalive: Duration::from_secs(1),
         }
     }
 
