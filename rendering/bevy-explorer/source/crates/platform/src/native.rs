@@ -75,6 +75,33 @@ where
     Ok(WebSocket { inner: stream })
 }
 
+/// As [`websocket`], with Nagle's algorithm off: for request/reply traffic of small frames,
+/// where batching writes costs a delayed-ack wait per message.
+pub async fn websocket_low_latency<R>(request: R) -> Result<WebSocket, anyhow::Error>
+where
+    R: IntoClientRequest + Unpin,
+{
+    let request = request.into_client_request()?;
+    let uri = request.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| anyhow::anyhow!("websocket url has no host"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let default_port = if uri.scheme_str() == Some("wss") {
+        443
+    } else {
+        80
+    };
+    let port = uri.port_u16().unwrap_or(default_port);
+    let socket = async_std::net::TcpStream::connect((host.as_str(), port)).await?;
+    socket.set_nodelay(true)?;
+    let (stream, _response) =
+        async_tungstenite::async_std::client_async_tls(request, socket).await?;
+    Ok(WebSocket { inner: stream })
+}
+
 pub trait ReqwestBuilderExt {}
 
 pub fn compat<F>(f: F) -> async_compat::Compat<F> {

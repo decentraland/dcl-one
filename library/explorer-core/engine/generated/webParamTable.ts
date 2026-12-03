@@ -183,6 +183,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Pulse comms server, `host` or `host:port` (no port = the platform's: 7777 ENet on native, 7743 WebTransport on web); absent = `pulse-server.<base>`"
   },
   {
+    "name": "multiplayerServer",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Multiplayer server websocket, which carries authoritative-scene messages while the `bevy-scene-socket` flag is on; absent = `wss://multiplayer-server.<base>`"
+  },
+  {
     "name": "imposterSource",
     "kind": "string",
     "delivery": "launch",

@@ -73,6 +73,9 @@ pub enum Service {
     FeatureFlags,
     /// Pulse comms server — an authority, `host[:port]`; the port defaults per platform
     PulseServer,
+    /// Multiplayer server: the scene socket (`/scene-room/<scene>`) to an authoritative scene's
+    /// server
+    MultiplayerServer,
 }
 
 /// What a service's value looks like — its composition and any override alike.
@@ -122,6 +125,7 @@ impl Service {
             Service::BuilderApi => ("https", "builder-api", ""),
             Service::FeatureFlags => ("https", "feature-flags", ""),
             Service::PulseServer => ("", "pulse-server", ""),
+            Service::MultiplayerServer => ("wss", "multiplayer-server", ""),
         }
     }
 
@@ -159,6 +163,7 @@ impl Service {
             Service::BuilderApi => "builder_api",
             Service::FeatureFlags => "feature_flags",
             Service::PulseServer => "pulse_server",
+            Service::MultiplayerServer => "multiplayer_server",
         }
     }
 
@@ -338,6 +343,11 @@ pub struct ServiceOverrides {
     /// 7743 WebTransport on web); absent = `pulse-server.<base>`
     #[arg(long, value_name = "host[:port]", help_heading = HELP_HEADING)]
     pub pulse_server: Option<String>,
+
+    /// Multiplayer server websocket, which carries authoritative-scene messages while the
+    /// `bevy-scene-socket` flag is on; absent = `wss://multiplayer-server.<base>`
+    #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
+    pub multiplayer_server: Option<String>,
 }
 
 impl ServiceOverrides {
@@ -372,6 +382,7 @@ impl ServiceOverrides {
             Service::BuilderApi => &self.builder_api,
             Service::FeatureFlags => &self.feature_flags,
             Service::PulseServer => &self.pulse_server,
+            Service::MultiplayerServer => &self.multiplayer_server,
         }
         .as_deref()
         .filter(|url| !url.is_empty())

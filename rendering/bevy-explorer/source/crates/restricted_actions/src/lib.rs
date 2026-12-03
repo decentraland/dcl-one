@@ -1847,19 +1847,21 @@ fn send_scene_messages(
         });
         let filtered = comms::scene_messages::outbound(data, denied, &mut traffic);
         let sent = filtered.is_some_and(|filtered| {
-            scene_rooms.transport(hash).is_some_and(|transport| {
-                let message = rfc4::Packet {
-                    message: Some(rfc4::packet::Message::Scene(rfc4::Scene {
-                        scene_id: hash.to_string(),
-                        data: filtered.into_owned(),
-                    })),
-                    protocol_version: 100,
-                };
-                transport
-                    .sender
-                    .try_send(NetworkMessage::targetted_reliable(&message, recipient))
-                    .is_ok()
-            })
+            scene_rooms
+                .transport_to(hash, &recipient)
+                .is_some_and(|transport| {
+                    let message = rfc4::Packet {
+                        message: Some(rfc4::packet::Message::Scene(rfc4::Scene {
+                            scene_id: hash.to_string(),
+                            data: filtered.into_owned(),
+                        })),
+                        protocol_version: 100,
+                    };
+                    transport
+                        .sender
+                        .try_send(NetworkMessage::targetted_reliable(&message, recipient))
+                        .is_ok()
+                })
         });
         if topic {
             traffic.record_publish(sent);
