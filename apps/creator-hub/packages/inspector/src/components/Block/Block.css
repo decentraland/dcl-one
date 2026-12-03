@@ -46,3 +46,35 @@
   flex-wrap: wrap;
   row-gap: 12px;
 }
+
+/* In a row with a dropdown, each control keeps room for its value (a dropdown for labels such as
+   "Sans Serif"), and the row wraps when they don't fit side by side. */
+.Block .content:has(> .Dropdown.Field) > .Dropdown.Field {
+  flex: 1 1 120px;
+}
+
+.Block .content:has(> .Dropdown.Field) > .Text.Field {
+  flex: 1 1 80px;
+}
+
+.Block .content:has(> .Dropdown.Field) > .Checkbox.Field {
+  flex: 0 0 auto;
+}
+
+/* A row made only of number fields wraps before a field gets too narrow to show its value. */
+.Block .content:has(> .Text.Field.number):not(:has(> :not(.Text.Field.number))) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.Block .content:has(> .Text.Field.number):not(:has(> :not(.Text.Field.number))) > .Text.Field {
+  flex: 1 1 80px;
+}
+
+/* An X / Y / Z row goes from three across straight to one per row (256px = 3 × 80px + 2 gaps),
+   never 2 + 1. A negative basis computes to 0; a huge one fills the line. */
+.Block
+  .content:has(> .Text.Field.number:nth-child(3):last-child):not(:has(> :not(.Text.Field.number)))
+  > .Text.Field {
+  flex-basis: calc((256px - 100%) * 999);
+}

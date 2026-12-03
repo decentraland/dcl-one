@@ -126,6 +126,7 @@ const Option: React.FC<ListOptionProps> = props => {
             <span
               className={cx('Option', { Disabled: disabled })}
               style={{ minWidth: minWidth }}
+              title={typeof (label ?? value) === 'string' ? String(label ?? value) : undefined}
             >
               {label ?? value}
             </span>

@@ -12,6 +12,8 @@ import { COLLISION_LAYERS } from '../GltfInspector/utils';
 import { fromMeshCollider, toMeshCollider, isValidInput } from './utils';
 import { type Props } from './types';
 
+import './MeshColliderInspector.css';
+
 export default withSdk<Props>(({ sdk, entities, initialOpen = true }) => {
   const { MeshCollider } = sdk.components;
 
