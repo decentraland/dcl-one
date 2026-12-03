@@ -556,17 +556,7 @@ impl Controller {
         use futures::StreamExt;
         self.fresh.lock().clear();
         let pods = self.pods.list().await?;
-        // Read before the pods: a room LiveKit counts 2 or more in (players besides the host)
-        // needs no strict roster.
         let occupied = self.gatekeeper.occupied_rooms().await;
-        let busy: HashSet<String> = match &occupied {
-            Ok(rooms) => rooms
-                .iter()
-                .filter(|r| r.num_participants >= 2)
-                .map(|r| r.room.clone())
-                .collect(),
-            Err(_) => HashSet::new(),
-        };
         metrics::pods(pods.len());
         let now = Utc::now();
         let mut live: HashMap<String, Target> = pods
@@ -587,10 +577,7 @@ impl Controller {
             .collect();
         let decisions: Vec<(&k8s_openapi::api::core::v1::Pod, Decision)> =
             futures::stream::iter(pods.iter())
-                .map(|pod| {
-                    let busy = &busy;
-                    async move { (pod, self.decide(pod, now, busy).await) }
-                })
+                .map(|pod| async move { (pod, self.decide(pod, now).await) })
                 .buffer_unordered(self.tuning.concurrency.max(1))
                 .collect()
                 .await;
@@ -779,21 +766,13 @@ impl Controller {
         }
     }
 
-    /// Whether `target`'s room has players: `busy` (LiveKit counts more than the host) or a
-    /// strict roster with wallets; `None` when the roster cannot be read.
-    async fn occupancy(&self, target: &Target, busy: &HashSet<String>) -> Option<bool> {
-        if busy.contains(&target.room) {
-            return Some(true);
-        }
+    /// Whether `target`'s room has players: wallets on its strict roster, never LiveKit's count
+    /// (the host and a stream ingress are in it); `None` when the roster cannot be read.
+    async fn occupancy(&self, target: &Target) -> Option<bool> {
         read_empty(&self.roster(target).await).map(|empty| !empty)
     }
 
-    async fn decide(
-        &self,
-        pod: &k8s_openapi::api::core::v1::Pod,
-        now: DateTime<Utc>,
-        busy: &HashSet<String>,
-    ) -> Decision {
+    async fn decide(&self, pod: &k8s_openapi::api::core::v1::Pod, now: DateTime<Utc>) -> Decision {
         let Some(name) = pod.metadata.name.as_deref() else {
             return Decision::Nothing;
         };
@@ -846,7 +825,7 @@ impl Controller {
             if at + cooldown <= now {
                 return Decision::Replace { target };
             }
-            let occupied = self.occupancy(&target, busy).await != Some(false);
+            let occupied = self.occupancy(&target).await != Some(false);
             return Decision::Cooling { target, occupied };
         }
         let failed = match pods::health(pod) {
@@ -860,7 +839,7 @@ impl Controller {
             Health::Running => pods::stuck(pod, now, self.tuning.stuck_after).then_some("stuck"),
         };
         if let Some(reason) = failed {
-            let occupied = self.occupancy(&target, busy).await != Some(false);
+            let occupied = self.occupancy(&target).await != Some(false);
             return Decision::Failed {
                 target,
                 reason,
@@ -902,7 +881,7 @@ impl Controller {
             // a content outage): the roster alone decides.
             // A refused roster (not a scene room) reads empty, as everywhere else.
             Ok(Activity::Active { .. } | Activity::Vacant) => {
-                match self.occupancy(&target, busy).await {
+                match self.occupancy(&target).await {
                     Some(true) => Decision::Occupied {
                         clear: since.is_some(),
                         crash_looping: pods::crash_looping(pod),

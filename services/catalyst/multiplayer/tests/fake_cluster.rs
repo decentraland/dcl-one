@@ -77,6 +77,8 @@ struct World {
     roster_status: Option<u16>,
     /// The gatekeeper refuses the room adapter with this status.
     adapter_refusal: Option<u16>,
+    /// pointer -> identities in the room that are not wallets (a stream ingress)
+    streams: HashMap<String, usize>,
 }
 
 impl World {
@@ -336,15 +338,15 @@ async fn occupied_rooms(
     let rooms: Vec<Value> = genesis
         .chain(worlds)
         .filter_map(|(realm, id)| {
-            let wallets = room_key(&w, &realm, &id)
-                .and_then(|k| w.rooms.get(&k))
-                .map_or(0, Vec::len);
-            if wallets == 0 {
+            let key = room_key(&w, &realm, &id)?;
+            let joined = w.rooms.get(&key).map_or(0, Vec::len)
+                + w.streams.get(&key).copied().unwrap_or_default();
+            if joined == 0 {
                 return None;
             }
             let target = Target::of(&realm, &id, &w.node_realm)?;
             // LiveKit counts the hosting pod's server participant too.
-            let count = wallets + usize::from(w.pods.contains_key(&target.pod_name()));
+            let count = joined + usize::from(w.pods.contains_key(&target.pod_name()));
             Some(json!({"room": target.room, "realm": realm, "sceneId": id, "numParticipants": count}))
         })
         .collect();
@@ -1989,30 +1991,61 @@ async fn a_refused_room_adapter_is_fatal_and_an_outage_is_retried() {
 /// A room LiveKit counts players in besides the host needs no strict roster; a roster the
 /// gatekeeper refuses (not a scene room) reads empty.
 #[tokio::test]
-async fn a_busy_room_skips_the_roster_and_a_refused_roster_reads_empty() {
+async fn the_listed_count_never_stands_in_for_the_roster_and_a_refused_roster_reads_empty() {
     let h = harness().await;
     h.controller.handle_event(&join(SCENE_A)).await;
     h.edit_pod(SCENE_A, |pod| {
         pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
     });
+    // The list counts the wallet and the host; the roster alone cannot be read.
     h.world.lock().roster_status = Some(503);
     h.controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_some());
     assert!(
-        empty_since(&h, SCENE_A).is_null(),
-        "the busy room cleared the stamp"
+        empty_since(&h, SCENE_A).is_string(),
+        "an unread roster neither clears the stamp nor stops the pod"
     );
 
     h.world.lock().rooms.insert("1,2".into(), vec![]);
-    h.edit_pod(SCENE_A, |pod| {
-        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
-    });
     h.world.lock().roster_status = Some(400);
     h.controller.reconcile().await.unwrap();
     assert!(
         h.pod(SCENE_A).is_none(),
         "a refused roster is an empty room"
     );
+}
+
+/// LiveKit counts the host and a stream ingress in a room no wallet is in: that room is empty.
+#[tokio::test]
+async fn a_stream_without_players_neither_keeps_nor_restarts_a_pod() {
+    let mut h = harness().await;
+    h.controller.guards = guards(6, Duration::from_secs(60), Duration::ZERO);
+    h.controller.handle_event(&join(SCENE_A)).await;
+    {
+        let mut w = h.world.lock();
+        w.rooms.insert("1,2".into(), vec![]);
+        w.streams.insert("1,2".into(), 1);
+    }
+    h.controller.reconcile().await.unwrap();
+    assert!(
+        empty_since(&h, SCENE_A).is_string(),
+        "host and streamer alone: the room is stamped empty"
+    );
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
+    });
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none(), "stopped after the grace period");
+    // The list still names the room, for the ingress alone: nothing starts for it.
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none());
+
+    // A failed pod in that room is deleted after its cooldown and not replaced.
+    h.controller.handle_event(&join(SCENE_A)).await;
+    assert!(h.pod(SCENE_A).is_some());
+    fail(&h, SCENE_A, "failed");
+    h.controller.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none(), "no players: not replaced");
 }
 
 /// A pod of another metadata schema is left to its own controller, never deleted as malformed.

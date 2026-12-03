@@ -173,7 +173,8 @@ impl Gatekeeper {
     }
 
     /// Every canonical scene room LiveKit counts a participant in, complete or an error. A
-    /// listed room is a candidate only: its count includes the authoritative server.
+    /// listed room is a candidate only: its count includes the authoritative server and any
+    /// stream ingress, so only a roster says whether it has players.
     pub async fn occupied_rooms(&self) -> Result<Vec<SceneRoom>, GatekeeperError> {
         let rooms = self.read_occupied_rooms().await;
         if rooms.is_err() {
@@ -213,7 +214,7 @@ pub struct SceneRoom {
     pub room: String,
     pub realm: String,
     pub scene_id: String,
-    /// LiveKit's count, the authoritative server included.
+    /// LiveKit's count of every identity: the authoritative server and a stream ingress too.
     pub num_participants: u64,
 }
 
