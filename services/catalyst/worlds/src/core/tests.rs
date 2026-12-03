@@ -5170,9 +5170,10 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
 
 /// A worlds upstream applies the last publish it receives, so a world's rows
 /// go one at a time: while one is being sent, no other row of that world is
-/// claimed. A worker whose lease another process took sends nothing.
+/// claimed, for half the upstream's window at most. A worker whose lease
+/// another process took claims and sends nothing.
 #[tokio::test]
-async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_nothing() {
+async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_nothing() {
     use tokio_util::sync::CancellationToken;
 
     let upstream = forward::test_support::FakeUpstream::start("").await;
@@ -5214,7 +5215,27 @@ async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_noth
         vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
     );
 
-    // That worker's lease ran out: both rows are due again.
+    // That worker died with its claim, which still has minutes to run. Past
+    // half the upstream's window the world's next publish no longer waits
+    // for it: waiting out the claim would leave it too old to be accepted.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET updated_at = timezone('UTC', now()) - $2 * interval '1 millisecond' \
+         WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .bind(super::forwarding::LANE.in_flight_block_ms() + 1000)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let report = forwarder.run_pass(&cancel).await.unwrap();
+    assert_eq!((report.accepted, report.total()), (1, 1));
+    assert_eq!(
+        statuses().await,
+        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)]
+    );
+    assert_eq!(upstream.posts().len(), 1);
+
+    // The dead worker's claim ran out: its row is due again.
     sqlx::query(
         "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
          WHERE entity_id = $1",
@@ -5224,7 +5245,7 @@ async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_noth
     .await
     .unwrap();
 
-    // A worker whose lease moved gives its claim back and sends nothing.
+    // A worker whose lease moved claims nothing and sends nothing.
     let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
     let leases = Arc::new(crate::jobs::Leases::new(
         f.pool.clone(),
@@ -5244,31 +5265,25 @@ async fn a_worlds_rows_are_sent_one_at_a_time_and_a_superseded_worker_sends_noth
         .await
         .unwrap();
     assert_eq!(stale.total(), 0);
-    assert!(upstream.posts().is_empty(), "nothing was sent");
+    assert_eq!(upstream.posts().len(), 1, "nothing more was sent");
     assert_eq!(
         statuses().await,
-        vec![("queued".to_string(), 1), ("queued".to_string(), 0)],
-        "the claim was given back"
+        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)],
+        "the row was not claimed"
     );
     held.release().await;
 
     let report = forwarder.run_pass(&cancel).await.unwrap();
-    assert_eq!((report.accepted, report.total()), (2, 2));
-    let posts = upstream.posts();
-    let sent: Vec<String> = {
-        let mut ids = Vec::new();
-        for post in &posts {
-            ids.push(forward::test_support::parse(post).await.fields["entityId"].clone());
-        }
-        ids
-    };
-    // Both go out, each once. Their order is the due order, which the claim
-    // given back moved.
-    let mut sent = sent;
-    sent.sort();
-    let mut expected = vec![first.entity_id.clone(), second.entity_id.clone()];
-    expected.sort();
-    assert_eq!(sent, expected);
+    assert_eq!((report.accepted, report.total()), (1, 1));
+    let mut sent = Vec::new();
+    for post in &upstream.posts() {
+        sent.push(forward::test_support::parse(post).await.fields["entityId"].clone());
+    }
+    assert_eq!(
+        sent,
+        vec![second.entity_id.clone(), first.entity_id.clone()],
+        "each once: the second while the first was held, then the first"
+    );
 }
 
 /// A local publish is queued in its transaction and sent, unchanged, to the

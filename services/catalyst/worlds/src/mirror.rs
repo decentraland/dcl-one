@@ -169,8 +169,12 @@ pub async fn run_pass(
 ) -> Result<PassSummary> {
     let catalogue = match catalogue_pass(client, pool, settings, ctx).await {
         Ok(out) => out,
+        // A pass that lost its lease leaves the pass record to its successor.
+        Err(e) if lost_lease(&e) => {
+            return Err(e.context("the worlds catalogue pass lost its lease"));
+        }
         Err(e) => {
-            record_error(pool, "catalogue", &settings.source, &format!("{e:#}")).await?;
+            record_error(pool, ctx, "catalogue", &settings.source, &format!("{e:#}")).await?;
             return Err(e);
         }
     };
@@ -185,27 +189,44 @@ pub async fn run_pass(
     }
     let scenes = match scenes_pass(client, pool, storage, settings, owners, ctx).await {
         Ok(out) => out,
-        // A pass that lost its lease leaves the pass record to its successor.
-        Err(e) if lost_lease(&e) => return Err(e),
+        Err(e) if lost_lease(&e) => {
+            return Err(e.context("the worlds scenes pass lost its lease"));
+        }
         Err(e) => {
-            record_error(pool, "scenes", &settings.source, &format!("{e:#}")).await?;
+            record_error(pool, ctx, "scenes", &settings.source, &format!("{e:#}")).await?;
             return Err(e);
         }
     };
     Ok(PassSummary { catalogue, scenes })
 }
 
-/// Whether `error` is the lease's fence refusing a commit: another process
-/// took the job's lease, and this pass is stale.
+/// Whether `error` says this pass is stale: the lease's fence refused a
+/// commit (another process took the job's lease), or the scenes cursor was
+/// not where the pass left it.
 fn lost_lease(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        cause
-            .downcast_ref::<crate::jobs::FenceError>()
-            .is_some_and(crate::jobs::FenceError::is_fenced)
+        cause.is::<CursorMoved>()
+            || cause
+                .downcast_ref::<crate::jobs::FenceError>()
+                .is_some_and(crate::jobs::FenceError::is_fenced)
     })
 }
 
-async fn record_error(pool: &PgPool, mirror: &str, source: &str, error: &str) -> Result<()> {
+/// The scenes cursor stood elsewhere than where this pass left it: another
+/// pass is walking, and this one stops without a record.
+#[derive(Debug, thiserror::Error)]
+#[error("the scenes cursor moved under this pass (it stood at {0:?}); another pass is walking")]
+struct CursorMoved(String);
+
+/// The pass's error on its record; a pass that lost its lease records none.
+async fn record_error(
+    pool: &PgPool,
+    ctx: &JobContext,
+    mirror: &str,
+    source: &str,
+    error: &str,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"INSERT INTO worlds.mirror_passes (mirror, source, last_attempt_at, last_error)
            VALUES ($1, $2, timezone('UTC', now()), $3)
@@ -215,9 +236,11 @@ async fn record_error(pool: &PgPool, mirror: &str, source: &str, error: &str) ->
     .bind(mirror)
     .bind(source)
     .bind(error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .context("recording the mirror error")?;
+    ctx.check_fence(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -270,6 +293,7 @@ async fn scenes_pass(
             cursor
         }
         _ => {
+            let mut start = pool.begin().await?;
             sqlx::query(
                 r#"INSERT INTO worlds.mirror_passes (mirror, source, pass_started_at, last_attempt_at, cursor, stats)
                    VALUES ('scenes', $1, timezone('UTC', now()), timezone('UTC', now()), '', '{}'::jsonb)
@@ -279,9 +303,11 @@ async fn scenes_pass(
                          last_error = NULL"#,
             )
             .bind(&settings.source)
-            .execute(pool)
+            .execute(&mut *start)
             .await?;
-            out.retired_scenes = retire_unlisted(pool).await?;
+            ctx.check_fence(&mut start).await?;
+            start.commit().await?;
+            out.retired_scenes = retire_unlisted(pool, ctx.fence()).await?;
             String::new()
         }
     };
@@ -350,28 +376,32 @@ async fn scenes_pass(
                     out.synced += 1;
                     out.scenes += scenes;
                     out.new_blobs += new_blobs;
-                    mark_world(pool, &name, None).await?;
+                    mark_world(pool, ctx.fence(), &name, None).await?;
                 }
                 Ok(Outcome::Unchanged) => {
                     out.unchanged += 1;
-                    mark_world(pool, &name, None).await?;
+                    mark_world(pool, ctx.fence(), &name, None).await?;
                 }
                 Ok(Outcome::RefusedLocalPublish { retired }) => {
                     out.refused += 1;
                     out.retired_scenes += retired;
                     tracing::warn!(world = %name, "refused: published to this node; the mirror never replaces a local publish");
-                    mark_world(pool, &name, Some("published locally; not mirrored")).await?;
+                    mark_world(
+                        pool,
+                        ctx.fence(),
+                        &name,
+                        Some("published locally; not mirrored"),
+                    )
+                    .await?;
                 }
                 Ok(Outcome::NothingUpstream(why)) => {
                     out.skipped += 1;
                     tracing::info!(world = %name, why, "skipped");
-                    mark_world(pool, &name, Some(why)).await?;
+                    mark_world(pool, ctx.fence(), &name, Some(why)).await?;
                 }
                 // Another process took the lease: this pass is stale. It
                 // records nothing more, on the world or on the cursor.
-                Err(e) if lost_lease(&e) => {
-                    return Err(e.context("the worlds scenes pass lost its lease"));
-                }
+                Err(e) if lost_lease(&e) => return Err(e),
                 Err(e) => {
                     out.failed += 1;
                     let error = format!("{e:#}");
@@ -386,16 +416,17 @@ async fn scenes_pass(
                         tracing::warn!(world = %name, error = %error, "world mirror failed");
                     }
                     if !name.is_empty() {
-                        mark_world(pool, &name, Some(&error)).await?;
+                        mark_world(pool, ctx.fence(), &name, Some(&error)).await?;
                     }
                 }
             }
         }
         let previous = cursor.clone();
         cursor = batch.last().map(|(n, _)| n.clone()).unwrap_or(cursor);
-        // Only from the cursor this batch was read after: another pass that
-        // moved it (one left running by a lost lease, or its successor) owns
-        // the walk from there.
+        // Only from the cursor this batch was read after, and only while
+        // this pass holds the lease: another pass that moved it (one left
+        // running by a lost lease, or its successor) owns the walk from there.
+        let mut step = pool.begin().await?;
         let moved = sqlx::query(
             r#"UPDATE worlds.mirror_passes
                SET cursor = $1, stats = $2, last_attempt_at = timezone('UTC', now())
@@ -404,29 +435,36 @@ async fn scenes_pass(
         .bind(&cursor)
         .bind(serde_json::to_value(&out)?)
         .bind(&previous)
-        .execute(pool)
+        .execute(&mut *step)
         .await
         .context("persisting the scenes cursor")?;
+        ctx.check_fence(&mut step).await?;
         if moved.rows_affected() != 1 {
-            bail!(
-                "the scenes cursor moved under this pass (it stood at {previous:?}); another pass is walking"
-            );
+            return Err(CursorMoved(previous).into());
         }
+        step.commit().await?;
     }
 
     if !out.interrupted {
         out.complete = true;
-        sqlx::query(
+        let mut end = pool.begin().await?;
+        let ended = sqlx::query(
             r#"UPDATE worlds.mirror_passes
                SET cursor = NULL, pass_number = pass_number + 1,
                    pass_completed_at = timezone('UTC', now()),
                    last_attempt_at = timezone('UTC', now()),
                    stats = $1, last_error = NULL
-               WHERE mirror = 'scenes'"#,
+               WHERE mirror = 'scenes' AND cursor IS NOT DISTINCT FROM $2"#,
         )
         .bind(serde_json::to_value(&out)?)
-        .execute(pool)
+        .bind(&cursor)
+        .execute(&mut *end)
         .await?;
+        ctx.check_fence(&mut end).await?;
+        if ended.rows_affected() != 1 {
+            return Err(CursorMoved(cursor).into());
+        }
+        end.commit().await?;
         ctx.progress(format!(
             "scenes pass complete: {} worlds, {} synced, {} unchanged, {} refused, {} failed",
             out.processed, out.synced, out.unchanged, out.refused, out.failed
@@ -910,7 +948,7 @@ mod tests {
             .unwrap();
         let retiring = tokio::spawn({
             let pool = pool.clone();
-            async move { retire_unlisted(&pool).await }
+            async move { retire_unlisted(&pool, None).await }
         });
         // Wait for actual lock contention, not a scheduler sleep that could
         // let either implementation win the race accidentally.

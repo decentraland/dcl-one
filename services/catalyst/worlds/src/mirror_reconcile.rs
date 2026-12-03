@@ -297,10 +297,7 @@ async fn check_fence(
     fence: Option<&crate::jobs::Fence>,
     tx: &mut sqlx::PgConnection,
 ) -> Result<()> {
-    match fence {
-        Some(fence) => Ok(fence.check(tx).await?),
-        None => Ok(()),
-    }
+    Ok(crate::jobs::check_fence(fence, tx).await?)
 }
 
 #[allow(

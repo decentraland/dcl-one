@@ -215,19 +215,35 @@ a read. The `catalyst-jobs` crate is its only writer.
 
 Worlds jobs and the fence:
 
-- `worlds-content-mirror` checks it in each world's commit. A pass that lost
-  its lease read an older listing; committing it would delete the scenes its
-  successor stored and retire their storage identities. A refused pass
-  records nothing more: no world's error and no cursor. The scenes cursor
-  (`worlds.mirror_passes.cursor`) moves only from the value the batch was read
-  after.
-- `worlds-forward` checks it just before each deploy POST, gives its claim
-  back and ends the pass when refused. The POST is outside any transaction, so
-  one already on its way when the lease moves still arrives. Independently of
-  the lease, a row of `worlds.forward_outbox` is not claimed while another row
-  of the same world and target is `sending` with its claim's lease unexpired:
-  the upstream applies the last publish it receives, so a world's rows go one
-  at a time (one keyed probe per claim over the open rows of the world).
+- `worlds-content-mirror` checks it in every transaction of a pass: the
+  catalogue replacement, the retirement of unlisted worlds, each world's
+  commit, each world's record (`worlds.remote_worlds.mirrored_at`,
+  `last_error`) and the pass records in `worlds.mirror_passes` (start, cursor,
+  completion, error). A pass that lost its lease read an older index and older
+  listings; committed, its catalogue would unlist a world listed since and the
+  next walk would retire that world's scenes, and its world commits would
+  delete the scenes its successor stored and retire their storage identities.
+  A refused pass ends there and writes nothing more. The scenes cursor
+  (`worlds.mirror_passes.cursor`) also moves, and the walk completes, only
+  from the value the pass last left; a pass that finds another value ends the
+  same way, without an error on the record.
+- `worlds-forward` checks it in each claim's transaction, so a worker that
+  lost its lease claims no row, and again just before each deploy POST, where
+  a refused worker gives its claim back and ends the pass. The POST is outside
+  any transaction, so one already on its way when the lease moves still
+  arrives. A row of `worlds.forward_outbox` is also not claimed while another
+  row of the same world and target is `sending`, claimed less than half the
+  upstream's five-minute window ago (2.5 min): the upstream applies the last
+  publish it receives, so a world's rows go one at a time. The bound is below
+  the claim's own 15 minutes because a worker that died with its claim must
+  not hold the world's next publish until its signature is too old; a send
+  still in flight past the bound can therefore arrive after a newer one. The
+  claim holds the lease's fence, not a lock on the world, so two claims at
+  the same moment without a lease (tests, a process without leases) can each
+  take a row of one world. The check is a subquery over the target's open
+  rows due later in `forward_outbox_due_idx` (claims in flight and rows
+  waiting out a retry); the outbox keeps a row open for minutes, and no index
+  on `world_name` is added for it. Its cost is unmeasured.
 - The federation poll does not use it: the admin refresh runs in any process,
   without the lease. A poll starts by raising
   `worlds.federation_peer_status.last_attempt_at` on the database clock,
@@ -235,7 +251,9 @@ Worlds jobs and the fence:
   replacement of the peer's rows and the success record are one transaction
   that locks the status row and writes only while the attempt is still the
   latest, as does a failure record. Of two polls of one peer, the one that
-  began last holds the newer listing and is the only one that writes.
+  began last holds the newer listing and is the only one that writes; the
+  other reports that it was overtaken, which is not a failure of the poller
+  or of the refresh (`ok: true`, no counts).
 
 ## Fleet operator controls and job observations
 

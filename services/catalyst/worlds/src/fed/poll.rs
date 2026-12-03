@@ -394,6 +394,7 @@ impl WorldsMirror {
         for peer in peers.peers() {
             let outcome = match self.poll_peer(peer).await {
                 Ok(report) => PollOutcome::Polled(report),
+                Err(PollFailure::Superseded) => PollOutcome::Superseded,
                 Err(failure) => PollOutcome::Failed(failure.to_string()),
             };
             out.push((peer.peer_id().clone(), outcome));
@@ -408,6 +409,10 @@ impl WorldsMirror {
 pub enum PollOutcome {
     Polled(PollReport),
     Failed(String),
+    /// A later poll of the peer began and applies its own listing
+    /// ([`PollFailure::Superseded`]): this one wrote nothing, and nothing
+    /// failed.
+    Superseded,
 }
 
 /// Read at most `max_bytes` of a peer response. The status and content-type gates run
