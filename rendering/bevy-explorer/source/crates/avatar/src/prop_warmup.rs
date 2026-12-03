@@ -4,20 +4,21 @@
 //! The renderer asks for a mesh's pipelines only while some view draws it. A prop's material
 //! variant can be one nothing else in the world uses (a skinned, double-sided glider), and on
 //! web a pipeline nobody asked for before compiles asynchronously while the entity draws
-//! nothing: the first play showed the avatar's clip without its prop for most of a second. The
-//! pipelines stay cached once asked for, so the out-of-sight copy only has to be drawn until
-//! its meshes and textures have reached the GPU.
+//! nothing. The pipelines stay cached once asked for, so the out-of-sight copy only has to be
+//! drawn until its meshes and textures have reached the GPU, once per glb.
 //!
 //! Only a glb with an avatar clip is drawn. The play path also plays a glb without one, by
 //! taking its first clip as the avatar's, but that glb can as well be a scene model drawn by
 //! `GltfContainer`, whose pipelines are its own: that prop's are asked for on its first play.
 //!
 //! The copy sits at the world origin, outside any scene, and draws in every view, so the scene
-//! that ships the glb must not be able to make it visible. It is shown only once every vertex
-//! it draws is known to stay within `PROP_WARMUP_REACH` of the origin; a glb whose copy would
-//! reach further, or whose vertices cannot be followed, is not drawn at all.
+//! that ships the glb must not be able to make it visible. Its meshes are uploaded and it is
+//! shown only once every vertex it draws is known to stay within `PROP_WARMUP_REACH` of the
+//! origin; a glb whose copy would reach further, or whose vertices cannot be followed, is not
+//! drawn at all, and its meshes reach the GPU only if its prop is played.
 
 use bevy::{
+    asset::RenderAssetUsages,
     gltf::Gltf,
     pbr::MAX_JOINTS,
     platform::collections::{HashMap, HashSet},
@@ -25,7 +26,7 @@ use bevy::{
     render::{
         mesh::{
             skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
-            VertexAttributeValues,
+            PrimitiveTopology, VertexAttributeValues,
         },
         view::NoFrustumCulling,
     },
@@ -54,15 +55,20 @@ pub struct PropWarmupPlugin;
 
 impl Plugin for PropWarmupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<WarmedProps>().add_systems(
             Update,
             (spawn_prop_warmups, end_prop_warmups).run_if(not(resource_exists::<NoRenderApp>)),
         );
     }
 }
 
-/// On a preloaded glb whose prop has its own copy, has been warmed up by another preload's copy,
-/// or is not drawn.
+/// The glbs whose copy has been drawn to the end of its warm-up: their pipelines are cached, and
+/// a later preload of them is not drawn again. A glb loaded again is another asset.
+#[derive(Resource, Default)]
+struct WarmedProps(HashSet<AssetId<Gltf>>);
+
+/// On a preloaded glb whose prop has its own copy, has been warmed up by a copy, or is not
+/// drawn.
 #[derive(Component)]
 struct PropWarmupSpawned;
 
@@ -92,24 +98,30 @@ fn mark_preloads_of(commands: &mut Commands, preloads: &UnmarkedPreloads, gltf: 
 /// glb without an avatar clip is no emote: a scene model drawn by `GltfContainer` with its own
 /// materials. A glb that several preloads hold is drawn once: a preload whose glb another
 /// preload's copy is drawing waits, and gets its own copy if that one goes early with its
-/// preload.
+/// preload. A glb whose copy has been drawn to the end is not drawn again.
 fn spawn_prop_warmups(
     mut commands: Commands,
     preloads: UnmarkedPreloads,
     live_preloads: Query<(), With<PreloadedGltf>>,
     warmups: Query<(&PropWarmup, &DespawnWith)>,
+    warmed: Res<WarmedProps>,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
 ) {
-    // a copy whose preload has gone is going too: an `AssetLoad` replaced by one with the same
-    // glb has its glb drawn again
+    // a copy whose preload has gone is going too, before the end of its warm-up: a preload still
+    // waiting on its glb, such as the one of an `AssetLoad` replaced by one with the same glb,
+    // gets its own copy
     let mut warming: HashSet<AssetId<Gltf>> = warmups
         .iter()
         .filter(|(_, with)| live_preloads.contains(with.0))
         .map(|(warmup, _)| warmup.gltf)
         .collect();
     for (preload, preloaded) in &preloads {
+        if warmed.0.contains(&preloaded.handle.id()) {
+            commands.entity(preload).try_insert(PropWarmupSpawned);
+            continue;
+        }
         // with its textures, which its materials wait for
         if !asset_server.is_loaded_with_dependencies(&preloaded.handle) {
             continue;
@@ -152,10 +164,11 @@ fn spawn_prop_warmups(
     }
 }
 
-/// Make the copy's meshes drawable the way the played prop's are: uploaded, and drawn by every
-/// view (camera, prepass, shadow cascades) wherever they are, except the parts the prop hides.
-/// The glb's lights go: they would light the world around the origin while the copy is drawn.
-/// The copy is then shown if every mesh it draws stays within reach, and dropped otherwise.
+/// Check that every mesh the copy draws stays within reach, and drop the copy otherwise, before
+/// any of them is uploaded. Then make them drawable the way the played prop's are: uploaded, and
+/// drawn by every view (camera, prepass, shadow cascades) wherever they are, except the parts the
+/// prop hides. The glb's lights go: they would light the world around the origin while the copy
+/// is drawn.
 fn set_up_prop_warmup(
     trigger: Trigger<SceneInstanceReady>,
     mut commands: Commands,
@@ -181,12 +194,9 @@ fn set_up_prop_warmup(
         } else if names.get(entity).is_ok_and(hidden_prop_part) {
             commands.entity(entity).try_insert(Visibility::Hidden);
         } else if let Ok((mesh, skin)) = entity_meshes.get(entity) {
-            upload_cpu_mesh(&mut meshes, mesh);
-            commands.entity(entity).try_insert(NoFrustumCulling);
             drawn.push((entity, mesh.id(), skin));
         }
     }
-    // after the upload, which normalises the joint weights the GPU is given
     let globals = global_transforms(root, &transforms, &children);
     let within_reach = drawn.iter().all(|(entity, mesh, skin)| {
         meshes.get(*mesh).is_some_and(|mesh| {
@@ -203,6 +213,10 @@ fn set_up_prop_warmup(
         commands.entity(root).try_despawn();
         mark_preloads_of(&mut commands, &preloads, warmup.gltf);
         return;
+    }
+    for (entity, mesh, _) in drawn {
+        upload_cpu_mesh(&mut meshes, mesh);
+        commands.entity(entity).try_insert(NoFrustumCulling);
     }
     commands.entity(root).try_insert(Visibility::Inherited);
     warmup.frames_left = Some(PROP_WARMUP_FRAMES);
@@ -247,7 +261,8 @@ fn global_transforms(
 /// and rounds the sums, so large terms that cancel out on paper cannot reach past it. A mesh
 /// whose vertices it cannot follow fails: morph targets, joint attributes without a skin or a
 /// skin without them, a joint outside the copy, or a joint index past the skin's joints, their
-/// inverse bindposes or the joints the renderer holds for a skin (`MAX_JOINTS`).
+/// inverse bindposes or the joints the renderer holds for a skin (`MAX_JOINTS`). The joint
+/// weights are taken as the upload gives them to the GPU.
 fn drawn_within_reach(
     mesh: &Mesh,
     global: Option<&GlobalTransform>,
@@ -300,6 +315,7 @@ fn drawn_within_reach(
             let Some(joints) = joints else {
                 return false;
             };
+            let joint_weights = uploaded_joint_weights(mesh, joint_weights);
             joint_indices.len() == positions.len()
                 && joint_weights.len() == positions.len()
                 && positions.iter().zip(joint_indices).zip(joint_weights).all(
@@ -319,12 +335,31 @@ fn drawn_within_reach(
     }
 }
 
+/// The joint weights `upload_cpu_mesh` gives the GPU, without changing `mesh`: it normalises those
+/// of a mesh that is not on the GPU yet.
+fn uploaded_joint_weights(mesh: &Mesh, weights: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    if mesh.asset_usage != RenderAssetUsages::MAIN_WORLD {
+        return weights.to_vec();
+    }
+    let mut uploaded = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights.to_vec());
+    uploaded.normalize_joint_weights();
+    match uploaded.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT) {
+        Some(VertexAttributeValues::Float32x4(weights)) => weights,
+        _ => unreachable!("inserted as Float32x4"),
+    }
+}
+
 /// Despawning the root takes the instance with it. The preloads that waited on the glb are done
-/// with it.
+/// with it, and so is a later preload of it.
 fn end_prop_warmups(
     mut commands: Commands,
     mut warmups: Query<(Entity, &mut PropWarmup)>,
     preloads: UnmarkedPreloads,
+    mut warmed: ResMut<WarmedProps>,
 ) {
     for (root, mut warmup) in &mut warmups {
         let Some(frames_left) = warmup.frames_left.as_mut() else {
@@ -337,6 +372,7 @@ fn end_prop_warmups(
         // `DespawnWith` may have taken it in the same command flush
         commands.entity(root).try_despawn();
         mark_preloads_of(&mut commands, &preloads, warmup.gltf);
+        warmed.0.insert(warmup.gltf);
     }
 }
 
@@ -345,7 +381,6 @@ mod tests {
     use std::cell::RefCell;
 
     use bevy::{
-        asset::RenderAssetUsages,
         ecs::schedule::ExecutorKind,
         log::{
             tracing::{Event, Subscriber},
@@ -353,7 +388,7 @@ mod tests {
             Level, LogPlugin,
         },
         pbr::{CascadeShadowConfig, Cascades, CascadesVisibleEntities},
-        render::{mesh::PrimitiveTopology, primitives::CascadesFrusta, view::VisibilityClass},
+        render::{primitives::CascadesFrusta, view::VisibilityClass},
     };
 
     use common::util::UtilsPlugin;
@@ -361,12 +396,15 @@ mod tests {
     use super::*;
     use crate::tests::{avatar_scenes_app, gltf_with_scene};
 
-    /// The prop of a test emote glb: a triangle under an armature, skinned to one bone when it
-    /// has an inverse bindpose.
+    /// The prop of a test emote glb: a triangle under an armature, skinned to one bone with
+    /// `joint_weights` when it has an inverse bindpose.
     struct TestProp {
         armature: Transform,
         triangle: [[f32; 3]; 3],
         inverse_bindpose: Option<Mat4>,
+        joint_weights: [f32; 4],
+        /// joint attributes on a mesh no skin binds
+        joints_without_skin: bool,
         morph_targets: bool,
     }
 
@@ -376,6 +414,8 @@ mod tests {
                 armature: Transform::default(),
                 triangle: [[0.0; 3]; 3],
                 inverse_bindpose: None,
+                joint_weights: [1.0, 0.0, 0.0, 0.0],
+                joints_without_skin: false,
                 morph_targets: false,
             }
         }
@@ -400,16 +440,13 @@ mod tests {
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, triangle.to_vec())
         };
         let mut prop_mesh = triangle(prop.triangle);
-        if prop.inverse_bindpose.is_some() {
+        if prop.inverse_bindpose.is_some() || prop.joints_without_skin {
             prop_mesh = prop_mesh
                 .with_inserted_attribute(
                     Mesh::ATTRIBUTE_JOINT_INDEX,
                     VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
                 )
-                .with_inserted_attribute(
-                    Mesh::ATTRIBUTE_JOINT_WEIGHT,
-                    vec![[1.0f32, 0.0, 0.0, 0.0]; 3],
-                );
+                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![prop.joint_weights; 3]);
         }
         if prop.morph_targets {
             prop_mesh.set_morph_targets(Handle::default());
@@ -590,20 +627,6 @@ mod tests {
         assert!(!uploaded(&app, &prop_mesh));
     }
 
-    #[test]
-    fn a_prop_warming_up_goes_with_its_preload() {
-        let mut app = app();
-        let (preload, _, _) = preloaded_emote(&mut app, "Glide_Avatar");
-        app.update();
-        app.update();
-        assert!(named(&mut app, "Glider").is_some());
-
-        app.world_mut().despawn(preload);
-        app.update();
-        app.update();
-        assert!(named(&mut app, "Glider").is_none());
-    }
-
     /// Despawns each preload in the frame its glb has loaded, its command applied before the
     /// warm-up's: a scene unloading, or an `AssetLoad` replaced, in the same command flush.
     fn despawn_loaded_preloads(
@@ -691,11 +714,12 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_spawner_forgets_a_copy_that_goes_with_its_preload() {
+    fn a_prop_warming_up_goes_with_its_preload_and_the_scene_spawner_forgets_it() {
         let mut app = app();
         let (preload, _, _) = preloaded_emote(&mut app, "Glide_Avatar");
         app.update();
         app.update();
+        assert!(named(&mut app, "Glider").is_some());
         let [(instance, _)] = warmups(&mut app)[..] else {
             panic!("one copy");
         };
@@ -703,6 +727,7 @@ mod tests {
         app.world_mut().despawn(preload);
         app.update();
         app.update();
+        assert!(named(&mut app, "Glider").is_none());
         assert!(!instance_is_ready(&app, instance));
     }
 
@@ -741,6 +766,26 @@ mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].1, second);
         assert_eq!(props(&mut app), 1);
+    }
+
+    #[test]
+    fn a_glb_preloaded_again_after_its_warm_up_is_not_drawn_again() {
+        let mut app = app();
+        let (first, _, _) = preloaded_emote(&mut app, "Glide_Avatar");
+        for _ in 0..PROP_WARMUP_FRAMES + 4 {
+            app.update();
+        }
+        assert!(warmups(&mut app).is_empty());
+
+        // an `AssetLoad` replaced by one with the same glb
+        let second = preload_again(&mut app, first);
+        app.world_mut().despawn(first);
+        for _ in 0..4 {
+            app.update();
+            assert!(warmups(&mut app).is_empty());
+            assert_eq!(props(&mut app), 0);
+        }
+        assert!(app.world().get::<PropWarmupSpawned>(second).is_some());
     }
 
     #[test]
@@ -792,14 +837,16 @@ mod tests {
             .count()
     }
 
-    /// Runs a glb's warm-up through: its prop is never shown, and no copy is left or comes back.
-    fn assert_never_drawn(app: &mut App) {
+    /// Runs a glb's warm-up through: its prop is never shown nor uploaded, and no copy is left or
+    /// comes back.
+    fn assert_never_drawn(app: &mut App, prop_mesh: &Handle<Mesh>) {
         for _ in 0..6 {
             app.update();
             assert_eq!(drawn_props(app), 0);
         }
         assert!(warmups(app).is_empty());
         assert_eq!(props(app), 0);
+        assert!(!uploaded(app, prop_mesh));
     }
 
     const UNIT_TRIANGLE: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -813,8 +860,8 @@ mod tests {
             triangle: UNIT_TRIANGLE,
             ..default()
         };
-        preloaded_prop(&mut app, "Glide_Avatar", prop);
-        assert_never_drawn(&mut app);
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
     }
 
     #[test]
@@ -824,8 +871,8 @@ mod tests {
             triangle: UNIT_TRIANGLE.map(|vertex| vertex.map(|axis| axis * 1e7)),
             ..default()
         };
-        preloaded_prop(&mut app, "Glide_Avatar", prop);
-        assert_never_drawn(&mut app);
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
     }
 
     #[test]
@@ -836,8 +883,8 @@ mod tests {
             inverse_bindpose: Some(Mat4::from_scale(Vec3::splat(1e7))),
             ..default()
         };
-        preloaded_prop(&mut app, "Glide_Avatar", prop);
-        assert_never_drawn(&mut app);
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
     }
 
     #[test]
@@ -848,8 +895,34 @@ mod tests {
             morph_targets: true,
             ..default()
         };
-        preloaded_prop(&mut app, "Glide_Avatar", prop);
-        assert_never_drawn(&mut app);
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
+    }
+
+    #[test]
+    fn a_skinned_prop_whose_joint_weights_are_all_zero_is_bounded_as_it_is_skinned() {
+        let mut app = app();
+        // the upload gives the first joint all the weight
+        let prop = TestProp {
+            triangle: UNIT_TRIANGLE,
+            inverse_bindpose: Some(Mat4::from_scale(Vec3::splat(1e7))),
+            joint_weights: [0.0; 4],
+            ..default()
+        };
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
+    }
+
+    #[test]
+    fn a_prop_with_joints_but_no_skin_is_never_drawn() {
+        let mut app = app();
+        // the renderer's layouts would not match: its pipeline is skinned, its bind group not
+        let prop = TestProp {
+            joints_without_skin: true,
+            ..default()
+        };
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
     }
 
     #[test]
