@@ -200,7 +200,7 @@ without a book-result cache.
 | Whole statement, cold (reads / hits) | 5,818 / 20,293, 298 ms | 5,200 / 14,400, 223 ms |
 | Whole statement, warm (hits) | 26,111, 26.5 ms | 19,600, 22.8 ms |
 
-**Results didn't change.** The three pages (24 from 0, 1,000 from 0, 24 from 500) were identical. So were the frontier price, its six tied orders, and the 2,043 prefix orders strictly below it.
+**Results didn't change.** The three pages (24 from 0, 1,000 from 0, 24 from 500) were identical. So were the frontier price, the number of orders at it (six), and the 2,043 prefix orders strictly below it. Which six orders fill the frontier can differ, since the index orders equal prices by expiry. The page never depends on them: only prices strictly below the frontier prove it.
 
 **Size.** The index is 6.8 MiB (the price-only one is 4.9 MiB). It built in 0.34 s with the heap cached.
 
