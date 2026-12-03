@@ -27,7 +27,7 @@
 [areas]
 core = "every area: Git, Python, Node, pnpm, rustup"
 catalyst = "the backend workspace (services/catalyst)"
-sites = "the web apps (apps/sites, apps/ui3)"
+sites = "the web apps (apps/sites)"
 explorer = "the native Explorer (just native-debug, desktop packaging)"
 explorer-web = "the web Explorer (just wasm, make bevy-web)"
 e2e = "the Explorer end-to-end suite (apps/bevy-explorer/e2e)"
@@ -97,11 +97,11 @@ areas = ["core", "sites", "e2e"]
 version = "12.21.0"
 # Inside a project that pins pnpm, so corepack answers with that pin.
 probe = "pnpm --version"
-probe_dir = "apps/ui3"
+probe_dir = "apps/sites"
 # `enable` writes the shims; `install` fetches the pinned pnpm. The shims go to a user directory:
 # beside a Node under Program Files they would need an administrator terminal. corepack needs the
 # directory to exist.
-install = "mkdir \"%LOCALAPPDATA%\\corepack-shims\" 2>nul & corepack enable --install-directory \"%LOCALAPPDATA%\\corepack-shims\" pnpm && cd apps/ui3 && corepack install"
+install = "mkdir \"%LOCALAPPDATA%\\corepack-shims\" 2>nul & corepack enable --install-directory \"%LOCALAPPDATA%\\corepack-shims\" pnpm && cd apps/sites && corepack install"
 uninstall = "corepack disable --install-directory \"%LOCALAPPDATA%\\corepack-shims\" pnpm && rmdir \"%LOCALAPPDATA%\\corepack-shims\""
 dirs = ["%LOCALAPPDATA%\\corepack-shims", "%ProgramFiles%\\nodejs"]
 hint = "corepack runs the pnpm each package.json pins; remove another pnpm earlier on PATH"
