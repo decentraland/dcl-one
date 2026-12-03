@@ -12985,7 +12985,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "d177b2077e83ae386d54a8601041b16daf25d0f39cc55d2ade6abe8ee6b6171e"
+      "sha256": "5e72acdd1e1674244ba170cf954e55a6d80d942f1270a342a3fa2d947eadecce"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -17033,7 +17033,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.module.css",
-      "sha256": "51d722e764034ef86f0c89c922a3a439d64ecec36dc91107bda3f41d8b0b9457"
+      "sha256": "3cd1485da1d22a0e5c1345696ec64f2ab116cd0cb8effedd4cc014a5331feb60"
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.tsx",
@@ -17085,7 +17085,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopIndexNotice.tsx",
-      "sha256": "049056c01a2ae991cabe6755dbbb60e52f3f78eecb1b5b2161d6eed88efdc388"
+      "sha256": "c8762460a6534ded2a9dfc464732694b7ebd6a17a723d43f3ccbb762c795a880"
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",

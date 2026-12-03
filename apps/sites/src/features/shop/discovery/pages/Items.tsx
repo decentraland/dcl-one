@@ -76,7 +76,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   const request = itemsPageRequest(key, page);
   // The public loader already knows the primary results. Keep them visible during hydration,
   // but on a cold navigation wait for the session before asking which listings to show.
-  const waitingForAccess = access === "pending" && isUnified && request.key !== null && peekShopQuery(request.key) === undefined;
+  const waitingForAccess = access === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
   const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
   const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated

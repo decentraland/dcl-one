@@ -30,6 +30,13 @@ it.each([320, 390, 1440])('shows the complete selected price sort at %i px', asy
       })
     })()`
   )
+  const searchFits = await browser.evaluate<boolean>(
+    `(() => {
+      const box = document.querySelector('[role="searchbox"]').getBoundingClientRect()
+      return box.width > 0 && box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth
+    })()`
+  )
+  expect(searchFits).toBe(true)
   expect(controls).toEqual([
     { text: 'Cheapest', fits: true },
     { text: 'Most Expensive', fits: true }

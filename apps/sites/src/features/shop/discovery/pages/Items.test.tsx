@@ -9,7 +9,9 @@ import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { marketplaceOn } from "../../market/testing-flags";
 import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
-import { invalidateShopQueries } from "@shop/discovery/queryCache";
+import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
+import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
+import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import Items from "./Items";
 
 beforeEach(() => {
@@ -173,6 +175,21 @@ describe("the collectibles grid", () => {
     await waitFor(() => expect(lastUrl(client).searchParams.get("sortBy")).toBe("cheapest"));
     fireEvent.click(screen.getByRole("button", { name: "Remove Smart filter" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("smart"));
+  });
+
+  it("keeps an older server result visible while the wallet resolves on hydration", () => {
+    onTestFinished(marketplaceOn());
+    const host = { ...fixtureHost("signedOut"), resolving: true };
+    const client = catalogClient();
+    const view = render(<ShopHarness entry="/shop/items" host={host} client={client}>{null}</ShopHarness>);
+
+    const { key } = itemsGrid(itemsFilterDefaults("", false), "", false);
+    const wearable = toCatalogItem(catalogRow(PRIMARY_WEARABLE));
+    primeShopQuery(key!, { items: [wearable], total: 1, meta: { freshness: null } }, Date.now() - 60_000);
+    view.rerender(<ShopHarness entry="/shop/items" host={host} client={client}><Items /></ShopHarness>);
+
+    expect(screen.getByTestId("card")).toHaveTextContent(wearable.name);
+    expect(screen.queryByTestId("skeleton-card")).toBeNull();
   });
 
   it.each(["signedOut", "web3"] as const)("waits for the wallet before requesting the %s listings on a cold navigation", async (session) => {
@@ -363,7 +380,9 @@ describe("the collectibles grid", () => {
 
   it("an index outage is explained instead of an empty grid", async () => {
     items("/shop/items", { scenario: "outage" });
-    expect(await screen.findByTestId("index-notice")).toHaveTextContent("no complete pass yet");
+    const notice = await screen.findByTestId("index-notice");
+    expect(notice).toHaveTextContent("Collectibles is temporarily unavailable.");
+    expect(notice).not.toHaveTextContent("no complete pass yet");
     expect(screen.getByTestId("browse-count")).toHaveTextContent("Item count unavailable");
     expect(screen.queryByTestId("browse-empty")).toBeNull();
     expect(screen.queryByTestId("grid")).toBeNull();

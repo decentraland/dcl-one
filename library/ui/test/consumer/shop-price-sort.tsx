@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { ShopFilterBar } from '@dcl/one-ui'
+import { ShopFilterBar, ShopInventorySearch } from '@dcl/one-ui'
 import '../../foundations/foundations.css'
 
 const sorts = [
@@ -18,6 +18,9 @@ createRoot(document.getElementById('root')!).render(
         onOpenFilters={() => {}}
         total={1580}
         loading={false}
+        search={
+          key === 'price-desc' ? <ShopInventorySearch value="" onChange={() => {}} /> : undefined
+        }
       />
     ))}
   </main>

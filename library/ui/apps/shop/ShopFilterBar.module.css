@@ -58,6 +58,7 @@
   }
 
   .right .sort {
+    flex-shrink: 0;
     width: max-content;
     max-width: 100%;
   }

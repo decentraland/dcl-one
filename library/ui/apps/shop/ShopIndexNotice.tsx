@@ -35,9 +35,7 @@ export function ShopIndexNotice({
   }
   let text: string
   if (freshness.kind === 'unavailable') {
-    text = freshness.source
-      ? t('freshness.unavailable', { what, reason: freshness.message })
-      : t('freshness.temporarilyUnavailable', { what })
+    text = t('freshness.temporarilyUnavailable', { what })
   } else if (!freshness.complete) {
     text = t('freshness.indexing', { source: freshness.source ?? what })
   } else {
