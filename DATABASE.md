@@ -252,6 +252,23 @@ Shop mirrors and the fence:
   mid-rebuild, and two swaps never interleave.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
+
+Presence and place maintenance:
+
+- `presence-collector` checks the fence in the snapshot's transaction, and
+  its pass ends once its token is cancelled (the lease was lost, or the
+  process is stopping): it stops reading its sources and records nothing. A
+  second snapshot of the same moment, beside the one the process holding the
+  lease records, would weigh that moment twice in the day's averages. A pass
+  cancelled after its snapshot skips the daily rollup and the retention sweep.
+  Workload: one keyed `FOR SHARE` read per snapshot.
+- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+  locks its `explore.place_removal_pending` row and commits `cleaned_at` with
+  the work, and each notice moves `recipient_cursor` only from the value it
+  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  further removal, sends no further notice and adds no retry delay; what it
+  leaves stays due for the process that holds the lease.
+
 Worlds jobs and the fence:
 
 - `worlds-content-mirror` checks it in every transaction of a pass: the
