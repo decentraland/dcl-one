@@ -397,8 +397,9 @@ fn query(rpc: Rpc) -> (VoiceQuery, Pending) {
             address,
             muted,
         } => {
-            let (response, pending) =
-                awaiting(move |r: Result<bool, _>| Reply::MuteSpeaker(muted, r.map(|_| ())));
+            let (response, pending) = awaiting(move |r: Result<bool, _>| {
+                Reply::MuteSpeaker(address, muted, r.map(|_| ()))
+            });
             let address = hex(address);
             let query = VoiceQuery::MuteSpeaker {
                 community_id,
