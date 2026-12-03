@@ -7,6 +7,8 @@
 //! mirror envelope and the direct signer's raw transaction. One live check
 //! runs only with `ECONOMY_LIVE_RPC_URL`.
 
+mod takeover;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1326,10 +1328,10 @@ async fn escrow_action_claims_cover_every_replay_state() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -1388,10 +1390,10 @@ async fn name_transfer_claims_cover_every_replay_state() {
                     to_address: CLAIM_COLLECTION,
                     chain_id: 1,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -3282,12 +3284,17 @@ async fn a_refusal_of_a_send_the_node_holds_answers_its_hash() {
     if scratch_pool().await.is_none() {
         return;
     }
-    for fault in [RpcFault::RefuseASendTheNodeTook, RpcFault::AnswerAlreadyKnown] {
+    for fault in [
+        RpcFault::RefuseASendTheNodeTook,
+        RpcFault::AnswerAlreadyKnown,
+    ] {
         let ((status, body), sent, rows, hash) = relay_through(fault).await;
         assert_eq!(sent, 1, "the node holds the transaction");
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["ok"], true, "{body}");
-        let tx_hash = body["txHash"].as_str().expect("the answer carries the hash");
+        let tx_hash = body["txHash"]
+            .as_str()
+            .expect("the answer carries the hash");
         assert_eq!(rows, 1, "the reservation counts against the quota");
         assert_eq!(hash.as_deref(), Some(tx_hash), "the hash is recorded");
     }
@@ -4382,8 +4389,10 @@ async fn two_signers_on_one_key_take_distinct_contiguous_nonces_under_the_nonce_
     assert_eq!(recorded.lock().unwrap().len(), 4);
 }
 
-/// A send dropped while it holds the nonce lock (a cancelled request) does not keep the lock: the
-/// lock's transaction ends with it, and the other signer sends at once.
+/// A send dropped while it holds the nonce lock and is still signing (a cancelled request) does
+/// not keep the lock: the lock's transaction ends with it, and the other signer sends at once. (A
+/// send dropped once its transaction is going out finishes in its own task instead;
+/// `stored_nonce_tests` covers that.)
 #[tokio::test]
 async fn a_dropped_send_frees_the_nonce_lock() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -4398,17 +4407,17 @@ async fn a_dropped_send_frees_the_nonce_lock() {
     let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
     let a = Arc::new(a);
     let to = Address::repeat_byte(0x11);
-    chain.stall.store(true, SeqCst);
+    chain.hold_fees.store(true, SeqCst);
     let stuck = tokio::spawn({
         let a = a.clone();
         async move { a.send_direct_call(to, Bytes::new()).await }
     });
-    while chain.stalled.load(SeqCst) == 0 {
+    while chain.held.load(SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     stuck.abort();
     let _ = stuck.await;
-    chain.stall.store(false, SeqCst);
+    chain.hold_fees.store(false, SeqCst);
     tokio::time::timeout(Duration::from_secs(5), b.send_direct_call(to, Bytes::new()))
         .await
         .expect("the other signer takes the lock once the dropped send's lock ends")
@@ -5238,6 +5247,10 @@ async fn a_trial_relay_for_every_wallet_relays_a_strangers_meta_transaction() {
 #[derive(Default)]
 struct ScriptedChain {
     fail_nonce_reads: std::sync::atomic::AtomicU32,
+    /// The next this many `eth_estimateGas` calls answer an execution revert.
+    revert_estimates: std::sync::atomic::AtomicU32,
+    /// What `ownerOf` answers on any collection; unset, it reverts.
+    token_owner: Mutex<Option<Address>>,
     pass_sends: std::sync::atomic::AtomicU32,
     drop_sends: std::sync::atomic::AtomicU32,
     taken_nonces: std::sync::atomic::AtomicU32,
@@ -5294,7 +5307,14 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
         };
         match req.get("method").and_then(|m| m.as_str()).unwrap_or("") {
             "eth_chainId" => ok(json!("0x89")),
-            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_estimateGas" => {
+                if ScriptedChain::take(&chain.revert_estimates) {
+                    return Json(
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                    );
+                }
+                ok(json!("0x5208"))
+            }
             "eth_gasPrice" => ok(json!("0x3b9aca00")),
             "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
             "eth_getBlockByNumber" => ok(
@@ -5373,6 +5393,17 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                     "0x1"
                 };
                 ok(json!({ "status": status, "blockNumber": "0x10", "logs": logs }))
+            }
+            "eth_call" if chain.token_owner.lock().unwrap().is_some() => {
+                let data = req["params"][0]["data"].as_str().unwrap_or("");
+                let data = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
+                let owner = chain.token_owner.lock().unwrap().unwrap();
+                if data.starts_with(&<chain_abi::ownerOfCall as SolCall>::SELECTOR) {
+                    return ok(json!(format!("0x{:0>64}", hex::encode(owner))));
+                }
+                Json(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                )
             }
             _ => Json(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
@@ -5917,16 +5948,18 @@ async fn a_recorded_forward_that_was_not_broadcast_is_resent_by_the_key_only_res
     clear_items_pass(&pool).await;
 }
 
-/// Moves a claim's first dead look (and, with `age`, its claim time) into
-/// the past, as a later retry would find them.
+/// Moves a claim's first dead look (and, with `claim_days`, its claim and
+/// record times) into the past by the database clock, which times the dead
+/// looks, as a later retry would find them.
 async fn age_dead_look(pool: &PgPool, key: &str, minutes: i64, claim_days: Option<i64>) {
     sqlx::query(
-        "UPDATE shop.broker_purchases SET dead_seen_at = $2 - make_interval(mins => $3), \
-         created_at = COALESCE($2 - make_interval(days => $4), created_at) \
+        "UPDATE shop.broker_purchases \
+         SET dead_seen_at = timezone('UTC', now()) - make_interval(mins => $2), \
+         created_at = COALESCE(timezone('UTC', now()) - make_interval(days => $3), created_at), \
+         recorded_at = COALESCE(timezone('UTC', now()) - make_interval(days => $3), recorded_at) \
          WHERE idempotency_key = $1",
     )
     .bind(key)
-    .bind(now())
     .bind(minutes as i32)
     .bind(claim_days.map(|d| d as i32))
     .execute(pool)
@@ -6085,9 +6118,9 @@ async fn a_dead_look_contradicted_by_a_later_receipt_releases_nothing() {
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
-/// A claim older than the release window may have lost its receipt to a
-/// pruned lookup index, so a dead look there is never released: it is left
-/// `sent` for manual reconciliation.
+/// A transaction recorded before the release window may have lost its
+/// receipt to a pruned lookup index, so a dead look there is never
+/// released: it is left `sent` for manual reconciliation.
 #[tokio::test]
 async fn an_old_claim_that_looks_dead_is_left_for_reconciliation() {
     let Some(pool) = scratch_pool().await else {
@@ -6191,6 +6224,224 @@ async fn a_recorded_forward_that_can_never_mine_is_replaced_by_one_new_forward()
     );
     delete_key(&pool, "broker_purchases", &key).await;
     clear_items_pass(&pool).await;
+}
+
+/// Moves only a claim's creation into the past, as for a key first claimed
+/// long ago and re-armed since: its recorded leg keeps its own record time.
+async fn age_claim_only(pool: &PgPool, key: &str, days: i32) {
+    sqlx::query(
+        "UPDATE shop.broker_purchases \
+         SET created_at = timezone('UTC', now()) - make_interval(days => $2) \
+         WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .bind(days)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn recorded_at(pool: &PgPool, key: &str) -> Option<chrono::NaiveDateTime> {
+    sqlx::query_scalar("SELECT recorded_at FROM shop.broker_purchases WHERE idempotency_key = $1")
+        .bind(key)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn has_recorded_at(pool: &PgPool, key: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT recorded_at IS NOT NULL FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The release window counts from the leg's record, not from the claim: a
+/// claim made 30 days ago whose buy was recorded just now still has that
+/// buy released once two dead looks agree, and the release clears the
+/// record time.
+#[tokio::test]
+async fn an_old_claim_releases_a_freshly_recorded_dead_buy() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, dead) = recorded_unsent_name_buy(&pool, &chain, "rearmedbuy").await;
+    assert!(has_recorded_at(&pool, &key).await, "the record sets it");
+    age_claim_only(&pool, &key, 30).await;
+    chain
+        .taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .finalized_taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "a first dead look is only noted: {reply}");
+    age_dead_look(&pool, &key, 11, None).await;
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 409, "the fresh buy is released: {reply}");
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!((row.status.as_str(), row.tx_hash), ("error", None));
+    assert_eq!(dead_seen(&pool, &key).await, (false, Some(vec![dead])));
+    assert!(!has_recorded_at(&pool, &key).await, "the release clears it");
+    assert!(chain.accepted_hashes().is_empty());
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// The forward leg counts its release window from its own record too: a
+/// claim made 30 days ago whose forward was recorded just now has that
+/// forward replaced once two dead looks agree.
+#[tokio::test]
+async fn an_old_claim_replaces_a_freshly_recorded_dead_forward() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let creator = PrivateKeySigner::random();
+    seed_item(
+        &pool,
+        COLLECTION,
+        4,
+        "wearable_v2",
+        &format!("{:#x}", creator.address()),
+    )
+    .await;
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .pass_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (state, relayer) = scripted_state(&pool, chain.clone()).await;
+    *chain.mint.lock().unwrap() = Some((COLLECTION.parse().unwrap(), relayer));
+    let app = router(state.clone());
+    let key = format!("broker-{}", Uuid::new_v4());
+    let body = json!({ "collection": COLLECTION, "priceWei": "1000000000000000000", "escrowAddress": RULE_ESCROW, "buyerAddress": BUYER, "mode": "primary", "itemId": "4" });
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/buy", &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!(row.status, "forwarding", "{row:?}");
+    let (buy, dead) = (row.tx_hash.unwrap(), row.forward_tx_hash.unwrap());
+    let dead_recorded_at = recorded_at(&pool, &key).await.expect("the record sets it");
+    age_claim_only(&pool, &key, 30).await;
+
+    chain
+        .taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .finalized_taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let first = crate::checkout::broker::resume(&state, &key).await;
+    assert!(
+        matches!(first, Err(ApiError::RelayerTimeout(_))),
+        "a first dead look is only noted: {first:?}"
+    );
+    age_dead_look(&pool, &key, 11, None).await;
+    let forward = crate::checkout::broker::resume(&state, &key).await.unwrap();
+    assert_ne!(forward, dead);
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!(row.status, "confirmed");
+    assert_eq!(row.forward_tx_hash.as_deref(), Some(forward.as_str()));
+    assert!(
+        recorded_at(&pool, &key).await > Some(dead_recorded_at),
+        "the new forward's record sets its own time"
+    );
+    assert_eq!(chain.accepted_hashes(), vec![buy, forward]);
+    delete_key(&pool, "broker_purchases", &key).await;
+    clear_items_pass(&pool).await;
+}
+
+/// A leg recorded before `recorded_at` existed falls back to its claim's
+/// `created_at`: with that 30 days ago, a dead look is left for manual
+/// reconciliation and nothing is released.
+#[tokio::test]
+async fn a_leg_recorded_before_the_record_time_ages_from_its_claim() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, recorded) = recorded_unsent_name_buy(&pool, &chain, "legacyleg").await;
+    sqlx::query(
+        "UPDATE shop.broker_purchases \
+         SET recorded_at = NULL, created_at = timezone('UTC', now()) - interval '30 days' \
+         WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    chain
+        .taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .finalized_taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 409, "reconcile manually: {reply}");
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!((row.status.as_str(), row.tx_hash), ("sent", Some(recorded)));
+    assert_eq!(dead_seen(&pool, &key).await.1, None, "nothing released");
+    assert!(chain.accepted_hashes().is_empty());
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// The dead look is timed by the database clock: the first look stores the
+/// database's time, and a later look confirms only once that time is at
+/// least ten minutes old by the same clock. A replica whose clock runs
+/// eleven minutes ahead confirms nothing early.
+#[tokio::test]
+async fn a_dead_look_is_confirmed_by_the_database_clock() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let (app, key, body, dead) = recorded_unsent_name_buy(&pool, &chain, "dbclock").await;
+    chain
+        .taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .finalized_taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    let from_db_clock: bool = sqlx::query_scalar(
+        "SELECT dead_seen_at BETWEEN timezone('UTC', now()) - interval '1 minute' \
+                                 AND timezone('UTC', now()) \
+         FROM shop.broker_purchases WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(from_db_clock, "the first look stores the database's time");
+
+    crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(11 * 60));
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(0));
+    assert_eq!(status, 504, "a replica clock ahead confirms nothing: {reply}");
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "sent");
+
+    age_dead_look(&pool, &key, 9, None).await;
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "nine minutes is not enough: {reply}");
+    assert_eq!(recorded_purchase(&pool, &key).await.status, "sent");
+
+    age_dead_look(&pool, &key, 11, None).await;
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 409, "eleven minutes confirms it: {reply}");
+    assert_eq!(dead_seen(&pool, &key).await, (false, Some(vec![dead])));
+    delete_key(&pool, "broker_purchases", &key).await;
 }
 
 /// A NAME buy whose recorded transaction looks dead on this chain: its send
@@ -6476,6 +6727,14 @@ async fn a_release_needs_a_dead_look_still_ten_minutes_old() {
     let forward = broker_claim_in(&pool, "forwarding", Some("0xdeadforward")).await;
 
     for key in [&buy, &forward] {
+        sqlx::query(
+            "UPDATE shop.broker_purchases SET recorded_at = timezone('UTC', now()) \
+             WHERE idempotency_key = $1",
+        )
+        .bind(key)
+        .execute(&pool)
+        .await
+        .unwrap();
         age_dead_look(&pool, key, 0, None).await;
     }
     assert!(
@@ -6509,6 +6768,9 @@ async fn a_release_needs_a_dead_look_still_ten_minutes_old() {
     );
     assert_eq!(recorded_purchase(&pool, &buy).await.status, "error");
     assert_eq!(recorded_purchase(&pool, &forward).await.status, "bought");
+    for key in [&buy, &forward] {
+        assert!(!has_recorded_at(&pool, key).await, "each release clears it");
+    }
     delete_key(&pool, "broker_purchases", &buy).await;
     delete_key(&pool, "broker_purchases", &forward).await;
 }
@@ -7247,6 +7509,8 @@ async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
     db.drop().await;
 }
 
+mod dead_reclaim;
+
 /// The economy state over a scripted chain with the escrow configured.
 async fn scripted_escrow_state(pool: &PgPool, chain: Arc<ScriptedChain>) -> SharedState {
     let url = spawn_scripted_chain(chain).await;
@@ -7425,7 +7689,7 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
     let chain = Arc::new(ScriptedChain::default());
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
     let key = format!("release:{}", Uuid::new_v4());
-    let claim = |at| {
+    let claim = || {
         let pool = db.pool.clone();
         let key = key.clone();
         async move {
@@ -7440,20 +7704,20 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                at,
             )
             .await
             .unwrap()
         }
     };
-    let stalled_at = now() - chrono::Duration::minutes(5);
-    assert!(claim(stalled_at).await.claimed);
+    let first = claim().await;
+    assert!(first.claim.claimed);
+    let stalled_at = first.claimed_at.unwrap();
     sqlx::query("UPDATE shop.escrow_actions SET status = 'error' WHERE idempotency_key = $1")
         .bind(&key)
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(claim(now()).await.rearmed, "another caller re-arms it");
+    assert!(claim().await.claim.rearmed, "another caller re-arms it");
 
     let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
         .await

@@ -2282,7 +2282,9 @@ mod tests {
 
         // the places mirror's retire keeps the local rows, and so does its
         // sweep however stale the row is (a stalled derive job)
-        super::super::mirror::retire_derived(&pool).await.unwrap();
+        super::super::mirror::retire_derived(&pool, None)
+            .await
+            .unwrap();
         assert!(row(born(&local_id)).await.is_some());
         assert_eq!(
             row(legacy.clone()).await,
