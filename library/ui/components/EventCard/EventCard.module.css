@@ -588,8 +588,8 @@
 
     /* At rest the design sets the text 16px above the card's lower edge, 28px under the upper one;
        with the actions open it is centred. This 12px above the title is the difference, and folds
-       away with the rows. */
-    .small .body::before {
+       away with the rows. A card with the title alone has no row to set off, and stays centred. */
+    .small .body:has(> .reveal)::before {
       content: '';
       flex: none;
       height: var(--dcl-space-12);
@@ -664,7 +664,7 @@
     .action,
     .day.hasActions .time,
     .day.hasActions .actions,
-    .small .body::before,
+    .small .body:has(> .reveal)::before,
     .reveal {
       transition: none;
     }

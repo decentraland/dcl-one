@@ -19185,7 +19185,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "ee47ec2857c2c2d6071e4ac29fb046fb2347433f683d61f6a88433001761b46a"
+      "sha256": "ad3ca962f6f1ecba2a82503a1a24d9dda46f3032a818d90c051172954e1ba9e6"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",

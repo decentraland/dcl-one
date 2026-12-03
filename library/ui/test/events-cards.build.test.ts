@@ -224,7 +224,12 @@ describe('when Events cards reveal their controls', () => {
         x: before.x + before.width / 2,
         y: bounds.y + 20
       })
-      await evaluate(`new Promise(resolve => setTimeout(resolve, 250))`)
+      // The reveal runs the card's motion: wait for it to end, whatever its length.
+      await evaluate(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        const row = document.querySelector('${future} [class*="_actions_"]')
+        await Promise.all(row.getAnimations().map(animation => animation.finished))
+      })()`)
       expect(await rect(future)).toEqual(before)
       expect(
         await evaluate(`(() => {
@@ -435,6 +440,13 @@ describe('when Events cards reveal their controls', () => {
       `(()=>{const card=document.querySelector(${JSON.stringify(selector)});return {actions:getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity,host:getComputedStyle(card.querySelector('[class*="hideOnHover"]')).opacity,time:getComputedStyle(card.querySelector('[class*="smallTime"]').closest('[class*="reveal"]')).opacity,buttons:card.querySelectorAll('button,a[aria-label*="calendar"]').length}})()`
     )
     expect(state).toEqual({ actions: '1', host: '0', time: '1', buttons: 3 })
+    // The card stays where it is: no lift, no glow, and the design's 135px.
+    expect(
+      await evaluate(
+        `(()=>{const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));return [style.transform,style.boxShadow]})()`
+      )
+    ).toEqual(['none', 'none'])
+    expect(after.height).toBe(135)
     // The host folds away under the pointer, so it holds no link a pointer could not reach.
     expect(
       await evaluate(
@@ -469,7 +481,7 @@ describe('when Events cards reveal their controls', () => {
     expect(state).toEqual({ folded: ['0', '0'], jump: true, share: true, inside: true })
   })
   it.each([390, 768, 1024, 1440])(
-    'should retain two complete title lines with and without a creator at %ipx',
+    'should keep the title on one line ending in an ellipsis, with and without a creator, at %ipx',
     async (width) => {
       await session.send('Emulation.setDeviceMetricsOverride', {
         width,
@@ -483,15 +495,27 @@ describe('when Events cards reveal their controls', () => {
           maxTouchPoints: 1
         })
       const titles = await evaluate<
-        { height: number; lineHeight: number; footerInside: boolean; clamp: string }[]
+        {
+          height: number
+          lineHeight: number
+          overflow: string
+          cut: boolean
+          clearOfCover: boolean
+          footerInside: boolean
+          card: number
+        }[]
       >(
-        `(()=>[...document.querySelectorAll(${JSON.stringify(UPCOMING)})].map(card=>{const title=card.querySelector('h3'),style=getComputedStyle(title),footer=card.querySelector('[class*="actionsRow"]');return {height:title.getBoundingClientRect().height,lineHeight:parseFloat(style.lineHeight),clamp:style.webkitLineClamp,footerInside:footer.getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom}}))()`
+        `(()=>[...document.querySelectorAll(${JSON.stringify(UPCOMING)})].map(card=>{const title=card.querySelector('h3'),style=getComputedStyle(title),box=title.getBoundingClientRect(),cover=card.querySelector('[class*="media"]').getBoundingClientRect(),footer=card.querySelector('[class*="showOnHover"]');return {height:box.height,lineHeight:parseFloat(style.lineHeight),overflow:style.textOverflow,cut:title.scrollWidth>title.clientWidth,clearOfCover:box.right<=cover.left,footerInside:footer.getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom,card:card.getBoundingClientRect().height}}))()`
       )
       expect(titles).toHaveLength(2)
       for (const title of titles) {
-        expect(title.height).toBeGreaterThanOrEqual(title.lineHeight * 2 - 0.5)
-        expect(title.clamp).toBe('2')
+        expect(title.height).toBeCloseTo(title.lineHeight, 0)
+        expect(title.overflow).toBe('ellipsis')
+        expect(title.cut).toBe(true)
+        expect(title.clearOfCover).toBe(true)
         expect(title.footerInside).toBe(true)
+        // On a device that hovers the card is the design's 135px whatever the title's length.
+        if (width >= 768) expect(title.card).toBe(135)
       }
     }
   )
@@ -535,17 +559,16 @@ describe('when Events cards reveal their controls', () => {
     )
     expect(focused.label).toContain('Copy link:')
     expect(focused.first).toBe(true)
-    await evaluate(`new Promise(r=>setTimeout(r,250))`)
     expect(
       await evaluate(
-        `getComputedStyle(document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('[class*="showOnHover"]')).opacity`
+        `(async()=>{const row=document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('[class*="showOnHover"]');await new Promise(r=>setTimeout(r,50));await Promise.all(row.getAnimations().map(a=>a.finished));return getComputedStyle(row).opacity})()`
       )
     ).toBe('1')
   })
   it('should let uncovered action row space open the card instead of intercepting the pointer', async () => {
     await hover(UPCOMING)
     const hit = await evaluate<boolean>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)}),footer=card.querySelector('[class*="actionsRow"]').getBoundingClientRect(),target=document.elementFromPoint(footer.right-1,footer.top+footer.height/2);return target?.closest('a')===card.querySelector('h3 a')})()`
+      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)}),footer=card.querySelector('[class*="showOnHover"]').getBoundingClientRect(),target=document.elementFromPoint(footer.right-1,footer.top+footer.height/2);return target?.closest('a')===card.querySelector('h3 a')})()`
     )
     expect(hit).toBe(true)
   })

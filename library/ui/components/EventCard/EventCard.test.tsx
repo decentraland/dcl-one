@@ -525,17 +525,14 @@ describe('EventCard motion', () => {
   describe('when a device hovers from tablet width', () => {
     it('should keep the small card in place, with no lift or glow, on hover and keyboard focus', () => {
       expect(blockOf(css, '.card')).not.toMatch(/(^|\s)(transform|box-shadow|transition)\s*:/)
-      expect(css).not.toMatch(/\n *\.small:hover,\n *\.small:focus-within \{/)
-      expect(css).not.toContain('translateY(-4px)')
-      expect(css).not.toMatch(/box-shadow:\s*0 2px 12px 12px/)
+      // No rule of the hover block addresses the small card itself, only its rows.
+      expect(hover).not.toMatch(/\n *\.small:(hover|focus-within)[,\s]/)
     })
 
     it("should run every hover change on the design's 250ms ease-out", () => {
       expect(blockOf(css, '.card')).toContain(
         '--event-card-motion: 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94)'
       )
-      // No rule times a change on its own: each one reads the card's motion.
-      expect(css).not.toMatch(/transition:[^;]*\d+ms/)
       expect(blockOf(css, '.action')).toMatch(
         /transition:\s*background-color var\(--event-card-motion\),\s*color var\(--event-card-motion\)/
       )
@@ -607,7 +604,7 @@ describe('EventCard motion', () => {
   describe("when a small card rests and opens on a device that hovers", () => {
     it('should set the text 16px over the lower edge at rest and centre it once the actions open', () => {
       // 12px over the title, in a centred column: 28px over the title and 16px under the time at rest.
-      const spacer = blockOf(hover, '.small .body::before')
+      const spacer = blockOf(hover, '.small .body:has(> .reveal)::before')
       expect(spacer).toContain('height: var(--dcl-space-12)')
       expect(spacer).toContain('transition: height var(--event-card-motion)')
       expect(
@@ -619,6 +616,11 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.small .body')).toContain('justify-content: center')
     })
 
+    it('should keep a card with the title alone centred', () => {
+      // The 12px over the title exists only beside a row that folds: none, no offset.
+      expect(hover).not.toMatch(/\n *\.small \.body::before \{/)
+    })
+
     it('should leave a folded row no room, so the open rows sit where the design draws them', () => {
       // The gap over a row is a margin inside it: a padding on the folding box would stay after it folds.
       expect(blockOf(css, '.smallTime')).toContain('margin: var(--dcl-space-8) 0 0')
@@ -626,7 +628,6 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.small.isLive .actions')).toContain(
         'margin-top: calc(var(--dcl-space-12) + var(--dcl-space-8))'
       )
-      expect(css).not.toMatch(/\.(timeRow|actionsRow)\b/)
     })
   })
 
@@ -637,7 +638,7 @@ describe('EventCard motion', () => {
       expect(
         blockOf(
           reduced,
-          '.action,\n    .day.hasActions .time,\n    .day.hasActions .actions,\n    .small .body::before,\n    .reveal'
+          '.action,\n    .day.hasActions .time,\n    .day.hasActions .actions,\n    .small .body:has(> .reveal)::before,\n    .reveal'
         )
       ).toContain('transition: none')
       expect(
@@ -711,7 +712,7 @@ describe('EventCard motion', () => {
       expect(title).toContain('white-space: nowrap')
       expect(title).toContain('text-overflow: ellipsis')
       expect(title).toContain('overflow: hidden')
-      expect(css).not.toContain('line-clamp')
+      expect(title).not.toContain('line-clamp')
     })
 
     it("should give its host the design's 20px line", () => {

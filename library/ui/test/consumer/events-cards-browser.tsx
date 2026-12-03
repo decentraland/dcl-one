@@ -68,7 +68,7 @@ createRoot(document.getElementById('root')!).render(
           id: 'another',
           creator: undefined,
           title:
-            'A deliberately very long event title which must be clamped after two complete lines without cutting the second line'
+            'A deliberately very long event title which must end in an ellipsis on its one line beside the cover'
         }
       ]}
     />
