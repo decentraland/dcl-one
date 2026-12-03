@@ -410,7 +410,8 @@ fn send_bug_reports(
         let progress = Arc::new(Mutex::new(SendState::InFlight));
         state.last_send = Some(progress.clone());
 
-        // nothing about the session is read without the player's consent
+        // nothing about the session is read without the player's consent; here only what the
+        // copies need, and the log's text and the envelope are written in the send's task
         let session = report.include_session_details.then(|| {
             let context = SessionContext {
                 feature_flags: (flags.source() != FlagsSource::Pending).then(|| flags.report()),
@@ -418,27 +419,38 @@ fn send_bug_reports(
             };
             (context, log_tail())
         });
+        let common = config.common().clone();
         let event_id = Uuid::new_v4().simple().to_string();
-        let body = envelope(
-            &report,
-            config.common(),
-            session
-                .as_ref()
-                .map(|(context, log)| (context, log.as_str())),
-            &event_id,
-            Utc::now(),
-        );
-        info!(
-            "sending a bug report ({} bytes, session details {}) from {}",
-            body.len(),
-            report.include_session_details,
-            source_name(report.source)
-        );
-
+        let now = Utc::now();
         let outcomes = state.outcomes.clone();
         let response = response.clone();
         IoTaskPool::get()
             .spawn_compat(async move {
+                let session = session.map(|(context, tail)| {
+                    let log = tail.map_or_else(
+                        || {
+                            "[the log was busy when the report was made: none attached]\n"
+                                .to_owned()
+                        },
+                        |tail| tail.text(),
+                    );
+                    (context, log)
+                });
+                let body = envelope(
+                    &report,
+                    &common,
+                    session
+                        .as_ref()
+                        .map(|(context, log)| (context, log.as_str())),
+                    &event_id,
+                    now,
+                );
+                info!(
+                    "sending a bug report ({} bytes, session details {}) from {}",
+                    body.len(),
+                    report.include_session_details,
+                    source_name(report.source)
+                );
                 let sent = send(dsn, body).await;
                 *progress.lock_ignore_poison() = match &sent {
                     Err(e) if !e.may_have_arrived() => SendState::NeverArrived,

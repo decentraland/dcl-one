@@ -1,8 +1,9 @@
-//! The session's most recent log lines in memory, for a bug report to attach: the web build has no
-//! log file, and the desktop one shares a file with other writers. Each entry installs [`layer`]
-//! beside its other log layers. The lines are the benchmark log's (`perf_output::PerfLogLayer`):
-//! INFO and above, with every credential the engine's strings are known to carry redacted, since a
-//! report takes them off the device.
+//! The session's most recent log events in memory, for a bug report to attach: the web build has
+//! no log file, and the desktop one shares a file with other writers. Each entry installs [`layer`]
+//! beside its other log layers. Logging an event only records it (INFO and above); its lines are
+//! the benchmark log's (`perf_output::layer::RecordedEvent`), with every credential the engine's
+//! strings are known to carry redacted, and are written only when a report takes the tail, off
+//! the logging threads' path.
 
 use std::{
     collections::VecDeque,
@@ -12,89 +13,98 @@ use std::{
     },
 };
 
-use bevy::log::tracing_subscriber::{filter::LevelFilter, registry::LookupSpan, Layer};
+use bevy::log::{
+    tracing::{Event, Subscriber},
+    tracing_subscriber::{filter::LevelFilter, layer::Context, Layer},
+};
 use common::sync::MutexExt;
-use perf_output::{layer::PerfLogLayer, sink::LogSink};
+use perf_output::layer::{unix_milliseconds, RecordedEvent};
 
-/// The bytes kept: the newest lines of a long session, well under Sentry's attachment limit.
+/// The bytes of events kept: the newest of a long session, well under Sentry's attachment limit.
 const TAIL_BYTES: usize = 1024 * 1024;
 
 static TAIL: Mutex<Tail> = Mutex::new(Tail::new(TAIL_BYTES));
-/// Lines not kept because the tail was busy (the web only, see [`lock_tail`]), since the last line
-/// that was.
+/// Events not kept because the tail was busy (the web only, see [`lock_tail`]), since the last
+/// one that was.
 static DROPPED: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Clone, Debug)]
+enum Kept {
+    Event(RecordedEvent),
+    /// This many events were not kept here: the tail was busy, or one was larger than the tail.
+    Missed(usize),
+}
+
+impl Kept {
+    fn held_bytes(&self) -> usize {
+        match self {
+            Self::Event(event) => event.held_bytes(),
+            Self::Missed(_) => 0,
+        }
+    }
+}
+
 struct Tail {
-    bytes: VecDeque<u8>,
+    kept: VecDeque<Kept>,
+    held_bytes: usize,
     capacity: usize,
-    /// the first byte held is not the start of a line: older bytes of it were dropped
-    cut: bool,
 }
 
 impl Tail {
     const fn new(capacity: usize) -> Self {
         Self {
-            bytes: VecDeque::new(),
+            kept: VecDeque::new(),
+            held_bytes: 0,
             capacity,
-            cut: false,
         }
     }
 
-    /// Appends `buf`, after a note of the `dropped` lines before it, so the note leaves the tail
-    /// with the lines around it.
-    fn push(&mut self, buf: &[u8], dropped: usize) {
-        if dropped > 0 {
-            self.push_bytes(
-                format!("[{dropped} log lines were not kept: the log was busy]\n").as_bytes(),
-            );
+    /// Appends `event`, after a note of the `missed` events before it, dropping the oldest to stay
+    /// within the capacity. An event larger than the whole tail is noted as missed instead.
+    fn push(&mut self, event: RecordedEvent, missed: usize) {
+        let bytes = event.held_bytes();
+        let (missed, event) = match bytes > self.capacity {
+            true => (missed + 1, None),
+            false => (missed, Some(event)),
+        };
+        if missed > 0 {
+            match self.kept.back_mut() {
+                Some(Kept::Missed(n)) => *n += missed,
+                _ => self.kept.push_back(Kept::Missed(missed)),
+            }
         }
-        self.push_bytes(buf);
-    }
-
-    fn push_bytes(&mut self, buf: &[u8]) {
-        if buf.len() >= self.capacity {
-            let start = buf.len() - self.capacity;
-            let before = match start {
-                0 => self.bytes.back().copied(),
-                _ => Some(buf[start - 1]),
+        let Some(event) = event else { return };
+        self.held_bytes += bytes;
+        self.kept.push_back(Kept::Event(event));
+        while self.held_bytes > self.capacity {
+            let Some(old) = self.kept.pop_front() else {
+                break;
             };
-            self.bytes.clear();
-            self.bytes.extend(&buf[start..]);
-            self.cut = before.is_some_and(|b| b != b'\n');
-            return;
+            self.held_bytes -= old.held_bytes();
         }
-        let overflow = (self.bytes.len() + buf.len()).saturating_sub(self.capacity);
-        if overflow > 0 {
-            self.cut = self.bytes[overflow - 1] != b'\n';
-            self.bytes.drain(..overflow);
-        }
-        self.bytes.extend(buf);
     }
 
-    /// The held bytes and whether their first line is cut: a copy of at most two slices, so the
-    /// lock is held briefly and the text is made after it is released.
-    fn raw(&self) -> (Vec<u8>, bool) {
-        let (front, back) = self.bytes.as_slices();
-        ([front, back].concat(), self.cut)
-    }
-
-    /// The held text from its first whole line on.
-    fn snapshot(&self) -> String {
-        let (bytes, cut) = self.raw();
-        text_of(bytes, cut)
+    /// A copy of what is held, so its text is written after the lock is released.
+    fn snapshot(&self) -> TailSnapshot {
+        TailSnapshot(self.kept.iter().cloned().collect())
     }
 }
 
-/// `bytes` as text from its first whole line on, when its first line is `cut`.
-fn text_of(mut bytes: Vec<u8>, cut: bool) -> String {
-    if cut {
-        let start = bytes
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(bytes.len(), |i| i + 1);
-        bytes.drain(..start);
+/// The tail's events when a report was made.
+pub(crate) struct TailSnapshot(Vec<Kept>);
+
+impl TailSnapshot {
+    /// The events' lines, oldest first, credentials redacted.
+    pub(crate) fn text(&self) -> String {
+        let mut out = String::with_capacity(self.0.iter().map(|k| k.held_bytes() + 64).sum());
+        for kept in &self.0 {
+            match kept {
+                Kept::Event(event) => event.write_to(&mut out),
+                Kept::Missed(n) => out.push_str(&format!("[{n} log events were not kept]\n")),
+            }
+        }
+        out
     }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The tail, or none on the web when another thread holds it: the browser's page thread may not
@@ -109,14 +119,15 @@ fn lock_tail() -> Option<MutexGuard<'static, Tail>> {
     Some(TAIL.lock_ignore_poison())
 }
 
-/// The tail as the benchmark layer's sink: it hands over each event's lines, already scrubbed, in
-/// one write. A line [`lock_tail`] cannot place is counted, and the count noted before the next.
-struct TailSink;
+/// Records each event into the tail; an event [`lock_tail`] cannot place is counted, and the count
+/// noted before the next.
+struct TailLayer;
 
-impl LogSink for TailSink {
-    fn write(&self, bytes: &[u8]) {
+impl<S: Subscriber> Layer<S> for TailLayer {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let event = RecordedEvent::record(event, unix_milliseconds());
         match lock_tail() {
-            Some(mut tail) => tail.push(bytes, DROPPED.swap(0, Ordering::Relaxed)),
+            Some(mut tail) => tail.push(event, DROPPED.swap(0, Ordering::Relaxed)),
             None => {
                 DROPPED.fetch_add(1, Ordering::Relaxed);
             }
@@ -126,87 +137,102 @@ impl LogSink for TailSink {
 
 /// The layer that keeps the tail, INFO and above; none in a build with no bug report destination,
 /// which would never send it.
-pub fn layer<S>() -> Option<impl Layer<S>>
-where
-    S: bevy::log::tracing::Subscriber + for<'a> LookupSpan<'a>,
-{
-    crate::bug_report::destination_configured()
-        .then(|| PerfLogLayer::new(TailSink).with_filter(LevelFilter::INFO))
+pub fn layer<S: Subscriber>() -> Option<impl Layer<S>> {
+    crate::bug_report::destination_configured().then(|| TailLayer.with_filter(LevelFilter::INFO))
 }
 
-/// The newest [`TAIL_BYTES`] of the session's log, starting at a whole line; a note instead when
-/// [`lock_tail`] cannot have it.
-pub(crate) fn log_tail() -> String {
-    let Some(tail) = lock_tail() else {
-        return "[the log was busy when the report was made: none attached]\n".to_owned();
-    };
-    let (bytes, cut) = tail.raw();
-    drop(tail);
-    text_of(bytes, cut)
+/// The newest [`TAIL_BYTES`] of the session's events, to be written with [`TailSnapshot::text`];
+/// none when [`lock_tail`] cannot have it.
+pub(crate) fn log_tail() -> Option<TailSnapshot> {
+    lock_tail().map(|tail| tail.snapshot())
 }
 
 /// The bytes held now, at most [`TAIL_BYTES`]; none when [`lock_tail`] cannot have it.
 pub(crate) fn log_tail_len() -> Option<usize> {
-    lock_tail().map(|tail| tail.bytes.len())
+    lock_tail().map(|tail| tail.held_bytes)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use bevy::log::{
+        info, tracing,
+        tracing_subscriber::{layer::SubscriberExt, Registry},
+    };
+
     use super::*;
 
-    #[test]
-    fn the_tail_keeps_the_newest_bytes_from_a_whole_line() {
-        let mut tail = Tail::new(16);
-        tail.push(b"one\ntwo\n", 0);
-        assert_eq!(tail.snapshot(), "one\ntwo\n");
-        tail.push(b"three\nfour\n", 0);
-        // 19 bytes written, 16 kept: "one" is dropped, and the newline that ended it with it
-        assert_eq!(tail.snapshot(), "two\nthree\nfour\n");
-        tail.push(b"a line longer than the whole tail\n", 0);
-        assert_eq!(tail.bytes.len(), 16);
-        assert_eq!(tail.snapshot(), "");
-    }
-
-    // Bytes dropped up to a newline leave a whole line at the front, which stays.
-    #[test]
-    fn a_drop_that_ends_a_line_keeps_the_next_one() {
-        let mut tail = Tail::new(6);
-        tail.push(b"ab\n", 0);
-        tail.push(b"cd\n", 0);
-        tail.push(b"ef\n", 0);
-        assert_eq!(tail.snapshot(), "cd\nef\n");
-        tail.push(b"ghijk\n", 0);
-        assert_eq!(tail.snapshot(), "ghijk\n");
-    }
-
-    // The note of dropped lines sits where they were, and leaves with the lines around it.
-    #[test]
-    fn dropped_lines_are_noted_in_place() {
-        let mut tail = Tail::new(64);
-        tail.push(b"a\n", 0);
-        tail.push(b"b\n", 2);
-        assert_eq!(
-            tail.snapshot(),
-            "a\n[2 log lines were not kept: the log was busy]\nb\n"
-        );
-        tail.push(&[b'x'; 63], 0);
-        assert!(!tail.snapshot().contains("not kept"));
-    }
-
-    // What the layer hands the sink: the benchmark log's line, with the credential redacted.
-    #[test]
-    fn credentials_never_reach_the_tail() {
-        use bevy::log::tracing_subscriber::{layer::SubscriberExt, Registry};
-
-        let subscriber = Registry::default().with(PerfLogLayer::new(TailSink));
-        bevy::log::tracing::subscriber::with_default(subscriber, || {
-            bevy::log::info!(r#"room livekit:wss://host/r?access_token=tok "privateKey":"0xkey""#);
-        });
-        let tail = log_tail();
-        assert!(tail.contains("livekit:wss://host/r"), "{tail}");
-        for secret in ["=tok", "0xkey"] {
-            assert!(!tail.contains(secret), "{secret} in {tail}");
+    /// The events `log` records, as the tail would keep them.
+    fn recorded(log: impl FnOnce()) -> Vec<RecordedEvent> {
+        struct Capture(Arc<Mutex<Vec<RecordedEvent>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                self.0
+                    .lock_ignore_poison()
+                    .push(RecordedEvent::record(event, 0));
+            }
         }
-        assert!(tail.contains(perf_output::scrub::REDACTED));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Registry::default().with(Capture(events.clone()));
+        tracing::subscriber::with_default(subscriber, log);
+        let events = events.lock_ignore_poison().clone();
+        events
+    }
+
+    #[test]
+    fn the_tail_keeps_the_newest_events_within_its_bytes() {
+        let events = recorded(|| {
+            info!(target: "t", "one");
+            info!(target: "t", "two");
+            info!(target: "t", "six");
+        });
+        let mut tail = Tail::new(events[1].held_bytes() * 2);
+        for event in events {
+            tail.push(event, 0);
+        }
+        let text = tail.snapshot().text();
+        assert!(!text.contains(": one"), "{text}");
+        assert!(text.contains(": two") && text.contains(": six"), "{text}");
+        assert!(tail.held_bytes <= tail.capacity);
+    }
+
+    // The note of missed events sits where they were; an event larger than the whole tail is
+    // missed rather than kept.
+    #[test]
+    fn missed_events_are_noted_in_place() {
+        let events = recorded(|| {
+            info!(target: "t", "a");
+            info!(target: "t", "b");
+            info!(target: "t", "{}", "x".repeat(200));
+        });
+        let mut tail = Tail::new(64);
+        tail.push(events[0].clone(), 0);
+        tail.push(events[1].clone(), 2);
+        let text = tail.snapshot().text();
+        let a = text.find(": a").unwrap();
+        let note = text.find("[2 log events were not kept]").unwrap();
+        let b = text.find(": b").unwrap();
+        assert!(a < note && note < b, "{text}");
+        tail.push(events[2].clone(), 0);
+        let text = tail.snapshot().text();
+        assert!(text.ends_with("[1 log events were not kept]\n"), "{text}");
+        assert!(!text.contains("xxx"), "{text}");
+    }
+
+    // The raw event is kept; the text a report attaches is the benchmark log's line, with the
+    // credential redacted.
+    #[test]
+    fn credentials_never_reach_the_report() {
+        let subscriber = Registry::default().with(TailLayer);
+        tracing::subscriber::with_default(subscriber, || {
+            info!(r#"room livekit:wss://host/r?access_token=tok "privateKey":"0xkey""#);
+        });
+        let text = log_tail().unwrap().text();
+        assert!(text.contains("livekit:wss://host/r"), "{text}");
+        for secret in ["=tok", "0xkey"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(text.contains(perf_output::scrub::REDACTED));
     }
 }

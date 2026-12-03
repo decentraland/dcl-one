@@ -28,13 +28,14 @@ HUD. The engine, not the HUD, sends the report:
    ends with the envelope possibly delivered (Sentry answered, whatever it said,
    or stopped answering), the engine sends no other; a send that never reached
    Sentry does not hold the next one.
-3. Every log line at INFO and above also goes to an in-memory tail
-   (`crates/analytics/src/log_tail.rs`), on the desktop and on the web alike,
-   written by the benchmark log's layer (`perf_output::PerfLogLayer`), which
-   formats each event and redacts the credentials the engine's strings are
-   known to carry. The web build has no log file, and the desktop log file is
-   shared with other writers, so the tail is the one source for both. A build
-   with no destination keeps no tail.
+3. Every log event at INFO and above is also recorded, raw, in an in-memory
+   tail (`crates/analytics/src/log_tail.rs`), on the desktop and on the web
+   alike. Only when a report takes the tail, in the send's task, are its events
+   written as the benchmark log's lines (`perf_output::layer::RecordedEvent`),
+   with the credentials the engine's strings are known to carry redacted, so
+   logging pays for no scrub or formatting. The web build has no log file, and
+   the desktop log file is shared with other writers, so the tail is the one
+   source for both. A build with no destination keeps no tail.
 
 `BEVY_SENTRY_DSN` is compiled in like the Segment write key and is part of the
 web engine's cache key. A build without it refuses every report, and the form
@@ -62,8 +63,10 @@ in the `X-Sentry-Auth` header, never in the URL.
   player who wants none of it sent unticks it. The log can name other players'
   addresses seen in the session; it is not redacted further, since addresses
   are also how scenes, contracts and rooms appear in it.
-- The tail costs at most 1 MiB of memory and one lock per log line. On the web
-  nothing waits for the lock, because the browser's page thread may not block:
-  a line from a thread that cannot take it at once is dropped, and the tail
-  notes the count of lines dropped where they were; a report made while it is
-  taken carries a note instead of the log.
+- The tail costs at most 1 MiB of recorded events, and each INFO+ event the
+  recording of its fields and one lock. On the web nothing waits for the lock,
+  because the browser's page thread may not block: an event from a thread that
+  cannot take it at once is dropped, and the tail notes the count where they
+  were; a report made while it is taken carries a note instead of the log.
+- The engine ignores fields of a report it does not know, so a newer HUD's
+  report still reaches an older engine.

@@ -1,7 +1,10 @@
 //! The tracing layer that writes the benchmark's log: every event as an entry line, every
 //! error-level event and every panic as an exception block ([`crate::format`]).
 
-use std::fmt::{Debug, Write};
+use std::{
+    borrow::Cow,
+    fmt::{Debug, Write},
+};
 
 use bevy::log::{
     tracing::{
@@ -54,39 +57,76 @@ impl<S: Subscriber> Layer<S> for PerfLogLayer {
         if !self.sink.keeps() {
             return;
         }
+        let recorded = RecordedEvent::record(event, (self.clock)());
+        let mut out = String::with_capacity(recorded.message.len() + 128);
+        recorded.write_to(&mut out);
+        self.sink.write(out.as_bytes());
+    }
+}
+
+/// One event as the log records it, before any credential is replaced or any line is formatted:
+/// for a log that keeps events and writes their lines later, off the logging thread's path.
+#[derive(Clone, Debug)]
+pub struct RecordedEvent {
+    unix_ms: u64,
+    level: Level,
+    category: Cow<'static, str>,
+    file: Option<Cow<'static, str>>,
+    line: Option<u32>,
+    message: String,
+}
+
+impl RecordedEvent {
+    pub fn record(event: &Event<'_>, unix_ms: u64) -> Self {
         let mut fields = Fields::default();
         event.record(&mut fields);
         let metadata = event.metadata();
         // an event from the `log` crate (the panic hook, dependencies) carries its own target,
         // file and line as fields; the event's own are the bridge's
-        let category = fields.log_target.as_deref().unwrap_or(metadata.target());
-        let category = credentials(category);
-        let category = &*category;
-        let file = fields.log_file.as_deref().or(metadata.file());
-        let line = fields.log_line.or(metadata.line());
-        // a credential is never written, whichever code logged the string that holds it
-        let message = fields.message();
-        let message = credentials(&message);
+        Self {
+            unix_ms,
+            level: *metadata.level(),
+            message: fields.message(),
+            category: fields
+                .log_target
+                .map_or(Cow::Borrowed(metadata.target()), Cow::Owned),
+            file: fields
+                .log_file
+                .map(Cow::Owned)
+                .or(metadata.file().map(Cow::Borrowed)),
+            line: fields.log_line.or(metadata.line()),
+        }
+    }
 
-        let mut out = String::with_capacity(message.len() + 128);
-        let unix_ms = (self.clock)();
+    /// The bytes it holds, for a log kept to a byte budget.
+    pub fn held_bytes(&self) -> usize {
+        self.category.len() + self.message.len() + self.file.as_ref().map_or(0, |f| f.len())
+    }
+
+    /// Appends its lines as the log writes them: an entry line, or an exception block for an error
+    /// or a panic, with every credential replaced.
+    pub fn write_to(&self, out: &mut String) {
+        // a credential is never written, whichever code logged the string that holds it
+        let category = credentials(&self.category);
+        let category = &*category;
+        let message = credentials(&self.message);
+        let file = self.file.as_deref();
         if category == PANIC_TARGET {
-            push_panic(&mut out, unix_ms, &message);
-        } else if *metadata.level() == Level::ERROR {
+            push_panic(out, self.unix_ms, &message);
+        } else if self.level == Level::ERROR {
             exception(
-                &mut out,
-                unix_ms,
+                out,
+                self.unix_ms,
                 category,
                 ExceptionKind::Error,
                 &message,
-                file.zip(line),
+                file.zip(self.line),
             );
-        } else if *metadata.level() == Level::INFO && is_run_exit(category, &message) {
-            run_exit(&mut out, unix_ms, &message);
+        } else if self.level == Level::INFO && is_run_exit(category, &message) {
+            run_exit(out, self.unix_ms, &message);
         } else {
-            entry(&mut out, unix_ms, *metadata.level(), category, &message);
+            entry(out, self.unix_ms, self.level, category, &message);
         }
-        self.sink.write(out.as_bytes());
     }
 }
 

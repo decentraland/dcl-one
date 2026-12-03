@@ -649,7 +649,8 @@ pub struct AnalyticsEvent {
 /// A player's bug report, as the HUD's form hands it to the engine (`SystemApi::SendBugReport`)
 /// for Sentry User Feedback.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+// unknown fields are ignored: a newer HUD's additions still reach an older engine as a report
+#[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
 #[ts(export)]
 pub struct BugReport {
