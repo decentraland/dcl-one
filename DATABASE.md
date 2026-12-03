@@ -197,6 +197,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
   projections, and `social.pulse_authority_generation` that of Pulse.
+- Jobs that make the check: `land-authz-index` in each range commit and in its
+  fold, and `credits-usage-index` in each window commit. Both also advance
+  their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
+  from the block the range was read on top of, so a range read before a
+  replay or a reorg rewound the cursor is refused with or without a second
+  process. A LAND fold takes
+  `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
+  one fold of a network at a time.
 - Rows are never deleted: a generation that restarted at 1 would match a
   stale pass's. A point-in-time restore takes the table back with the data it
   fences, and every process claims again when it starts.
