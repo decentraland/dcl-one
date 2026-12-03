@@ -168,10 +168,14 @@ and can replace a waiting push; to re-test main, push or dispatch rather than re
 run. A pull request push replaces that pull request's running run. Image and headless publishers
 run on successful main CI completion. They verify the source repository, workflow, SHA, attempt,
 complete platform matrix and artifacts before publishing. The launcher takes its version from the
-platform packages, never the callback run ID. The Linux ARM64 package lane is optional until it
-has passed on main once (`HEADLESS_OPTIONAL_JOBS` in `tooling/bevy-ci.py`, `continue-on-error` in
-`bevy-explorer-headless-build.yml`, `OPTIONAL` in `headless-packages.py`): when it fails, the four
-other packages and the AMD64 headless image still publish, without ARM64. Then make it required. An APIs + Sites or headless release is
+platform packages, never the callback run ID. The Linux ARM64 headless lane, package and image,
+is optional until it has passed on main once: when it fails, the four other packages and the
+AMD64 headless image still publish, without ARM64. Six places declare that and must change
+together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
+`consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
+`OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
+`bevy-explorer-headless-build.yml`, and the `headless-arm64` gate and the two `continue-on-error`
+lines in `bevy-explorer-images.yml`. An APIs + Sites or headless release is
 superseded only by a newer main run that changed that component and succeeded or was re-run (an
 earlier attempt may have published); a newer first attempt still waiting or failed does not. Any
 failed consumer build also fails the coordinated run and prevents automatic publication; graphical
