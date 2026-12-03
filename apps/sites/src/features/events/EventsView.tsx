@@ -42,6 +42,7 @@ import { useCreatorProfiles } from "./useCreatorProfiles";
 import { REMIND_FAILED, useEventReminders } from "./useEventReminders";
 import { myEventCards, myEventsQuery } from "./my-events";
 import type { CreatorProfiles } from "@/data/lib/catalyst/social/creator-profiles";
+import { formatHomeStarted } from "../home/locale";
 import { formatTime, type Zone } from "../components/event-schedule";
 import {
   bucketByDay,
@@ -91,32 +92,38 @@ export type EventsViewProps = {
   initial: { now: number; unavailable: boolean } | null;
 };
 
-/** Day columns: five on wide screens (source's 1536px), four from 1024px, two from 768px, a list below. */
-export function columnsFor(width: number): number {
-  if (width >= 1536) return 5;
-  if (width >= 1024) return 4;
-  if (width >= 768) return 2;
-  return 1;
+/** Keep the day pager and its grid in sync when the calendar sits in a narrow host. */
+export function columnsFor(viewport: number, available = viewport): number {
+  const maximum = viewport >= 1536 ? 5 : viewport >= 1024 ? 4 : viewport >= 768 ? 2 : 1;
+  // Three 48px controls, two 12px gaps, 32px of card padding and the 20px column inset.
+  const columnWidth = 220;
+  const gap = 16;
+  return Math.max(1, Math.min(maximum, Math.floor((available + gap) / (columnWidth + gap))));
 }
 
 /** The server renders UTC at its own clock and a width guess; the page moves to the viewer's after hydration. */
 function useViewer(initialNow: number, platform: DetectedPlatform) {
+  const calendarRef = useRef<HTMLElement>(null);
   const [zone, setZone] = useState<Zone>("UTC");
   const [now, setNow] = useState(initialNow);
   const [columns, setColumns] = useState(platform.kind === "mobile" ? 1 : 4);
   useEffect(() => {
     setZone(undefined);
     setNow(Date.now());
-    const update = () => setColumns(columnsFor(window.innerWidth));
+    const section = calendarRef.current;
+    const update = () => setColumns(columnsFor(window.innerWidth, section?.clientWidth || window.innerWidth));
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (section) observer?.observe(section);
     update();
     window.addEventListener("resize", update);
     const tick = setInterval(() => setNow(Date.now()), 60_000);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", update);
       clearInterval(tick);
     };
   }, []);
-  return { zone, now, columns };
+  return { zone, now, columns, calendarRef };
 }
 
 export function EventsView({ sid, platform, origin, pageOrigin, initial }: EventsViewProps) {
@@ -125,7 +132,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const navigate = useNavigate();
   const search = params.toString();
   const { identity } = useAuth();
-  const { zone, now, columns } = useViewer(initial?.now ?? Date.now(), platform);
+  const { zone, now, columns, calendarRef } = useViewer(initial?.now ?? Date.now(), platform);
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
@@ -196,12 +203,9 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const creatorGroups = useMemo(
     () => [
       creatorWallets(liveItems.map((item) => (item.kind === "event" ? item.event : item.place))),
-      creatorWallets(upcomingEvents),
-      creatorWallets(buckets.flat().map((occurrence) => occurrence.event)),
       creatorWallets(detail.data ? [detail.data] : place.data ? [place.data] : []),
-      creatorWallets(mine.events ?? []),
     ],
-    [liveItems, upcomingEvents, buckets, detail.data, place.data, mine.events],
+    [liveItems, detail.data, place.data],
   );
   const profiles = useCreatorProfiles(creatorGroups);
   // Counted once both reads settled, so a client navigation never reports the empty first render.
@@ -269,7 +273,11 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         creator: eventCreator(event, profiles, locale),
         live: occurrence.live,
         time: {
-          label: columns === 1 ? relativeStart(occurrence.start, now, zone, locale) : formatTime(occurrence.start, zone, locale),
+          label: occurrence.live
+            ? formatHomeStarted(locale, Math.max(0, Math.floor((now - Date.parse(occurrence.start)) / 60_000)))
+            : columns === 1
+              ? relativeStart(occurrence.start, now, zone, locale)
+              : formatTime(occurrence.start, zone, locale),
           dateTime: occurrence.start,
         },
         remind: occurrence.live ? undefined : remindControl(reminders.get(event.id)),
@@ -333,6 +341,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
       <LiveNow cards={liveCards} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
+        sectionRef={calendarRef}
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}

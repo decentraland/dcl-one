@@ -500,14 +500,13 @@ describe("EventsView", () => {
       calendar = [soon("cal", "Poker Night"), soon("cal2", "Dance Night", 3)];
     });
 
-    it("should show creator faces from one batched profile read per section", async () => {
-      setup("/events");
-      await waitFor(() =>
-        expect(
-          document.querySelectorAll('img[src*="/profile-images/entities/bafyface/face.png"]').length,
-        ).toBeGreaterThan(1),
-      );
-      // Upcoming and All Events share the creator: the second section asks for no wallet the first did.
+    it("should fetch the face for the detail and leave the calendar bylines as text", async () => {
+      setup("/events?id=cal");
+      const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
+      await waitFor(() => expect(dialog.querySelector('img[src*="/profile-images/entities/bafyface/face.png"]')).toBeTruthy());
+      const other = (await screen.findByRole("link", { name: "Dance Night" })).closest("article")!;
+      expect(within(other).getByRole("link", { name: "OtoLam" })).toBeTruthy();
+      expect(other.querySelector('img[src*="/profile-images/"]')).toBeNull();
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
         ids: [wallet],
@@ -523,12 +522,12 @@ describe("EventsView", () => {
       );
     });
 
-    it("should keep the creator's initial", async () => {
+    it("should keep the creator's name in the calendar without requesting an avatar", async () => {
       setup("/events");
-      await screen.findAllByRole("link", { name: "Watch Party" });
-      await waitFor(() => expect(fetch).toHaveBeenCalled());
-      expect(document.querySelector('img[src*="/profile-images/"]')).toBeNull();
-      expect(screen.getAllByText("O").length).toBeGreaterThan(0);
+      const card = (await screen.findByRole("link", { name: "Poker Night" })).closest("article")!;
+      expect(within(card).getByRole("link", { name: "OtoLam" })).toBeTruthy();
+      expect(card.querySelector('img[src*="/profile-images/"]')).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
     });
   });
 });
@@ -586,7 +585,34 @@ describe("when calendar occupancy is available or unknown", () => {
     it("should link the live World to its named realm", async () => {
       const jump = await screen.findByRole("link", { name: "Jump in: Live world" });
       expect(jump.getAttribute("href")).toContain("realm=gallery.dcl.eth");
+      expect(jump.closest("article")?.querySelector("time")?.textContent).toBe("Started 30 min. ago");
     });
+  });
+
+  it("should use one day and keep day navigation in sync inside a narrow desktop panel", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    let resize: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      readonly callback: () => void;
+      constructor(callback: () => void) {
+        this.callback = callback;
+      }
+      observe(element: Element) {
+        if (element.id === "all-events") resize = this.callback;
+      }
+      disconnect() {}
+    });
+    const { user } = setup("/events");
+    const dates = await screen.findByRole("navigation", { name: "Event days" });
+    const section = dates.closest("section")!;
+    Object.defineProperty(section, "clientWidth", { configurable: true, value: 430 });
+    act(() => resize?.());
+    expect(within(dates).getAllByRole("listitem")).toHaveLength(1);
+    const date = within(dates).getByRole("listitem").textContent;
+    await user.click(within(dates).getByRole("button", { name: "Navigate to next dates" }));
+    expect(within(dates).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(dates).getByRole("listitem").textContent).toContain("Tomorrow");
+    expect(within(dates).getByRole("listitem").textContent).not.toBe(date);
   });
 
   describe("and a live event is in the phone list", () => {

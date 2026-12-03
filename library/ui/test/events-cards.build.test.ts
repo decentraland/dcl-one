@@ -24,7 +24,7 @@ async function evaluate<T = unknown>(expression: string): Promise<T> {
 beforeAll(async () => {
   ;({ server, disruptions } = await serveConsumerPage(
     'test/consumer/events-cards-browser.tsx',
-    '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small],[data-calendar]{width:300px}</style>'
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small]{width:300px}[data-calendar]{width:360px}</style>'
   ))
   session = await openSession(
     await findBrowser([
@@ -108,7 +108,7 @@ describe('when Events cards reveal their controls', () => {
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
     }
   )
-  it('should swap time for controls without resizing the day card on hover and focus', async () => {
+  it('should open the actions under the time without resizing the day card on hover and focus', async () => {
     const variant = 'day'
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -125,42 +125,56 @@ describe('when Events cards reveal their controls', () => {
     const after = await rect(selector)
     expect(after.width).toBeCloseTo(before.width, 1)
     expect(after.height).toBeCloseTo(before.height, 1)
-    const state = await evaluate<{ opacity: string; time: string; buttons: number }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(selector)});return {opacity:getComputedStyle(card.querySelector('[class*="actions"]')).opacity,time:getComputedStyle(card.querySelector('[class*="time"]')).opacity,buttons:card.querySelectorAll('button,a[aria-label*="calendar"]').length}})()`
+    const state = await evaluate<{
+      opacity: string
+      time: string
+      buttons: number
+      sizes: number[]
+      timeAboveActions: boolean
+    }>(
+      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),row=card.querySelector('[class*="showOnHover"]'),time=card.querySelector('[class*="time"]'),buttons=[...card.querySelectorAll('button,a[aria-label*="calendar"]')];return {opacity:getComputedStyle(row).opacity,time:getComputedStyle(time).opacity,buttons:buttons.length,sizes:buttons.map(b=>b.getBoundingClientRect().height),timeAboveActions:time.getBoundingClientRect().bottom<=buttons[0].getBoundingClientRect().top}})()`
     )
-    expect(state).toEqual({ opacity: '1', time: '0', buttons: 3 })
+    expect(state).toEqual({
+      opacity: '1',
+      time: '1',
+      buttons: 3,
+      sizes: [48, 48, 48],
+      timeAboveActions: true
+    })
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
     await evaluate(
       `document.querySelector(${JSON.stringify(selector)}).querySelector('h3 a').focus()`
     )
-    // Leaving the card starts the fade-out; focus reverses it from wherever it is, so read it once it ends.
+    // Leaving the card starts the fold; focus reverses it from wherever it is, so read it once it ends.
     expect(
       await evaluate(
-        `(async()=>{const actions=document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="actions"]');await Promise.all(actions.getAnimations().map(a=>a.finished));return getComputedStyle(actions).opacity})()`
+        `(async()=>{const row=document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="showOnHover"]');await new Promise(r=>setTimeout(r,50));await Promise.all(row.getAnimations().map(a=>a.finished));return getComputedStyle(row).opacity})()`
       )
     ).toBe('1')
     expect((await rect(selector)).height).toBeCloseTo(before.height, 1)
   })
   describe('and a live event is in the desktop day column', () => {
-    it('should grow only the cover on hover and keep Jump In visible at rest', async () => {
+    it('should yield the lower part of the cover to JUMP IN on hover, keeping the card in place', async () => {
       const card = '[data-live-day] article'
-      const cover = card + ' [class*="media"]'
+      const cover = card + ' [class*="cover"]'
       const before = await rect(card)
-      const mediaBefore = await rect(cover)
+      const originalCover = await rect(cover)
       await hover(card)
       const after = await rect(card)
       expect(after.width).toBe(before.width)
-      expect((await rect(cover)).height).toBeGreaterThan(mediaBefore.height)
+      expect(after.height).toBeCloseTo(before.height, 1)
+      expect((await rect(cover)).height).toBeCloseTo(originalCover.height - 64, 1)
+      expect(await evaluate(`document.querySelector('${card} time').textContent`)).toBe(
+        'Tomorrow at noon'
+      )
       expect(await evaluate(`getComputedStyle(document.querySelector('${card}')).boxShadow`)).toBe(
         'none'
       )
-      await evaluate(`document.querySelector('${card}').scrollIntoView({block:"center"})`)
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
       expect(
         await evaluate(`(() => {
           const link = document.querySelector('${card} a[href^="/play"]')
           const r = link.getBoundingClientRect()
-          return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link
+          return r.height === 48 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link
         })()`)
       ).toBe(true)
     })
@@ -172,15 +186,13 @@ describe('when Events cards reveal their controls', () => {
     const future = column + ' li:nth-child(2) article'
 
     describe('and the first cover expands above a stationary pointer', () => {
-      it('should keep the live accent and hover stable', async () => {
+      it('should keep the live accent and the card steady under a stationary pointer', async () => {
         await evaluate(`document.querySelector('${column}').scrollIntoView({block:'center'})`)
         const box = await rect(live)
-        const cover = live + ' [class*="media"]'
-        const initial = (await rect(cover)).height
         await session.send('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: box.x + box.width / 2,
-          y: box.y + initial / 2
+          y: box.y + 40
         })
         const result = await evaluate<{
           heights: number[]
@@ -188,23 +200,17 @@ describe('when Events cards reveal their controls', () => {
           shadow: string
         }>(`(async () => {
         const card = document.querySelector('${live}')
-        const cover = document.querySelector('${cover}')
         const heights = []
         for (let i = 0; i < 8; i++) {
           await new Promise(resolve => setTimeout(resolve, 55))
-          heights.push(cover.getBoundingClientRect().height)
+          heights.push(card.getBoundingClientRect().height)
         }
         return { heights, accent: getComputedStyle(card, '::before').width, shadow: getComputedStyle(card).boxShadow }
       })()`)
         expect(result.accent).toBe('5px')
         expect(result.shadow).toBe('none')
-        expect(result.heights.at(-1)).toBeGreaterThan(initial)
-        expect(result.heights.at(-1)).toBe(result.heights.at(-2))
-        expect(
-          result.heights.every(
-            (height, index) => index === 0 || height >= result.heights[index - 1]!
-          )
-        ).toBe(true)
+        expect(new Set(result.heights).size).toBe(1)
+        expect(result.heights[0]).toBeCloseTo(box.height, 1)
         expect((await rect(live)).x).toBe(box.x)
       })
     })
@@ -277,7 +283,7 @@ describe('when Events cards reveal their controls', () => {
           const calendar = card.querySelector('a[aria-label^="Add to calendar:"]').getBoundingClientRect()
           return {
             visible: getComputedStyle(row).opacity === '1',
-            fitsButton: label.left >= bounds.left && label.right <= bounds.right,
+            fitsButton: label.width > 0 && label.left >= bounds.left && label.right <= bounds.right,
             beforeCalendar: label.right <= calendar.left
           }
         })()`)
@@ -294,7 +300,7 @@ describe('when Events cards reveal their controls', () => {
         const row = button.parentElement
         const label = button.lastElementChild
         const copy = row.lastElementChild
-        return label.clientWidth === label.scrollWidth &&
+        return getComputedStyle(label).display === 'none' && button.getAttribute('aria-label')?.includes('Remind me') &&
           copy.getBoundingClientRect().right <= card.getBoundingClientRect().right
       })()`)
       expect(fits).toBe(true)
@@ -361,6 +367,47 @@ describe('when Events cards reveal their controls', () => {
         })
       })
     })
+  })
+
+  it('should open the event detail from the visible image of a large card', async () => {
+    const card = '[data-live-day] article'
+    await hover(card)
+    const media = await rect(card + ' [class*="_media_"]')
+    expect(
+      await evaluate(
+        `document.elementFromPoint(${media.x + media.width / 2}, ${media.y + 12})?.closest('a')?.getAttribute('href')`
+      )
+    ).toBe('/events?id=event')
+  })
+
+  it('should deliver pointer presses to the reminder and share controls on a large card', async () => {
+    await hover('[data-day] article')
+    await evaluate(`Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async () => {} }
+    })`)
+    for (const label of ['Remind me', 'Copy link']) {
+      const selector = '[data-day] button[aria-label^="' + label + '"]'
+      const box = await rect(selector)
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await session.send('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          clickCount: 1
+        })
+      }
+      if (label === 'Remind me') {
+        expect(
+          await evaluate(`document.querySelector('${selector}').getAttribute('aria-pressed')`)
+        ).toBe('true')
+      } else {
+        expect(
+          await evaluate(`document.querySelector('[data-day] [role="status"]').textContent`)
+        ).toBe('Copied')
+      }
+    }
   })
 
   describe('and the card link is copied', () => {

@@ -102,29 +102,33 @@ describe('EventCard', () => {
     })
 
     describe('and the host has a face in a day card', () => {
-      it('should show the host face as a decorative image', () => {
+      it('should credit the host as text, without a face or an initial', () => {
         const { container } = setup({
           variant: 'day',
           creator: { name: 'Alice', avatar: 'https://example.org/a.png' }
         })
-        expect(container.querySelector('img[src="https://example.org/a.png"]')).toHaveAttribute(
-          'alt',
-          ''
-        )
+        expect(container.querySelector('img[src="https://example.org/a.png"]')).toBeNull()
+        expect(screen.getByText(/^by Alice$/)).toBeInTheDocument()
       })
     })
 
-    describe('and the host has neither a face nor a profile in a day card', () => {
+    describe('and the host has no profile in a day card', () => {
       beforeEach(() => {
         setup({ variant: 'day', creator: { name: 'alice' } })
       })
 
-      it('should show the initial hidden from assistive technology', () => {
-        expect(screen.getByText('A')).toHaveAttribute('aria-hidden', 'true')
-      })
-
       it('should not link the host', () => {
         expect(screen.queryByRole('link', { name: 'alice' })).toBeNull()
+      })
+    })
+
+    describe('and the host has a profile in a day card', () => {
+      it('should link the name to it', () => {
+        setup({ variant: 'day', creator: { name: 'Alice', profileHref: '/profile/alice' } })
+        expect(screen.getByRole('link', { name: 'Alice' })).toHaveAttribute(
+          'href',
+          '/profile/alice'
+        )
       })
     })
 
@@ -412,9 +416,7 @@ describe('EventCardAction with a label', () => {
     })
 
     it('should mark the action as labelled', () => {
-      expect(screen.getByRole('button', { name: 'Remind me: Poker Night' })).toHaveClass(
-        'labelled'
-      )
+      expect(screen.getByRole('button', { name: 'Remind me: Poker Night' })).toHaveClass('labelled')
     })
   })
 
@@ -494,7 +496,7 @@ const mediaOf = (query: string): string => {
 }
 
 describe('EventCard dimmed', () => {
-  describe.each(['small', 'day'] as const)('when a %s card is dimmed', variant => {
+  describe.each(['small', 'day'] as const)('when a %s card is dimmed', (variant) => {
     beforeEach(() => {
       setup({ variant, dimmed: true })
     })
@@ -538,41 +540,29 @@ describe('EventCard motion', () => {
       )
     })
 
-    it("should fade a day card's time out and its actions up 8px into its place", () => {
-      expect(blockOf(hover, '.day.hasActions .time')).toContain(
-        'transition: opacity var(--event-card-motion)'
+    it("should yield a large card's lower 64px of cover to the actions row, keeping its height", () => {
+      expect(blockOf(css, '.day .body')).toContain('min-height: 96px')
+      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .media')).toContain(
+        'margin-bottom: -64px'
       )
-      expect(
-        blockOf(hover, '.day.hasActions:hover .time,\n    .day.hasActions:focus-within .time')
-      ).toContain('opacity: 0')
-      const rest = blockOf(hover, '.day.hasActions:not(.isLive) .actions')
-      expect(rest).toContain('opacity: 0')
-      expect(rest).toContain('transform: translateY(8px)')
-      expect(rest).toMatch(
-        /transition:\s*opacity var\(--event-card-motion\),\s*transform var\(--event-card-motion\)/
+      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .cover')).toContain(
+        'height: calc(100% - 64px)'
       )
-      const shown = blockOf(
-        hover,
-        '.day.hasActions:hover .actions,\n    .day.hasActions:focus-within .actions'
+      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .body')).toContain(
+        'min-height: 160px'
       )
-      expect(shown).toContain('opacity: 1')
-      expect(shown).toContain('transform: translateY(0)')
+      // The start time stays: the actions open under it.
+      expect(hover).not.toMatch(/\.day[^{]*\.time[^{]*\{[^}]*opacity/)
+      for (const selector of ['.day.hasActions .media', '.day.hasActions .body']) {
+        expect(blockOf(hover, selector)).toContain('var(--event-card-motion)')
+      }
     })
 
     it('should hide the waiting actions without removing them, so they stay in the accessibility tree', () => {
-      for (const selector of [
-        '.day.hasActions:not(.isLive) .actions',
-        '.day.hasActions:not(.isLive) .action',
-        '.showOnHover'
-      ]) {
-        expect(blockOf(hover, selector)).not.toMatch(/visibility:\s*hidden|display:\s*none/)
-      }
-      expect(blockOf(hover, '.day.hasActions:not(.isLive) .action')).toContain(
-        'pointer-events: none'
-      )
-      expect(
-        blockOf(hover, '.day.hasActions:hover .action,\n    .day.hasActions:focus-within .action')
-      ).toContain('pointer-events: auto')
+      expect(blockOf(hover, '.showOnHover')).not.toMatch(/visibility:\s*hidden|display:\s*none/)
+      // A folded row leaves the pointer to the card link; only the actions take it back.
+      expect(blockOf(css, '.day .reveal')).toContain('pointer-events: none')
+      expect(blockOf(css, '.day .actions > *')).toContain('pointer-events: auto')
     })
 
     it("should fold a small card's host and open its 32px actions row together", () => {
@@ -601,7 +591,7 @@ describe('EventCard motion', () => {
     })
   })
 
-  describe("when a small card rests and opens on a device that hovers", () => {
+  describe('when a small card rests and opens on a device that hovers', () => {
     it('should set the text 16px over the lower edge at rest and centre it once the actions open', () => {
       // 12px over the title, in a centred column: 28px over the title and 16px under the time at rest.
       const spacer = blockOf(hover, '.small .body:has(> .reveal)::before')
@@ -635,18 +625,23 @@ describe('EventCard motion', () => {
     const reduced = mediaOf('(prefers-reduced-motion: reduce)')
 
     it('should show every state at once, in place', () => {
-      expect(
-        blockOf(
-          reduced,
-          '.action,\n    .day.hasActions .time,\n    .day.hasActions .actions,\n    .small .body:has(> .reveal)::before,\n    .reveal'
-        )
-      ).toContain('transition: none')
-      expect(
-        blockOf(
-          reduced,
-          '.day.hasActions .actions,\n    .day.hasActions:hover .actions,\n    .day.hasActions:focus-within .actions,\n    .showOnHover'
-        )
-      ).toContain('transform: none')
+      const rules = reduced
+        .match(/([^{}]+)\{\s*transition: none;/)?.[1]
+        ?.split(',')
+        .map((selector) => selector.trim())
+      expect(rules).toEqual(
+        expect.arrayContaining([
+          '.action',
+          '.day.hasActions .media',
+          '.day.hasActions .cover',
+          '.day.hasActions .cover img',
+          '.day.hasActions .body',
+          '.day.hasActions .decor',
+          '.small .body:has(> .reveal)::before',
+          '.reveal'
+        ])
+      )
+      expect(blockOf(reduced, '.showOnHover')).toContain('transform: none')
     })
   })
 
@@ -654,23 +649,24 @@ describe('EventCard motion', () => {
     it('should keep the actions shown, unmoved and under the time', () => {
       // The hidden state exists only for a device that hovers from tablet width; at rest the actions show.
       expect(blockOf(css, '.actions')).not.toMatch(/opacity|transform|position/)
-      expect(blockOf(css, '.footer')).toContain('flex-direction: column')
       expect(blockOf(css, '.action')).toMatch(/width: 44px;\s*height: 44px/)
+      expect(blockOf(css, '.day .action')).toMatch(/width: 48px;\s*height: 48px/)
       expect(blockOf(css, '.small .action')).not.toMatch(/width|height/)
       expect(blockOf(css, '.small .media')).toMatch(/width: 135px;\s*height: 135px/)
-      // The small card's folding rows exist only for a device that hovers.
+      // The folding rows and the yielding cover exist only for a device that hovers.
       expect(blockOf(css, '.small .body')).not.toMatch(/grid-template-rows/)
       const outsideHover = css
         .replace(mediaOf('(hover: hover) and (min-width: 768px)'), '')
         .replace(mediaOf('(prefers-reduced-motion: reduce)'), '')
       expect(outsideHover).not.toMatch(/\n\s*\.(showOnHover|reveal) \{/)
+      expect(outsideHover).not.toMatch(/margin-bottom: -64px|clip-path: inset\(0 0 64px/)
     })
   })
 
   describe('when a day card is drawn', () => {
     it('should draw no border, outline or inset line around it, at rest or on hover', () => {
       const outsideForced = css.replace(/@media \(forced-colors: active\) \{[\s\S]*?\n {2}\}\n/, '')
-      const dayRules = [...outsideForced.matchAll(/\n *([^\n{}@]*\.day[^\n{}]*) \{([^}]*)\}/g)]
+      const dayRules = [...outsideForced.matchAll(/\n *([^\n{}@]*\.day\b[^\n{}]*) \{([^}]*)\}/g)]
       expect(dayRules.length).toBeGreaterThan(0)
       for (const [, selector, body] of dayRules) {
         if (/\.day\s+\./.test(selector ?? '')) continue
@@ -685,11 +681,35 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe('when a large card is live or its reminder is on', () => {
+    it('should take the Event Live surface and bar when live', () => {
+      expect(blockOf(css, '.day.isLive')).toContain('#680d4a')
+      expect(blockOf(css, '.day.isLive::before')).toContain('background: var(--event-card-live)')
+    })
+
+    it('should take the Remind Me surface while its reminder action is pressed', () => {
+      expect(blockOf(css, ".day:not(.isLive):has(.action[aria-pressed='true'])")).toContain(
+        '#b02eeb'
+      )
+    })
+
+    it('should show its glyph faintly only in those two states and hide it on hover', () => {
+      expect(blockOf(css, '.decor')).toContain('display: none')
+      expect(blockOf(css, '.decor')).toContain('opacity: 0.1')
+      expect(
+        blockOf(css, ".day.isLive .decor,\n  .day:has(.action[aria-pressed='true']) .decor")
+      ).toContain('display: block')
+      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .decor')).toContain(
+        'opacity: 0'
+      )
+    })
+  })
+
   describe('when a small card is live', () => {
     it('should mark it with its surface and a 5px live bar', () => {
       expect(blockOf(css, '.small.isLive')).toContain('#680d4a')
-      // The design's feedback/live red, named once for the bar and the LIVE glyph.
-      expect(blockOf(css, '.small.isLive')).toContain('--event-card-live: #f00')
+      // The design's feedback/live red, named once for the bars and the LIVE tags.
+      expect(blockOf(css, '.isLive')).toContain('--event-card-live: #f00')
       const bar = blockOf(css, '.small.isLive::before')
       expect(bar).toContain('width: 5px')
       expect(bar).toContain('background: var(--event-card-live)')

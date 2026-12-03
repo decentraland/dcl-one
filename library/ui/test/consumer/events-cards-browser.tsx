@@ -76,7 +76,13 @@ createRoot(document.getElementById('root')!).render(
       <TestDayCard />
     </section>
     <section data-live-day>
-      <DayCard {...base} live users={0} jumpIn={{ href: '/play?realm=gallery.dcl.eth' }} />
+      <DayCard
+        {...base}
+        image={cover}
+        live
+        users={0}
+        jumpIn={{ href: '/play?realm=gallery.dcl.eth' }}
+      />
     </section>
     <section data-live-small>
       <UpcomingCard
