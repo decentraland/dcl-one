@@ -61,18 +61,29 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const code = await ctx.code(session.buyer)
     return accountCodeKind(code) === 'eoa' && current(session) && ctx.enabled() && ctx.sender(session.buyer) === provider
   }
-  const snapshot = (record: NameRecord) => nameSnapshot(record, journal.allowsWeb(record))
+  /** A fresh status row: `retry: 'web'` only where that permission can be used now (events never carry it). */
+  const snapshot = async (record: NameRecord) => {
+    const web = await journal.usesWeb(record)
+    return nameSnapshot(record, web === 'sender' ? !bindings.has(record.handoffs.at(-1)!.id) : web)
+  }
   const publish = (record: NameRecord) => {
-    if (ctx.session()?.buyer === record.buyer) ctx.post({ ...snapshot(record), type: SHOP_EVENT })
+    if (ctx.session()?.buyer === record.buyer) ctx.post({ ...nameSnapshot(record), type: SHOP_EVENT })
   }
   const watching = new Set<string>()
   const openViews = new WeakMap<object, { id: string; display(record: NameRecord): Promise<void> }>()
-  function watch(record: NameRecord) {
-    if ((!record.released && !record.handoffs.at(-1)?.hash) || nameState(record) !== 'pending' || watching.has(record.id)) return
+  const viewing = (id: string) => {
+    const holder = ctx.slot.holder()
+    return !!holder && openViews.get(holder)?.id === id
+  }
+  // A bound transaction is followed until it settles. An ended checkout only while its dialog is open: a passive read
+  // never starts that loop.
+  function watch(record: NameRecord, passive = false) {
+    if ((!record.released && !record.handoffs.at(-1)?.hash) || (record.released && (passive || !viewing(record.id))) ||
+        nameState(record) !== 'pending' || watching.has(record.id)) return
     watching.add(record.id)
     window.setTimeout(async () => {
       try {
-        if (ctx.session()?.buyer !== record.buyer) return
+        if (ctx.session()?.buyer !== record.buyer || (record.released && !viewing(record.id))) return
         const fresh = (await journal.read(record.buyer)).find(op => op.id === record.id)
         if (!fresh) return
         const updated = await reconcile(fresh)
@@ -111,7 +122,8 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   async function bind(answer: Binding) {
     const saved = await journal.update(answer.buyer, answer.id, answer.attempt, { hash: answer.hash }) ??
       (await journal.read(answer.buyer)).find(op => op.id === answer.id)
-    if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash) && bindings.delete(answer.attempt)) answer.releaseOwner()
+    // Saved, as this attempt's hash or as an ambiguous answer another attempt already holds.
+    if (saved?.handoffs.some(h => h.id === answer.attempt && (h.hash === answer.hash || h.ambiguous === answer.hash)) && bindings.delete(answer.attempt)) answer.releaseOwner()
     return saved
   }
   // One retry timer per original wallet answer. Persist it even if the dialog closed or
@@ -121,8 +133,10 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     window.setTimeout(async () => {
       if (bindings.get(answer.attempt) !== answer) return
       try {
-        const saved = await bind(answer)
+        let saved = await bind(answer)
         if (saved && !bindings.has(answer.attempt)) {
+          // A hash saved only now is checked at once, dialog or not.
+          saved = await reconcile(saved).catch(() => saved!)
           publish(saved)
           watch(saved)
           const holder = ctx.slot.holder()
@@ -166,12 +180,16 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   }
   function pendingMessage(saved: NameRecord, checked?: Evidence) {
     const last = saved.handoffs.at(-1)!
+    const ambiguous = !last.hash && last.ambiguous
+      ? `Your wallet answered with a transaction that belongs to another checkout (${last.ambiguous}). We can’t tell whether this request was sent${saved.released ? ', so this NAME stays on hold' : ''}.`
+      : undefined
     if (saved.released) {
       if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
       if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
-      return 'You ended this checkout. This NAME stays on hold while we follow the original request.'
+      return ambiguous ?? 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
     if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check again to save that.'
+    if (ambiguous) return ambiguous
     if (!last.hash) return 'We couldn’t confirm this request went out.'
     if (checked === 'missing') return 'Ethereum returned no receipt for this transaction.'
     if (checked === 'unfinalized') return 'This transaction was found and is awaiting Ethereum finality.'
@@ -181,7 +199,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   return {
     peek(buyer: string) {
       const rows = journal.peek(buyer)
-      rows.forEach(watch)
+      rows.forEach(row => watch(row, true))
       return rows
     },
     snapshot,
@@ -190,7 +208,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       // wrote: none of this buyer's means none to report, and any means they can't be read here. No storage: unreadable.
       const rows = ctx.locks() ? await journal.read(session.buyer) : journal.empty(session.buyer) ? [] : await journal.read(session.buyer)
       if (!current(session)) throw new Error('Your sign-in changed.')
-      rows.forEach(watch)
+      rows.forEach(row => watch(row, true))
       return rows
     },
     async eligible() {
@@ -390,8 +408,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       try {
         const rows = await journal.read(session.buyer)
         if (!active()) throw shopBusy()
-        record = rows.find(row => row.label === name.toLowerCase() && holdsName(row, name)) ?? rows.find(row => holdsName(row, name)) ??
-          rows.find(row => row.label === name.toLowerCase() && nameState(row) === 'succeeded')
+        // An operation named by ID is that one or none: the HUD checks an ended checkout it allowed on the web this way.
+        record = req.operation !== undefined ? rows.find(row => row.id === req.operation && row.label === name.toLowerCase())
+          : rows.find(row => row.label === name.toLowerCase() && holdsName(row, name)) ?? rows.find(row => holdsName(row, name)) ??
+            rows.find(row => row.label === name.toLowerCase() && nameState(row) === 'succeeded')
+        if (req.operation !== undefined && !record) throw new Error('This NAME purchase is no longer in this browser.')
         openViews.set(op, { id: record?.id ?? id, display })
         if (record) {
           name = record.name

@@ -22,6 +22,8 @@ export interface NameHandoff {
   data: string
   value: '0x0'
   hash: string | null
+  /** A hash the wallet answered that another attempt already holds: kept for diagnosis, attributed to nothing. */
+  ambiguous?: string
   dispatched: boolean
   outcome: StepOutcome
 }
@@ -94,6 +96,7 @@ function validate(op: NameRecord, buyer: string, id: string): void {
     if (!h || typeof h.dispatched !== 'boolean' || typeof h.id !== 'string' || !UUID.test(h.id) || (h.step !== 'approve' && h.step !== 'register') ||
         h.to !== calls[h.step].to || h.data !== calls[h.step].data || h.value !== '0x0' ||
         (h.hash !== null && (typeof h.hash !== 'string' || !TX_HASH.test(h.hash))) ||
+        (h.ambiguous !== undefined && (typeof h.ambiguous !== 'string' || !TX_HASH.test(h.ambiguous) || h.hash !== null)) ||
         !['pending', 'confirmed', 'rejected', 'reverted'].includes(h.outcome) ||
         ((h.outcome === 'confirmed' || h.outcome === 'reverted') && h.hash === null) ||
         (h.outcome === 'rejected' && h.hash !== null) ||
@@ -152,6 +155,15 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     const release = await webLock(locks() ?? undefined, prefix(buyer), wait)
     if (!release) throw storageError()
     try { return await use(list(buyer)) } finally { release() }
+  }
+  /** Whether the buyer allowed the web for this exact unresolved attempt; a hash bound since needs a new consent. */
+  function allowsWeb(op: NameRecord) {
+    const h = op.handoffs.at(-1)
+    if (!op.released || nameState(op) !== 'pending' || !h) return false
+    try {
+      const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown } | null
+      return allowed?.attempt === h.id && allowed.hash === h.hash
+    } catch { return false }
   }
   // The buyer's consent to `use` the unresolved attempt it was shown, rechecked under the grant lock: the same attempt and
   // hash, and a hashless one only from its sender (with no answer awaiting storage) or once that sender is gone.
@@ -262,14 +274,19 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         return op
       })
     },
-    /** Whether the buyer allowed the web for this exact unresolved attempt; a hash bound since needs a new consent. */
-    allowsWeb(op: NameRecord) {
-      const h = op.handoffs.at(-1)
-      if (!op.released || nameState(op) !== 'pending' || !h) return false
-      try {
-        const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown } | null
-        return allowed?.attempt === h.id && allowed.hash === h.hash
-      } catch { return false }
+    allowsWeb,
+    /**
+     * Whether that permission can be used now. For a hashless attempt a live sender may hold an answer it hasn't saved:
+     * `sender` when that is this page (the caller checks its own unsaved answers), and false while another page is.
+     */
+    async usesWeb(op: NameRecord): Promise<boolean | 'sender'> {
+      if (!allowsWeb(op)) return false
+      if (op.handoffs.at(-1)!.hash !== null) return true
+      const key = attemptKey(op)
+      if (owned.has(key)) return 'sender'
+      const unlock = await tryOwnerLock(key)
+      unlock?.()
+      return unlock !== null
     },
     /** Whether this browser holds no journal record of the buyer's, damaged ones included; throws without storage. */
     empty(buyer: string) {
@@ -300,9 +317,10 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
           h.outcome = change.outcome
         } else {
           if (h.hash && h.hash !== change.hash) throw storageError()
-          // One transaction settles one attempt: a hash another attempt already holds is never attributed twice.
-          if (rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash))) throw storageError()
-          h.hash = change.hash
+          // One transaction settles one attempt: a hash another attempt already holds is kept as ambiguous, never
+          // attributed twice. The attempt stays hashless, so the buyer can end it with that uncertainty disclosed.
+          if (rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash))) h.ambiguous = change.hash
+          else h.hash = change.hash
         }
         save(op)
         return op

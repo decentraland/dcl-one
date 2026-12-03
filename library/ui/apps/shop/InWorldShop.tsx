@@ -20,7 +20,7 @@ import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/body
 import { hostOr } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput } from '@shop/names/name'
-import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showToast, Tabs, type TabItem } from '@hud/design'
+import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -593,7 +593,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       if (nameClaimSession.current !== session) return false
       const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
       if (nameClaimSession.current !== session) return false
-      if (status === 'clear') return true
+      if (status === 'clear' || status === 'retry') return true
       if (status === 'held') {
         // Reopens the existing operation in the shell even when new sends are off.
         void purchase.buyName(name, 'live', input)
@@ -611,7 +611,31 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         const opening = await purchase.buyName(name, 'simulation', input)
         if (opening !== 'unavailable' || !await clear()) return
       }
-      if (nameClaimSession.current === session) await openWebShop(webNameUrl(name), 'Shop', clear)
+      if (nameClaimSession.current !== session) return
+      // An ended Ethereum checkout of this NAME the buyer allowed on the web: still checkable here, by its ID.
+      const earlier = session.buyer === undefined ? undefined : observedNames.retryFor(session.buyer, name)
+      if (!earlier) {
+        await openWebShop(webNameUrl(name), 'Shop', clear)
+        return
+      }
+      const url = webNameUrl(name)
+      const choice = await showDialog({
+        title: 'You will be redirected to the web Shop',
+        body: (
+          <>
+            Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+            <br />
+            <span className={styles.link}>{url.split('?')[0]}</span>
+          </>
+        ),
+        actions: [
+          { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
+          { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
+          { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+        ]
+      })
+      if (choice === 'check') void purchase.buyName(name, 'live', input, earlier)
+      else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
     })()
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')

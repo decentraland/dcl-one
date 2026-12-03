@@ -148,7 +148,12 @@ export type ShopBuyNameRequest = {
   name: string
   /** How CLAIM NAME was pressed. Cosmetic. */
   input?: 'pointer' | 'keyboard'
-} & ({ method: 'credits'; mode: 'simulation' } | { method: 'mana'; mode: 'live' })
+} & ({ method: 'credits'; mode: 'simulation' } | {
+  method: 'mana'
+  mode: 'live'
+  /** An existing live operation to reopen by its ID (the HUD's check of an ended checkout it allowed on the web). */
+  operation?: string
+})
 
 /**
  * reviewing: the dialog is open (loading, confirming, or short of credits); processing: signing or
@@ -285,17 +290,20 @@ const isNamesMode = (value: unknown): value is ShopNamesMode => (NAMES_MODES as 
  * The HUD's BUY NAME request, or a thrown error naming what is wrong with it. Unknown fields are refused,
  * and nothing in it decides the purchase: the price, the buyer and what is called are the shell's own.
  */
+const UUID_V4ISH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
 export function parseBuyNameRequest(params: unknown): ShopBuyNameRequest {
   const p = object(params)
   if (!p) throw new Error('bad shop.buyName request')
-  const extra = Object.keys(p).filter((k) => !['v', 'name', 'method', 'mode', 'input'].includes(k))
+  const extra = Object.keys(p).filter((k) => !['v', 'name', 'method', 'mode', 'input', 'operation'].includes(k))
   if (extra.length > 0) throw new Error(`unexpected shop.buyName fields: ${extra.join(', ')}`)
   if (p.v !== SHOP_PROTOCOL) throw new Error('unsupported shop protocol version')
   if (typeof p.name !== 'string' || !NAME.test(p.name)) throw new Error('bad shop.buyName name')
   if (p.input !== undefined && p.input !== 'pointer' && p.input !== 'keyboard') throw new Error('bad shop.buyName input')
   const base = { v: SHOP_PROTOCOL as typeof SHOP_PROTOCOL, name: p.name, ...(p.input ? { input: p.input as ShopBuyNameRequest['input'] } : {}) }
+  if (p.operation !== undefined && (p.method !== 'mana' || typeof p.operation !== 'string' || !UUID_V4ISH.test(p.operation))) throw new Error('bad shop.buyName operation')
   if (p.method === 'credits' && p.mode === 'simulation') return { ...base, method: 'credits', mode: 'simulation' }
-  if (p.method === 'mana' && p.mode === 'live') return { ...base, method: 'mana', mode: 'live' }
+  if (p.method === 'mana' && p.mode === 'live') return { ...base, method: 'mana', mode: 'live', ...(p.operation !== undefined ? { operation: p.operation as string } : {}) }
   throw new Error('unsupported shop.buyName method or mode')
 }
 

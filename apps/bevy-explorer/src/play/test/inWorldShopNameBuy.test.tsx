@@ -252,13 +252,35 @@ describe('CLAIM NAME in the web shell', () => {
     const known = new ObservedNamePurchases()
     await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('held')
     rows = [{ ...released, retry: 'web' }]
-    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('clear')
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('retry')
+    expect(known.retryFor(BUYER, 'OTHER')).toBe('old')
     rows = [{ ...released, retry: 'web' }, { ...released, name: 'Third', operation: 'new', hold: undefined }]
     await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('held')
     rows = [{ ...released, retry: 'web', hold: undefined }]
     await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('unreadable')
     rows = [{ ...released, retry: 'later' }]
     await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('unreadable')
+  })
+
+  it.each(['check', 'continue'] as const)('offers to check an ended checkout allowed on the web by its ID, or continue to the web: %s', async pick => {
+    serve()
+    const operation = '0b6f2d9e-3c1a-4f7e-9a2b-5c8d1e4f6a7b'
+    const allowed = { v: 1, buyer: BUYER, name: 'Carolo', mode: 'live', items: [], state: 'pending', operation, hold: 'label', retry: 'web' }
+    answerShell(undefined, { readJournal: async () => ({ v: 1, buyer: BUYER, operations: [allowed] }) })
+    const buyNames = () => shell.request.mock.calls.filter(([method]) => method === 'shop.buyName').map(([, params]) => params)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await claimName()
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/earlier Ethereum checkout of this NAME is still followed/)).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: pick === 'check' ? 'CHECK EARLIER REQUEST' : 'CONTINUE' }))
+    if (pick === 'check') {
+      await waitFor(() => expect(buyNames()).toEqual([expect.objectContaining({ name: 'Carolo', method: 'mana', mode: 'live', operation })]))
+      expect(open).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/names?name=Carolo'), '_blank', 'noopener'))
+      expect(buyNames()).toEqual([])
+    }
   })
 
   it('narrows only the holds present in a fresh journal and rechecks on web Continue', async () => {

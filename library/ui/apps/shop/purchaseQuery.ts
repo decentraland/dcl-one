@@ -46,6 +46,17 @@ import type { PressedWith } from './ui/pressedWith'
 /** Keep terminal evidence if an older status snapshot arrives after an event. */
 export class ObservedNamePurchases {
   private buyers = new Map<string, Map<string, ShopNameOperation>>()
+  /** Per buyer and NAME, the ended checkout the latest fresh journal read showed allowed on the web. */
+  private retries = new Map<string, string>()
+
+  noteRetries(buyer: string, ops: ShopNameOperation[]): void {
+    for (const key of [...this.retries.keys()]) if (key.startsWith(`${buyer}:`)) this.retries.delete(key)
+    for (const op of ops) if (op.retry === 'web' && !isTerminal(op.state)) this.retries.set(`${buyer}:${op.name.toLowerCase()}`, op.operation)
+  }
+
+  retryFor(buyer: string | null, label: string): string | undefined {
+    return buyer ? this.retries.get(`${buyer}:${label.toLowerCase()}`) : undefined
+  }
 
   observe(op: ShopNameOperation): void {
     if (op.mode !== 'live' || !op.buyer) return
@@ -64,7 +75,7 @@ export class ObservedNamePurchases {
  * A fresh, buyer-scoped receipt of a durable journal read. A v1 shop.status list from a shell
  * predating the journal cannot answer whether another tab handed a NAME to the wallet.
  */
-export async function nameFallbackStatus(buyer: string | null, label: string, known: ObservedNamePurchases): Promise<'clear' | 'held' | 'unreadable' | 'registered' | 'damaged'> {
+export async function nameFallbackStatus(buyer: string | null, label: string, known: ObservedNamePurchases): Promise<'clear' | 'retry' | 'held' | 'unreadable' | 'registered' | 'damaged'> {
   try {
     const reply = await shellRequest<{ v: number; buyer: string | null; operations: unknown[] }>(SHOP_METHODS.nameStatus, {})
     if (reply?.v !== SHOP_PROTOCOL || reply.buyer !== buyer || !Array.isArray(reply.operations)) return 'unreadable'
@@ -79,6 +90,7 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
       present.add(op.operation)
     }
     for (const op of journal) known.observe(op)
+    if (buyer) known.noteRetries(buyer, journal)
     // An ended checkout holds only its NAME, and not even that once the buyer allowed buying it on the web.
     const holdsLabel = (op: ShopNameOperation) => op.hold !== 'label' || (op.name.toLowerCase() === label.toLowerCase() && op.retry !== 'web')
     const active = journal.some(op => !isTerminal(op.state) && holdsLabel(op))
@@ -88,7 +100,9 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
       if (op.state === 'succeeded' && op.name.toLowerCase() === label.toLowerCase()) registered = true
     }
     if (active) return 'held'
-    return registered ? 'registered' : 'clear'
+    if (registered) return 'registered'
+    // Clear for the web, with an ended checkout of this NAME still followed in the Explorer.
+    return known.retryFor(buyer, label) ? 'retry' : 'clear'
   } catch (e) {
     return isShellError(e, SHOP_NAME_JOURNAL_DAMAGED) ? 'damaged' : 'unreadable'
   }
@@ -170,7 +184,8 @@ export interface ShopPurchase {
   /** Opens it for several items bought together, not from the cart (an outfit's BUY). */
   buyAll(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
   /** Opens the shell's BUY NAME dialog for `name`, in the mode the shell's capabilities said (`unavailable` from a shell that predates NAMEs). */
-  buyName(name: string, mode: ShopNamesMode, input?: PressedWith): Promise<ShopOpening>
+  /** `operation`: reopen that existing live operation by its ID. */
+  buyName(name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string): Promise<ShopOpening>
 }
 
 /**
@@ -420,9 +435,9 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     [request]
   )
   const buyAll = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, false, input), [request])
-  const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith): Promise<ShopOpening> => {
+  const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string): Promise<ShopOpening> => {
     if (!inShell) return 'unavailable'
-    const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, ...(mode === 'live' ? { method: 'mana', mode } as const : { method: 'credits', mode } as const), ...(input ? { input } : {}) }
+    const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, ...(mode === 'live' ? { method: 'mana', mode, ...(operation ? { operation } : {}) } as const : { method: 'credits', mode } as const), ...(input ? { input } : {}) }
     try {
       versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
       return 'opened'

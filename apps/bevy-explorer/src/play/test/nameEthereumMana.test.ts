@@ -11,6 +11,7 @@ import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
+import { parseBuyNameRequest } from '@dcl/one-ui/apps/shop/shopProtocol'
 
 const buyer = '0x1111111111111111111111111111111111111111'
 const other = '0x2222222222222222222222222222222222222222'
@@ -691,12 +692,11 @@ describe('mainnet NAME registration', () => {
     expect((await rail.status(session))[0].handoffs[0].hash).toBeNull()
     slot.shown()!.handlers.onClose()
     set.mockImplementation(write)
-    // Only the retry timer can recover the hash. Reading a snapshot never performs a write.
+    // Only the retry timer can recover the hash. Reading a snapshot never performs a write. The hash it saves is checked
+    // at once, with no dialog open.
+    const attempt = journal.peek(buyer)[0].handoffs[0].id
     await vi.advanceTimersByTimeAsync(15_000)
-    const [bound] = journal.peek(buyer)
-    expect(bound.handoffs[0]).toMatchObject({ hash, outcome: 'pending' })
-    await vi.advanceTimersByTimeAsync(15_000)
-    expect(journal.peek(buyer)[0].handoffs[0]).toMatchObject({ id: bound.handoffs[0].id, hash, outcome: 'confirmed' })
+    expect(journal.peek(buyer)[0].handoffs[0]).toMatchObject({ id: attempt, hash, outcome: 'confirmed' })
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
   })
 
@@ -804,7 +804,7 @@ describe('mainnet NAME registration', () => {
     slot.shown()!.handlers.onEndCheckout!()
     expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', ended: true })
     slot.shown()!.handlers.onClose()
-    expect(rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
+    expect(await rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
     await rail.buy({ ...request, name: op.name })
     slot.shown()!.handlers.onEndCheckout!()
     slot.shown()!.handlers.onEndCheckout!()
@@ -813,13 +813,14 @@ describe('mainnet NAME registration', () => {
     // The journal is untouched: the record stays pending, its label held here, and only the web may retry it.
     expect(JSON.stringify(await journal.read(buyer))).toBe(before)
     const [kept] = await journal.read(buyer)
-    expect(rail.snapshot(kept)).toMatchObject({ state: 'pending', hold: 'label', retry: 'web' })
-    expect(ctx.post).toHaveBeenLastCalledWith(expect.objectContaining({ operation: op.id, retry: 'web' }))
+    expect(await rail.snapshot(kept)).toMatchObject({ state: 'pending', hold: 'label', retry: 'web' })
+    // Events never carry the permission: only a fresh status read, which checks it can be used now.
+    expect(ctx.post).toHaveBeenLastCalledWith(expect.not.objectContaining({ retry: 'web' }))
     await expect(journal.handoff(input(op.name), async () => 'register')).rejects.toThrow()
     // A hash bound since needs a new consent.
     await journal.update(buyer, op.id, op.attempt, { hash })
-    expect(rail.snapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
-    expect(rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
+    expect(await rail.snapshot((await journal.read(buyer))[0])).toMatchObject({ state: 'pending', hold: 'label' })
+    expect(await rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
   })
 
   it('refuses a web consent shown before a hash was bound, and offers one for a hash only after a missing receipt', async () => {
@@ -840,7 +841,7 @@ describe('mainnet NAME registration', () => {
     await journal.update(buyer, op.id, op.attempt, { hash })
     slot.shown()!.handlers.onEndCheckout!()
     await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash } }))
-    expect(rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
+    expect(await rail.snapshot((await journal.read(buyer))[0])).not.toHaveProperty('retry')
     expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     const shown = slot.shown()!.view
     slot.shown()!.handlers.onCheckAgain!()
@@ -851,7 +852,7 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(() => expect(slot.shown()?.handlers.onEndCheckout).toBeTypeOf('function'))
     slot.shown()!.handlers.onEndCheckout!()
     slot.shown()!.handlers.onEndCheckout!()
-    await vi.waitFor(async () => expect(rail.snapshot((await journal.read(buyer))[0])).toMatchObject({ retry: 'web' }))
+    await vi.waitFor(async () => expect(await rail.snapshot((await journal.read(buyer))[0])).toMatchObject({ retry: 'web' }))
   })
 
   it('attributes one transaction to one attempt, whichever answer arrives first', async () => {
@@ -864,7 +865,7 @@ describe('mainnet NAME registration', () => {
       await journal.handoff(b, async () => 'register')
       const [winner, loser] = first === 0 ? [a, b] : [b, a]
       await journal.update(buyer, winner.id, winner.attempt, { hash })
-      await expect(journal.update(buyer, loser.id, loser.attempt, { hash })).rejects.toThrow()
+      expect((await journal.update(buyer, loser.id, loser.attempt, { hash }))!.handoffs[0]).toMatchObject({ hash: null, ambiguous: hash })
       expect((await journal.read(buyer)).filter(row => row.handoffs.some(h => h.hash === hash)).map(row => row.id)).toEqual([winner.id])
     }
   })
@@ -907,5 +908,145 @@ describe('mainnet NAME registration', () => {
     await expect(noLocks.status(session)).rejects.toThrow()
     ctx.storage().setItem(ctx.storage().key(0)!, '{')
     await expect(noLocks.status(session)).rejects.toThrow()
+  })
+
+  it('uses a hashless web permission only while no live sender may hold an unsaved answer', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const ui = createShopOverlay(vi.fn())
+    const { ctx, slot, terms, provider } = setup('direct', '0x', ui)
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const rpc = vi.fn<NameReadRpc>(async method => {
+      if (method === 'eth_getTransactionReceipt') return null
+      throw Error('no finalized block here')
+    })
+    const sender = createLiveNamePurchase(ctx, terms, rpc)
+    const direct = provider.request.getMockImplementation()!
+    let answer!: (result: string) => void
+    provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? new Promise(resolve => { answer = resolve }) : direct(req))
+    try {
+      await act(async () => { await sender.buy(request); slot.shown()!.handlers.onConfirm!() })
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+      await act(async () => { slot.shown()!.handlers.onEndCheckout!(); slot.shown()!.handlers.onEndCheckout!() })
+      await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toBeDefined())
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true }))
+      await act(async () => { slot.shown()!.handlers.onEndCheckout!(); slot.shown()!.handlers.onEndCheckout!() })
+      await vi.waitFor(async () => expect(journal.allowsWeb((await journal.read(buyer))[0])).toBe(true))
+      // The wallet answers now, and storage refuses that hash.
+      const db = ctx.storage()
+      const write = db.setItem.bind(db)
+      const set = vi.spyOn(db, 'setItem').mockImplementation((key, raw) => {
+        if (raw.includes(hash)) throw Error('unwritable')
+        write(key, raw)
+      })
+      await act(async () => answer(hash))
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash }, message: expect.stringContaining('retry saving') }))
+      const [durable] = await journal.read(buyer)
+      expect(durable.handoffs[0].hash).toBeNull()
+      // Neither the sender nor another tab with sends off may use the permission: the sender holds an unsaved answer.
+      const sibling = createLiveNamePurchase({ ...ctx, enabled: () => false }, terms, rpc)
+      expect(await sender.snapshot(durable)).not.toHaveProperty('retry')
+      expect(await sibling.snapshot(durable)).not.toHaveProperty('retry')
+      // Storage recovers: the retry saves the hash and checks it at once, and the old permission no longer applies.
+      set.mockImplementation(write)
+      rpc.mockClear()
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      const [bound] = await journal.read(buyer)
+      expect(bound.handoffs[0].hash).toBe(hash)
+      expect(rpc).toHaveBeenCalledWith('eth_getTransactionReceipt', [hash])
+      expect(await sender.snapshot(bound)).not.toHaveProperty('retry')
+      expect(await sibling.snapshot(bound)).not.toHaveProperty('retry')
+      // The bound hash needs a fresh missing receipt, and a new consent.
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash } }))
+      expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+      await act(async () => { slot.shown()!.handlers.onCheckAgain!() })
+      await vi.waitFor(() => expect(slot.shown()?.handlers.onEndCheckout).toBeTypeOf('function'))
+      await act(async () => { slot.shown()!.handlers.onEndCheckout!(); slot.shown()!.handlers.onEndCheckout!() })
+      await vi.waitFor(async () => expect(await sibling.snapshot((await journal.read(buyer))[0])).toMatchObject({ retry: 'web' }))
+    } finally { await act(async () => ui.hide()) }
+  })
+
+  it.each(['released first', 'new checkout first'] as const)('keeps a duplicate wallet answer as ambiguous, with an exit, when the %s holds the hash', async order => {
+    const { ctx, slot, terms, provider } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const alpha = input('Alpha')
+    await journal.handoff(alpha, async () => 'register')
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    if (order === 'released first') {
+      await journal.update(buyer, alpha.id, alpha.attempt, { hash })
+      await journal.release((await journal.read(buyer))[0], 'missing', Date.now(), () => true)
+      // A new checkout's wallet answers with the hash Alpha already holds.
+      await rail.buy({ ...request, name: 'Beta' })
+      slot.shown()!.handlers.onConfirm!()
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', message: expect.stringContaining('belongs to another checkout') }))
+      const beta = (await journal.read(buyer)).find(row => row.name === 'Beta')!
+      expect(beta.handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+      expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+      // The buyer can end it, the uncertainty disclosed, and the next NAME is admitted.
+      slot.shown()!.handlers.onEndCheckout!()
+      expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', message: expect.stringContaining('belongs to another checkout') })
+      slot.shown()!.handlers.onEndCheckout!()
+      await vi.waitFor(async () => expect((await journal.read(buyer)).find(row => row.name === 'Beta')!.released).toMatchObject({ basis: 'hashless' }))
+      await expect(journal.handoff(input('Gamma'), async () => 'register')).resolves.toMatchObject({ name: 'Gamma' })
+    } else {
+      // Alpha's sender ends its checkout with the wallet still open; Beta then binds the hash first.
+      await journal.update(buyer, alpha.id, alpha.attempt, { hash: null, outcome: 'rejected' })
+      const direct = provider.request.getMockImplementation()!
+      let answer!: (result: string) => void
+      provider.request.mockImplementation(req => req.method === 'eth_sendTransaction' ? new Promise(resolve => { answer = resolve }) : direct(req))
+      await rail.buy({ ...request, name: 'Alpha' })
+      slot.shown()!.handlers.onConfirm!()
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+      slot.shown()!.handlers.onEndCheckout!()
+      slot.shown()!.handlers.onEndCheckout!()
+      await vi.waitFor(async () => expect((await journal.read(buyer)).find(row => row.name === 'Alpha' && row.released)).toBeDefined())
+      const beta = input('Beta')
+      await journal.handoff(beta, async () => 'register')
+      await journal.update(buyer, beta.id, beta.attempt, { hash })
+      answer(hash)
+      // Alpha's own sender saves the answer as ambiguous, settles it (no retry loop) and lets go of the attempt.
+      const sent = () => journal.read(buyer).then(rows => rows.find(row => row.name === 'Alpha' && row.released)!)
+      await vi.waitFor(async () => expect((await sent()).handoffs.at(-1)).toMatchObject({ hash: null, ambiguous: hash }))
+      await vi.waitFor(async () => expect(await nameManaJournal(ctx.storage, ctx.locks).claimSender(await sent())).toBeTypeOf('function'))
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true, message: expect.stringContaining('belongs to another checkout') }))
+      expect(slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+    }
+    const rows = await journal.read(buyer)
+    expect(rows.filter(row => row.handoffs.some(h => h.hash === hash))).toHaveLength(1)
+  })
+
+  it('starts no polling for an ended checkout from a passive read, only while its dialog is open', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.release(await journal.handoff(op, async () => 'register'), 'hashless', Date.now(), () => true)
+    const rpc = vi.fn<NameReadRpc>(async () => { throw Error('offline') })
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.status(session)
+    rail.peek(buyer)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(rpc).not.toHaveBeenCalled()
+    await rail.buy({ ...request, name: op.name })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(rpc).toHaveBeenCalled()
+    slot.shown()!.handlers.onClose()
+    rpc.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('reopens an operation by its ID, and refuses an ID that names none of this NAME', async () => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.release(await journal.handoff(op, async () => 'register'), 'hashless', Date.now(), () => true)
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    await expect(rail.buy({ ...request, name: op.name, operation: op.id })).resolves.toMatchObject({ operation: op.id, state: 'pending' })
+    expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true })
+    slot.shown()!.handlers.onClose()
+    await expect(rail.buy({ ...request, name: 'Other', operation: op.id })).rejects.toThrow()
+    expect(parseBuyNameRequest({ ...request, operation: op.id })).toMatchObject({ operation: op.id })
+    expect(() => parseBuyNameRequest({ ...request, operation: 'n1' })).toThrow()
+    expect(() => parseBuyNameRequest({ v: 1, name: 'MiXed', method: 'credits', mode: 'simulation', operation: op.id })).toThrow()
   })
 })
