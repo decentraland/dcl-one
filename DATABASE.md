@@ -196,7 +196,16 @@ a read. The `catalyst-jobs` crate is its only writer.
   one (an upstream call, a blob) keeps its own guard, and so does a pass that
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
-  projections, and `social.pulse_authority_generation` that of Pulse.
+  projections, and `social.pulse_authority_generation` that of Pulse. Four
+  chain index writes check neither, because a superseded process would write
+  the same thing: the collections gate's creation reads
+  (`shop.collection_seed`, fixed by the walked block's hash and written only
+  while the walk's owner generation and epoch are the ones read with it, a
+  proven row never replaced); the retirement of a completed Ethereum bid
+  refold checkpoint; the Amoy seed of `shop.sale_venue` (constants, existing
+  rows kept); and the curation repair's first backoff, bound to the scan it
+  began on, which can hold that scan back 30 seconds and never shortens a
+  longer backoff.
 - Jobs that make the check: `land-authz-index` in each range commit and in its
   fold, and `credits-usage-index` in each window commit. Both also advance
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
