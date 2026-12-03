@@ -438,6 +438,38 @@ describe('in-world shop', () => {
     await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
   })
 
+  // The Ethereum item at the Golden Armor's address and ID, which the catalogue lists first.
+  const ETHEREUM_URN = 'urn:decentraland:ethereum:collections-v1:twin_collection:twin_armor'
+  const ethereumTwin = (): Record<string, unknown> => catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETHEREUM_URN })
+  const namedOutfit = (network?: string) => ({
+    id: 'o1',
+    name: 'Neon Night',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  it('dresses the avatar in the item an outfit names on its network, not the other network’s at its address', async () => {
+    // The Polygon twin listed first: a lookup by contract and ID alone would take it.
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  it('dresses the avatar in none of an outfit item saved without a network when both networks have one', async () => {
+    serve({ outfits: [namedOutfit()], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ETHEREUM_URN])
+  })
+
   it('lists the wearables on sale a page at a time, with their credits price and creator', async () => {
     const f = serve({ listings: [[listingRow()]], total: 120 })
     renderShop()

@@ -11,3 +11,16 @@ export async function catalogRowsByIds<T>(client: ShopClient, ids: string[], sig
   }));
   return pages.flat();
 }
+
+/**
+ * One row per key, the first the catalogue lists. For callers that show one item per ID: an ID with a row on each network
+ * keeps the row a read of one row per ID returned.
+ */
+export function firstRowPerKey<T>(rows: readonly T[], keyOf: (row: T) => string): Map<string, T> {
+  const byKey = new Map<string, T>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (!byKey.has(key)) byKey.set(key, row);
+  }
+  return byKey;
+}

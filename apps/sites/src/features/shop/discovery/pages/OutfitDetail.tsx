@@ -28,7 +28,7 @@ import { categoryIcon, genderIcon } from "@ui/shop/discovery/lib/itemIcons";
 import { isWearable, playingEmote } from "@shop/discovery/lib/outfit";
 import { rarityColor, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { detailRouteFor } from "@shop/discovery/lib/routes";
-import { classifyOutfitItem, fetchOutfit, isListingUnavailable, outfitItemKey, outfitRadialGradient, resolveOutfitItem, thumbnailUrl, type Outfit, type OutfitItemState } from "./outfits";
+import { classifyOutfitItem, fetchOutfit, isListingUnavailable, outfitItemKey, outfitRadialGradient, outfitRefKey, resolveOutfitItem, thumbnailUrl, type Outfit, type OutfitItemState } from "./outfits";
 import "./outfitdetail.css";
 import { listingTypeFor } from "@shop/market/access-rule";
 import { shopReads } from "@/data/lib/shop/reads";
@@ -252,7 +252,8 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   const rows: ItemRow[] = useMemo(
     () =>
       outfit.items.map((ref) => {
-        const key = outfitItemKey(ref);
+        // The reference's identity: an outfit can name both networks' items at a shared address.
+        const key = outfitRefKey(ref);
         const resolved = resolveOutfitItem(ref, catalogRows ?? []);
         if (resolved === "ambiguous") return { key, item: null, state: "ambiguous" as const };
         const inCart = (i: CatalogItem) => {
@@ -265,7 +266,19 @@ function OutfitContent({ outfit }: { outfit: Outfit }) {
   );
 
   const resolved = useMemo(() => rows.map((r) => r.item).filter((i): i is CatalogItem => !!i), [rows]);
-  const purchasable = rows.filter((r) => r.state === "purchasable").map((r) => r.item!);
+  // An item once, however many of the outfit's references name it (one saved without a network, and one with it).
+  const purchasable = useMemo(() => {
+    const seen = new Set<string>();
+    return rows.flatMap((r) => {
+      if (r.state !== "purchasable" || !r.item) return [];
+      const asset = assetOf(r.item);
+      if (asset) {
+        if (seen.has(assetKey(asset))) return [];
+        seen.add(assetKey(asset));
+      }
+      return [r.item];
+    });
+  }, [rows]);
   const inCartCount = rows.filter((r) => r.state === "in_cart").length;
   const ownCount = rows.filter((r) => r.state === "own_listing").length;
   const allCredits = resolved.length > 0 && resolved.every((i) => cardEligibility(i, session)?.allowed.includes("credits") && i.priceCredits > 0);

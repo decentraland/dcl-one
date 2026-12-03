@@ -111,6 +111,40 @@ fn an_outfit_item_names_its_network_when_it_knows_it() {
     assert_eq!(read.network, None);
 }
 
+/// A reference without a network names whichever item exists at its contract
+/// and item ID, so it duplicates a named reference to the same item; two
+/// named networks stay two items. A padded item ID is the same item, and is
+/// stored as the catalogue writes it.
+#[test]
+fn a_reference_without_a_network_duplicates_a_named_one() {
+    let contract = "0xabcdef0000000000000000000000000000000001";
+    let on = |network: Option<&str>, id: &str| OutfitItemRef {
+        network: network.map(str::to_string),
+        ..item(contract, id)
+    };
+    assert!(!has_unique_items(&[on(None, "7"), on(Some("MATIC"), "7")]));
+    assert!(!has_unique_items(&[on(Some("ETHEREUM"), "7"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(None, "7"), on(None, "7")]));
+    assert!(has_unique_items(&[on(Some("ETHEREUM"), "7"), on(Some("MATIC"), "7")]));
+    assert!(has_unique_items(&[on(None, "7"), on(Some("MATIC"), "8")]));
+    // Padded aliases of one item.
+    assert!(!has_unique_items(&[on(None, "07"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(Some("MATIC"), "007"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(Some("MATIC"), "0"), on(Some("MATIC"), "000")]));
+    let upper = OutfitItemRef {
+        contract_address: contract.to_ascii_uppercase().replace("0X", "0x"),
+        ..on(None, "7")
+    };
+    assert!(!has_unique_items(&[upper, on(None, "7")]));
+
+    let mut padded = request("2f1c8d1e-9a6b-4c0d-8e2f-1a2b3c4d5e6f");
+    padded.items = vec![on(Some("MATIC"), "07"), on(None, "000"), on(None, "10")];
+    assert!(validate_request(&padded).is_ok(), "a padded ID is accepted");
+    let stored = normalize(padded);
+    let ids: Vec<&str> = stored.items.iter().map(|i| i.item_id.as_str()).collect();
+    assert_eq!(ids, ["7", "0", "10"]);
+}
+
 #[test]
 fn the_request_schema_is_the_upstream_ajv_schema() {
     let ok = request("2f1c8d1e-9a6b-4c0d-8e2f-1a2b3c4d5e6f");

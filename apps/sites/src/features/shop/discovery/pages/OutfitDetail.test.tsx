@@ -129,6 +129,16 @@ describe("an outfit", () => {
     expect(shopCart.getSnapshot().lines).toEqual([]);
   });
 
+  it("adds an item once that two of its references name, one saved without a network and one with it", async () => {
+    const aliases = { ...OUTFIT, items: [{ contractAddress: COLLECTION, itemId: "7" }, { contractAddress: COLLECTION, itemId: "7", network: "MATIC" }] };
+    outfit({ [`/v1/outfits/${OUTFIT.id}`]: { outfit: aliases } });
+    await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).toHaveTextContent(/Add 1 item/));
+    fireEvent.click(screen.getByTestId("outfit-detail-cta"));
+    await waitFor(() => expect(shopCart.getSnapshot().lines).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("outfit-detail-cta")).not.toHaveTextContent("Adding"));
+    expect(shopCart.getSnapshot().lines.map((l) => l.quantity)).toEqual([1]);
+  });
+
   it("adds creators' primary sales only without the Marketplace, never a resale in their place", async () => {
     const asked: (string | null)[] = [];
     const answers = defaultAnswers();

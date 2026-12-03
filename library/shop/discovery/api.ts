@@ -9,7 +9,7 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
-import { catalogRowsByIds } from "./lib/catalogRows";
+import { catalogRowsByIds, firstRowPerKey } from "./lib/catalogRows";
 import { catalogCategoryParams } from "./lib/categories";
 import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
@@ -315,8 +315,9 @@ export async function fetchCatalogRowsByIds(ids: string[], opts: Opts): Promise<
   return (await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal)).map(toCatalogItem);
 }
 
+/** One item per ID, the first row the catalogue lists for it. A caller that tells the networks apart reads every row (above). */
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  const byId = new Map((await fetchCatalogRowsByIds(ids, opts)).map((item) => [item.id, item]));
+  const byId = firstRowPerKey(await fetchCatalogRowsByIds(ids, opts), (item) => item.id);
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
