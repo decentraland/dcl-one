@@ -677,6 +677,7 @@ impl PulseServer {
                 Some(grant) => match crate::pulse::listener_grant::verify(
                     grant,
                     &self.scene_listener_grant_signers,
+                    &admitted.wallet.to_ascii_lowercase(),
                     &admitted.session.to_ascii_lowercase(),
                     now_ms,
                     &self.encoder,
@@ -700,7 +701,7 @@ impl PulseServer {
                 }
             };
 
-        // before the AoI is priced: one outside the grant is the grant's refusal, not a field's
+        // before pricing: an AoI outside the grant is the grant's refusal, not a field's
         if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
             crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);

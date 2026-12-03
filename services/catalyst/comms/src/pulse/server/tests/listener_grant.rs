@@ -441,8 +441,7 @@ async fn a_grant_may_cover_exactly_the_parcel_budget() {
     )));
 }
 
-/// An AoI both outside its grant and over the budget is the grant's refusal (20), which the
-/// engine renews on, not a field's (15), which it treats as final.
+/// An AoI outside its grant and over the budget gets 20, which the engine renews on, not 15.
 #[tokio::test]
 async fn an_aoi_outside_the_grant_and_over_the_budget_is_refused_as_the_grant() {
     let f = Fixture::new().await;
@@ -637,24 +636,26 @@ async fn the_authoritative_address_signs_grants() {
     ));
 }
 
-/// A signer cannot grant a listener to itself: a grant naming a signer as its session is refused.
+/// A signer cannot grant a listener to itself, as the handshake's session or as its wallet.
 #[tokio::test]
-async fn a_grant_for_a_signers_own_session_is_refused() {
+async fn a_grant_for_a_signers_own_listener_is_refused() {
     let f = Fixture::new().await;
-    let mut srv = f.server();
-    srv.scene_listener_grant_signers
-        .insert(f.session.to_ascii_lowercase());
-    let bytes = f.handshake(
-        aoi(REALM, vec![rect(0, 0, 1, 1)]),
-        Some(f.valid_grant().await),
-    );
-    let mut action = Action::Ignore;
-    let metrics = crate::pulse::metrics::render_recorded(|| {
-        action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
-    });
-    assert!(is_grant_rejection(&action), "{action:?}");
-    assert!(metrics.contains("outcome=\"grant_session\""), "{metrics}");
-    assert!(!srv.is_authenticated(1));
+    for signer in [&f.session, &f.wallet] {
+        let mut srv = f.server();
+        srv.scene_listener_grant_signers
+            .insert(signer.to_ascii_lowercase());
+        let bytes = f.handshake(
+            aoi(REALM, vec![rect(0, 0, 1, 1)]),
+            Some(f.valid_grant().await),
+        );
+        let mut action = Action::Ignore;
+        let metrics = crate::pulse::metrics::render_recorded(|| {
+            action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
+        });
+        assert!(is_grant_rejection(&action), "{action:?}");
+        assert!(metrics.contains("outcome=\"grant_session\""), "{metrics}");
+        assert!(!srv.is_authenticated(1));
+    }
 }
 
 /// The authoritative address only signs grants; without one it is refused like any wallet.

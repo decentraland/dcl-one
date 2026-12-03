@@ -169,11 +169,12 @@ pub fn decompose(parcels: &BTreeSet<(i32, i32)>) -> Vec<ParcelRect> {
     rects
 }
 
-/// Checks `grant` against the authoritative signers, the handshake's session address and the
-/// clock, and parses its scope. `signers` and `session` are lowercase.
+/// Checks `grant` against the authoritative signers, the handshake's wallet and session address
+/// and the clock, and parses its scope. `signers`, `wallet` and `session` are lowercase.
 pub fn verify(
     grant: &SceneListenerGrant,
     signers: &HashSet<String>,
+    wallet: &str,
     session: &str,
     now_ms: i64,
     encoder: &ParcelEncoder,
@@ -194,8 +195,8 @@ pub fn verify(
     {
         return Err(GrantError::Expired);
     }
-    // a signer never listens: its key grants, it does not hold a session
-    if parsed.session != session || signers.contains(&parsed.session) {
+    // a signer never listens, as the session or as the wallet behind it
+    if parsed.session != session || signers.contains(session) || signers.contains(wallet) {
         return Err(GrantError::Session);
     }
     Ok(parsed.scope)

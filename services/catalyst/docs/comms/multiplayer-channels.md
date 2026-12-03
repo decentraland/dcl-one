@@ -341,9 +341,9 @@ grant before that.
 
 **Binding.** Pulse admits the listener only when the address that signed the handshake's
 `auth_chain` equals `Session`. Every pod's engine has its own guest address, so pods never collide
-on Pulse's per-signer session key. A grant copied to another pod fails that check. A grant whose
-`Session` is a grant signer's own address is refused too (disconnect 20): the authoritative key
-signs grants and never listens.
+on Pulse's per-signer session key. A grant copied to another pod fails that check. A handshake
+whose `Session`, or whose signing wallet, is a grant signer's own address is refused too
+(disconnect 20): the authoritative key signs grants and never listens.
 
 **Proto.** A new message and field in `library/protocol/proto/decentraland/pulse/pulse_client.proto`:
 
