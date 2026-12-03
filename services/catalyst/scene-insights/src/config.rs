@@ -118,8 +118,9 @@ pub struct Cli {
     #[arg(long, env = "SCENE_INSIGHTS_TAIL_RECHECK_SECS", default_value_t = 300)]
     pub tail_recheck_secs: u64,
 
-    /// Open tails this process serves at once.
-    #[arg(long, env = "SCENE_INSIGHTS_MAX_TAILS", default_value_t = 200)]
+    /// Open tails this process serves at once, at most 25 for each tail query above: more would
+    /// keep polls waiting for a slot.
+    #[arg(long, env = "SCENE_INSIGHTS_MAX_TAILS", default_value_t = 25)]
     pub max_tails: usize,
 
     /// Requests one client address or wallet may make per minute.
@@ -209,5 +210,10 @@ mod tests {
         assert_eq!(cli.bind.port(), 5000);
         assert_eq!(cli.health_bind.port(), 5001);
         assert!(cli.trusted_proxies().unwrap().is_empty());
+        // The default tails fit the default tail queries.
+        assert_eq!(
+            crate::tail::capacity(cli.max_tails, cli.clickhouse_tail_queries),
+            cli.max_tails
+        );
     }
 }

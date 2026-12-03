@@ -36,7 +36,7 @@ Errors, unknown routes and methods included, are `{"error": "<reason>"}`: 400, 4
 | `SCENE_INSIGHTS_CLICKHOUSE_PASSWORD` or `_FILE` | required | Its password |
 | `SCENE_INSIGHTS_CLICKHOUSE_DATABASE` | `scene_telemetry` | The telemetry database |
 | `SCENE_INSIGHTS_CLICKHOUSE_MAX_CONCURRENT_QUERIES` | `5` | Queries per process at once; times the replica count, keep it under the reader's concurrency limit |
-| `SCENE_INSIGHTS_CLICKHOUSE_TAIL_QUERIES` | `1` | Of those, the ones kept for live-tail polls (at least 1, fewer than the total) |
+| `SCENE_INSIGHTS_CLICKHOUSE_TAIL_QUERIES` | `1` | Of those, the ones kept for live-tail polls (at least 1, fewer than the total); each carries 25 open tails |
 | `SCENE_INSIGHTS_QUERY_TIMEOUT_SECS` | `10` | One query's limit (sent as `max_execution_time`, so keep it within the reader's constraint) |
 | `SCENE_INSIGHTS_METRICS_SERVICE_NAME` | unset | The `service.name` of scene metrics, when known: the metric tables sort by it first |
 | `SCENE_INSIGHTS_CATALYST_URL` | required | The node whose public routes the access check reads |
@@ -47,12 +47,18 @@ Errors, unknown routes and methods included, are `{"error": "<reason>"}`: 400, 4
 | `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS` | none | Proxies whose single `X-Real-IP` names the client: the gateway's network only |
 | `SCENE_INSIGHTS_PERMISSION_CACHE_SECS` | `60` | The longest any access answer is cached (the scene, World permission and decision caches keep half each) |
 | `SCENE_INSIGHTS_TAIL_RECHECK_SECS` | `300` | How often an open tail rechecks access |
-| `SCENE_INSIGHTS_MAX_TAILS` | `200` | Open tails per process (4 per address, 16 per client source) |
+| `SCENE_INSIGHTS_MAX_TAILS` | `25` | Open tails per process (4 per address, 16 per client source), held to 25 for each tail query; a higher value is lowered to that at startup, with a warning |
 | `SCENE_INSIGHTS_REQUESTS_PER_MINUTE` | `120` | Per client address and per wallet; a wallet also runs at most 2 requests at once |
 
 Each query also sends `max_result_bytes` (16 MiB): a log page over it is read again with fewer
 rows. The reader's profile must let the client set `max_execution_time`, `max_result_bytes` and
 `log_queries_min_type` (`readonly = 2`); tail polls and the readiness probe log only failures.
+
+A tail poll the store is too busy for (no tail slot within a second, or the store's own
+concurrency limit) does not count as a failure: the tail waits longer before the next poll,
+doubling up to 30 s with jitter, and stays open. Five other failed polls in a row close the
+stream for the client to resume. The 25 tails per tail query is a starting figure, not a
+measured one.
 
 ## Tests
 

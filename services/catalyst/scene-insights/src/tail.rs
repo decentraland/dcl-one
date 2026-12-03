@@ -14,7 +14,9 @@
 //!   stream with an `error` event, as does a recheck that keeps failing past its grace. The
 //!   stream closes without an error (the client reconnects and resumes) when the scoped login
 //!   expires, after `max_duration`, when the store keeps failing, or when the process stops.
-//! - Polls run on the store's tail slots, apart from the request slots.
+//! - Polls run on the store's tail slots, apart from the request slots. A poll the store is too
+//!   busy for is load, not a failure: the tail waits longer (doubling to 30 s, jittered) and
+//!   stays open. The open tails are held to what those slots carry ([`capacity`]).
 //! - `: ping` comments keep idle connections open; `retry:` sets the reconnect delay.
 
 use std::collections::HashMap;
@@ -37,6 +39,7 @@ use crate::error::ApiError;
 use crate::queries::{self, LogFilters, LogRow, StartRow};
 use crate::range::retention_start_ms;
 use crate::scene::SceneTarget;
+use crate::store::StoreError;
 
 /// Lines `lines` may replay at most.
 pub const MAX_REPLAY: u32 = 1000;
@@ -45,8 +48,14 @@ pub const MAX_TAILS_PER_ADDRESS: usize = 4;
 /// Tails one client source (its address, or a trusted proxy's `X-Real-IP`) may hold open on
 /// this process, whatever wallets it signs with.
 pub const MAX_TAILS_PER_SOURCE: usize = 16;
-/// Consecutive failed polls after which the stream closes for the client to resume elsewhere.
+/// Failed polls since the last answered one after which the stream closes for the client to
+/// resume elsewhere; a busy store is not counted.
 const MAX_POLL_FAILURES: u32 = 5;
+/// Open tails one tail-poll slot carries: each polls once per `poll` and holds the slot for its
+/// query, so with more a poll waits for the slot more often than it runs.
+pub const TAILS_PER_TAIL_QUERY: usize = 25;
+/// The longest a tail waits after a busy store before it polls again.
+const MAX_BUSY_WAIT: Duration = Duration::from_secs(30);
 /// How far back a `Last-Event-ID` resumes: an older one resumes here, so a stale or forged id
 /// cannot turn a tail into a scan of the whole retention.
 const MAX_RESUME_AGE_MS: i64 = 60 * 60 * 1000;
@@ -81,6 +90,50 @@ impl Default for TailSettings {
             retry: Duration::from_secs(2),
         }
     }
+}
+
+/// The open tails this process serves: `max_tails`, held to what its tail-poll slots carry.
+pub fn capacity(max_tails: usize, tail_queries: usize) -> usize {
+    max_tails
+        .min(tail_queries.saturating_mul(TAILS_PER_TAIL_QUERY))
+        .max(1)
+}
+
+/// A stream's polls since the last one the store answered.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Polls {
+    failures: u32,
+    busy: u32,
+}
+
+impl Polls {
+    pub fn answered(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The wait before the next poll after `error`, or `None` when the stream closes. A busy
+    /// store doubles the wait up to [`MAX_BUSY_WAIT`] and counts nothing; any other error
+    /// counts toward [`MAX_POLL_FAILURES`].
+    pub fn failed(&mut self, error: &StoreError, poll: Duration) -> Option<Duration> {
+        if *error == StoreError::Busy {
+            self.busy = self.busy.saturating_add(1);
+            let factor = 1u32.checked_shl(self.busy).unwrap_or(u32::MAX);
+            return Some(poll.saturating_mul(factor).min(MAX_BUSY_WAIT).max(poll));
+        }
+        self.failures += 1;
+        (self.failures < MAX_POLL_FAILURES).then_some(poll)
+    }
+}
+
+/// `wait` cut by up to half, so tails that backed off together do not poll together again.
+fn jittered(wait: Duration) -> Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let roll = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        % 1000;
+    let half = wait / 2;
+    half + half * u32::try_from(roll).unwrap_or(0) / 1000
 }
 
 /// The open tails of this process: a global cap, a per-address one and a per-source one.
@@ -347,7 +400,7 @@ async fn follow(
     let mut position = start;
     let mut next_recheck = opened + settings.recheck;
     let mut failing_since: Option<Instant> = None;
-    let mut poll_failures = 0;
+    let mut polls = Polls::default();
     loop {
         let now = Instant::now();
         if *stopping.borrow()
@@ -392,9 +445,10 @@ async fn follow(
             crate::api::MAX_MESSAGE_CHARS,
         );
         let mut full = false;
+        let mut wait = settings.poll;
         match state.store.tail_rows::<LogRow>(&query).await {
             Ok(rows) => {
-                poll_failures = 0;
+                polls.answered();
                 full = rows.len() >= settings.batch as usize;
                 for row in &rows {
                     position = row.tail_position();
@@ -404,16 +458,17 @@ async fn follow(
                 }
             }
             Err(error) => {
-                poll_failures += 1;
                 tracing::debug!(%error, "tail poll failed");
-                if poll_failures >= MAX_POLL_FAILURES {
-                    return;
+                match polls.failed(&error, settings.poll) {
+                    Some(next) if error == StoreError::Busy => wait = jittered(next),
+                    Some(next) => wait = next,
+                    None => return,
                 }
             }
         }
         if !full {
             tokio::select! {
-                () = tokio::time::sleep(settings.poll) => {}
+                () = tokio::time::sleep(wait) => {}
                 () = tx.closed() => return,
                 _ = stopping.changed() => return,
             }
@@ -458,6 +513,68 @@ mod tests {
         assert!(tails.open("0xfresh", Some("198.51.100.1")).is_ok());
         drop(held);
         assert!(tails.open("0xfresh", Some("203.0.113.7")).is_ok());
+    }
+
+    #[test]
+    fn a_busy_store_backs_a_tail_off_and_never_closes_it() {
+        let poll = Duration::from_secs(1);
+        let mut polls = Polls::default();
+        let waits: Vec<u64> = (0..8)
+            .map(|_| polls.failed(&StoreError::Busy, poll).unwrap().as_secs())
+            .collect();
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30, 30]);
+        for _ in 0..100 {
+            assert_eq!(polls.failed(&StoreError::Busy, poll), Some(MAX_BUSY_WAIT));
+        }
+        // An answered poll starts the back-off over.
+        polls.answered();
+        assert_eq!(
+            polls.failed(&StoreError::Busy, poll),
+            Some(Duration::from_secs(2))
+        );
+        // A poll interval over the cap is never shortened.
+        let slow = Duration::from_secs(45);
+        assert_eq!(Polls::default().failed(&StoreError::Busy, slow), Some(slow));
+    }
+
+    #[test]
+    fn other_poll_failures_close_the_stream_at_the_fifth() {
+        let poll = Duration::from_secs(1);
+        let mut polls = Polls::default();
+        for _ in 1..MAX_POLL_FAILURES {
+            assert_eq!(polls.failed(&StoreError::Timeout, poll), Some(poll));
+            // Busy polls in between neither count nor reset the count.
+            assert!(polls.failed(&StoreError::Busy, poll).is_some());
+        }
+        assert_eq!(
+            polls.failed(&StoreError::Unavailable("down".into()), poll),
+            None
+        );
+
+        let mut polls = Polls::default();
+        for _ in 1..MAX_POLL_FAILURES {
+            assert!(polls.failed(&StoreError::Timeout, poll).is_some());
+        }
+        polls.answered();
+        assert_eq!(polls.failed(&StoreError::Timeout, poll), Some(poll));
+    }
+
+    #[test]
+    fn the_jitter_keeps_a_wait_between_half_and_all_of_it() {
+        let wait = Duration::from_secs(8);
+        for _ in 0..200 {
+            let cut = jittered(wait);
+            assert!(cut >= wait / 2 && cut <= wait, "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn open_tails_are_held_to_what_the_tail_slots_carry() {
+        assert_eq!(capacity(200, 1), TAILS_PER_TAIL_QUERY);
+        assert_eq!(capacity(200, 8), 200);
+        assert_eq!(capacity(10, 1), 10);
+        assert_eq!(capacity(0, 1), 1);
+        assert_eq!(capacity(usize::MAX, usize::MAX), usize::MAX);
     }
 
     fn grant(base: i64, entity: &str, reach: Reach) -> Grant {

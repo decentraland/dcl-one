@@ -12,7 +12,7 @@ use catalyst_scene_insights::api::{self, AppState};
 use catalyst_scene_insights::auth::Verifiers;
 use catalyst_scene_insights::config::{Cli, PASSWORD_ENV, secret_from_env};
 use catalyst_scene_insights::store::{Store, StoreConfig};
-use catalyst_scene_insights::tail::TailSettings;
+use catalyst_scene_insights::tail::{self, TailSettings};
 use catalyst_scene_insights::upstream::Upstream;
 
 #[tokio::main]
@@ -49,6 +49,14 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let upstream = Upstream::new(cli.upstream_urls())?;
+    let max_tails = tail::capacity(cli.max_tails, cli.clickhouse_tail_queries);
+    if max_tails < cli.max_tails {
+        tracing::warn!(
+            asked = cli.max_tails,
+            serving = max_tails,
+            "SCENE_INSIGHTS_MAX_TAILS is over what the tail queries carry; raise SCENE_INSIGHTS_CLICKHOUSE_TAIL_QUERIES to serve more"
+        );
+    }
     let state = Arc::new(AppState::new(
         Verifiers::new(eip1654)?,
         Access::new(upstream, Duration::from_secs(cli.permission_cache_secs)),
@@ -58,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
             recheck: Duration::from_secs(cli.tail_recheck_secs.max(1)),
             ..TailSettings::default()
         },
-        cli.max_tails,
+        max_tails,
         cli.requests_per_minute,
     ));
 
