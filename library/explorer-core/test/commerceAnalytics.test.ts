@@ -1,18 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { listenForShellCommerce, shellCommerceMessage } from '../features/shop/commerceAnalytics'
+import { listenForShellCommerce, shellCommerceMessage, trackShop } from '../features/shop/commerceAnalytics'
+import { commerceWire } from '../features/shop/commerceContract.generated'
 import { pending, sessionId } from '../lib/analytics'
-
-interface CommerceWireCase {
-  event: Parameters<typeof shellCommerceMessage>[1]
-  input: Record<string, unknown>
-  expected: Record<string, unknown>
-}
-
-const commerceWire: CommerceWireCase[] = JSON.parse(readFileSync(resolve(
-  __dirname, '../../../rendering/bevy-explorer/source/crates/analytics/tests/fixtures/commerce-wire.json'
-), 'utf8'))
 
 vi.mock('../lib/shell', async (importOriginal) => ({
   ...await importOriginal<typeof import('../lib/shell')>(),
@@ -25,6 +16,45 @@ const post = (data: unknown, origin = location.origin) => {
 }
 
 describe('hosted commerce analytics', () => {
+  it('uses the engine contract without projection drift', () => {
+    const source = resolve(__dirname, '../../../rendering/bevy-explorer/source/crates/analytics/src/commerce_wire.json')
+    expect(commerceWire).toEqual(JSON.parse(readFileSync(source, 'utf8')))
+  })
+
+  it('projects private fields out before the shell sends the message', () => {
+    expect(shellCommerceMessage(ACCOUNT, 'Shop Completed Purchase', {
+      items_count: 2, payment_type: 'mana', wallet: ACCOUNT, email: 'private@example.invalid',
+      order_id: 123, transaction_hash: 'private', partial: ACCOUNT
+    }).properties).toEqual({ items_count: 2, payment_type: 'mana' })
+  })
+
+  it('does not queue unrecognized names, malformed receipts, or private input from the shell', () => {
+    const from = pending().length
+    const dispose = listenForShellCommerce(ACCOUNT)
+    const message = shellCommerceMessage(ACCOUNT, 'Shop Started Purchase', {})
+    try {
+      post({ ...message, event: 'Shop--Started_PURCHASE ' })
+      post({ ...message, event: 'Unknown purchase type' })
+      post({ ...message, properties: [ACCOUNT] })
+      expect(pending().slice(from)).toEqual([])
+      post({ ...message, properties: { payment_type: 'mana', email: 'private@example.invalid' } })
+      expect(pending().slice(from)).toMatchObject([{
+        event: 'Shop Started Purchase',
+        properties: { payment_type: 'mana', platform: 'explorer', session_id: sessionId() }
+      }])
+      expect(pending().at(-1)?.properties).not.toHaveProperty('email')
+    } finally {
+      dispose?.()
+    }
+  })
+
+  it('uses the receipt contract for the HUD-only fallback', () => {
+    trackShop('credits_buy_fallback_web', { source: 'shop', reason: 'checkout_unavailable', wallet: ACCOUNT })
+    expect(pending().at(-1)?.properties).toEqual({
+      source: 'shop', reason: 'checkout_unavailable', platform: 'explorer', session_id: sessionId()
+    })
+  })
+
   it('queues only the current account’s consent-routed aggregate fields', () => {
     const first = pending().length
     const dispose = listenForShellCommerce(ACCOUNT)
@@ -65,23 +95,6 @@ describe('hosted commerce analytics', () => {
         checkout_source: 'cart', order_id: 'example order', wallet: ACCOUNT
       }))
       expect(pending().at(-1)?.properties).toEqual({ checkout_source: 'cart', platform: 'explorer', session_id: sessionId() })
-    } finally {
-      dispose?.()
-    }
-  })
-
-  // The engine runs these same inputs against its independent final allowlist.
-  it.each(commerceWire)('forwards only permitted shell fields for $event', ({ event, input, expected }) => {
-    const from = pending().length
-    const dispose = listenForShellCommerce(ACCOUNT)
-    try {
-      post(shellCommerceMessage(ACCOUNT, event, input))
-      const entries = pending().slice(from)
-      expect(entries.map((entry) => [entry.event, entry.properties])).toEqual([[event, {
-        ...expected,
-        ...(event.startsWith('donation_') ? {} : { platform: 'explorer' }),
-        session_id: sessionId()
-      }]])
     } finally {
       dispose?.()
     }

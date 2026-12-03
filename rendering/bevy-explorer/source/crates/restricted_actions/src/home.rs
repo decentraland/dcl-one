@@ -1,5 +1,4 @@
 use bevy::prelude::*;
-use common::runtime_analytics::RuntimeAnalytics;
 use common::structs::{default_home_realm, home_account, AppConfig, PinnedHome};
 use system_bridge::{HomeScene, SystemApi};
 use wallet::Wallet;
@@ -30,7 +29,6 @@ fn handle_home_scene(
     mut ev: EventReader<SystemApi>,
     mut config: ResMut<AppConfig>,
     wallet: Res<Wallet>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
 ) {
     for ev in ev.read() {
         if !matches!(
@@ -41,25 +39,10 @@ fn handle_home_scene(
         }
         let account = signed_in_account(&wallet);
         let is_write = !matches!(ev, SystemApi::GetHomeScene(_));
-        let before = account
-            .as_ref()
-            .filter(|_| is_write)
-            .and_then(|account| config.pinned_home(Some(account)))
-            .map(|home| (home.realm, home.location));
         // adopting a home on a read is saved without waking the systems that watch the config
         if apply(ev, config.bypass_change_detection(), account.as_deref()) {
             if is_write {
                 config.set_changed();
-                if let (Some(account), Some(analytics)) =
-                    (account.as_ref(), analytics.as_deref_mut())
-                {
-                    let home = config
-                        .pinned_home(Some(account))
-                        .map(|home| (home.realm, home.location));
-                    if before != home {
-                        analytics.send(RuntimeAnalytics::HomePositionSet { home });
-                    }
-                }
             }
             platform::write_config_file(&*config);
         }

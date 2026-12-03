@@ -13,9 +13,9 @@ use uuid::Uuid;
 use wallet::Wallet;
 
 use crate::{
+    commerce_wire::{is_payment_alias, payment_event, payment_message_id},
     data_definition::{
-        is_client_event, payment_event, payment_message_id, SegmentEvent,
-        SegmentEventCommonExplorerFields,
+        is_client_event, is_engine_only_page_event, SegmentEvent, SegmentEventCommonExplorerFields,
     },
     segment_system::{SegmentConfig, SegmentMetricsEvents},
 };
@@ -90,16 +90,19 @@ fn track_cmd(
 
 fn queue_item(
     metrics: &mut SegmentMetricsEvents,
-    item: TrackItem,
+    mut item: TrackItem,
     common: &SegmentEventCommonExplorerFields,
 ) {
-    if item.event.eq_ignore_ascii_case("used_emote") {
-        // Only engine-observed playback can emit this badge event. Discard old HUD equip events.
+    if is_engine_only_page_event(&item.event) {
         return;
     }
-    let message_id = if payment_event(&item.event).is_some() {
+    let message_id = if let Some(receipt) = payment_event(&item.event) {
+        receipt.project(&mut item.properties);
         payment_message_id(item.message_id.as_deref())
     } else {
+        if is_payment_alias(&item.event) {
+            return;
+        }
         item.message_id
             .unwrap_or_else(|| Uuid::new_v4().to_string())
     };
@@ -131,19 +134,7 @@ fn attribute_page_event(item: &TrackItem, common: &mut SegmentEventCommonExplore
         if let Some(session) = item.properties["session_id"].as_str() {
             common.session_id = session.to_owned();
         }
-    } else if item.pre_auth
-        // Older HUDs did not set preAuth. Infer only known pre-sign-in actions for those payloads.
-        || matches!(
-            item.event.as_str(),
-            "entry_screen"
-                | "login_selection_screen"
-                | "login_requested"
-                | "verification_requested"
-                | "otp_verification_success"
-                | "otp_verification_failure"
-                | "otp_resend"
-        )
-    {
+    } else if item.pre_auth {
         // These screens/actions happened before the engine knew who would sign in.
         common.reset_identity();
     }
@@ -152,8 +143,13 @@ fn attribute_page_event(item: &TrackItem, common: &mut SegmentEventCommonExplore
 fn decode(payload: &str) -> Result<Vec<TrackItem>, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
-        .map_err(|e| format!("not base64: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("not a JSON array of events: {e}"))
+        .map_err(|_| "not base64".to_owned())?;
+    let items = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+        .map_err(|_| "not a JSON array of events".to_owned())?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
 }
 
 #[cfg(test)]
@@ -176,7 +172,7 @@ mod tests {
             queue_item(
                 &mut metrics,
                 TrackItem {
-                    event: "Shop-Started-Purchase".into(),
+                    event: "Shop Started Purchase".into(),
                     properties: serde_json::json!({ "payment_type": "mana" })
                         .as_object()
                         .unwrap()
@@ -223,7 +219,7 @@ mod tests {
             properties: Default::default(),
             timestamp: String::new(),
             message_id: None,
-            pre_auth: false,
+            pre_auth: true,
         };
         let mut otp = common.clone();
         attribute_page_event(&item, &mut otp);
@@ -231,6 +227,7 @@ mod tests {
         assert!(otp.auth_chain.is_none());
         assert_eq!(otp.session_id, "engine");
         item.event = "profile_opened".into();
+        item.pre_auth = false;
         item.properties
             .insert("session_id".into(), "previous".into());
         assert!(old_session(&item, &common));
@@ -284,25 +281,59 @@ mod tests {
     }
 
     #[test]
-    fn stale_hud_emote_events_cannot_be_queued_as_badge_playback() {
+    fn page_cannot_queue_engine_observed_badge_events() {
         let mut common =
             SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
         common.dcl_eth_address = "signed-in".into();
         common.auth_chain = Some("delegation".into());
         let mut metrics = SegmentMetricsEvents::default();
         let now = chrono::Utc::now();
-        queue_item(
-            &mut metrics,
-            TrackItem {
-                event: "used_emote".into(),
-                properties: Default::default(),
-                timestamp: now.to_rfc3339(),
-                message_id: None,
-                pre_auth: false,
-            },
-            &common,
-        );
+        for event in [
+            "used_emote",
+            "move_to_parcel",
+            "walked_distance",
+            "vertical_height_reached",
+        ] {
+            queue_item(
+                &mut metrics,
+                TrackItem {
+                    event: event.into(),
+                    properties: Default::default(),
+                    timestamp: now.to_rfc3339(),
+                    message_id: None,
+                    pre_auth: false,
+                },
+                &common,
+            );
+        }
         assert!(metrics.next_batch("user", now).is_empty());
+    }
+
+    #[test]
+    fn malformed_receipts_are_discarded_without_losing_other_delayed_events() {
+        let payload = base64::engine::general_purpose::STANDARD.encode(
+            r#"[{"event":"Shop Started Purchase","properties":["private"],"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"Shop--Started_PURCHASE ","properties":{"wallet":"private"},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"donation_ended","properties":{"outcome":"sent","email":"private"},"timestamp":"2026-07-02T13:38:08.243Z"},{"event":"Screen Viewed","properties":{"screen_name":"LOBBY"},"timestamp":"2026-07-02T13:38:08.243Z"}]"#,
+        );
+        let common = SegmentEventCommonExplorerFields::new("engine".into(), "build".into(), None);
+        let mut metrics = SegmentMetricsEvents::default();
+        for item in decode(&payload).unwrap() {
+            queue_item(&mut metrics, item, &common);
+        }
+        let now = chrono::DateTime::parse_from_rfc3339("2026-07-02T14:00:00Z")
+            .unwrap()
+            .to_utc();
+        let events: Vec<serde_json::Value> = metrics
+            .next_batch("user", now)
+            .iter()
+            .map(|wire| serde_json::from_str(wire).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["event"], "donation_ended");
+        assert_eq!(events[0]["properties"]["outcome"], "sent");
+        assert!(events[0]["properties"].get("email").is_none());
+        assert!(events[0].get("userId").is_none());
+        assert_eq!(events[1]["event"], "Screen Viewed");
+        assert_eq!(events[1]["userId"], "user");
     }
 
     // The payload exactly as react-web/src/lib/analytics.ts encodes it, and the batch item

@@ -193,7 +193,7 @@ describe('buying a pack', () => {
     // the tab is opened before the node answers
     expect(t.tabs).toEqual([{ went: [], closed: false }])
     await t.settled()
-    expect(t.services.checkout).toHaveBeenCalledWith('pack_5', CLIENT)
+    expect(t.services.checkout).toHaveBeenCalledWith('pack_5', CLIENT, expect.objectContaining({ live: expect.any(Function) }))
     expect(t.tabs).toEqual([{ went: [PAY], closed: false }])
     expect(t.steps()).toEqual(['loading', 'packs', 'creating', 'waiting', 'credited'])
     expect(t.views[3]).toMatchObject({ step: 'waiting', url: PAY })
@@ -350,20 +350,20 @@ describe('the watch of an order', () => {
     ])
   })
 
-  it('says nobody was charged for a payment page that was left, and what the node says of a failed grant', async () => {
+  it('says nobody was charged for an abandoned order and reports a failure without payment evidence neutrally', async () => {
     const left = setup({}, { statuses: [{ status: 'abandoned' }] })
     await left.open()
     left.handlers().onBuy!('pack_5')
     await left.settled()
     expect(left.views.at(-1)).toEqual({ step: 'failed', message: 'Purchase cancelled. You were not charged.', retry: true })
 
-    const refused = setup({}, { statuses: [{ status: 'failed', error: 'Card declined.' }] })
+    const refused = setup({}, { statuses: [{ status: 'poll_timeout' }, { status: 'failed', error: 'Card declined.' }] })
     await refused.open()
     refused.handlers().onBuy!('pack_5')
     await refused.settled()
     expect(refused.views.at(-1)).toEqual({ step: 'failed', message: 'Card declined.', retry: true })
     expect(refused.analytics.mock.calls.at(-1)).toEqual([
-      BUYER, 'Shop Buy Credits Failed', { step: 'payment', error_code: 'payment_failed', pack_usd: 5.99 }
+      BUYER, 'Shop Buy Credits Failed', { error_code: 'order_failed', pack_usd: 5.99 }
     ])
 
     const missing = setup({}, { statuses: [{ status: 'missing' }] })

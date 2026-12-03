@@ -76,7 +76,7 @@ use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
     platform_ban::{PlatformBanStatus, REALM_CHANGE_BANNED},
     rpc::{RpcResultReceiver, RpcResultSender},
-    runtime_analytics::{RuntimeAnalytics, TravelTiming},
+    runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
         server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, PrimaryUser,
@@ -677,6 +677,7 @@ impl Plugin for IpfsIoPlugin {
         );
 
         app.add_event::<ChangeRealmEvent>();
+        app.add_event::<LoadingEvent>();
         app.init_resource::<WorldCommsSecret>();
         app.init_resource::<CurrentRealm>();
         app.add_systems(
@@ -806,7 +807,6 @@ pub struct InFlightRealmChange {
     realm: String,
     report: bool,
     result: RpcResultReceiver<Result<(), RealmChangeError>>,
-    travel: Option<(Entity, TravelTiming)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -840,10 +840,10 @@ pub fn change_realm(
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
     platform_ban: Option<Res<PlatformBanStatus>>,
-    (mut commands, players, mut analytics): (
+    (mut commands, players, mut loading): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
-        Option<ResMut<Events<RuntimeAnalytics>>>,
+        EventWriter<LoadingEvent>,
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
@@ -854,26 +854,32 @@ pub fn change_realm(
         let result = match change.result.poll_once() {
             Ok(None) => return true,
             Ok(Some(result)) => result,
-            Err(()) => return false,
+            Err(()) => {
+                if change.id == latest {
+                    loading.write(LoadingEvent::RealmResolved {
+                        id: change.id,
+                        result: RealmLoadResult::Refused,
+                    });
+                }
+                return false;
+            }
         };
         // A failed change leaves the player in the current realm, so the landing target it set up
         // for the new one must not carry over to a later change. Only the latest request owns it.
-        if result.is_err() && change.id == latest {
-            *target = RealmInitialLocation::None;
-            if let Some(analytics) = analytics.as_deref_mut() {
-                if change.travel.is_some() && matches!(result, Err(RealmChangeError::Load(_))) {
-                    analytics.send(RuntimeAnalytics::RealmChangeFailed);
-                }
+        if change.id == latest {
+            if result.is_err() {
+                *target = RealmInitialLocation::None;
             }
+            loading.write(LoadingEvent::RealmResolved {
+                id: change.id,
+                result: match &result {
+                    Ok(()) => RealmLoadResult::Applied,
+                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
+                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
+                },
+            });
         }
-        if result.is_ok() {
-            released = true;
-            if change.id == latest {
-                if let Some((entity, travel)) = change.travel {
-                    commands.entity(entity).try_insert_if_new(travel);
-                }
-            }
-        }
+        released |= result.is_ok();
         if change.report {
             print.write(PrintConsoleLine::new(match result {
                 Ok(_) => format!("Realm set to `{}`", change.realm),
@@ -1000,15 +1006,14 @@ pub fn change_realm(
                 realm: request.new_realm.clone(),
                 report: request.report,
                 result: rx,
-                // The realm change that enters the world from the lobby belongs to startup.
-                travel: analytics
-                    .as_ref()
-                    .filter(|_| world_hold.is_none())
-                    .and_then(|_| {
-                        players.single().ok().map(|(entity, transform)| {
-                            (entity, TravelTiming::from_position(transform.translation))
-                        })
-                    }),
+            });
+            loading.write(LoadingEvent::RealmRequested {
+                id: ids.issued,
+                origin: players
+                    .single()
+                    .ok()
+                    .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
+                held: world_hold.is_some(),
             });
             // A world is entered only once it says the player may (see world_access). Not on a
             // server (it hosts, it never enters) and not without an identity (nothing to check
@@ -2758,7 +2763,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .add_event::<ChangeRealmEvent>()
             .add_event::<PrintConsoleLine>()
-            .add_event::<RuntimeAnalytics>()
+            .add_event::<LoadingEvent>()
             .init_resource::<CurrentRealm>()
             .init_resource::<PreviewMode>()
             .init_resource::<WorldCommsSecret>()
@@ -2786,14 +2791,13 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn startup_realm_does_not_start_teleport_timing() {
+    fn realm_progress_preserves_whether_the_player_was_held_at_request() {
         use super::*;
 
         let (realm, server) = scene_list_server(4, |i, _| {
             if i.is_multiple_of(2) {
                 ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#)
             } else {
-                // This realm has no upfront scene list.
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .to_owned()
             }
@@ -2801,7 +2805,7 @@ mod tests {
         let (mut app, player) = realm_change_test_app();
         app.insert_resource(WorldHold);
 
-        for expected_travel in [false, true] {
+        for held in [true, false] {
             let (response, mut result) = RpcResultSender::channel();
             app.world_mut().send_event(ChangeRealmEvent {
                 new_realm: realm.clone(),
@@ -2810,37 +2814,29 @@ mod tests {
                 report: false,
             });
             let start = std::time::Instant::now();
-            loop {
+            let mut events = Vec::new();
+            while !matches!(events.last(), Some(LoadingEvent::RealmResolved { .. })) {
                 app.update();
-                if let Some(result) = result.poll_once().expect("realm reply channel closed") {
-                    result.expect("realm accepted the change");
-                    break;
-                }
-                assert!(
-                    start.elapsed() < std::time::Duration::from_secs(10),
-                    "realm did not reply"
+                events.extend(
+                    app.world_mut()
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain(),
                 );
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            // The public reply precedes the internal completion, which the next world update
-            // applies before it clears the hold or attaches the active travel measurement.
-            loop {
-                app.update();
-                if !app.world().contains_resource::<WorldHold>()
-                    && (!expected_travel || app.world().get::<TravelTiming>(player).is_some())
-                {
-                    break;
-                }
-                assert!(
-                    start.elapsed() < std::time::Duration::from_secs(10),
-                    "realm completion did not advance the world"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            assert_eq!(
-                app.world().get::<TravelTiming>(player).is_some(),
-                expected_travel
-            );
+            result
+                .poll_once()
+                .expect("realm reply channel")
+                .expect("realm replied")
+                .expect("realm accepted");
+            assert!(matches!(
+                events.as_slice(),
+                [LoadingEvent::RealmRequested { id, origin: Some(origin), held: at_request },
+                 LoadingEvent::RealmResolved { id: resolved, result: RealmLoadResult::Applied }]
+                    if id == resolved && origin.player == player && *at_request == held
+            ));
+            assert!(!app.world().contains_resource::<WorldHold>());
         }
         server.join().unwrap();
     }
@@ -2889,8 +2885,12 @@ mod tests {
                 }
                 events.extend(
                     app.world_mut()
-                        .resource_mut::<Events<RuntimeAnalytics>>()
-                        .drain(),
+                        .resource_mut::<Events<LoadingEvent>>()
+                        .drain()
+                        .filter_map(|event| match event {
+                            LoadingEvent::RealmResolved { result, .. } => Some(result),
+                            _ => None,
+                        }),
                 );
                 if reply.is_some()
                     && *app.world().resource::<RealmInitialLocation>() == RealmInitialLocation::None
@@ -2903,10 +2903,10 @@ mod tests {
             let error = reply.unwrap().unwrap_err();
             if banned {
                 assert_eq!(error, REALM_CHANGE_BANNED);
-                assert!(events.is_empty());
+                assert_eq!(events, [RealmLoadResult::Refused]);
             } else {
                 assert!(error.contains("503"), "{error}");
-                assert_eq!(events, [RuntimeAnalytics::RealmChangeFailed]);
+                assert_eq!(events, [RealmLoadResult::Failed]);
             }
         }
         server.join().unwrap();

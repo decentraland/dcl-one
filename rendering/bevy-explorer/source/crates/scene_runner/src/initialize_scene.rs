@@ -22,7 +22,7 @@ use common::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
         IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
         ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, StartupScenes,
-        WorldHold,
+        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
@@ -95,6 +95,7 @@ pub struct SceneLifecyclePlugin;
 
 impl Plugin for SceneLifecyclePlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         app.init_resource::<CurrentImposterScene>();
         app.init_resource::<CurrentSceneLoading>();
         app.init_resource::<LiveScenes>();
@@ -442,14 +443,10 @@ pub(crate) fn load_scene_javascript(
             .and_then(|display| display.title)
             .unwrap_or("???".to_owned());
 
-        // portable PID, else realm + parcel
-        let storage_root = match &portable {
-            Some(portable) => portable.pid.clone(),
-            None => {
-                let about_url = ipfas.ipfs().about_url().unwrap_or_default();
-                format!("{about_url}:{}:{}", base.x, base.y)
-            }
-        };
+        let storage_root = storage_root(portable, || {
+            let about_url = ipfas.ipfs().about_url().unwrap_or_default();
+            format!("{about_url}:{}:{}", base.x, base.y)
+        });
 
         if let Some(fixed_time) = meta
             .skybox_config
@@ -866,6 +863,34 @@ pub struct PortableSource {
     pub ens: Option<String>,
     pub super_user: bool,
     pub kind: PortableKind,
+    /// The `realmName` of the `about` the portable was looked up from.
+    pub realm_name: Option<String>,
+}
+
+/// What a scene's `localStorage` is kept under. A super-user scene is named by its realm, so its
+/// storage survives a new build of the scene and is apart from another system scene's. A realm
+/// names itself, so any other portable keeps its pid.
+pub fn storage_root(
+    portable: Option<&PortableSource>,
+    parcel_root: impl FnOnce() -> String,
+) -> String {
+    let Some(portable) = portable else {
+        return parcel_root();
+    };
+    match portable
+        .realm_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        // encoded: the web runtime uses the root as a folder name
+        Some(realm) if portable.super_user => {
+            format!(
+                "{SYSTEM_SCENE_STORAGE_PREFIX}{}",
+                urlencoding::encode(realm)
+            )
+        }
+        _ => portable.pid.clone(),
+    }
 }
 
 /// Where a portable came from, which decides who may kill it, whether scenes see it, and how
@@ -905,6 +930,7 @@ impl PortableSource {
             ens,
             super_user,
             kind,
+            realm_name: None,
         }
     }
 
@@ -1538,7 +1564,7 @@ fn load_active_entities(
     mut teleport_target: ResMut<RealmInitialLocation>,
     mut pending_teleport: Local<bool>,
     mut city_scenes: ResMut<SceneList>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let teleport_components =
         |parcel: IVec2, spawn_point: Option<String>| -> (Transform, OutOfWorld) {
@@ -1897,8 +1923,8 @@ fn load_active_entities(
         let count = requested_parcels.len();
         let elapsed = started.map(|start| start.elapsed());
         let mut report = |failed_count, success| {
-            if let (Some(analytics), Some(elapsed)) = (analytics.as_deref_mut(), elapsed) {
-                analytics.send(RuntimeAnalytics::SceneEntitiesRetrieved {
+            if let Some(elapsed) = elapsed {
+                analytics.write(RuntimeAnalytics::SceneEntitiesRetrieved {
                     count,
                     failed_count,
                     elapsed,

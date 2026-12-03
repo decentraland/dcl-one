@@ -16,11 +16,12 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
+import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 
-import { Button } from "@dcl/one-ui";
-import Modal from "../../../components/Modal";
+import { Button, Modal } from "@dcl/one-ui";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
-import { invalidateAfterPurchase } from "../../checkout/lib/after-purchase";
+import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { isSignatureDeclined } from "../../checkout/chain/metatx";
 import { isPendingTxError, isRevertedTxError } from "../../checkout/chain/wallet";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
@@ -39,8 +40,8 @@ import {
   setAuthorization,
   type ShopAuthorization,
 } from "../../checkout/lib/authorizations";
-import { friendlyError, isRejection } from "../../checkout/lib/errors";
-import { webLock } from "../../checkout/lib/web-lock";
+import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "../../checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "../../checkout/purchase/cart";
 import { buyMintWithCreditsAndMana, buyWithCreditsAndMana, manaSpenderFor, SaleCancelledError, splitTerms, type PurchaseTarget, type SplitDispatch } from "../../checkout/purchase/mana";
@@ -69,15 +70,15 @@ import { splitEnvelope, type SplitSale } from "../../checkout/purchase/splitEvid
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending } from "../../checkout/purchase/tx-confirm";
 import { useShopServices } from "../../checkout/services";
-import type { CartAddInput } from "../../cart/store";
+import type { CartAddInput } from "@shop/cart/store";
 import { parseAssetKey } from "@shop/model/asset";
 import { Link } from "react-router";
-import { itemRoute, tokenRoute } from "../../discovery/lib/routes";
+import { itemRoute, tokenRoute } from "@shop/discovery/lib/routes";
 import { formatMana } from "@shop/model/money";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import type { MixedPayment } from "@shop/payment/present";
-import { subscribeWallet } from "../../wallet/chain";
-import { useShopWallet } from "../../wallet/context";
+import { subscribeWallet } from "@web-core/auth/wallet-events";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import "./legacyorderbuy.css";
 
 export type CombinedBuyProps = {
@@ -86,7 +87,8 @@ export type CombinedBuyProps = {
   mixed: MixedPayment;
   onClose(): void;
   onDone?(txHash: string | null): void;
-  portal?: boolean;
+  /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
+  changed?: boolean;
 };
 
 type CombinedPhase =
@@ -236,7 +238,20 @@ type Terms = { offer: PurchaseOffer; mixed: MixedPayment; buyer: string };
  * The credits+MANA purchase itself, for whichever screen draws it: this file's dialog, or Buy now's (BuyModal), which
  * shows it on upstream's own screens. The terms are the ones `start` saw: an approval in between never changes them.
  */
-export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddInput; offer: PurchaseOffer | null; mixed: MixedPayment | null; onDone?(txHash: string | null): void }): CombinedBuyRun {
+export function useCombinedBuy({
+  line,
+  offer,
+  mixed,
+  onDone,
+  changed = false,
+}: {
+  line: CartAddInput;
+  offer: PurchaseOffer | null;
+  mixed: MixedPayment | null;
+  onDone?(txHash: string | null): void;
+  /** The page has moved to another asset or listing since the buyer reviewed this one. */
+  changed?: boolean;
+}): CombinedBuyRun {
   const wallet = useShopWallet();
   const services = useShopServices();
   const qc = useQueryClient();
@@ -264,6 +279,11 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
       handedGrant.current = null;
     };
   }, []);
+  // Each Pay press is a confirmation with a review token of its own (`@shop/model/review`): revoked for good on the first
+  // change of the listing (`changed`), on a decline, and when the dialog goes. Every approval, credit and sale it starts
+  // reads it right before starting and after every wait on the wallet; a later press takes a new one.
+  const attempts = useReviewAttempts(changed);
+  const confirmed = useRef<ReviewToken>(NO_REVIEW);
   // The signed-in account and the wallet as last drawn: a step that waited reads them again, never what its click saw.
   const walletNow = useRef(wallet);
   useEffect(() => {
@@ -365,9 +385,11 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
   const busy = phase.kind === "working";
   const blocked = !provider || !wallet.account ? NO_WALLET_ACCOUNT : wallet.accountMismatch ? OTHER_WALLET_ACCOUNT : null;
 
-  function context(): RailContext | null {
+  /** The rail context of the confirmation `review`. */
+  function context(review: ReviewToken): RailContext | null {
     if (!provider || !wallet.account) return null;
     return {
+      review,
       buyer: wallet.account,
       provider,
       reader: services.reader,
@@ -407,8 +429,12 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
   }
 
   async function start() {
-    const ctx = context();
-    if (!ctx || blocked || !offer || !mixed || busy) return;
+    if (busy) return;
+    // This press's token: the one before (if any) is revoked.
+    const review = attempts.begin();
+    confirmed.current = review;
+    const ctx = context(review);
+    if (!ctx || blocked || !offer || !mixed) return;
     // Sent from another tab since this screen opened: shown confirming, never a second one beside it.
     const earlier = readSplitHold(ctx.buyer, lineId);
     if (earlier) {
@@ -496,7 +522,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
       if (handedGrant.current === held) handedGrant.current = null;
       // Let go already (the dialog closed while the listing was read: another window may hold it now), another manager than
       // the one approved, or terms or account changed: nothing is reserved or sent.
-      if (held.released() || held.name !== grantName || !stillAgreed(agreedTerms)()) {
+      if (held.released() || held.name !== grantName || !stillAgreed(agreedTerms)() || !ctx.review.live()) {
         held.release();
         // Said to a dialog still on this purchase (its account changed, or another manager); a closed one shows nothing.
         if (mounted.current && terms.current === agreedTerms) setPhase({ kind: "error", message: FALLBACK });
@@ -533,7 +559,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
         return;
       }
       try {
-        await payHeld({ ...ctx, grantLockHeld: true, live: stillAgreed(agreedTerms) }, agreedTerms, target, claim.attempt);
+        await payHeld({ ...ctx, grantLockHeld: true, review: liveWhile(ctx.review, stillAgreed(agreedTerms)) }, agreedTerms, target, claim.attempt);
       } finally {
         claim.release();
       }
@@ -594,6 +620,8 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
       const price = target.kind === "trade" ? tradeManaPrice(target.trade, target.coupon) : BigInt(target.mint.item.priceWei);
       if (price === null) throw new Error("This listing is priced in USD, so it can't be paid with Credits and MANA together.");
       const item = line.asset.token.kind === "item" ? { contractAddress: line.asset.contract, itemId: line.asset.token.itemId } : undefined;
+      // Still the purchase the buyer reviewed and agreed, after the reads and the approval before it: else no credit is asked for.
+      if (!ctx.review.live()) throw new SaleCancelledError();
       // The whole price is what the node checks against its quote; the credit it signs is for the Credits part alone.
       const authorized = await authorizeUsdCredit(
         mixed.priceCents,
@@ -605,6 +633,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
           session: { walletKind: wallet.session.kind === "web3" ? "web3" : "web2" },
         },
         ctx.client,
+        ctx.review,
       );
       creditId = authorized.credit.id;
       creditExpiresAt = authorized.credit.expiresAt;
@@ -787,7 +816,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
     blocked,
     start,
     grant: async () => {
-      const ctx = context();
+      const ctx = context(confirmed.current);
       if (phase.kind !== "approve") return;
       if (!ctx) throw new Error("Connect your wallet again to approve.");
       const agreedTerms = terms.current;
@@ -810,7 +839,7 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
         // Under it, before the wallet is asked: a dialog closed, terms changed, or the session or the wallet's account changed
         // while those reads ran; a hold of this item, another item's split that may still spend the allowance, or purchases
         // this browser can't read.
-        if (!stillAgreed(agreedTerms)()) throw new GrantCancelledError();
+        if (!stillAgreed(agreedTerms)() || !ctx.review.live()) throw new GrantCancelledError();
         const blocked = splitBlock(ctx.buyer, true);
         if (blocked) throw new GrantCancelledError(blocked.message);
         // Exactly the MANA the buyer agreed to pay, never an unlimited allowance to the CreditsManager.
@@ -829,19 +858,22 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
           // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's lock:
           // a dialog closed or terms changed meanwhile leave no grant, and neither does a hold of this item by another
           // purchase, nor another item's split that may still spend the allowance (this approve would set it from under it).
-          live: () => {
-            heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
-            return heldBack === null && stillAgreed(agreedTerms)();
+          // Read before the wallet is asked, and once it has signed: the press's token, and the terms and account it agreed.
+          review: {
+            live: () => {
+              heldBack = splitBlock(ctx.buyer, true)?.message ?? null;
+              return heldBack === null && ctx.review.live() && stillAgreed(agreedTerms)();
+            },
           },
         });
       } catch (e) {
         release?.();
-        throw e instanceof GrantCancelledError && heldBack ? new GrantCancelledError(heldBack) : e;
+        throw e instanceof ReviewEndedError && heldBack ? new GrantCancelledError(heldBack) : e;
       }
       if (release) handedGrant.current = heldGrant(release, grantName, agreedTerms);
     },
     approved: () => {
-      const ctx = context();
+      const ctx = context(confirmed.current);
       // The lock stays where the unmount finds it until the sale takes it over, after reading the listing again (`pay`).
       const handed = handedGrant.current;
       if (mounted.current && ctx && terms.current && (!handed || handed.terms === terms.current)) void pay(ctx, terms.current, undefined, handed ?? undefined);
@@ -850,7 +882,11 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
         handed?.release();
       }
     },
-    declined: () => setPhase({ kind: "error", message: "MANA spending was not approved, so nothing was bought." }),
+    declined: () => {
+      // The press's token goes with it: nothing it started (an approval the wallet still holds) goes any further.
+      attempts.end();
+      setPhase({ kind: "error", message: "MANA spending was not approved, so nothing was bought." });
+    },
     reset: () => {
       if (!busy) setPhase({ kind: "review" });
     },
@@ -888,20 +924,26 @@ export function useCombinedBuy({ line, offer, mixed, onDone }: { line: CartAddIn
   };
 }
 
-export default function CombinedBuy({ line, offer, mixed, onClose, onDone, portal }: CombinedBuyProps) {
-  const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone });
+export default function CombinedBuy({ line, offer, mixed, onClose, onDone, changed = false }: CombinedBuyProps) {
+  const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone, changed });
   const title = `Buy ${line.display.name}`;
   const credits = `${mixed.credits} ${mixed.credits === 1 ? "Credit" : "Credits"}`;
   const mana = `${formatMana(mixed.manaWei, { group: true })} MANA`;
 
+  // The page moved to another listing while the approval step was open: no approval is started for it and none goes on to
+  // the sale. Back to the review, which asks for a fresh one.
+  useEffect(() => {
+    if (changed && phase.kind === "approve") declined();
+  }, [changed, phase.kind, declined]);
+
   if (phase.kind === "approve") {
-    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} portal={portal} grant={grant} onAuthorized={approved} onCancel={declined} />;
+    if (changed) return null;
+    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} grant={grant} onAuthorized={approved} onCancel={declined} />;
   }
 
   return (
-    <Modal onClose={busy ? undefined : onClose} closeOnBackdrop={!busy} closeOnEsc={!busy} showClose={!busy} width={460} portal={portal} ariaLabel={title}>
-      <div className="shop-orderbuy" data-testid="combined-buy">
-        <h2>{title}</h2>
+    <Modal title={title} onClose={onClose} dismissible={!busy} closeButton={!busy} data-testid="combined-buy">
+      <div className="shop-orderbuy">
         {phase.kind === "success" ? (
           <>
             <p role="status">Purchase complete. {line.display.name} is on its way to your wallet.</p>
@@ -938,6 +980,11 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
               </div>
             </dl>
             <p className="shop-orderbuy__note">One transaction pays both. Your Credits are used first; MANA covers the rest.</p>
+            {changed && (phase.kind === "review" || phase.kind === "error") ? (
+              <p className="shop-orderbuy__note" role="status" data-testid="purchase-changed">
+                This listing changed. Close and review it again.
+              </p>
+            ) : null}
             {blocked ? <p className="shop-orderbuy__note" role="status">{blocked}</p> : null}
             {busy ? (
               <p className="shop-orderbuy__note" role="status" aria-live="polite">
@@ -957,7 +1004,7 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
               </p>
             ) : null}
             <div className="shop-orderbuy__actions">
-              <Button size="md" onClick={() => void start()} disabled={!!blocked || busy} data-testid="combined-confirm">
+              <Button size="md" onClick={() => void (changed ? undefined : start())} disabled={!!blocked || busy || changed} data-testid="combined-confirm">
                 {busy ? "Working…" : `Pay ${credits} + ${mana}`}
               </Button>
               <Button size="md" variant="outline" onClick={onClose} disabled={busy}>

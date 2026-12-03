@@ -28,7 +28,7 @@ use comms::{
     broadcast_to, chat_marker_things,
     chat_reaction::{
         canonical_emoji, canonical_message_id, chat_message_id, emoji_to_atlas_index,
-        encode_wire_index, picked_emoji_tile, ChatReactionEvent,
+        encode_wire_index, ChatReactionEvent, ReactionOrigin,
     },
     global_crdt::{chat_wire_timestamp, ChatEvent, ForeignPlayer},
     profile::UserProfile,
@@ -942,8 +942,6 @@ fn emit_user_reactions(
     mut requests: EventReader<SystemApi>,
     wallet: Res<Wallet>,
     mut reactions: EventWriter<ChatReactionEvent>,
-    analytics: Option<Res<SegmentConfig>>,
-    mut metrics: Option<ResMut<SegmentMetricsEvents>>,
 ) {
     for request in requests.read() {
         let SystemApi::SendChatReaction {
@@ -970,22 +968,10 @@ fn emit_user_reactions(
             warn!("ignoring reaction {emoji:?} to {message_id:?}");
             continue;
         };
-        if !*remove {
-            if let (Some(config), Some(metrics), Some(emoji_id)) = (
-                analytics.as_ref(),
-                metrics.as_deref_mut(),
-                picked_emoji_tile(&emoji),
-            ) {
-                metrics.add_event(
-                    SegmentEvent::ReactChatMessage {
-                        emoji_id,
-                        participated: *participated,
-                    },
-                    config.common(),
-                );
-            }
-        }
         reactions.write(ChatReactionEvent {
+            origin: ReactionOrigin::Local {
+                participated: *participated,
+            },
             channel: channel.clone(),
             message_id,
             emoji,

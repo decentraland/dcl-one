@@ -47,6 +47,7 @@ pub struct LivekitPlugin;
 
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         #[cfg(not(target_arch = "wasm32"))]
         app.init_resource::<PlayerUpdateTasks>();
         #[cfg(target_arch = "wasm32")]
@@ -339,7 +340,7 @@ fn handle_input(
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let now = time.elapsed_secs_f64();
     let call_mic_open = match (&call_mic, &voice_inputs) {
@@ -379,9 +380,7 @@ fn handle_input(
         }
         None => {
             if mic_state.available && !mic_state.enabled && !release_pending {
-                if let Some(analytics) = analytics.as_deref_mut() {
-                    analytics.send(RuntimeAnalytics::NearbyVoicePtt);
-                }
+                analytics.write(RuntimeAnalytics::NearbyVoicePtt);
             }
             mic_state.enabled = true;
             MicKeyPress::Nearby
@@ -515,6 +514,7 @@ mod mic_key_tests {
             .init_resource::<MicState>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
+            .add_event::<RuntimeAnalytics>()
             .add_systems(Update, handle_input);
         app
     }

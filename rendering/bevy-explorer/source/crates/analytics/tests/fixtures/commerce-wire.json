@@ -21,6 +21,11 @@
     "expected": { "step": "payment", "error_code": "http_503", "pack_usd": null }
   },
   {
+    "event": "Shop Buy Credits Failed",
+    "input": { "error_code": "order_failed", "pack_usd": 5.99, "order_id": "fake-order" },
+    "expected": { "error_code": "order_failed", "pack_usd": 5.99 }
+  },
+  {
     "event": "credits_topup_opened",
     "input": { "source": "hud", "pack_usd": 5.99 },
     "expected": { "source": "hud" }

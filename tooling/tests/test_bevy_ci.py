@@ -387,14 +387,14 @@ class WorkflowTest(unittest.TestCase):
             patterns = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('- ')]
             for name in ('tooling/hud_shared_inputs.py', 'tooling/tests/test_hud_shared_inputs.py',
                          'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json',
-                         'tooling/tests/check_hud_manifest_nix.py', ci.COMMERCE_WIRE_FIXTURE):
+                         'tooling/tests/check_hud_manifest_nix.py'):
                 with self.subTest(event=event, path=name):
                     self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
         self.assertIn("-p 'test_hud_shared_inputs.py' -v", workflow)
 
     def test_pure_nix_hud_corpus_runs_after_nix_install_and_before_heavy_builds(self):
         workflow = (ci.ROOT / '.github/workflows/apis-sites-images.yml').read_text()
-        install = workflow.index('cachix/install-nix-action@')
+        install = workflow.index('uses: ./.github/actions/install-nix\n')
         corpus = workflow.index('run: python3 tooling/tests/check_hud_manifest_nix.py')
         build = workflow.index('run: nix build')
         self.assertLess(install, corpus)
@@ -884,6 +884,17 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, {'web'})
 
+    def test_movement_scene_changes_rebuild_the_web_app_that_carries_it_not_the_engines(self):
+        # The web app exports the scene beside the engine; no Rust lane compiles it.
+        for name in ('movement-scene/src/index.ts', 'movement-scene/assets/clip.glb',
+                     'scripts/scene-export.mjs'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write('rendering/bevy-explorer/source/' + name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
+                                  if selected[lane]}, {'web'})
+
     def test_avatar_preview_changes_build_and_publish_it_with_the_web_app(self):
         # The web lane compiles, packages and publishes the preview (play-artifact.py); the native
         # lanes never build it. Its prose selects nothing.
@@ -941,16 +952,6 @@ class SelectionTest(unittest.TestCase):
                 selected = ci.select(before, self.commit())
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, {'web', 'test'})
-
-    def test_commerce_contract_fixture_only_change_selects_web_and_native_tests(self):
-        path = 'rendering/bevy-explorer/source/crates/analytics/tests/fixtures/commerce-wire.json'
-        self.write(path, '[]\n')
-        before = self.commit()
-        self.write(path, '[{}]\n')
-        after = self.commit()
-        self.assertEqual(self.git('diff', '--name-only', before, after), path)
-        selected = ci.select(before, after)
-        self.assertEqual({lane for lane, enabled in selected.items() if enabled is True}, {'web', 'test'})
 
     def test_the_end_to_end_suite_selects_no_engine_lane(self):
         for name in ('driver/explorer.ts', 'specs/chat.test.ts', 'scenes/core/scene.json', 'README.md'):
@@ -1911,7 +1912,7 @@ class PathListTest(unittest.TestCase):
                 found[path.relative_to(ci.ROOT).as_posix()] = patterns
         artifact, local = load_tool('play-artifact'), load_tool('ci-local')
         found['tooling/bevy-ci.py'] = {*ci.INPUTS, *ci.IMAGES_INPUTS, *ci.TOOLS_INPUTS, *ci.GATEWAY_HUD_INPUTS,
-                                       *ci.HARNESS_WEB_READS, ci.COMMERCE_WIRE_FIXTURE,
+                                       *ci.HARNESS_WEB_READS,
                                        *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
                                        *('apps/bevy-explorer/' + name for name in ci.APP_INPUTS)}
         found['tooling/play-artifact.py'] = {*artifact.INPUTS, artifact.SOURCE, artifact.VENDOR,

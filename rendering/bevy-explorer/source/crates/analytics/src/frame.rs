@@ -20,18 +20,12 @@ impl Plugin for FrameMetricPlugin {
 fn report_performance_snapshot_system(
     mut snapshots: EventReader<PerformanceSnapshot>,
     mut metrics: ResMut<SegmentMetricsEvents>,
-    config: Option<Res<SegmentConfig>>,
-    memory: Option<Res<MemoryStatus>>,
+    config: Res<SegmentConfig>,
+    memory: Res<MemoryStatus>,
 ) {
-    let Some(config) = config else {
-        return;
-    };
     for snapshot in snapshots.read() {
         let mut report = SegmentEventPerformanceMetrics::from_snapshot(snapshot);
-        report.engine_memory_used_bytes = memory
-            .as_ref()
-            .and_then(|memory| memory.reading())
-            .map(|reading| reading.used_bytes);
+        report.engine_memory_used_bytes = memory.reading().map(|reading| reading.used_bytes);
         metrics.add_event(SegmentEvent::PerformanceMetrics(report), config.common());
     }
 }

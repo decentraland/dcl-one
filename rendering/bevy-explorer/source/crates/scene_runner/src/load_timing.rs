@@ -128,7 +128,7 @@ pub fn report_scene_load_times(
         Has<ReadyLogged>,
     )>,
     mut timing: ResMut<FirstRingTiming>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let Ok((player, player_transform, out_of_world)) = player.single() else {
         return;
@@ -185,27 +185,20 @@ pub fn report_scene_load_times(
             context.map(|c| c.tick_number).unwrap_or(0),
             if failed { " (failed)" } else { "" }
         );
-        if let Some(analytics) = analytics.as_deref_mut() {
-            // A portable may fail before its renderer context exists.
-            let portable = context.map_or_else(
-                || portables.contains_key(&hash.0),
-                |scene| scene.is_portable,
-            );
-            let broken = context.is_some_and(RendererSceneContext::broken);
-            let started = context
-                .is_some_and(|context| !context.inspected && context.tick_number >= STARTUP_TICKS);
-            if !portable
-                && (failed || broken || started)
-                && (hash.0.starts_with("baf") || hash.0.starts_with("Qm"))
-                && (32..=128).contains(&hash.0.len())
-                && hash.0.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            {
-                analytics.send(RuntimeAnalytics::SceneLoadFinished {
-                    scene_hash: hash.0.clone(),
-                    elapsed,
-                    success: !failed && !broken,
-                });
-            }
+        // A portable may fail before its renderer context exists.
+        let portable = context.map_or_else(
+            || portables.contains_key(&hash.0),
+            |scene| scene.is_portable,
+        );
+        let broken = context.is_some_and(RendererSceneContext::broken);
+        let started = context
+            .is_some_and(|context| !context.inspected && context.tick_number >= STARTUP_TICKS);
+        if !portable && (failed || broken || started) {
+            analytics.write(RuntimeAnalytics::SceneLoadFinished {
+                scene_hash: hash.0.clone(),
+                elapsed,
+                success: !failed && !broken,
+            });
         }
         commands.entity(entity).try_insert(ReadyLogged);
     }

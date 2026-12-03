@@ -11,7 +11,6 @@ use bevy::{
     asset::RenderAssetUsages,
     gltf::Gltf,
     platform::collections::{HashMap, HashSet},
-    platform::time::Instant,
     prelude::*,
     render::{
         mesh::{
@@ -99,6 +98,8 @@ mod tests;
 use crate::{
     dynamic_nametag::NametagHeadOffset, jump_marker::JumpMarkerPlugin, nametag::NametagPlugin,
 };
+pub use common::runtime_analytics::AvatarLoadReport;
+use common::runtime_analytics::AvatarLoadStage;
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
     structs::{
@@ -116,10 +117,10 @@ use comms::{
     global_crdt::{ForeignPlayer, GlobalCrdtState},
     profile::UserProfile,
 };
+#[cfg(any(feature = "explorer", test))]
+use dcl_component::proto_components::sdk::components::common::LoadingState;
 use dcl_component::proto_components::{
-    common::Color3,
-    sdk::components::{common::LoadingState, PbAvatarShape},
-    Color3DclToBevy,
+    common::Color3, sdk::components::PbAvatarShape, Color3DclToBevy,
 };
 #[cfg(feature = "explorer")]
 use dcl_component::{
@@ -276,16 +277,6 @@ pub struct AvatarSceneContext {
     pub hash: String,
 }
 
-/// An avatar's loading progress, for the scene that placed it. `owner` is the entity holding
-/// the `AvatarSelection`; the Explorer's `apply_avatar_load_reports` writes the report into
-/// that entity's scene crdt.
-#[derive(Event, Clone, Debug)]
-pub struct AvatarLoadReport {
-    pub owner: Entity,
-    pub body_shape: String,
-    pub state: LoadingState,
-}
-
 /// Copies the scene's bounds and hash onto a scene-placed avatar whenever its selection changes.
 #[cfg(feature = "explorer")]
 fn sync_avatar_scene_context(
@@ -314,6 +305,9 @@ fn apply_avatar_load_reports(
     timestamp: Res<MonotonicTimestamp<PbAssetLoadLoadingState>>,
 ) {
     for report in reports.read() {
+        let Some((state, body_shape)) = report.scene_state() else {
+            continue;
+        };
         let Ok(scene_ent) = scene_ents.get(report.owner) else {
             continue;
         };
@@ -325,18 +319,18 @@ fn apply_avatar_load_reports(
             CrdtType::GO_ANY,
             scene_ent.id,
             &PbAssetLoadLoadingState {
-                current_state: report.state as i32,
-                asset: report.body_shape.clone(),
+                current_state: state as i32,
+                asset: body_shape.to_owned(),
                 timestamp: timestamp.next_timestamp(),
             },
         );
-        if matches!(report.state, LoadingState::Loading | LoadingState::Finished) {
+        if matches!(state, LoadingState::Loading | LoadingState::Finished) {
             context.update_crdt(
                 SceneComponentId::GLTF_CONTAINER_LOADING_STATE,
                 CrdtType::LWW_ENT,
                 scene_ent.id,
                 &PbGltfContainerLoadingState {
-                    current_state: report.state as i32,
+                    current_state: state as i32,
                     ..Default::default()
                 },
             );
@@ -737,17 +731,6 @@ impl AvatarRenderDefinition {
 #[derive(Component)]
 pub struct RetryRenderAvatar;
 
-#[derive(Component)]
-struct AvatarResolutionStart(Instant);
-
-#[derive(Component)]
-struct AvatarAssemblyTiming {
-    wearables_count: usize,
-    visible_wearables_count: usize,
-    wearables_resolved: Duration,
-    assembly_started: Instant,
-}
-
 /// The files an avatar could not be built from. The avatar is rebuilt without them: a failed
 /// body falls back to the default body, and a failed wearable leaves its category to the
 /// body's default, so a broken file never leaves the avatar missing or with parts hidden.
@@ -815,6 +798,10 @@ fn abandon_build(
     wearables: Vec<WearableUrn>,
 ) {
     commands.entity(build).try_despawn();
+    commands.send_event(AvatarLoadReport::now(
+        avatar,
+        AvatarLoadStage::Retry { build },
+    ));
     record_avatar_failures(commands, avatar, body, wearables);
 }
 
@@ -867,12 +854,14 @@ fn retag_avatars_on_style_change(
     mut prev: Local<Option<bool>>,
     avatars: Query<Entity, With<AvatarSelection>>,
     mut commands: Commands,
+    mut reports: EventWriter<AvatarLoadReport>,
 ) {
     let cur = config.graphics.avatar_outline;
     if *prev != Some(cur) {
         if prev.is_some() {
             for entity in &avatars {
                 commands.entity(entity).try_insert(RetryRenderAvatar);
+                reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
             }
         }
         *prev = Some(cur);
@@ -892,8 +881,6 @@ fn update_render_avatar(
             Option<&PreviousAvatar>,
             Option<&PartitionedDownloads>,
             Option<&AvatarLoadFailures>,
-            Option<&AvatarResolutionStart>,
-            Has<PrimaryUser>,
         ),
         Or<(Changed<AvatarSelection>, With<RetryRenderAvatar>)>,
     >,
@@ -909,9 +896,7 @@ fn update_render_avatar(
     for entity in removed_selections.read() {
         // the outfit's hashes leave the request-slot queue with the component
         commands.entity(entity).try_remove::<PartitionedDownloads>();
-        commands
-            .entity(entity)
-            .try_remove::<AvatarResolutionStart>();
+        reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Cancelled));
         if let Ok((children, attach_points)) = children.get(entity) {
             if let Some(attach_points) = attach_points {
                 commands
@@ -936,22 +921,13 @@ fn update_render_avatar(
         maybe_prev,
         maybe_downloads,
         maybe_failures,
-        resolution_start,
-        local_player,
     ) in &query
     {
         commands.entity(entity).try_remove::<RetryRenderAvatar>();
 
-        let resolution_start = local_player.then(|| match resolution_start {
-            Some(start) if !selection.is_changed() => start.0,
-            _ => {
-                let now = Instant::now();
-                commands
-                    .entity(entity)
-                    .try_insert(AvatarResolutionStart(now));
-                now
-            }
-        });
+        if selection.is_changed() {
+            reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
+        }
 
         debug!("updating render avatar");
 
@@ -960,14 +936,12 @@ fn update_render_avatar(
         let Some(body_urn) = AvatarLoadFailures::body(maybe_failures, requested_body.clone())
         else {
             warn!("no body to build {requested_body} with: it and the default body failed");
-            commands
-                .entity(entity)
-                .try_remove::<AvatarResolutionStart>();
-            reports.write(AvatarLoadReport {
-                owner: entity,
-                body_shape: requested_body.as_str().to_owned(),
-                state: LoadingState::FinishedWithError,
-            });
+            reports.write(AvatarLoadReport::now(
+                entity,
+                AvatarLoadStage::Failed {
+                    body_shape: requested_body.as_str().to_owned(),
+                },
+            ));
             continue;
         };
         if body_urn != requested_body {
@@ -1283,9 +1257,7 @@ fn update_render_avatar(
                 } else {
                     debug!("avatar definition unchanged");
                 }
-                commands
-                    .entity(entity)
-                    .try_remove::<AvatarResolutionStart>();
+                reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Unchanged));
                 continue;
             }
         }
@@ -1300,31 +1272,24 @@ fn update_render_avatar(
             commands.entity(entity).try_remove::<NametagHeadOffset>();
         }
 
-        reports.write(AvatarLoadReport {
-            owner: entity,
-            body_shape: body_urn.as_str().to_owned(),
-            state: LoadingState::Loading,
-        });
-        let mut owner = commands.entity(entity);
-        if resolution_start.is_some() {
-            owner.try_remove::<AvatarResolutionStart>();
-        }
-        owner.try_with_children(|commands| {
-            let mut avatar = commands.spawn((
-                Transform::from_rotation(Quat::from_rotation_y(PI)),
-                Visibility::default(),
-                definition,
-                UsedWearables(urns),
-            ));
-            if let Some(resolution_start) = resolution_start {
-                let assembly_started = Instant::now();
-                avatar.insert(AvatarAssemblyTiming {
+        commands.entity(entity).try_with_children(|children| {
+            let build = children
+                .spawn((
+                    Transform::from_rotation(Quat::from_rotation_y(PI)),
+                    Visibility::default(),
+                    definition,
+                    UsedWearables(urns),
+                ))
+                .id();
+            reports.write(AvatarLoadReport::now(
+                entity,
+                AvatarLoadStage::Loading {
+                    build,
+                    body_shape: body_urn.as_str().to_owned(),
                     wearables_count: initial_count,
                     visible_wearables_count,
-                    wearables_resolved: assembly_started.duration_since(resolution_start),
-                    assembly_started,
-                });
-            }
+                },
+            ));
         });
 
         // remove existing children
@@ -1385,6 +1350,21 @@ fn face_images<'a>(
 /// paths. A capture reads it to tell a complete avatar.
 #[derive(Component, Debug)]
 pub struct AvatarFailedFaceImages(pub Vec<String>);
+
+/// Whether a model's textures (its glTF's dependencies) are still loading. The asset server
+/// reports a model failed at its first failed texture, so that one releases the build while the
+/// model's other textures may still be loading.
+fn models_textures_loading<'a>(
+    models: impl IntoIterator<Item = &'a WearableModel>,
+    load_state: impl Fn(&Handle<Gltf>) -> Option<bevy::asset::RecursiveDependencyLoadState>,
+) -> bool {
+    models.into_iter().any(|model| {
+        matches!(
+            load_state(&model.gltf),
+            Some(bevy::asset::RecursiveDependencyLoadState::Loading)
+        )
+    })
+}
 
 #[derive(Component)]
 pub struct AvatarLoaded {
@@ -1491,30 +1471,28 @@ fn spawn_scenes(
     for (ent, def, parent) in query.iter() {
         let def = &def.render;
         let body_urn = || WearableUrn::new(&def.body_shape).ok();
-        let any_loading = def
-            .body
-            .model
-            .iter()
-            .chain(
+        let models = || {
+            def.body.model.iter().chain(
                 def.wearables
                     .iter()
                     .flat_map(|(_, wearable)| wearable.model.as_ref()),
             )
-            .any(|model| {
-                let h_model = &model.gltf;
-                match asset_server.get_load_state(h_model) {
-                    Some(bevy::asset::LoadState::Loading) => true,
-                    // a model whose `glb` variant failed loads again from its original: wait
-                    // for it rather than build the avatar without that piece
-                    Some(bevy::asset::LoadState::Failed(_)) => ipfs
-                        .as_ref()
-                        .zip(h_model.path())
-                        .is_some_and(|(ipfs, path)| {
-                            ipfs.bevy_variant_model_reload_pending(path.path())
-                        }),
-                    _ => false,
-                }
-            });
+        };
+        let any_loading = models().any(|model| {
+            let h_model = &model.gltf;
+            match asset_server.get_load_state(h_model) {
+                Some(bevy::asset::LoadState::Loading) => true,
+                // a model whose `glb` variant failed loads again from its original: wait
+                // for it rather than build the avatar without that piece
+                Some(bevy::asset::LoadState::Failed(_)) => ipfs
+                    .as_ref()
+                    .zip(h_model.path())
+                    .is_some_and(|(ipfs, path)| {
+                        ipfs.bevy_variant_model_reload_pending(path.path())
+                    }),
+                _ => false,
+            }
+        });
 
         // the face's textures and masks too: the avatar on show stays until this one can draw its
         // eyes, eyebrows and mouth, instead of showing a bare face while they load
@@ -1523,7 +1501,13 @@ fn spawn_scenes(
             |image| asset_server.get_load_state(image),
         );
 
-        if any_loading || face.loading {
+        // a mesh is not drawn until its material's images load: a build before then shows the
+        // avatar in parts
+        let textures_loading = models_textures_loading(models(), |gltf| {
+            asset_server.get_recursive_dependency_load_state(gltf)
+        });
+
+        if any_loading || face.loading || textures_loading {
             continue;
         }
 
@@ -1700,7 +1684,6 @@ fn process_avatar(
             &AvatarDefinition,
             &AvatarLoaded,
             &ChildOf,
-            Option<&AvatarAssemblyTiming>,
         ),
         Without<AvatarProcessed>,
     >,
@@ -1730,15 +1713,7 @@ fn process_avatar(
     ),
     mut emote_loader: CollectibleManager<Emote>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
-    (
-        name_and_parent,
-        local_transforms,
-        previous_avatar,
-        previous_animator,
-        local_player,
-        mut reports,
-        mut analytics,
-    ): (
+    (name_and_parent, local_transforms, previous_avatar, previous_animator, mut reports): (
         Query<(&Name, &ChildOf)>,
         Query<(&Transform, &ChildOf)>,
         Query<&PreviousAvatar>,
@@ -1751,14 +1726,12 @@ fn process_avatar(
                 With<AnimationTransitions>,
             ),
         >,
-        Query<(), With<PrimaryUser>>,
         EventWriter<AvatarLoadReport>,
-        Option<ResMut<Events<common::runtime_analytics::RuntimeAnalytics>>>,
     ),
 ) {
     let started = bevy::platform::time::Instant::now();
     let mut processed = 0;
-    for (avatar_ent, root_gt, def, loaded_avatar, root_player_entity, timing) in query.iter() {
+    for (avatar_ent, root_gt, def, loaded_avatar, root_player_entity) in query.iter() {
         let (def, emote) = (&def.render, &def.emote);
         let not_loaded = !scene_spawner.instance_is_really_ready(loaded_avatar.body_instance)
             || loaded_avatar
@@ -2381,25 +2354,13 @@ fn process_avatar(
                 .remove::<PreviousAvatar>();
         }
 
-        // Assembly finishes later, so confirm the current owner is still the primary player.
-        let local_timing = timing.filter(|_| local_player.contains(root_player_entity.parent()));
-        if let (Some(analytics), Some(timing)) = (analytics.as_deref_mut(), local_timing) {
-            analytics.send(
-                common::runtime_analytics::RuntimeAnalytics::AvatarResolved {
-                    wearables_count: timing.wearables_count,
-                    visible_wearables_count: timing.visible_wearables_count,
-                    wearables_resolved: timing.wearables_resolved,
-                    instantiated: timing.assembly_started.elapsed(),
-                },
-            );
-        }
-
-        // announce state
-        reports.write(AvatarLoadReport {
-            owner: root_player_entity.parent(),
-            body_shape: def.body_shape.clone(),
-            state: LoadingState::Finished,
-        });
+        reports.write(AvatarLoadReport::now(
+            root_player_entity.parent(),
+            AvatarLoadStage::Finished {
+                build: avatar_ent,
+                body_shape: def.body_shape.clone(),
+            },
+        ));
     }
     *run = processing_timing::AvatarProcessingRun {
         spent: started.elapsed(),

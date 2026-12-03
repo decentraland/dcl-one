@@ -1,5 +1,5 @@
 use bevy::ecs::system::RunSystemOnce;
-use common::structs::ServerConfiguration;
+use common::{runtime_analytics::LoadingEvent, structs::ServerConfiguration};
 use comms::SetCurrentScene;
 
 use super::*;
@@ -29,6 +29,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<LiveScenes>();
     world.init_resource::<RequiredScenes>();
     world.init_resource::<Events<LoadSceneEvent>>();
+    world.init_resource::<Events<RuntimeAnalytics>>();
     world.init_resource::<CurrentImposterScene>();
     world.init_resource::<PreviewMode>();
     world.init_resource::<CurrentSceneLoading>();
@@ -404,6 +405,7 @@ fn a_smart_wearable_loads_from_its_content_file_while_the_current_scene_loads() 
                 name: "wearable".to_owned(),
                 location: location.clone(),
             },
+            realm_name: None,
         },
     );
 
@@ -1083,7 +1085,8 @@ fn realm_app_taking_changes() -> (App, Entity) {
     use ipfs::{world_access::WorldCommsSecret, ChangeRealmEvent, IpfsResource, ServerAbout};
 
     let (mut app, player) = realm_app(RealmInitialLocation::None);
-    app.add_event::<ChangeRealmEvent>()
+    app.add_event::<LoadingEvent>()
+        .add_event::<ChangeRealmEvent>()
         .add_event::<PrintConsoleLine>()
         .init_resource::<WorldCommsSecret>()
         .add_systems(Update, ipfs::change_realm);
@@ -1695,4 +1698,38 @@ fn the_scene_list_does_not_overwrite_a_parcel_resolved_before_it() {
     assert_eq!(pointer(&app, IVec2::ZERO), Some(newer.clone()));
     assert_eq!(pointer(&app, IVec2::new(0, 1)), Some(newer));
     assert_eq!(pointer(&app, IVec2::X), Some(PointerResult::Nothing));
+}
+
+#[test]
+fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
+    let source = |pid: &str, super_user: bool, realm: Option<&str>| PortableSource {
+        realm_name: realm.map(str::to_owned),
+        ..PortableSource::new(pid.to_owned(), None, None, super_user)
+    };
+    let root = |source: &PortableSource| storage_root(Some(source), || unreachable!());
+
+    let bridge = root(&source("urn:one", true, Some("BevyExplorerUI")));
+    assert_eq!(bridge, "system-scene.BevyExplorerUI");
+    assert_eq!(
+        bridge,
+        root(&source("urn:two", true, Some("BevyExplorerUI")))
+    );
+    assert_eq!(
+        root(&source("urn:one", true, Some("tortilla.dcl.eth"))),
+        "system-scene.tortilla.dcl.eth"
+    );
+    assert_eq!(
+        root(&source("urn:one", true, Some("ui/next"))),
+        "system-scene.ui%2Fnext"
+    );
+    assert_eq!(root(&source("urn:one", true, None)), "urn:one");
+    assert_eq!(root(&source("urn:one", true, Some(""))), "urn:one");
+    assert_eq!(
+        root(&source("urn:one", false, Some("BevyExplorerUI"))),
+        "urn:one"
+    );
+    assert_eq!(
+        storage_root(None, || "https://realm/about:1:2".to_owned()),
+        "https://realm/about:1:2"
+    );
 }

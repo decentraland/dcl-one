@@ -2,6 +2,8 @@
 
 [Unity parity event map, consumer contracts and intentional differences](parity.md)
 
+[How to investigate duplicate analytics events](duplicate-investigation.md)
+
 The explorer's Segment events, one sender: the engine. Its own events (Performance Metrics,
 Explorer Error, Explorer Scene Load Times, Explorer Move To Parcel, system_info_report, Chat
 Message Sent, First Move In World, time_spent_in_world, Feature Flags Resolved, Settings
@@ -11,7 +13,7 @@ through the `/track` console command (`page_events.rs`: a base64 JSON array of
 Decentraland's Segment domain (`api.e.decentraland.org`) because browser ad blockers and DNS
 filters can block the default Segment host.
 
-Every event carries the common fields (`dcl_eth_address`, `dcl_is_guest`, `realm`, `position`,
+Ordinary events carry the common fields (`dcl_eth_address`, `dcl_is_guest`, `realm`, `position`,
 `dcl_renderer_type`, `session_id`, `renderer_version`, `environment`, `is_local_scene`) as they
 were when it was queued (a sign-out puts the wallet back to `unauthenticated`), and a `messageId`
 minted then (by the page for its own events, so a `/track` batch it has to send again keeps
@@ -110,20 +112,26 @@ Two events answer the funnel's in-world questions (`in_world.rs`):
 
 ## Runtime and settings events
 
+Runtime producers publish typed observations. They may measure elapsed time and counts that only
+the operation can observe. The analytics crate owns sampling, deduplication, setting diffs,
+privacy filters and Segment event construction.
+
+The module that owns an action emits its typed domain event. Record start or finish there when only that module can observe it. The analytics crate owns the decision to sample, deduplicate, filter private fields, compare successive values, and construct a Segment event. Register shared Bevy events in plugins that use them so a standalone producer can run without the analytics plugin.
+
 | Event | Producer and measurement |
 | --- | --- |
 | `system_info_report` | Once at client startup. Native can report OS version, available processor count, CPU brand, adapter and total system memory (MiB). Web reports the platform and renderer backend when supplied. Unavailable device and memory readings are omitted. |
 | `initial_loading` | The runtime's `started`, `feature_flags_resolved` and first terminal `world_entry` milestones. World entry has `result` of `success` or `failure`. |
 | `loading_error` | One delivery per terminal scene landing failure or a current realm change that fails while loading destination or admission data. Access-list refusals, password cancellation, platform bans and superseded requests do not emit it. `type` identifies startup or teleportation. `message` is a bounded reason. |
 | `teleport_operation_duration` | Wall-clock seconds from the first permitted teleport or active realm request in an uninterrupted landing through final player placement. Overlapping requests preserve the original source parcel and start time. `source` and `destination` are parcel strings. Initial spawns and instant script movement have no travel measurement. |
-| `Explorer Scene Load Times` | Seconds after each content-addressed scene spawns until its last startup tick, halt with an error, or failed load. Inspected and intentionally frozen scenes may end without a timing. |
+| `Explorer Scene Load Times` | Seconds after each nonportable content-addressed scene spawns until its last startup tick, halt with an error, or failed load. Inspected and intentionally frozen scenes may end without a timing. Analytics rejects identifiers that are not shaped like content hashes. |
 | `scene_entities_retrieved` | Summary of completed parcel-pointer requests by request outcome (`success`). `count` is the total requested pointers and `failed_count` is the total without usable scene metadata, including empty parcels. Full scene lists and explicit URN loads have separate diagnostic paths. |
 | `avatar_attachment_retrieved` | Summary of completed wearable and emote pointer requests by request outcome (`success`). Counts refer to requested and unresolved server pointers. Cached resolutions make no request. |
 | `profile_retrieved`, `profile_retrieval_failed` | Completed Catalyst profile resolution for the Explorer's current wallet only, with `tier` and elapsed `duration` in milliseconds. Errors initiating a transparent compact-to-full fallback are excluded from the compact outcomes. The target address is omitted. |
 | `avatar_resolved` | Successful assembly of the local player's in-world avatar, including outfit rebuilds. Counts include resolved default and equipped wearable categories before and after hides. The wearable resolution, instantiation and total wall times are in milliseconds. |
-| `feature_flags` | `featureFlags` is the enabled runtime flag list, with active variants where available. `Feature Flags Resolved` continues to provide replay overrides and provenance. |
+| `Feature Flags Resolved` | Once per resolved session. The replay string carries the enabled flags and variants. The same receipt carries the rollout source and launch overrides. |
 | `chat-bubbles-visibility-changed` | The saved engine value changed to `all`, `nearby` or `none`. The start value generates no change event. |
-| `quality_settings_report` | The HUD's received engine settings identify the applied graphics preset and comparable saved properties. Reported on the first snapshot and again when a reported value changes. |
+| `quality_settings_report` | The engine reports the saved, typed graphics values at startup and when a change to those fields settles for five seconds. Resolution scale is a ratio. Unlimited FPS and unavailable platform controls are omitted. The preset name is a HUD classification across graphics and scene-loading controls and is absent from the saved graphics configuration. |
 | `media_stream_opened` | The first ready, playing or paused state for each SDK media kind and source category in a loaded scene. Recreating player entities and retrying an open cannot increase that scene's sample count. Only the kind and category are included. LiveKit tracks have a separate path. |
 
 Use the system scene's analytics event stream to observe engine queued measurements, and the
@@ -143,15 +151,15 @@ weight duration when combining raw Bevy rows. Counting rows or averaging them eq
 from Unity's per-request measurements. The warehouse endpoint model does not expose
 `batch_count`; use the raw Bevy properties for these calculations.
 
-The interactive Explorer's metrics plugin installs the runtime event resource. Shared systems
-also run in standalone renderers and tests where that resource is absent.
+Each producer plugin registers the typed Bevy events it writes. Bevy registers each event type
+once, so the same producers can run in standalone renderers and tests. The interactive
+Explorer installs the analytics consumers.
 
 The app's own startup milestones do not enumerate engine plugins or synthesize desktop hardware
 requirements. Preview conversion and synthetic loading benchmarks have their own diagnostics. The
 lobby has lifecycle events, with no persistent enable-toggle event. The standard crash paths keep
-the `Explorer Error` event. Settings reports carry the available saved values and the HUD preset
-that matches them. Platform overrides, unsupported graphics features and custom baselines are
-absent from that report.
+the `Explorer Error` event. Graphics reporting uses the saved engine values. The HUD derives its preset
+from several controls, including scene-loading settings, so the engine omits the preset name.
 
 For a wire capture, use the same test realm and scene on native and web, and include accepted
 terms, a realm switch, a failed landing, a completed 15 s performance window and an SDK source

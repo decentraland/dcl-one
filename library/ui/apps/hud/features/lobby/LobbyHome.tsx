@@ -306,7 +306,6 @@ export function LobbyHome({
   )
 
   const openSection = (section: ExploreSection): void => {
-    if (section === 'places' || section === 'events') lobbyAnalytics.sectionOpened(section)
     moveOn()
     openExploreSection(section)
   }

@@ -13,13 +13,14 @@
 // watchGroup: its receipt, or the server's record of its credit) until it settles, across dialogs and
 // reloads. Buying an item again while one of it is unresolved shows that one instead.
 
-import { fetchProfile, profileFaceUrl } from '@ui/data/catalyst/profile'
+import { NO_REVIEW } from '@shop/model/review'
+import { fetchProfile, profileFaceUrl } from '@web-core/catalyst/profile'
 import type { Eip1193Provider } from '@ui/data/auth/wallet'
 import { createShopClient, type ShopClient } from '@shop/api/shop'
-import { purchaseOfferSource } from '@ui/shop/api/offers'
+import { purchaseOfferSource, type OfferSource } from '@shop/checkout/offer-source'
 import { type ShopSigner } from '@shop/api/signer'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
-import type { CartAddInput, CartStore } from '@ui/shop/cart/store'
+import type { CartAddInput, CartStore } from '@shop/cart/store'
 import { shopChainReader, type ChainReader } from '@ui/shop/checkout/chain/rpc'
 import { liveResolvers, reviewCart, type SettlementResolvers } from '@ui/shop/checkout/purchase/cart'
 import type { Hex } from 'viem'
@@ -29,11 +30,10 @@ import { buildAcceptCalldata, buildAcceptWithCouponCalldata, buildStoreBuyCallda
 import { purchaseTargetFor } from '@ui/shop/checkout/purchase/cart'
 import { claimSplitHold, clearSettledSplitHold, clearSplitHold, creditExpiredOnChain, findCreditRecord, findCreditRecords, readAccountSplitHolds, readSplitHoldRecord, splitCreditOverOnChain, splitHoldLine, splitInFlightMessage, splitsInFlight, splitToName, writeSplitHold, type SplitHold, type SplitHoldClearing } from '@ui/shop/checkout/purchase/splitHold'
 import { AuthorizationPendingError, ensureAuthorization, exactAllowanceReady, exactGrantLock, ExactGrantUnavailableError, getManaSpendingAuthorization, GrantCancelledError, GrantNotInEffectError, GrantNotRecordedError, GrantUncheckedError } from '@ui/shop/checkout/lib/authorizations'
-import { pageLocks, webLock as lockIfFree } from '@ui/shop/checkout/lib/web-lock'
+import { pageLocks, webLock as lockIfFree } from '@web-core/web-lock'
 import type { RailContext } from '@ui/shop/checkout/purchase/rail'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { getUsdBalance, type PurchaseRecord, type UsdBalance } from '@shop/credits/credits'
-import type { OfferSource } from '@ui/shop/detail/offers'
 import { fetchShopItems } from '@shop/discovery/api'
 import { isResale } from '@shop/market/access-rule'
 import { ethereumChainId, settlementChainId } from '@ui/shop/checkout/chain/config'
@@ -45,10 +45,10 @@ import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags, readRemoteFlags, remoteFlag } from '@ui/shop/discovery/lib/remoteFlags'
 import { parseEvmAddress } from '@shop/model/address'
 import { chainLabel, type ChainId } from '@shop/model/chain'
-import { friendlyError, isRejection } from '@ui/shop/checkout/lib/errors'
+import { friendlyError, isRejection } from '@shop/checkout/lib/errors'
 import { readManaBalanceWei } from '@ui/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
-import { requestChainSwitch } from '@ui/shop/wallet/chain'
+import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
 import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
@@ -630,6 +630,8 @@ type PartOutcome =
 
 const NOT_BOUGHT = "This purchase didn't go through. Nothing was bought."
 const NO_TAB_LOCK = "This browser can't keep the purchase to this tab, so it can't run here. You can still buy it on the website."
+/** A credit asked for whose answer was never read (GroupResult `authUnknown`): nothing went, and the Credits may be held a while. */
+const AUTH_UNKNOWN = "We couldn't confirm whether Credits were reserved for this purchase. Nothing was sent or bought; if Credits were reserved, they come back on their own."
 /** How a checkout says one of its transactions ended. */
 const NEVER_WENT = 'one of its transactions never went out.'
 const PART_FAILED = 'one of its transactions didn’t go through.'
@@ -1045,7 +1047,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   // ---- Following a purchase that was handed off -------------------------------------------------
 
   const watchDeps = (op: Operation, store: CartStore): CheckoutDeps => ({
-    ctx: { buyer: op.buyer!, provider: NO_WALLET, reader: svc.reader(), client: client(op.buyer), walletKind: null, ...svc.rail() },
+    // Following starts nothing: a token that is never live (`@shop/model/review`).
+    ctx: { buyer: op.buyer!, provider: NO_WALLET, reader: svc.reader(), client: client(op.buyer), walletKind: null, ...svc.rail(), review: NO_REVIEW },
     store,
     guard: createSpendGuard()
   })
@@ -2188,9 +2191,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
             // Read after the wallet signs and before anything is recorded or sent (or sent again), under the approval's
             // lock: a CANCEL meanwhile leaves no grant, and neither does a split of this item held by another purchase or
             // another item's split that may still spend the allowance (an exact approve would take its MANA from under it).
-            live: () => {
-              heldBack = elsewhere()
-              return heldBack === null && approving && !answered && slot.holds(op) && current()
+            review: {
+              live: () => {
+                heldBack = elsewhere()
+                return heldBack === null && approving && !answered && slot.holds(op) && current()
+              }
             },
             relayerUrl: rail.relayerUrl,
             fetchImpl: gated
@@ -2300,7 +2305,9 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       unmirror = store.subscribe(mirror)
       result = await svc.run(
         {
-          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, wallet, quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay },
+          // The buyer's confirmation still stands while the sign-in, the wallet and the quote it was given on do
+          // (`current`): every credit, approval and sale of the run reads it right before starting (`@shop/model/review`).
+          ctx: { buyer: quote.buyer, provider: svc.guard(prompting(op, wallet, quote.kind), intent), reader: svc.reader(), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, review: { live: current } },
           store,
           guard: createSpendGuard(),
           // A group paid by its credits: what its execution must carry to count as this part, kept before it is signed.
@@ -2455,6 +2462,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       }
       case 'skipped':
         return refused("This purchase couldn't run. Nothing was charged.", 'the rest of it couldn’t run.', 'cancelled')
+      case 'authUnknown':
+        // Only a group run with an operationId ends so, and none of these is yet. Nothing was signed or sent for it, and a
+        // credit may have been reserved: the rest doesn't start, and nothing claims the Credits were or weren't held.
+        return refused(AUTH_UNKNOWN, 'whether Credits were reserved for one of its transactions couldn’t be confirmed, so the rest wasn’t sent.', null)
     }
   }
 

@@ -8,7 +8,7 @@
 import type { Eip1193Provider } from '@ui/data/auth/wallet'
 import type { ShopClient } from '@shop/api/shop'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
-import type { CartStore } from '@ui/shop/cart/store'
+import type { CartStore } from '@shop/cart/store'
 import type { ChainReader } from '@ui/shop/checkout/chain/rpc'
 import { reviewCart, type ResolvedLine } from '@ui/shop/checkout/purchase/cart'
 import type { ApprovalRequest, GroupResult } from '@ui/shop/checkout/purchase/executor'
@@ -16,7 +16,7 @@ import type { RailContext } from '@ui/shop/checkout/purchase/rail'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { gaslessEnabled, settlementChainId } from '@ui/shop/checkout/chain/config'
 import { chainLabel } from '@shop/model/chain'
-import { friendlyError, isRejection } from '@ui/shop/checkout/lib/errors'
+import { friendlyError, isRejection } from '@shop/checkout/lib/errors'
 import { setAuthorization } from '@ui/shop/checkout/lib/authorizations'
 import type { ManaWei, UsdCents } from '@shop/model/money'
 import type { CartLine, PurchaseOffer } from '@shop/model/purchase'
@@ -567,7 +567,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     const relay = attempt.relay(rail.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a)))
     // Only through the relay: a sale whose answer is lost can then be retried at its nonce and land once.
     // Each read bounded too: a receipt read that stalls gives way, and the rails' own wait ends on its deadline.
-    const ctx: RailContext = { buyer: quote.buyer, provider, reader: boundedReader(svc.reader(), timeouts.readMs), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, relayOnly: true }
+    // The purchase's review token (`@shop/model/review`) is its attempt: open until the buyer cancels it, and never again.
+    const ctx: RailContext = { buyer: quote.buyer, provider, reader: boundedReader(svc.reader(), timeouts.readMs), client: quote.client, walletKind: quote.kind, ...rail, fetchImpl: relay, relayOnly: true, review: { live: () => attempt.open() } }
     let unmirror = (): void => {}
     let result: GroupResult
     try {
@@ -619,7 +620,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       void check(op as Operation & { buyer: string }, store).catch(() => false)
       return { kind: 'went', confirmed: result.status === 'confirmed' }
     }
-    const message = result.status === 'skipped' ? "This purchase couldn't run. No MANA was spent." : result.failure.message
+    // A MANA group asks for no credit, so it never ends `authUnknown`: whatever isn't a failure here didn't run.
+    const message = result.status === 'failed' ? result.failure.message : "This purchase couldn't run. No MANA was spent."
     // Shown as pending at its dispatch, then the relay's late answer proved nothing went (a marked refusal): it ends
     // unbought, on the dialog still up for it, or quietly when that was closed (its item is free again).
     if (op.state === 'pending' && !slot.holds(op)) {
@@ -723,7 +725,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         attempt.retry()
         if (attempt.handOff({ rail: 'relay', nonce, data: record.data })) {
           const send = attempt.relay(rail.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a)))
-          attempt.answered(await relaySignedMetaTransaction({ from: buyer, to: venue.address, data: signed, relayerUrl: rail.relayerUrl, fetchImpl: send }))
+          attempt.answered(await relaySignedMetaTransaction({ from: buyer, to: venue.address, data: signed, relayerUrl: rail.relayerUrl, fetchImpl: send, review: { live: () => attempt.open() && sameBuyer() } }))
         }
       }
     } catch (e) {
@@ -807,7 +809,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
         draw()
         try {
           await attempt.authorize(() =>
-            setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl })
+            setAuthorization({ auth: request.auth, active: true, provider: ctx.provider, account: ctx.buyer, walletKind: ctx.walletKind, reader: ctx.reader, relayerUrl: ctx.relayerUrl, fetchImpl: ctx.fetchImpl, review: ctx.review })
           )
         } catch (e) {
           if (answered) return

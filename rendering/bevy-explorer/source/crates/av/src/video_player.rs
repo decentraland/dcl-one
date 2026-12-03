@@ -9,7 +9,7 @@ use bevy::{
 };
 use common::{
     debug_panic,
-    runtime_analytics::{MediaSourceType, RuntimeAnalytics},
+    runtime_analytics::{MediaSourceType, PublishMediaState, RuntimeAnalytics},
     structs::{AudioSettings, MonotonicTimestamp, PrimaryUser},
     util::ReportErr,
 };
@@ -36,13 +36,13 @@ pub struct VideoPlayerPlugin;
 
 impl Plugin for VideoPlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.register_required_components::<RendererSceneContext, SceneMediaOpenSamples>();
+        app.add_event::<RuntimeAnalytics>();
         app.add_systems(Update, play_videos.before(update_materials));
         app.add_systems(
             Update,
             (
-                publish_av_player_state::<AudioStream>,
-                publish_av_player_state::<VideoPlayer>,
+                publish_av_player_state::<AudioStream>.in_set(PublishMediaState),
+                publish_av_player_state::<VideoPlayer>.in_set(PublishMediaState),
                 publish_stream_state,
             ),
         );
@@ -383,7 +383,6 @@ fn play_videos(
             sent_event: _,
             sent_volume: _,
             sent_state: _,
-            reported_open: _,
             #[cfg(feature = "html")]
                 retry: _,
             _phantom,
@@ -453,37 +452,20 @@ fn play_videos(
 
 const EVENT_REPORT_FREQUENCY: f64 = 1.0;
 
-/// One sample per source category for audio and for video in this loaded scene.
-#[derive(Component, Default)]
-struct SceneMediaOpenSamples([[bool; 4]; 2]);
-
-impl SceneMediaOpenSamples {
-    fn record(&mut self, video: bool, source: MediaSourceType) -> bool {
-        let category = match source {
-            MediaSourceType::Http => 0,
-            MediaSourceType::Https => 1,
-            MediaSourceType::SceneContent => 2,
-            MediaSourceType::Other => 3,
-        };
-        !std::mem::replace(&mut self.0[usize::from(video)][category], true)
-    }
-}
-
 fn newly_opened_source(
-    reported_open: &mut bool,
-    state: VideoState,
+    previous: VideoState,
+    current: VideoState,
     source: &str,
 ) -> Option<MediaSourceType> {
-    if *reported_open
-        || source.is_empty()
-        || !matches!(
+    let open = |state| {
+        matches!(
             state,
             VideoState::VsReady | VideoState::VsPlaying | VideoState::VsPaused
         )
-    {
+    };
+    if open(previous) || !open(current) || source.is_empty() {
         return None;
     }
-    *reported_open = true;
     Some(match reqwest::Url::parse(source) {
         Ok(url) if url.scheme() == "https" => MediaSourceType::Https,
         Ok(url) if url.scheme() == "http" => MediaSourceType::Http,
@@ -495,11 +477,11 @@ fn newly_opened_source(
 
 fn publish_av_player_state<T: AVPlayer>(
     mut q: Query<(&mut AVSinks<T>, &T::Source, &ContainerEntity)>,
-    mut scenes: Query<(&mut RendererSceneContext, &mut SceneMediaOpenSamples)>,
+    mut scenes: Query<&mut RendererSceneContext>,
     time: Res<Time>,
     audio_timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
     video_timestamp: Res<MonotonicTimestamp<PbVideoEvent>>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut opened: EventWriter<RuntimeAnalytics>,
 ) {
     for (mut video_player_sinks, source, container) in q.iter_mut() {
         let AVSinks {
@@ -512,26 +494,22 @@ fn publish_av_player_state<T: AVPlayer>(
             sent_event,
             sent_volume: _,
             sent_state,
-            reported_open,
             #[cfg(feature = "html")]
                 retry: _,
             _phantom,
         } = video_player_sinks.as_mut();
 
-        let Ok((mut context, mut samples)) = scenes.get_mut(container.root) else {
+        let Ok(mut context) = scenes.get_mut(container.root) else {
             continue;
         };
 
         let new_state = *state.borrow_and_update();
-        if let Some(analytics) = analytics.as_deref_mut() {
-            if let Some(source_type) = newly_opened_source(reported_open, new_state, source)
-                .filter(|&source_type| samples.record(T::HAS_VIDEO, source_type))
-            {
-                analytics.send(RuntimeAnalytics::MediaStreamOpened {
-                    video: T::HAS_VIDEO,
-                    source_type,
-                });
-            }
+        if let Some(source_type) = newly_opened_source(*sent_state, new_state, source) {
+            opened.write(RuntimeAnalytics::MediaStreamOpened {
+                scene: container.root,
+                video: T::HAS_VIDEO,
+                source_type,
+            });
         }
         if &new_state != sent_state
             || time.elapsed_secs_f64() >= *sent_event + EVENT_REPORT_FREQUENCY
@@ -594,35 +572,33 @@ mod snapshot_tests {
     use dcl_component::SceneEntityId;
 
     #[test]
-    fn a_source_is_measured_once_on_success_even_when_it_reopens() {
-        let mut reported = false;
+    fn only_a_transition_into_an_open_state_reports_the_source_category() {
         let source = "https://user:secret@example.net/stream?token=secret";
         assert_eq!(
-            newly_opened_source(&mut reported, VideoState::VsLoading, source),
+            newly_opened_source(VideoState::VsNone, VideoState::VsLoading, source),
             None
         );
         assert_eq!(
-            newly_opened_source(&mut reported, VideoState::VsError, source),
+            newly_opened_source(VideoState::VsLoading, VideoState::VsError, source),
             None
         );
         assert_eq!(
-            newly_opened_source(&mut reported, VideoState::VsReady, source),
+            newly_opened_source(VideoState::VsLoading, VideoState::VsReady, source),
             Some(MediaSourceType::Https)
         );
         assert_eq!(
-            newly_opened_source(&mut reported, VideoState::VsPlaying, source),
+            newly_opened_source(VideoState::VsReady, VideoState::VsPlaying, source),
             None
         );
-        let mut replacement = false;
         assert_eq!(
-            newly_opened_source(&mut replacement, VideoState::VsPaused, "media.ogg"),
+            newly_opened_source(VideoState::VsNone, VideoState::VsPaused, "media.ogg"),
             Some(MediaSourceType::SceneContent)
         );
     }
 
     #[cfg(feature = "ffmpeg")]
     #[test]
-    fn recreating_media_entities_cannot_repeat_a_scene_sample() {
+    fn source_replacement_reports_the_scene_root_and_source_category() {
         fn scene(world: &mut World) -> Entity {
             let root = world.spawn_empty().id();
             world.entity_mut(root).insert(RendererSceneContext::new(
@@ -668,7 +644,6 @@ mod snapshot_tests {
             .init_resource::<MonotonicTimestamp<PbAudioEvent>>()
             .init_resource::<MonotonicTimestamp<PbVideoEvent>>()
             .add_event::<RuntimeAnalytics>()
-            .register_required_components::<RendererSceneContext, SceneMediaOpenSamples>()
             .add_systems(
                 Update,
                 (
@@ -693,10 +668,14 @@ mod snapshot_tests {
                 .resource_mut::<Events<RuntimeAnalytics>>()
                 .drain()
                 .collect::<Vec<_>>(),
-            vec![RuntimeAnalytics::MediaStreamOpened {
-                video: true,
-                source_type: MediaSourceType::Https,
-            }]
+            vec![
+                RuntimeAnalytics::MediaStreamOpened {
+                    scene: root,
+                    video: true,
+                    source_type: MediaSourceType::Https,
+                };
+                2
+            ]
         );
 
         app.world_mut().despawn(first);
@@ -729,13 +708,18 @@ mod snapshot_tests {
             .resource_mut::<Events<RuntimeAnalytics>>()
             .drain()
             .collect();
-        assert_eq!(events.len(), 3);
-        for (video, source_type) in [
-            (false, MediaSourceType::Https),
-            (true, MediaSourceType::Https),
-            (true, MediaSourceType::SceneContent),
+        assert_eq!(events.len(), 5);
+        for (scene, video, source_type) in [
+            (root, true, MediaSourceType::Https),
+            (root, false, MediaSourceType::Https),
+            (second_scene, true, MediaSourceType::Https),
+            (root, true, MediaSourceType::SceneContent),
         ] {
-            assert!(events.contains(&RuntimeAnalytics::MediaStreamOpened { video, source_type }));
+            assert!(events.contains(&RuntimeAnalytics::MediaStreamOpened {
+                scene,
+                video,
+                source_type
+            }));
         }
     }
 
@@ -803,7 +787,6 @@ mod snapshot_tests {
                 state: state_receiver,
                 sent_event: 0.,
                 sent_state: VideoState::VsLoading,
-                reported_open: false,
                 sent_volume: None,
                 #[cfg(feature = "html")]
                 retry: tokio::sync::watch::channel(Default::default()).1,

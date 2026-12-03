@@ -7,18 +7,18 @@ import { Link } from "react-router";
 import { Button } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { useCreditsManaSplit } from "../../discovery/flags";
-import { pdpText } from "../copy";
+import { pdpText } from "@shop/detail/lib/copy";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Eligibility, PaymentMethod, Reason, Session } from "@shop/model/settlement";
 import { optionStateText, outageText, reasonText } from "@shop/payment/copy";
 import { presentPayment, type MixedPayment, type OptionState, type PaymentOptionView } from "@shop/payment/present";
-import { SHOP_BASE } from "../../routes";
+import { SHOP_BASE } from "@shop/route-aliases";
 import ManaGuidance, { type GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { CreditsAmount, ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
-import type { OffersStatus } from "../offers";
+import type { OffersStatus } from "@shop/checkout/offer-source";
 import "./paymentpanel.css";
 
 export type ListingPrice = {
@@ -51,6 +51,8 @@ export type PaymentPanelProps = {
   manaBalance?: ManaWei | null;
   inCart?: boolean;
   atStockCap?: boolean;
+  /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
+  canAdd?: boolean;
   stock?: { supply: number; max: number } | null;
   setupUrl?: string;
   revalidation?: GuidanceRevalidation | null;
@@ -116,6 +118,19 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         <div className="shop-pay__skeleton" />
         <div className="shop-pay__skeleton shop-pay__skeleton--cta" />
         <div className="shop-pay__skeleton shop-pay__skeleton--cta" />
+      </div>
+    );
+  }
+  // A read that failed says so, with its retry, even when nothing is known yet to price: it is no "Not for sale".
+  if (rows.length === 0 && quoteFailed) {
+    return (
+      <div className="shop-pay">
+        <div className="shop-pay__outage" role="status" data-testid="payment-outage">
+          <p>{status === "routeMissing" ? t("itemDetail.quoteRouteMissing") : t("itemDetail.quoteFailed")}</p>
+          <Button variant="secondary" size="sm" onClick={props.onRetry}>
+            {t("itemDetail.retryPrice")}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -279,7 +294,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           type="button"
           className="shop-pay__cart"
           onClick={() => props.onAddToCart(current.method === primary ? null : current.method)}
-          disabled={props.inCart || props.atStockCap}
+          disabled={props.inCart || props.atStockCap || props.canAdd === false}
           aria-label={props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart")}
           data-testid="cta-add-to-cart"
         >

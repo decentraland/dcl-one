@@ -2503,7 +2503,7 @@ pub struct PhotoMode;
 
 /// The player is let back into the world (`OutOfWorld` removed), and why: the parcel scene is
 /// ready (or there is none), or it never will be and they go in regardless.
-#[derive(Event, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedToWorld {
     SceneReady,
     /// the parcel scene hung past the not-responding timeout, errored or was unreachable
@@ -3133,6 +3133,9 @@ pub struct DmPrivacyOf {
 /// A scene's javascript, as loaded from its content
 #[derive(Asset, Debug, Clone, TypePath)]
 pub struct SceneJsFile(pub Arc<String>);
+
+/// Starts the `localStorage` root of a system scene (`scene_runner::initialize_scene::storage_root`).
+pub const SYSTEM_SCENE_STORAGE_PREFIX: &str = "system-scene.";
 
 /// A world password the HUD must ask for (see `ipfs::world_access`); answered with the password,
 /// or `None` when the player gives up. Dropped unanswered when the realm change no longer needs it.

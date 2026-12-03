@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod badges;
+mod commerce_wire;
 pub mod crash;
 pub mod data_definition;
 pub mod feature_flags;

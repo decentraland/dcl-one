@@ -48,6 +48,7 @@ impl<T: CollectibleType> Default for CollectiblesTypePlugin<T> {
 impl<T: CollectibleType> Plugin for CollectiblesTypePlugin<T> {
     fn build(&self, app: &mut App) {
         app.init_resource::<Collectibles<T>>()
+            .add_event::<RuntimeAnalytics>()
             .init_asset::<Collectible<T>>()
             .init_asset::<CollectibleData<T>>()
             .add_systems(Update, request_collectibles::<T>);
@@ -336,7 +337,7 @@ pub fn request_collectibles<T: CollectibleType>(
     mut collectibles: ResMut<Collectibles<T>>,
     mut active_task: Local<Option<(ActiveEntityTask, HashSet<CollectibleUrn<T>>, Instant, usize)>>,
     ipfas: IpfsAssetServer,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     if let Some((mut task, mut requested_entities, started, count)) = active_task.take() {
         match task.complete() {
@@ -387,18 +388,16 @@ pub fn request_collectibles<T: CollectibleType>(
                 }
 
                 // any urns left in the hashset were requested but not returned
-                if let Some(analytics) = analytics.as_deref_mut() {
-                    let failed_count = requested_entities
-                        .iter()
-                        .filter(|urn| urn.unknown_source_name().is_none())
-                        .count();
-                    analytics.send(RuntimeAnalytics::AvatarAttachmentRetrieved {
-                        count,
-                        failed_count,
-                        elapsed,
-                        success: true,
-                    });
-                }
+                let failed_count = requested_entities
+                    .iter()
+                    .filter(|urn| urn.unknown_source_name().is_none())
+                    .count();
+                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                    count,
+                    failed_count,
+                    elapsed,
+                    success: true,
+                });
                 for urn in &requested_entities {
                     debug!("missing {urn}");
                     collectibles
@@ -425,14 +424,12 @@ pub fn request_collectibles<T: CollectibleType>(
                 }
             }
             Some(Err(e)) => {
-                if let Some(analytics) = analytics.as_deref_mut() {
-                    analytics.send(RuntimeAnalytics::AvatarAttachmentRetrieved {
-                        count,
-                        failed_count: count,
-                        elapsed: started.elapsed(),
-                        success: false,
-                    });
-                }
+                analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
+                    count,
+                    failed_count: count,
+                    elapsed: started.elapsed(),
+                    success: false,
+                });
                 warn!("failed to resolve entities: {e}");
             }
             None => {

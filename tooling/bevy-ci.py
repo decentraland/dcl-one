@@ -59,8 +59,6 @@ INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-e
 HARNESS_WEB_READS = ('rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js',
                      'rendering/bevy-explorer/source/react-web/src/shell/localGuest.ts',
                      'library/explorer-core/lib/hudAutomation.ts')
-# The HUD and the analytics crate run independent receipt filters against the same vectors.
-COMMERCE_WIRE_FIXTURE = SOURCE + 'crates/analytics/tests/fixtures/commerce-wire.json'
 IMAGES_INPUTS = (
     'flake.*',
     'rendering/bevy-explorer/source/**',
@@ -380,8 +378,6 @@ def select(base, head):
             # which read them (the sender the benchmark runner's receiver must accept, the guest's
             # root-key name its reset page keeps, the HUD commands the web driver gives real input).
             affected = ('web', 'test')
-        elif path == COMMERCE_WIRE_FIXTURE:
-            affected = ('web', 'test')
         elif path in shared_paths and not path.startswith(SOURCE):
             # Shared library inputs are web-only; owned source keeps its existing lane rules.
             affected = ('web',)
@@ -393,6 +389,11 @@ def select(base, head):
                               'rendering/bevy-explorer/source/deploy/web/')):
             # These are runtime web assets, not inputs to Cargo's native tests
             # or headless engine. The web producer builds/tests the HUD and bridge.
+            affected = ('web',)
+        elif path.startswith(SOURCE + 'movement-scene/') or path == SOURCE + 'scripts/scene-export.mjs':
+            # The web app exports the movement scene beside the engine, which compiles none of it,
+            # with the script that exports the bridge scene; the scene's own checks are the
+            # "Movement scene" job.
             affected = ('web',)
         elif path.startswith('rendering/bevy-explorer/source/deploy/headless/'):
             # Launcher/package assembly cannot affect web or graphical/native tests.

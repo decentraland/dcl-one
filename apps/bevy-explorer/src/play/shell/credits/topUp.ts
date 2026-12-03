@@ -8,6 +8,7 @@
 // minute, then every 10 s for ten more. Closing the dialog stops nothing: an order paid after it was closed is
 // still granted by the node, and the app is still told, so its balance is read again.
 
+import type { ReviewToken } from '@shop/model/review'
 import { isShopApiError } from '@shop/api/client'
 import { createShopClient, type ShopClient } from '@shop/api/shop'
 import type { ShopSigner } from '@shop/api/signer'
@@ -27,7 +28,8 @@ import {
 import { bestEffortCommerceAnalytics, type ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
 import type { CreditsTopUpHandlers, CreditsTopUpView, TopUpPack } from '@hud/features/credits/topUpTypes'
 import { hostApiOptions } from '@ui/shop/api/host'
-import { createPackCheckout, fetchCreditPacks, pollCreditGrant, type CheckoutSession, type CreditPack, type OrderStatus } from '@ui/shop/credits/payments'
+import { fetchCreditPacks, type CreditPack } from '@shop/credits/packs'
+import { createPackCheckout, pollCreditGrant, type CheckoutSession, type OrderStatus } from '@ui/shop/credits/payments'
 import { loginSigner } from '../loginSigner'
 import { isSafeImageUrl } from '../safeDisplay'
 
@@ -59,7 +61,8 @@ export interface ShellTopUpServices {
   packs(client: ShopClient): Promise<CreditPack[]>
   /** The account's whole Credits. */
   balance(account: string, client: ShopClient): Promise<number>
-  checkout(packId: string, client: ShopClient): Promise<CheckoutSession>
+  /** `review`: the top-up still open (`@shop/model/review`), read before the order is created and once it is. */
+  checkout(packId: string, client: ShopClient, review: ReviewToken): Promise<CheckoutSession>
   poll(orderId: string, opts: { intervalMs: number; timeoutMs: number; onPaymentConfirmed: () => void }, client: ShopClient): Promise<OrderStatus>
   sleep(ms: number): Promise<void>
   now(): number
@@ -92,7 +95,7 @@ const LIVE: ShellTopUpServices = {
   client: (signer) => createShopClient(hostApiOptions({ signer })),
   packs: (client) => fetchCreditPacks(client),
   balance: async (account, client) => (await getUsdBalance(account, client)).credits,
-  checkout: (packId, client) => createPackCheckout(packId, client, 'client'),
+  checkout: (packId, client, review) => createPackCheckout(packId, review, client, 'client'),
   poll: (orderId, opts, client) => pollCreditGrant(orderId, opts, client),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now()
@@ -216,7 +219,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
       show(s, { step: 'creating', pack }, { onClose: () => close(s) })
       let order: CheckoutSession
       try {
-        order = await svc.checkout(pack.id, client(s.buyer))
+        order = await svc.checkout(pack.id, client(s.buyer), { live: () => live(s) })
       } catch (e) {
         console.warn('[credits] the payment could not start:', e)
         tab.close()
@@ -309,8 +312,7 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
         return
       default:
         report(s.buyer, 'Shop Buy Credits Failed', {
-          step: paymentConfirmed ? 'grant' : 'payment',
-          error_code: paymentConfirmed ? 'grant_failed' : 'payment_failed',
+          ...(paymentConfirmed ? { step: 'grant', error_code: 'grant_failed' } : { error_code: 'order_failed' }),
           pack_usd: pack.usd
         })
         failed(s, pack, { message: (status.status === 'failed' && status.error) || GRANT_FAILED, retry: true })

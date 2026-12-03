@@ -486,6 +486,7 @@ describe('lobby widgets', () => {
   })
 
   it('opens one section at a time from the top bar, and closes it', () => {
+    const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     render(lobbyWithPopups(session))
     const bar = within(screen.getByRole('navigation', { name: 'Lobby' }))
@@ -494,10 +495,12 @@ describe('lobby widgets', () => {
     expect(session.map.toggle).not.toHaveBeenCalled()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Close Map' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(1)
   })
 
   it('hands over to the full page when it opens under the modal', () => {

@@ -32,6 +32,7 @@ fn world() -> World {
     world.init_resource::<FirstRingTiming>();
     world.init_resource::<Arrivals>();
     world.init_resource::<RequiredScenes>();
+    world.init_resource::<Events<RuntimeAnalytics>>();
     // the lifecycle's last pass was around the player's parcel
     world.resource_mut::<RequiredScenes>().around = Some(IVec2::ZERO);
     let mut pointers = ScenePointers::default();
@@ -118,8 +119,7 @@ fn a_scene_is_logged_once_it_reaches_its_fifth_tick() {
 #[test]
 fn scene_load_analytics_reports_terminal_content_scenes_once() {
     let mut world = world();
-    world.init_resource::<Events<RuntimeAnalytics>>();
-    // URL-shaped preview IDs are useful in local logs and excluded from Segment.
+    // URL-shaped preview IDs can be observed here. Analytics validates them before delivery.
     scene(&mut world, "https://example.net/private", &[IVec2::X], 5);
     let ready_hash = "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let failed_hash = "bafkreibbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -150,9 +150,10 @@ fn scene_load_analytics_reports_terminal_content_scenes_once() {
     assert!(matches!(
         &events[..],
         [
+            RuntimeAnalytics::SceneLoadFinished { scene_hash: preview, success: true, .. },
             RuntimeAnalytics::SceneLoadFinished { scene_hash: failed, success: false, .. },
             RuntimeAnalytics::SceneLoadFinished { scene_hash: ready, success: true, .. }
-        ] if failed == failed_hash && ready == ready_hash
+        ] if preview == "https://example.net/private" && failed == failed_hash && ready == ready_hash
     ));
 }
 

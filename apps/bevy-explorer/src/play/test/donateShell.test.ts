@@ -1,25 +1,27 @@
 // The web shell's side of Donate (shell/donate/donation): who may tip, what the panel shows, and what a send's
 // outcome means. Reads, the relay and the chain are fakes here; the guard is the real one, so a send that reaches
 // the fake wallet is one the guard let through.
+import { reviewAttempt } from '@shop/model/review'
 import { describe, expect, it, vi } from 'vitest'
 
 // The relay POST the shell makes through its timed fetch: answered here, never sent.
 vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
 import { parseUnits } from 'viem'
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { MANA_TOKEN } from '@shop/market/lib/contracts'
 import { metaTransactionTypedData, MetaTransactionError } from '@ui/shop/market/lib/metaTx'
 import { signTypedData, TxPendingError, TxRevertedError } from '@ui/shop/market/lib/tx'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
-import { CatalystError } from '@ui/data/catalyst/client'
+import { CatalystError } from '@web-core/catalyst/client'
 import { isShellError } from '@explorer-core/lib/shellReply'
 import { DONATE_BUSY, DONATE_EVENT, DONATE_UNAVAILABLE } from '../lib/donateProtocol'
-import { createShellDonate, parsePresets, placeTitle, resolvePlace, weiToMana, type DonateHandlers, type DonateView, type ShellDonateServices } from '../shell/donate/donation'
+import { createShellDonate, parsePresets, placeTitle, readWorldScenes, resolveParcelScene, resolveWorldScene, sceneCreator, weiToMana, type DonateHandlers, type DonateView, type ShellDonateServices } from '../shell/donate/donation'
 import type { ShellShopWallet } from '../shell/shop/purchase'
 import { safeCreator } from '../shell/safeDisplay'
 
 const TIPPER = '0x' + 'aa'.repeat(20)
 const CREATOR = '0x' + 'bb'.repeat(20)
+const OTHER = '0x' + 'dd'.repeat(20)
 const TOKEN = MANA_TOKEN[137]!
 const HASH = '0x' + 'ab'.repeat(32)
 const EXPIRES = new Date(Date.now() + 3_600_000).toISOString()
@@ -67,7 +69,7 @@ function wallet(provider: Eip1193Provider, kind: 'web3' | 'managed' = 'web3', we
 const signThen =
   (after: () => Promise<string>, relay = true) =>
   async (p: Eip1193Provider, token: typeof TOKEN, data: `0x${string}`, f: typeof fetch) => {
-    await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, 1n, data))
+    await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, 1n, data), reviewAttempt())
     if (relay) await f('https://relay.test/transactions', { method: 'POST' })
     return after()
   }
@@ -190,6 +192,20 @@ describe('who may tip', () => {
     const s = setup({}, { other: true })
     await expect(open(s.donate)).rejects.toSatisfy((e) => isShellError(e, DONATE_BUSY))
   })
+
+  it('offers no tip for the player’s own scene, and refuses to open one', async () => {
+    const s = setup({ place: async () => ({ creator: TIPPER, title: 'Mine' }) })
+    expect(await s.donate.request('donate.target', { v: 1, place: { world: 'mine.dcl.eth', parcel: { x: 0, y: 0 } } })).toEqual({ v: 1, tippable: false })
+    await expect(open(s.donate)).rejects.toSatisfy((e) => isShellError(e, DONATE_UNAVAILABLE))
+    expect(s.views.every((v) => v.step === 'loading')).toBe(true)
+    expect(s.donate.dialogOpen()).toBe(false)
+    expect(s.w.calls).not.toContain('eth_signTypedData_v4')
+  })
+
+  it('offers no tip where the scene names no creator', async () => {
+    const s = setup({ place: async () => null })
+    expect(await s.donate.request('donate.target', { v: 1, place: { world: 'plain.dcl.eth' } })).toEqual({ v: 1, tippable: false })
+  })
 })
 
 describe('the panel', () => {
@@ -209,14 +225,79 @@ describe('the panel', () => {
     expect(elsewhere.donate.dialogOpen()).toBe(false)
   })
 
-  it('takes the creator only from the row that is the place asked for', () => {
-    const plaza = { creator_address: CREATOR, title: 'Plaza', world: false, positions: ['0,0', '0,1'] }
-    const world = { creator_address: '0x' + 'dd'.repeat(20), title: 'W', world: true, world_name: 'a.dcl.eth', positions: ['0,0'] }
-    expect(resolvePlace({ parcel: { x: 0, y: 1 } }, [world, plaza])).toEqual({ creator: CREATOR, title: 'Plaza', positions: ['0,0', '0,1'] })
-    expect(resolvePlace({ parcel: { x: 5, y: 5 } }, [plaza])).toBeNull()
-    expect(resolvePlace({ world: 'a.dcl.eth' }, [plaza, world])?.creator).toBe('0x' + 'dd'.repeat(20))
-    expect(resolvePlace({ world: 'a.dcl.eth' }, [{ ...world, world_name: 'aa.dcl.eth' }])).toBeNull()
-    expect(resolvePlace({ parcel: { x: 0, y: 0 } }, [{ ...plaza, creator_address: 'nobody' }])).toBeNull()
+  it('reads the creator a scene names, and none from a scene that names no wallet', () => {
+    expect(sceneCreator({ metadata: { creator: ` ${CREATOR.toUpperCase().replace('0X', '0x')} ` } })).toBe(CREATOR)
+    for (const metadata of [{}, { creator: '' }, { creator: 'nobody' }, { creator: CREATOR.slice(0, -1) }, { creator: 7 }, { owner: CREATOR }]) expect(sceneCreator({ metadata })).toBeNull()
+    expect(sceneCreator(null)).toBeNull()
+  })
+
+  it('takes a parcel’s creator only from the scene deployed on that parcel', () => {
+    const plaza = { pointers: ['0,0', '0,1'], metadata: { creator: CREATOR, display: { title: 'Plaza' } } }
+    const other = { pointers: ['9,9'], metadata: { creator: OTHER } }
+    expect(resolveParcelScene({ parcel: { x: 0, y: 1 } }, [other, plaza])).toEqual({ creator: CREATOR, title: 'Plaza' })
+    expect(resolveParcelScene({ parcel: { x: 5, y: 5 } }, [plaza])).toBeNull()
+    expect(resolveParcelScene({ parcel: { x: 0, y: 0 } }, [{ ...plaza, metadata: { display: { title: 'Plaza' } } }])).toBeNull()
+    expect(resolveParcelScene({ parcel: { x: 0, y: 0 } }, null)).toBeNull()
+  })
+
+  it('takes a World’s creator from the scene on the parcel stood on', () => {
+    const hall = { parcels: ['0,0', '1,0'], entity: { metadata: { creator: CREATOR } } }
+    const shop = { parcels: ['5,5'], entity: { metadata: { creator: OTHER } } }
+    const bare = { parcels: ['7,7'], entity: { metadata: {} } }
+    const page = { scenes: [hall, shop, bare], total: 3 }
+    expect(resolveWorldScene({ world: 'a.dcl.eth', parcel: { x: 1, y: 0 } }, page)).toEqual({ creator: CREATOR, title: 'a' })
+    expect(resolveWorldScene({ world: 'a.dcl.eth', parcel: { x: 5, y: 5 } }, page)?.creator).toBe(OTHER)
+    expect(resolveWorldScene({ world: 'a.dcl.eth', parcel: { x: 7, y: 7 } }, page)).toBeNull()
+    expect(resolveWorldScene({ world: 'a.dcl.eth', parcel: { x: 3, y: 3 } }, page)).toBeNull()
+  })
+
+  it('takes a World’s creator without a parcel only when all of its scenes name the same one', () => {
+    const scene = (creator?: string) => ({ parcels: ['0,0'], entity: { metadata: creator ? { creator } : {} } })
+    const world = { world: 'a.dcl.eth' }
+    expect(resolveWorldScene(world, { scenes: [scene(CREATOR), scene(CREATOR)], total: 2 })?.creator).toBe(CREATOR)
+    expect(resolveWorldScene(world, { scenes: [scene(CREATOR), scene(OTHER)], total: 2 })).toBeNull()
+    expect(resolveWorldScene(world, { scenes: [scene(CREATOR), scene()], total: 2 })).toBeNull()
+    // More scenes than the page holds: the rest could name another.
+    expect(resolveWorldScene(world, { scenes: [scene(CREATOR)], total: 2 })).toBeNull()
+    expect(resolveWorldScene(world, { scenes: [], total: 0 })).toBeNull()
+    expect(resolveWorldScene(world, undefined)).toBeNull()
+  })
+
+  it('asks for the scene on the parcel, and for the whole World when the node holds none of it yet', async () => {
+    const hall = { parcels: ['0,0'], entity: { metadata: { creator: CREATOR } } }
+    const shop = { parcels: ['5,5'], entity: { metadata: { creator: OTHER } } }
+    const none = { scenes: [], total: 0 }
+    const here = { world: 'a.dcl.eth', parcel: { x: 0, y: 0 } }
+    /** A node whose reads answer in turn; `calls` are the parcels each read asked for (none: the whole World). */
+    const node = (...answers: unknown[]) => {
+      const calls: (string[] | undefined)[] = []
+      return { calls, read: async (coordinates?: string[]) => (calls.push(coordinates), answers[calls.length - 1]) }
+    }
+
+    // The scene is there: one read.
+    const held = node({ scenes: [hall], total: 1 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, held.read))?.creator).toBe(CREATOR)
+    expect(held.calls).toEqual([['0,0']])
+
+    // Nothing on the parcel: the read of the whole World makes the node fetch it, and its page answers.
+    const filled = node(none, { scenes: [hall, shop], total: 2 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, filled.read))?.creator).toBe(CREATOR)
+    expect(filled.calls).toEqual([['0,0'], undefined])
+
+    // A World larger than the page: the parcel's scene is asked for again.
+    const large = node(none, { scenes: [shop], total: 250 }, { scenes: [hall], total: 1 })
+    expect(resolveWorldScene(here, await readWorldScenes(here, large.read))?.creator).toBe(CREATOR)
+    expect(large.calls).toEqual([['0,0'], undefined, ['0,0']])
+
+    // A World with no scene at all stays without Donate, after two reads.
+    const empty = node(none, none)
+    expect(resolveWorldScene(here, await readWorldScenes(here, empty.read))).toBeNull()
+    expect(empty.calls).toEqual([['0,0'], undefined])
+
+    // Without a parcel (the map's panel) the World's scenes are read once.
+    const listed = node({ scenes: [hall], total: 1 })
+    expect(resolveWorldScene({ world: 'a.dcl.eth' }, await readWorldScenes({ world: 'a.dcl.eth' }, listed.read))?.creator).toBe(CREATOR)
+    expect(listed.calls).toEqual([undefined])
   })
 
   it('reads the suggested amounts and the place name', () => {
@@ -470,7 +551,7 @@ describe('sending a tip', () => {
     // A sender asking for another recipient: the guard refuses, nothing reaches the wallet.
     const s = setup({
       sendGasless: async (p, token) => {
-        await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, 1n, '0xa9059cbb' + '0'.repeat(24) + 'cc'.repeat(20) + '0'.repeat(64) as `0x${string}`))
+        await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, 1n, '0xa9059cbb' + '0'.repeat(24) + 'cc'.repeat(20) + '0'.repeat(64) as `0x${string}`), reviewAttempt())
         return HASH
       }
     })
@@ -581,7 +662,7 @@ describe('sending a tip', () => {
     const relay = vi.fn(async (p: Eip1193Provider, token: typeof TOKEN, data: `0x${string}`, f: typeof fetch, pinned?: bigint) => {
       const nonce = pinned ?? 1n
       signed.push(nonce)
-      await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, nonce, data))
+      await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, nonce, data), reviewAttempt())
       await f('https://relay.test/transactions', { method: 'POST' })
       throw new MetaTransactionError('Invalid transaction', 'invalid_transaction', 400, true)
     })
@@ -614,7 +695,7 @@ describe('sending a tip', () => {
     const relay = vi.fn(async (p: Eip1193Provider, token: typeof TOKEN, data: `0x${string}`, f: typeof fetch, pinned?: bigint) => {
       const nonce = pinned ?? 1n
       signed.push(nonce)
-      await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, nonce, data))
+      await signTypedData(p, TIPPER, metaTransactionTypedData(token, 'collection', TIPPER, nonce, data), reviewAttempt())
       await f('https://relay.test/transactions', { method: 'POST' })
       throw new MetaTransactionError('Invalid transaction', 'invalid_transaction', 400, true)
     })
@@ -695,7 +776,7 @@ describe('sending a tip', () => {
     }
   })
 
-  it('asks the places service on every donate.target: nothing is kept', async () => {
+  it('reads the place again on every donate.target: nothing is kept', async () => {
     const place = vi.fn(async () => ({ creator: CREATOR, title: 'Plaza' }))
     const s = setup({ place })
     for (let i = 0; i < 2; i++) expect(await s.donate.request('donate.target', { v: 1, place: { parcel: { x: 0, y: 0 } } })).toEqual({ v: 1, tippable: true })

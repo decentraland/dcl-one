@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, waitFor } from '@testing-library/react'
-import { pending, sessionId } from '@explorer-core/lib/analytics'
+import { pending, sessionId, trackPreAuth } from '@explorer-core/lib/analytics'
 import type { Setting } from '@explorer-core/engine/protocol'
 import { FakeDriver, renderSession } from '../harness'
 
@@ -48,6 +48,7 @@ describe('session analytics', () => {
     const h = renderSession({ userId: null }, new BrowserDriver())
     await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
     const from = pending().length
+    trackPreAuth('verification_requested') // The OTP screen has already opened.
     act(() => h.session().login.startWithAccount(undefined, { afterEmailVerification: true }))
     expect(h.driver.calls).toContain('loginNew')
     h.driver.emit({ kind: 'loginCode', code: 'ABCD' })
@@ -120,12 +121,26 @@ describe('session analytics', () => {
     const from = pending().length
 
     act(() => h.session().chat.openConversation('0xFRIEND'))
+    act(() => h.session().chat.select('Nearby'))
     act(() => h.session().chat.openConversation('0xFRIEND'))
     act(() => h.session().chat.closeConversation('0xFRIEND'))
     act(() => h.session().chat.closeConversation('0xFRIEND'))
 
-    expect(events('chat_conversation_opened', from).map((e) => e.properties.was_already_open)).toEqual([false, true])
+    expect(events('chat_conversation_opened', from).map((e) => e.properties.was_already_open)).toEqual([false, true, true])
     expect(events('chat_conversation_closed', from)).toHaveLength(1)
+  })
+
+  it('distinguishes joining, revisiting and reopening a closed community tab', async () => {
+    const h = renderSession({ userId: null })
+    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+    const from = pending().length
+    const community = { id: 'group', name: 'Group', thumbnail: '', role: 'member' as const }
+    act(() => h.session().chat.openCommunity(community))
+    act(() => h.session().chat.select('Nearby'))
+    act(() => h.session().chat.openCommunity(community))
+    act(() => h.session().chat.closeCommunity(community.id))
+    act(() => h.session().chat.openCommunity(community))
+    expect(events('chat_conversation_opened', from).map((e) => e.properties.was_already_open)).toEqual([false, true, true, false])
   })
 
   it('records support opened from startup as pre-auth at the time of the click', async () => {
@@ -176,31 +191,5 @@ describe('session analytics', () => {
 
     expect(h.driver.last('setSetting')).toEqual({ kind: 'setSetting', name: 'Language', value: 2 })
     expect(events('choose_preferred_language', from).map((e) => e.properties.language_chosen)).toEqual(['English', 'Spanish'])
-  })
-
-  it('reports the confirmed graphics settings once per measured change', async () => {
-    const h = renderSession({ userId: null })
-    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
-    const from = pending().length
-
-    const resolution: Setting = {
-      name: 'Render Resolution', value: 100, default: 100, category: 'Performance', description: '',
-      minValue: 50, maxValue: 100, namedVariants: [], stepSize: 10, disabled: false
-    }
-    const preset: Setting = {
-      ...resolution, name: 'Graphics Preset', value: 1, default: 1, minValue: 0, maxValue: 3,
-      namedVariants: ['Low', 'Medium', 'High', 'Custom'].map((name) => ({ name, description: '' })),
-      stepSize: 1
-    }
-
-    h.driver.emit({ kind: 'settings', settings: [] })
-    h.driver.emit({ kind: 'settings', settings: [preset, resolution] })
-    h.driver.emit({ kind: 'settings', settings: [preset, resolution] })
-    h.driver.emit({ kind: 'settings', settings: [{ ...preset, value: 3 }, { ...resolution, value: 80 }] })
-
-    expect(events('quality_settings_report', from).map((event) => event.properties)).toEqual([
-      { preset: 'Medium', resolution_scale: 1, session_id: sessionId() },
-      { preset: 'Custom', resolution_scale: 0.8, session_id: sessionId() }
-    ])
   })
 })

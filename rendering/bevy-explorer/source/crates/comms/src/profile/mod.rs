@@ -55,6 +55,7 @@ pub struct UserProfilePlugin;
 
 impl Plugin for UserProfilePlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         app.add_systems(
             Update,
             (
@@ -1057,21 +1058,18 @@ impl CurrentUserProfile {
     }
 }
 
-fn report_local_profile_fetch(
-    analytics: Option<&mut Events<RuntimeAnalytics>>,
+fn local_profile_fetch(
     local: Option<Address>,
     address: Address,
     compact: bool,
     elapsed: std::time::Duration,
     found: bool,
-) {
-    if let Some(analytics) = analytics.filter(|_| local == Some(address)) {
-        analytics.send(RuntimeAnalytics::ProfileFetched {
-            compact,
-            elapsed,
-            found,
-        });
-    }
+) -> Option<RuntimeAnalytics> {
+    (local == Some(address)).then_some(RuntimeAnalytics::ProfileFetched {
+        compact,
+        elapsed,
+        found,
+    })
 }
 
 /// Run the fetch cascade for every entry that wants one: catalyst batches of the tier its
@@ -1082,7 +1080,7 @@ fn report_local_profile_fetch(
 fn drive_profile_fetches(
     mut manager: ProfileManager,
     wallet: Res<Wallet>,
-    mut analytics: Option<ResMut<Events<RuntimeAnalytics>>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let ProfileManager { cache, ipfs } = &mut manager;
     let local = wallet.address();
@@ -1108,14 +1106,13 @@ fn drive_profile_fetches(
             Ok(found) => {
                 for (address, compact) in found {
                     if let Some(entry) = cache.entries.get_mut(&address) {
-                        report_local_profile_fetch(
-                            analytics.as_deref_mut(),
+                        analytics.write_batch(local_profile_fetch(
                             local,
                             address,
                             true,
                             elapsed,
                             compact.is_some(),
-                        );
+                        ));
                         entry.apply_compact(compact, now);
                     }
                 }
@@ -1143,14 +1140,13 @@ fn drive_profile_fetches(
                 continue;
             };
             entry.fetching = None;
-            report_local_profile_fetch(
-                analytics.as_deref_mut(),
+            analytics.write_batch(local_profile_fetch(
                 local,
                 address,
                 false,
                 elapsed,
                 matches!(&result, Ok(Some(_))),
-            );
+            ));
             match result {
                 Ok(Some(profile)) => {
                     entry.apply(profile, ProfileSource::Catalyst);
@@ -2354,22 +2350,16 @@ mod tests {
         for compact in [true, false] {
             for byte in 1..=64 {
                 let address = Address::with_last_byte(byte);
-                report_local_profile_fetch(
-                    Some(&mut events),
-                    None,
-                    address,
-                    compact,
-                    elapsed,
-                    compact,
-                );
-                report_local_profile_fetch(
-                    Some(&mut events),
+                events.send_batch(local_profile_fetch(
+                    None, address, compact, elapsed, compact,
+                ));
+                events.send_batch(local_profile_fetch(
                     Some(local),
                     address,
                     compact,
                     elapsed,
                     compact,
-                );
+                ));
             }
         }
         assert_eq!(

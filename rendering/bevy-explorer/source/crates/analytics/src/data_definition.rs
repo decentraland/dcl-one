@@ -1,7 +1,8 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use common::runtime_analytics::RuntimeAnalytics;
 use serde::{ser::Error as _, Serialize};
-use uuid::{Uuid, Variant, Version};
+
+use crate::commerce_wire::{is_payment_alias, payment_event, payment_message_id};
 
 /// The os natively; wasm32-unknown-unknown has no os name (`std::env::consts::OS` is empty).
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +61,12 @@ pub(crate) const CLIENT_EVENTS: [&str; 5] = [
 
 pub(crate) fn is_client_event(name: &str) -> bool {
     CLIENT_EVENTS.iter().any(|e| e.eq_ignore_ascii_case(name))
+}
+
+// The HUD can observe a passport opening. Movement and playback badge
+// events require observations from the engine.
+pub(crate) fn is_engine_only_page_event(name: &str) -> bool {
+    is_client_event(name) && !name.eq_ignore_ascii_case("passport_opened")
 }
 
 #[derive(Serialize, Clone)]
@@ -156,7 +163,7 @@ pub enum SegmentEvent {
         duration_ms: u64,
     },
     ChatBubbleVisibilityChanged(&'static str),
-    FeatureFlags(Vec<String>),
+    QualitySettings(crate::settings_snapshot::QualitySettings),
     InitialLoading {
         state: &'static str,
         result: Option<&'static str>,
@@ -264,10 +271,9 @@ impl SegmentEvent {
                 "chat-bubbles-visibility-changed",
                 Ok(serde_json::json!({ "visibility": visibility })),
             ),
-            SegmentEvent::FeatureFlags(enabled) => (
-                "feature_flags",
-                Ok(serde_json::json!({ "featureFlags": enabled })),
-            ),
+            SegmentEvent::QualitySettings(report) => {
+                ("quality_settings_report", serde_json::to_value(report))
+            }
             SegmentEvent::InitialLoading { state, result } => {
                 let mut properties = serde_json::json!({ "state": state });
                 if let Some(result) = result {
@@ -503,142 +509,6 @@ impl SegmentEventScreenViewed {
     }
 }
 
-// Match payment names under the same casing and separator variants used by warehouse readers.
-// The engine always sends the canonical name so variants cannot take the ordinary event path.
-pub(crate) fn payment_event(event: &str) -> Option<(&'static str, &'static [&'static str])> {
-    const EVENTS: &[(&str, &[&str])] = &[
-        ("credits_topup_opened", &["source"]),
-        (
-            "Shop Started Buy Credits",
-            &["source", "pack_usd", "credits", "provider"],
-        ),
-        ("Shop Redirected To Stripe", &["pack_usd", "credits"]),
-        (
-            "Shop Completed Buy Credits",
-            &["pack_usd", "credits", "provider"],
-        ),
-        ("Shop Buy Credits Pending", &["step", "pack_usd"]),
-        (
-            "Shop Buy Credits Failed",
-            &["step", "error_code", "pack_usd"],
-        ),
-        (
-            "Shop Buy Credits Cancelled",
-            &["pack_usd", "credits", "provider", "mode"],
-        ),
-        ("credits_topup_retry_clicked", &["pack_usd"]),
-        ("credits_topup_packs_load_failed", &["reason"]),
-        (
-            "Shop Started Checkout",
-            &[
-                "source",
-                "checkout_source",
-                "cart_size",
-                "has_sufficient_credits",
-            ],
-        ),
-        ("Shop Buy Credits Prompted", &["from"]),
-        ("Shop Started Purchase", &["payment_type"]),
-        (
-            "Shop Completed Purchase",
-            &[
-                "items_count",
-                "payment_type",
-                "partial",
-                "no_crypto_step",
-                "duration_sec",
-            ],
-        ),
-        (
-            "Shop Purchase Failed",
-            &["step", "payment_type", "cart_size"],
-        ),
-        (
-            "Shop Purchase Cancelled",
-            &["stage", "step", "cart_size", "payment_type"],
-        ),
-        ("credits_purchase_nav_clicked", &["destination", "stage"]),
-        ("credits_purchase_retry_clicked", &["checkout_source"]),
-        ("credits_buy_fallback_web", &["source", "reason"]),
-        ("donation_started", &[]),
-        ("donation_ended", &["outcome", "success"]),
-    ];
-
-    fn words(name: &str) -> impl Iterator<Item = &str> {
-        name.split(|c: char| c.is_whitespace() || c == '_' || c == '-')
-            .filter(|word| !word.is_empty())
-    }
-
-    EVENTS.iter().copied().find(|(canonical, _)| {
-        let mut actual = words(event);
-        words(canonical).all(|word| {
-            actual
-                .next()
-                .is_some_and(|got| got.eq_ignore_ascii_case(word))
-        }) && actual.next().is_none()
-    })
-}
-
-// The browser uses crypto.randomUUID(). Keep its UUID for handover deduplication and mint
-// a distinct ID for an older or malformed sender. Call this at enqueue, before the first send.
-pub(crate) fn payment_message_id(candidate: Option<&str>) -> String {
-    candidate
-        .and_then(|candidate| {
-            let id = Uuid::parse_str(candidate).ok()?;
-            let canonical = id.to_string();
-            (id.get_version() == Some(Version::Random)
-                && id.get_variant() == Variant::RFC4122
-                && candidate.eq_ignore_ascii_case(&canonical))
-            .then_some(canonical)
-        })
-        .unwrap_or_else(|| Uuid::new_v4().to_string())
-}
-
-fn is_payment_value(field: &str, value: &serde_json::Value) -> bool {
-    if value.is_null() {
-        return matches!(field, "pack_usd" | "payment_type");
-    }
-    let labels: &[&str] = match field {
-        "pack_usd" | "credits" | "items_count" | "cart_size" | "duration_sec" => {
-            return value
-                .as_f64()
-                .is_some_and(|amount| amount.is_finite() && amount >= 0.0);
-        }
-        "has_sufficient_credits" | "partial" | "no_crypto_step" | "success" => {
-            return value.is_boolean()
-        }
-        "error_code" => return value.as_str().is_some_and(is_payment_error),
-        "source" => &["hud", "checkout", "cart_checkout", "in_world", "shop"],
-        "provider" => &["stripe"],
-        "step" => &["checkout", "payment", "grant", "poll_timeout", "purchase"],
-        "mode" => &["background_handoff"],
-        "reason" => &["request_failed", "empty_response", "checkout_unavailable"],
-        "checkout_source" => &["cart"],
-        "from" => &["checkout", "cart_checkout"],
-        "payment_type" => &["credits", "mana", "credits_and_mana"],
-        "stage" => &["checkout", "purchase", "insufficient_funds", "success"],
-        "destination" => &["get_credits", "backpack"],
-        "outcome" => &["sent", "failed", "unknown", "cancelled"],
-        _ => return false,
-    };
-    value.as_str().is_some_and(|label| labels.contains(&label))
-}
-
-fn is_payment_error(code: &str) -> bool {
-    matches!(
-        code,
-        "checkout_failed"
-            | "invalid_redirect"
-            | "abandoned"
-            | "initiated"
-            | "grant_failed"
-            | "payment_failed"
-            | "order_missing"
-    ) || code
-        .strip_prefix("http_")
-        .is_some_and(|status| status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit()))
-}
-
 pub fn build_segment_event_batch_item(
     user_id: String,
     common: &SegmentEventCommonExplorerFields,
@@ -657,6 +527,11 @@ pub fn build_segment_event_batch_item(
             properties,
             timestamp: at,
         } => {
+            if is_engine_only_page_event(name) {
+                return Err(serde_json::Error::custom(
+                    "page cannot report this engine event",
+                ));
+            }
             timestamp = at.clone();
             (name.clone(), serde_json::Value::Object(properties.clone()))
         }
@@ -665,22 +540,27 @@ pub fn build_segment_event_batch_item(
             .ok_or_else(|| serde_json::Error::custom("engine event has no wire representation"))?,
     };
 
-    if let Some((canonical_name, fields)) = payment_event(&event_name) {
-        let mut properties = serde_json::json!({
-            "dcl_renderer_type": common.dcl_renderer_type,
-            "renderer_version": common.renderer_version,
-            "environment": common.environment,
-            "is_local_scene": common.is_local_scene,
-        });
-        if !canonical_name.starts_with("donation_") {
-            properties["platform"] = "explorer".into();
-        }
-        for &field in fields {
-            if let Some(value) = event_properties.get(field) {
-                if is_payment_value(field, value) {
-                    properties[field] = value.clone();
-                }
-            }
+    if let Some(receipt) = payment_event(&event_name) {
+        let serde_json::Value::Object(mut properties) = event_properties else {
+            return Err(serde_json::Error::custom(
+                "commerce event requires an object",
+            ));
+        };
+        receipt.project(&mut properties);
+        properties.extend([
+            (
+                "dcl_renderer_type".into(),
+                common.dcl_renderer_type.clone().into(),
+            ),
+            (
+                "renderer_version".into(),
+                common.renderer_version.clone().into(),
+            ),
+            ("environment".into(), common.environment.clone().into()),
+            ("is_local_scene".into(), common.is_local_scene.into()),
+        ]);
+        if !receipt.omit_platform {
+            properties.insert("platform".into(), "explorer".into());
         }
         let message_id = payment_message_id(Some(&message_id));
         let timestamp = DateTime::parse_from_rfc3339(&timestamp)
@@ -689,15 +569,20 @@ pub fn build_segment_event_batch_item(
             .to_rfc3339_opts(SecondsFormat::Millis, true);
         return Ok(SegmentMetricEventBody {
             r#type: "track".into(),
-            event: canonical_name.to_owned(),
+            event: event_name,
             user_id: None,
             // Segment requires an identity; payment events carry only their deduplication ID.
             anonymous_id: Some(message_id.clone()),
             timestamp,
             message_id,
-            properties,
+            properties: serde_json::Value::Object(properties),
             context: None,
         });
+    }
+    if is_payment_alias(&event_name) {
+        return Err(serde_json::Error::custom(
+            "noncanonical commerce event name",
+        ));
     }
 
     let mut properties = serde_json::to_value(common)?;
@@ -933,9 +818,9 @@ mod tests {
     }
 
     #[test]
-    fn payment_aliases_are_canonicalized_and_reject_scalar_identifiers() {
+    fn payment_receipts_reject_scalar_identifiers() {
         let event = SegmentEvent::Page {
-            name: "  shoP--completed_PURCHASE ".into(),
+            name: "Shop Completed Purchase".into(),
             properties: serde_json::json!({
                 "items_count": "financial-identifier",
                 "payment_type": "financial-identifier",
@@ -970,7 +855,32 @@ mod tests {
     }
 
     #[test]
-    fn shell_payment_receipts_use_the_shared_field_contract() {
+    fn payment_aliases_cannot_be_serialized_as_identified_events() {
+        for name in [
+            "  shoP--completed_PURCHASE ",
+            "Donation Ended",
+            "shopcompletedpurchase",
+        ] {
+            let result = build_segment_event_batch_item(
+                "user".into(),
+                &signed_in(),
+                &SegmentEvent::Page {
+                    name: name.into(),
+                    properties: serde_json::json!({ "wallet": "financial-identifier" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    timestamp: "2026-07-02T13:38:08.243Z".into(),
+                },
+                Utc::now(),
+                "private-order-id".into(),
+            );
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn shell_payment_receipts_use_the_engine_field_contract() {
         #[derive(serde::Deserialize)]
         struct Case {
             event: String,

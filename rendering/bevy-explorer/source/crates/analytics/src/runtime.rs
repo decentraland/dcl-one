@@ -1,24 +1,211 @@
-use bevy::prelude::*;
+use bevy::{platform::time::Instant, prelude::*};
 use common::{
-    runtime_analytics::{MediaSourceType, RuntimeAnalytics},
-    structs::AppConfig,
+    runtime_analytics::{
+        AvatarLoadReport, AvatarLoadStage, MediaSourceType, PublishMediaState, RuntimeAnalytics,
+    },
+    structs::{home_account, AppConfig, PinnedHome, PrimaryUser},
 };
 use serde_json::{json, Value};
+use wallet::Wallet;
 
 use crate::{
     data_definition::SegmentEvent,
     segment_system::{SegmentConfig, SegmentMetricsEvents},
 };
 
-pub(crate) fn report(
+pub(super) fn add_runtime_reader(app: &mut App) {
+    app.add_event::<RuntimeAnalytics>()
+        .add_systems(Update, report.after(PublishMediaState));
+}
+
+fn report(
     mut events: EventReader<RuntimeAnalytics>,
     config: Res<SegmentConfig>,
     app_config: Res<AppConfig>,
     mut metrics: ResMut<SegmentMetricsEvents>,
+    mut commands: Commands,
 ) {
     metrics.update_pointer_scope(app_config.terms_accepted().then_some(config.common()));
     for event in events.read() {
-        metrics.add_event(SegmentEvent::Runtime(event.clone()), config.common());
+        if matches!(event, RuntimeAnalytics::SceneLoadFinished { scene_hash, .. } if !reportable_scene_hash(scene_hash))
+        {
+            continue;
+        }
+        let wire = SegmentEvent::Runtime(event.clone());
+        if let RuntimeAnalytics::MediaStreamOpened {
+            scene,
+            video,
+            source_type,
+        } = *event
+        {
+            let common = config.common().clone();
+            commands.queue(move |world: &mut World| {
+                let Ok(mut root) = world.get_entity_mut(scene) else {
+                    return;
+                };
+                let mut samples = root.entry::<MediaOpenSamples>().or_default().into_mut();
+                if samples.record(video, source_type) {
+                    world
+                        .resource_mut::<SegmentMetricsEvents>()
+                        .add_event(wire, &common);
+                }
+            });
+        } else {
+            metrics.add_event(wire, config.common());
+        }
+    }
+}
+
+pub(crate) fn report_home(
+    app_config: Res<AppConfig>,
+    wallet: Option<Res<Wallet>>,
+    config: Res<SegmentConfig>,
+    mut metrics: ResMut<SegmentMetricsEvents>,
+    mut last: Local<Option<(String, Option<PinnedHome>)>>,
+) {
+    let Some(wallet) = wallet.as_ref().filter(|wallet| !wallet.is_guest()) else {
+        *last = None;
+        return;
+    };
+    let Some(address) = wallet.address() else {
+        *last = None;
+        return;
+    };
+    if !app_config.is_changed() && !wallet.is_changed() {
+        return;
+    }
+    let account = home_account(&address);
+    let home = app_config.pinned_home(Some(&account));
+    let changed = last.as_ref().is_some_and(|(previous_account, previous)| {
+        *previous_account == account && *previous != home
+    });
+    if changed {
+        metrics.add_event(
+            SegmentEvent::Runtime(RuntimeAnalytics::HomePositionSet {
+                home: home
+                    .as_ref()
+                    .map(|home| (home.realm.clone(), home.location)),
+            }),
+            config.common(),
+        );
+    }
+    *last = Some((account, home));
+}
+
+fn reportable_scene_hash(hash: &str) -> bool {
+    (hash.starts_with("baf") || hash.starts_with("Qm"))
+        && (32..=128).contains(&hash.len())
+        && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[derive(Default)]
+pub(crate) struct AvatarTiming {
+    owner: Option<Entity>,
+    resolving: Option<Instant>,
+    assembling: Option<AvatarAssembly>,
+}
+
+struct AvatarAssembly {
+    build: Entity,
+    started: Instant,
+    resolution: std::time::Duration,
+    wearables_count: usize,
+    visible_wearables_count: usize,
+}
+
+impl AvatarTiming {
+    fn select_owner(&mut self, owner: Option<Entity>) {
+        if self.owner != owner {
+            *self = Self {
+                owner,
+                ..Default::default()
+            };
+        }
+    }
+
+    fn observe(&mut self, report: &AvatarLoadReport) -> Option<RuntimeAnalytics> {
+        if self.owner != Some(report.owner) {
+            return None;
+        }
+        match report.stage {
+            AvatarLoadStage::Resolving => self.resolving = Some(report.at),
+            AvatarLoadStage::Unchanged => self.resolving = None,
+            AvatarLoadStage::Cancelled | AvatarLoadStage::Failed { .. } => {
+                self.resolving = None;
+                self.assembling = None;
+            }
+            AvatarLoadStage::Retry { build } => {
+                if self
+                    .assembling
+                    .as_ref()
+                    .is_some_and(|assembly| assembly.build == build)
+                {
+                    self.assembling = None;
+                    self.resolving.get_or_insert(report.at);
+                }
+            }
+            AvatarLoadStage::Loading {
+                build,
+                wearables_count,
+                visible_wearables_count,
+                ..
+            } => {
+                self.assembling = self.resolving.take().map(|started| AvatarAssembly {
+                    build,
+                    started: report.at,
+                    resolution: report.at.saturating_duration_since(started),
+                    wearables_count,
+                    visible_wearables_count,
+                });
+            }
+            AvatarLoadStage::Finished { build, .. } => {
+                if self
+                    .assembling
+                    .as_ref()
+                    .is_some_and(|assembly| assembly.build == build)
+                {
+                    let assembly = self.assembling.take().unwrap();
+                    return Some(RuntimeAnalytics::AvatarResolved {
+                        wearables_count: assembly.wearables_count,
+                        visible_wearables_count: assembly.visible_wearables_count,
+                        wearables_resolved: assembly.resolution,
+                        instantiated: report.at.saturating_duration_since(assembly.started),
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
+pub(crate) fn report_avatar(
+    mut reports: EventReader<AvatarLoadReport>,
+    player: Query<Entity, With<PrimaryUser>>,
+    mut timing: Local<AvatarTiming>,
+    config: Res<SegmentConfig>,
+    mut metrics: ResMut<SegmentMetricsEvents>,
+) {
+    timing.select_owner(player.single().ok());
+    for report in reports.read() {
+        if let Some(event) = timing.observe(report) {
+            metrics.add_event(SegmentEvent::Runtime(event), config.common());
+        }
+    }
+}
+
+/// Attached on the first observation. Unloading the scene also clears its eight sample slots.
+#[derive(Component, Default)]
+struct MediaOpenSamples([[bool; 4]; 2]);
+
+impl MediaOpenSamples {
+    fn record(&mut self, video: bool, source: MediaSourceType) -> bool {
+        let category = match source {
+            MediaSourceType::Http => 0,
+            MediaSourceType::Https => 1,
+            MediaSourceType::SceneContent => 2,
+            MediaSourceType::Other => 3,
+        };
+        !std::mem::replace(&mut self.0[usize::from(video)][category], true)
     }
 }
 
@@ -30,7 +217,13 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
                 .as_ref()
                 .map(|(realm, location)| {
                     // Private server URLs are never included in the world-name property.
-                    let world = if realm.ends_with(".eth") && !realm.contains('/') {
+                    let world = if realm.ends_with(".eth")
+                        && realm.split('.').all(|label| {
+                            !label.is_empty()
+                                && label
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                        }) {
                         realm.as_str()
                     } else {
                         ""
@@ -47,7 +240,9 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
                 }),
             )
         }
-        RuntimeAnalytics::MediaStreamOpened { video, source_type } => (
+        RuntimeAnalytics::MediaStreamOpened {
+            video, source_type, ..
+        } => (
             "media_stream_opened",
             json!({
                 "media_kind": if *video { "video" } else { "audio" },
@@ -63,10 +258,15 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
             scene_hash,
             elapsed,
             success,
-        } => (
-            "Explorer Scene Load Times",
-            json!({ "scene_hash": scene_hash, "elapsed": elapsed.as_secs_f64(), "success": success }),
-        ),
+        } => {
+            if !reportable_scene_hash(scene_hash) {
+                return None;
+            }
+            (
+                "Explorer Scene Load Times",
+                json!({ "scene_hash": scene_hash, "elapsed": elapsed.as_secs_f64(), "success": success }),
+            )
+        }
         RuntimeAnalytics::TeleportFinished {
             source,
             destination,
@@ -78,10 +278,6 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
                 "destination": format!("({}, {})", destination.x, destination.y),
                 "loading_time": elapsed.as_secs_f64(),
             }),
-        ),
-        RuntimeAnalytics::RealmChangeFailed => (
-            "loading_error",
-            json!({ "type": "teleportation", "message": "realm_change_failed" }),
         ),
         RuntimeAnalytics::ProfileFetched {
             compact,
@@ -126,9 +322,194 @@ mod tests {
     use super::*;
 
     #[test]
+    fn avatar_timing_uses_the_local_current_build_and_restarts_on_retry() {
+        let mut world = World::new();
+        let [local, remote, failed, ready] = std::array::from_fn(|_| world.spawn_empty().id());
+        let mut state = AvatarTiming::default();
+        state.select_owner(Some(local));
+        let start = Instant::now();
+        let mut observe = |owner, stage, ms| {
+            state.observe(&AvatarLoadReport {
+                owner,
+                stage,
+                at: start + Duration::from_millis(ms),
+            })
+        };
+        let loading = |build| AvatarLoadStage::Loading {
+            build,
+            body_shape: "body".into(),
+            wearables_count: 7,
+            visible_wearables_count: 5,
+        };
+        let finished = |build| AvatarLoadStage::Finished {
+            build,
+            body_shape: "body".into(),
+        };
+        assert_eq!(observe(local, AvatarLoadStage::Resolving, 0), None);
+        assert_eq!(observe(remote, AvatarLoadStage::Resolving, 5), None);
+        assert_eq!(observe(local, loading(failed), 10), None);
+        assert_eq!(
+            observe(local, AvatarLoadStage::Retry { build: failed }, 40),
+            None
+        );
+        assert_eq!(observe(local, loading(ready), 60), None);
+        assert_eq!(observe(local, finished(failed), 70), None);
+        assert_eq!(observe(remote, finished(ready), 80), None);
+        assert_eq!(
+            observe(local, finished(ready), 110),
+            Some(RuntimeAnalytics::AvatarResolved {
+                wearables_count: 7,
+                visible_wearables_count: 5,
+                wearables_resolved: Duration::from_millis(20),
+                instantiated: Duration::from_millis(50),
+            })
+        );
+        assert_eq!(observe(local, finished(ready), 120), None);
+    }
+
+    #[test]
+    fn home_diff_reports_the_current_account_and_hides_non_world_realms() {
+        use crate::segment_system::tests::signed_in;
+
+        let mut app = App::new();
+        let (wallet, config) = signed_in(chrono::Utc::now().timestamp_millis(), false);
+        let account = home_account(&wallet.address().unwrap());
+        let (sender, mut listener) = common::rpc::RpcStreamSender::channel();
+        let mut metrics = SegmentMetricsEvents::default();
+        metrics.add_listener(sender);
+        app.insert_resource(wallet)
+            .insert_resource(config)
+            .insert_resource(metrics)
+            .init_resource::<AppConfig>()
+            .add_systems(Update, report_home);
+        app.update();
+        assert!(listener.try_recv().is_err());
+
+        let home = PinnedHome {
+            realm: "private-server?credential.eth".into(),
+            location: IVec2::ONE,
+        };
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .homes
+            .insert("another".into(), home.clone());
+        app.update();
+        assert!(listener.try_recv().is_err());
+        for expected in [Some(home), None] {
+            let mut config = app.world_mut().resource_mut::<AppConfig>();
+            if let Some(home) = expected.as_ref() {
+                config.homes.insert(account.clone(), home.clone());
+            } else {
+                config.homes.remove(&account);
+            }
+            app.update();
+            let sent = listener.try_recv().unwrap();
+            assert_eq!(sent.event, "home_position_set");
+            assert_eq!(sent.properties["world_name"], "");
+            assert_eq!(sent.properties["is_home_set"], expected.is_some());
+            app.update();
+            assert!(listener.try_recv().is_err());
+        }
+    }
+
+    fn media_app() -> (
+        App,
+        common::rpc::RpcStreamReceiver<system_bridge::AnalyticsEvent>,
+    ) {
+        let mut app = App::new();
+        let (sender, listener) = common::rpc::RpcStreamSender::channel();
+        let mut metrics = SegmentMetricsEvents::default();
+        metrics.add_listener(sender);
+        app.insert_resource(metrics)
+            .insert_resource(SegmentConfig::new(
+                "user".into(),
+                "session".into(),
+                "1".into(),
+                None,
+                false,
+            ))
+            .init_resource::<AppConfig>();
+        add_runtime_reader(&mut app);
+        (app, listener)
+    }
+
+    #[test]
+    fn media_open_on_the_last_scene_update_is_counted_once() {
+        use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
+
+        let (mut app, mut listener) = media_app();
+        let scene = app.world_mut().spawn_empty().id();
+        let publish = move |mut writer: EventWriter<RuntimeAnalytics>| {
+            for _ in 0..2 {
+                writer.write(RuntimeAnalytics::MediaStreamOpened {
+                    scene,
+                    video: true,
+                    source_type: MediaSourceType::Https,
+                });
+            }
+        };
+        app.add_systems(Update, publish.in_set(PublishMediaState))
+            .add_systems(PostUpdate, move |mut commands: Commands| {
+                commands.entity(scene).try_despawn();
+            })
+            .edit_schedule(Update, |schedule| {
+                schedule.set_build_settings(ScheduleBuildSettings {
+                    ambiguity_detection: LogLevel::Error,
+                    ..default()
+                });
+            });
+        app.update();
+        assert_eq!(listener.try_recv().unwrap().event, "media_stream_opened");
+        assert!(listener.try_recv().is_err());
+        assert!(app.world().get_entity(scene).is_err());
+        app.update();
+        assert!(listener.try_recv().is_err());
+    }
+
+    #[test]
+    fn media_opens_are_sampled_once_per_kind_and_source_in_each_loaded_scene() {
+        let (mut app, mut listener) = media_app();
+        let open = |app: &mut App, scene, video, source_type| {
+            app.world_mut()
+                .send_event(RuntimeAnalytics::MediaStreamOpened {
+                    scene,
+                    video,
+                    source_type,
+                });
+        };
+        let first = app.world_mut().spawn_empty().id();
+        for _ in 0..2 {
+            for video in [true, false] {
+                for kind in [
+                    MediaSourceType::Http,
+                    MediaSourceType::Https,
+                    MediaSourceType::SceneContent,
+                    MediaSourceType::Other,
+                ] {
+                    open(&mut app, first, video, kind);
+                }
+            }
+        }
+        app.update();
+        let mut received = || std::iter::from_fn(|| listener.try_recv().ok()).count();
+        assert_eq!(received(), 8);
+        open(&mut app, first, true, MediaSourceType::Https);
+        app.update();
+        assert_eq!(received(), 0);
+
+        app.world_mut().despawn(first);
+        let reloaded = app.world_mut().spawn_empty().id();
+        open(&mut app, first, true, MediaSourceType::Https);
+        open(&mut app, reloaded, true, MediaSourceType::Https);
+        app.update();
+        assert_eq!(received(), 1);
+    }
+
+    #[test]
     fn engine_measurements_keep_units_and_omit_sensitive_fields() {
         assert_eq!(
             name_and_properties(&RuntimeAnalytics::MediaStreamOpened {
+                scene: Entity::PLACEHOLDER,
                 video: false,
                 source_type: MediaSourceType::Https,
             }),
@@ -148,16 +529,25 @@ mod tests {
                 json!({ "tier": "compact", "duration": 17 })
             ))
         );
+        let hash = "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         assert_eq!(
             name_and_properties(&RuntimeAnalytics::SceneLoadFinished {
-                scene_hash: "bafk".into(),
+                scene_hash: hash.into(),
                 elapsed: Duration::from_millis(250),
                 success: true,
             }),
             Some((
                 "Explorer Scene Load Times",
-                json!({ "scene_hash": "bafk", "elapsed": 0.25, "success": true })
+                json!({ "scene_hash": hash, "elapsed": 0.25, "success": true })
             ))
+        );
+        assert_eq!(
+            name_and_properties(&RuntimeAnalytics::SceneLoadFinished {
+                scene_hash: "https://example.net/private".into(),
+                elapsed: Duration::from_millis(250),
+                success: true,
+            }),
+            None
         );
         assert_eq!(
             name_and_properties(&RuntimeAnalytics::SceneEntitiesRetrieved {
