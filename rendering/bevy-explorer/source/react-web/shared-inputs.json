@@ -12621,7 +12621,7 @@
     },
     {
       "path": "library/explorer-core/features/places/placesApi.ts",
-      "sha256": "cfa536d6fb1f0b4fd2d47614e13c636dd5b904b825dfe2d9db10266de5abdcbc"
+      "sha256": "5fc4bb04345c751bdf717b970487734682724263bb69629475b5470effef22d0"
     },
     {
       "path": "library/explorer-core/features/pointer/cursorStore.ts",
@@ -12941,7 +12941,7 @@
     },
     {
       "path": "library/explorer-core/test/places.test.ts",
-      "sha256": "df6392935605273413a08756d05057cd7cf9d142c3aca90e8110a74bcbbf9160"
+      "sha256": "6ce1910a269b635e93740a01f17b6bbf47c3a26589e07c97cbbcb12db624d2c4"
     },
     {
       "path": "library/explorer-core/test/placesSigning.test.ts",
@@ -15705,11 +15705,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
-      "sha256": "58fc659c45c998d7575c12bc33b775b832d32a4f3c221410e06c9d87f4e622f5"
+      "sha256": "e0107975b4fc39c3a14ab8dec4fedfd858c007197db14f181bfa19315d379e87"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
-      "sha256": "eb0056616019cddc56d9fed9e036c87b25a23c9124d37a203e916f4cc117c368"
+      "sha256": "b6bd589e3b4c9cce08384600975945948caf40a3aa28a482b7b1b638a48f62fd"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
@@ -16657,7 +16657,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
-      "sha256": "8c8f50c79db30f05cfd319a0b9533fb98f42221a70ba0de6a345394f7d8adee0"
+      "sha256": "9a69cd68e7151136646b9dbef708bcda31f44124d6e55768e78cdfff32975bcf"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
@@ -19405,7 +19405,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "7b4abd7bcffa9b665a6519d27393460cf2aa022223d859c3b5c98525aec5048f"
+      "sha256": "8954a3f124eccb17b8e2a6309d24a063a36a49e5e37cd48c06aec87f4f5074e0"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -54665,6 +54665,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
+      "to": "library/explorer-core/features/map/mapApi.ts",
       "kind": "test:runtime"
     },
     {

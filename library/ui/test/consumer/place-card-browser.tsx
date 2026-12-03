@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import { Button } from '../../components/Button/Button'
 import { CardActionButton } from '../../components/CardActionButton/CardActionButton'
 import { PlaceCard } from '../../components/PlaceCard/PlaceCard'
 import '../../foundations/foundations.css'
@@ -45,7 +46,16 @@ root.render(
           <PlaceCard
             {...place}
             product={product}
-            creator={{ name: 'Ada', fallbackInitial: true }}
+            creator={{ name: 'PlayerName', fallbackInitial: true, profileHref: '#author' }}
+          />
+        </div>
+        <div id={`${product}-password`}>
+          <PlaceCard
+            {...place}
+            product={product}
+            access="password"
+            actions={actions}
+            accessAction={<Button>Enter password</Button>}
           />
         </div>
         <div id={`${product}-invited`}>

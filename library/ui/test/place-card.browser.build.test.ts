@@ -276,6 +276,11 @@ describe('when PlaceCard renders the desktop below layout', () => {
       expect((await dimensions(id)).cover).toBe(cover)
       const result = await browser.evaluate<{
         actions: number
+        height: number
+        color: string
+        fontSize: string
+        weight: string
+        textCentered: boolean
         noticeBelow: boolean
         travel: boolean
       }>(`(() => {
@@ -283,15 +288,70 @@ describe('when PlaceCard renders the desktop below layout', () => {
       const buttons = [...card.querySelectorAll('button')]
       const notice = [...card.querySelectorAll('*')].find(e => !e.children.length && e.textContent.trim() === 'Invited only')
       const lastAction = card.querySelector('[aria-label="Share"]')
+      const row = notice.getBoundingClientRect()
+      const style = getComputedStyle(notice)
+      const text = document.createRange()
+      text.selectNodeContents(notice)
+      const glyphs = text.getBoundingClientRect()
+      const center = box => box.x + box.width / 2
       return {
         actions: buttons.length,
-        noticeBelow: notice && notice.getBoundingClientRect().top >= lastAction.getBoundingClientRect().bottom,
+        height: row.height,
+        color: style.color,
+        fontSize: style.fontSize,
+        weight: style.fontWeight,
+        textCentered: Math.abs(center(glyphs) - center(card.getBoundingClientRect())) < 1,
+        noticeBelow: row.top >= lastAction.getBoundingClientRect().bottom,
         travel: Boolean(card.querySelector('[href="#jump"]')) || buttons.some(e => e.textContent.includes('Unlock'))
       }
     })()`)
-      expect(result).toEqual({ actions: 5, noticeBelow: true, travel: false })
+      expect(result).toEqual({
+        actions: 5,
+        height: 36,
+        color: 'rgb(160, 155, 168)',
+        fontSize: '14px',
+        weight: '600',
+        textCentered: true,
+        noticeBelow: true,
+        travel: false
+      })
     }
   )
+
+  it.each([
+    ['explorer', 308, 135],
+    ['web', 300, 127]
+  ] as const)(
+    'should fit the 48px password action in the %s card',
+    async (product, card, cover) => {
+      const id = product + '-password'
+      await moveToCard(id)
+      expect(await dimensions(id)).toMatchObject({ card, cover })
+      const height = await browser.evaluate<number>(`(() => {
+      const action = [...document.querySelectorAll('#${id} button')].find(button => button.textContent === 'Enter password')
+      return action.getBoundingClientRect().height
+    })()`)
+      expect(height).toBe(48)
+    }
+  )
+
+  it('should leave the creator name readable beside the avatar in a narrow Web card', async () => {
+    await setCardWidth(285.5)
+    const visible = await browser.evaluate<{ width: number; linkWidth: number }>(`(() => {
+      const link = document.querySelector('#web-avatar [href="#author"]')
+      let left = link.getBoundingClientRect().left
+      let right = link.getBoundingClientRect().right
+      for (let parent = link.parentElement; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowX === 'visible') continue
+        const box = parent.getBoundingClientRect()
+        left = Math.max(left, box.left)
+        right = Math.min(right, box.right)
+      }
+      return { width: right - left, linkWidth: link.getBoundingClientRect().width }
+    })()`)
+    expect(visible.width).toBeGreaterThanOrEqual(32)
+    expect(visible.width).toBeCloseTo(visible.linkWidth, 0)
+  })
 
   it('should give a selector-only Explorer card hover and keyboard feedback without revealing travel', async () => {
     const state = () =>

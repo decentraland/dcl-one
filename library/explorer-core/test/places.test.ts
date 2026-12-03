@@ -53,11 +53,17 @@ describe('placeRating', () => {
   it('rounds likes/(likes+dislikes) to a percentage', () => {
     expect(placeRating(parcelPlace)).toBe(90)
   })
-  it('is 0 when there are no votes', () => {
-    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 0 })).toBe(0)
+  it('omits the rating when there are no votes', () => {
+    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 0 })).toBeUndefined()
   })
-  it('is 0 when vote data is missing (worlds)', () => {
-    expect(placeRating(worldPlace)).toBe(0)
+  it('omits the rating when vote data is missing (worlds)', () => {
+    expect(placeRating(worldPlace)).toBeUndefined()
+  })
+  it('keeps zero when all votes are dislikes', () => {
+    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 2 })).toBe(0)
+  })
+  it.each([['0.25', 25], [0, 0], ['NaN', undefined], [1.01, undefined], [' ', undefined]] as const)('reads the catalogue share %j as %j when counts are missing', (like_rate, expected) => {
+    expect(placeRating({ ...worldPlace, like_rate })).toBe(expected)
   })
 })
 

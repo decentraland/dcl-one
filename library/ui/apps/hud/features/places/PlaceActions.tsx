@@ -6,7 +6,7 @@
 // What the service confirms for a place reaches every open view of it (a card and the Place Detail
 // it opened), so neither shows, nor sends again, a vote the other already changed.
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { DEFAULT_REALM } from '@hud-host'
 import { ContextMenu, openPopup, showToast } from '../../design'
 import linkIcon from '../../assets/events/link-icn.png'
@@ -99,7 +99,7 @@ function sharedAccess(read: AccessReader, world: string, wallet: string | null):
 /** `readSigned`: add the player's own votes with a signed read. `sharedAccess`: a World's access
  *  answered for another card of it a moment ago serves this one (a list of cards); Place Detail
  *  asks afresh. */
-export function usePlaceActions(place: DetailPlace, { readSigned: read = true, sharedAccess: share = false }: { readSigned?: boolean; sharedAccess?: boolean } = {}): PlaceActions {
+export function usePlaceActions(place: DetailPlace, { readSigned: read = true, sharedAccess: share = false, readAccess = true }: { readSigned?: boolean; sharedAccess?: boolean; readAccess?: boolean } = {}): PlaceActions {
   const session = useSession()
   const { readSigned, worldAccess } = session.places
   const wallet = session.profile.data?.address ?? null
@@ -115,7 +115,6 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   const answered = useRef<Record<Field, boolean>>({ vote: false, favorite: false })
   const [counts, setCounts] = useState<{ likeRate?: number | null; favorites?: number }>({})
   const [busy, setBusy] = useState<{ vote: boolean; favorite: boolean }>({ vote: false, favorite: false })
-  const [access, setAccess] = useState<WorldAccess | 'checking'>(world ? 'checking' : 'allowed')
   const self = useRef({}).current
 
   useEffect(() => {
@@ -161,18 +160,25 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   }, [self, place.id])
 
   const worldName = place.world_name ?? ''
-  // the engine checks for the signed-in wallet, so a change of wallet asks again
+  // Access belongs to the World, wallet and session reader. An earlier verdict must never
+  // expose travel while a new identity is waiting for its check.
+  const accessRequest = useMemo(
+    () => world && readAccess ? { worldName, wallet, worldAccess } : null,
+    [world, readAccess, worldName, wallet, worldAccess]
+  )
+  const [answer, setAnswer] = useState<{ request: NonNullable<typeof accessRequest>; verdict: WorldAccess } | null>(null)
   useEffect(() => {
-    if (!world) return
+    if (!accessRequest) return
     let live = true
-    setAccess('checking')
-    void (share ? sharedAccess(worldAccess, worldName, wallet) : worldAccess(worldName)).then((a) => {
-      if (live) setAccess(a)
+    const { worldName, wallet, worldAccess } = accessRequest
+    void (share ? sharedAccess(worldAccess, worldName, wallet) : worldAccess(worldName)).then((verdict) => {
+      if (live) setAnswer({ request: accessRequest, verdict })
     })
     return () => {
       live = false
     }
-  }, [world, worldName, wallet, worldAccess, share])
+  }, [accessRequest, share])
+  const access = !world ? 'allowed' : answer && answer.request === accessRequest ? answer.verdict : 'checking'
 
   const vote = (next: boolean | null, error: string): void => {
     writes.current.vote = 'sent'

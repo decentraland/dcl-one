@@ -43,18 +43,17 @@ export function PlaceCard({ place, onClick, onTravel }: { place: DiscoverPlace; 
 }
 
 function BrowsablePlace({ place, card, onTravel }: { place: DiscoverPlace; card: ComponentProps<typeof SharedPlaceCard>; onTravel: Travel }): React.JSX.Element {
-  // Signed votes are per player. Read them when the player reaches this card.
-  const [readVotes, setReadVotes] = useState(false)
-  const actions = usePlaceActions(place, { readSigned: readVotes, sharedAccess: true })
+  const [reached, setReached] = useState(false)
+  const actions = usePlaceActions(place, { readSigned: reached, readAccess: reached, sharedAccess: true })
   const { access, counts, signingIn } = actions
   const jump = () => onTravel(place)
   return (
-    <div onPointerEnter={() => setReadVotes(true)} onFocus={() => setReadVotes(true)}>
+    <div onPointerEnter={() => setReached(true)} onFocus={() => setReached(true)}>
       <SharedPlaceCard
         {...card}
         access={cardAccess[access]}
         accessLabel={access === 'denied' ? 'Invited only' : undefined}
-        rating={counts.likeRate === undefined ? card.rating : Math.round((counts.likeRate ?? 0) * 100)}
+        rating={counts.likeRate === null ? undefined : counts.likeRate === undefined ? card.rating : Math.round(counts.likeRate * 100)}
         actions={<PlaceActionButtons actions={actions} toggle={styles.placeAction} share={styles.placeAction} />}
         jumpAction={canJumpToPlace(access) ? jump : undefined}
         jumpDisabled={signingIn}

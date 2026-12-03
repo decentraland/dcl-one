@@ -80,6 +80,7 @@
   }
 
   .card[data-access='no-access'] {
+    --action-gap: var(--dcl-space-4);
     --cover-revealed: calc(100cqw * 155 / 358);
   }
 
@@ -88,6 +89,7 @@
   }
 
   .card:not(.explorer)[data-access='password'] {
+    --travel-height: 48px;
     --cover-revealed: calc(100cqw * 127 / 358);
   }
 
@@ -300,6 +302,9 @@
   }
 
   .by {
+    display: flex;
+    align-items: baseline;
+    column-gap: 0.25em;
     min-width: 0;
     margin: 0;
     font-size: var(--dcl-font-size-body-sm);
@@ -308,6 +313,12 @@
     letter-spacing: 0.01071em;
     color: var(--dcl-neutrals-snow);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .by > :is(.name, .nameLink) {
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -383,8 +394,32 @@
     color: var(--dcl-neutrals-snow);
   }
 
+  .unlock {
+    block-size: var(--travel-height);
+  }
+
   .unlock > * {
+    box-sizing: border-box;
     width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: 100%;
+  }
+
+  .inviteOnly {
+    display: grid;
+    place-items: center;
+    min-block-size: 36px;
+    text-align: center;
+    font-size: var(--dcl-font-size-body-sm);
+    font-weight: 600;
+    line-height: 1.25;
+    text-transform: uppercase;
+    color: var(--dcl-neutrals-silver);
+  }
+
+  .reveal:has(.inviteOnly) {
+    gap: var(--dcl-space-4);
   }
 
   .reveal {
@@ -743,6 +778,16 @@
   }
 
   @container (max-width: 349px) {
+    /* Prioritize the creator's name when the coordinates and avatar share a narrow row. */
+    .card:not(.explorer) .by {
+      font-size: 0;
+    }
+
+    .card:not(.explorer) .by > :is(.name, .nameLink) {
+      font-size: var(--dcl-font-size-body-sm);
+      line-height: 1.57;
+    }
+
     .card .topRow:has(.friends):has(.featured) .live {
       justify-content: center;
       width: 26px;
