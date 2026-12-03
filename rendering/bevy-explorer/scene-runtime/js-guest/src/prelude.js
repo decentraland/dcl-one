@@ -396,6 +396,23 @@
         }
     }
 
+    // ---- immediates ----
+
+    // `setImmediate` calls back once the host has had a turn: the first of a batch asks the
+    // host for its next one (`Host/NextTurn`), and the answer, which comes after the answers
+    // that were there before it, calls the batch back. What a batch's callbacks queue waits for
+    // the turn after. Each callback is a promise reaction of its own, so one that throws is an
+    // unhandled rejection and stops no other. As V8's does, over its own loop.
+    let immediates = [];
+
+    function runImmediates() {
+        const batch = immediates;
+        immediates = [];
+        for (const invoke of batch) {
+            Promise.resolve().then(invoke);
+        }
+    }
+
     // ---- globals ----
 
     function logValue(value, seen) {
@@ -443,7 +460,15 @@
     globalThis.self = {};
     // as V8 on native has it: what a library's polyfill would have made, and no `global`
     globalThis.FormData = class FormData {};
-    globalThis.setImmediate =(callback) => Promise.resolve().then(callback);
+    globalThis.setImmediate = (callback, ...args) => {
+        if (typeof callback !== 'function') {
+            return;
+        }
+        if (immediates.length === 0) {
+            dcl.callRaw('Host/NextTurn', EMPTY, false).then(runImmediates);
+        }
+        immediates.push(() => callback(...args));
+    };
     globalThis.setTimeout = (callback, delay, ...args) => addTimer(callback, delay, false, args);
     globalThis.setInterval = (callback, delay, ...args) => addTimer(callback, delay, true, args);
     globalThis.clearTimeout = globalThis.clearInterval = (id) => void timers.delete(id);

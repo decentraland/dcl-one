@@ -25,6 +25,9 @@ const EVENT_ITEM = 2;
 // the same bound a javascript scene's heap has on native
 const MAX_GUEST_MEMORY_BYTES = 512 * 1024 * 1024;
 
+// kept from before a scene's scope is made: the host's turns come over one (`nextTurn`)
+const HostChannel = MessageChannel;
+
 /// A trap or a breach of the contract: unlike a scene error, it ends the scene.
 export class GuestFatal extends Error {}
 
@@ -185,10 +188,25 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
     }
   };
 
+  // A scene's `setImmediate` asks the host for its next turn. Here that is a task of the
+  // worker's own, which comes after the messages already waiting for the worker; the engine's
+  // answer to the same call settles without the worker's loop turning.
+  const nextTurnOp = ops.op_guest_method("Host/NextTurn");
+  const nextTurn = () =>
+    new Promise((resolve) => {
+      const { port1, port2 } = new HostChannel();
+      port1.onmessage = () => {
+        port1.close();
+        resolve(new Uint8Array(0));
+      };
+      port2.postMessage(null);
+    });
+
   const imports = {
     dcl: {
       method: (ptr, len) => ops.op_guest_method(decoder.decode(view(ptr, len))),
       call: (method, ptr, len) => {
+        if (method === nextTurnOp && nextTurnOp !== 0) return start(nextTurn());
         const request = view(ptr, len).slice();
         const page = pageOp(method, request);
         if (page !== undefined) return page instanceof Promise ? start(page) : settled(page);

@@ -135,6 +135,64 @@ fn a_scene_has_form_data_and_no_global() {
     compare_with_v8(&scene, Engine::default, 4, true);
 }
 
+/// `setImmediate` calls back after the promise reactions that are due, in the order asked and
+/// with the arguments given, and what a callback asks for waits for the callbacks asked for
+/// before it. One that throws stops no other, and what is not a function is passed over.
+/// Between one batch of callbacks and the next the host has its turn, so a script that asks
+/// again in every batch until the engine has answered is answered. React's scheduler takes
+/// `setImmediate` where there is one, to give way between pieces of work: as a promise
+/// reaction it gave way to nothing.
+#[test]
+#[ignore = "needs the guest built: see scene-runtime/README.md"]
+fn set_immediate_calls_back_after_the_reactions_that_are_due() {
+    let script = r#"
+        async function run() {
+            const order = [];
+            await new Promise((resolve) => {
+                setImmediate(() => {
+                    order.push('first');
+                    setImmediate(() => {
+                        order.push('nested');
+                        resolve();
+                    });
+                    Promise.resolve().then(() => order.push('nested reaction'));
+                    throw new Error('a callback failed');
+                });
+                setImmediate((value) => order.push(value), 'second');
+                setImmediate('not a function');
+                Promise.resolve().then(() => order.push('first reaction'));
+            });
+            console.log(order.join(','));
+            let answered = false;
+            crdtSendToRenderer({ data: new Uint8Array(0) }).then(() => (answered = true));
+            await new Promise((resolve) => {
+                const ask = () => (answered ? resolve() : setImmediate(ask));
+                ask();
+            });
+            console.log('answered between batches');
+            // one that is not waited for is called back all the same
+            setImmediate(() => console.log('not waited for'));
+        }
+    "#;
+    let logs = run_script(script, Engine::default(), None, 8);
+    assert_logged(
+        &logs,
+        &[
+            "first reaction,first,second,nested reaction,nested",
+            "answered between batches",
+            "not waited for",
+        ],
+    );
+    assert!(
+        logs.iter().any(|line| line.contains("a callback failed")),
+        "{logs:#?}"
+    );
+    // V8 calls back in the same order; the two word an unheard rejection differently, and log
+    // it at different times
+    let quiet = script.replace("throw new Error('a callback failed');", "");
+    compare_with_v8(&as_a_scene(&quiet), Engine::default, 4, true);
+}
+
 /// A script and its `run`, as a scene for both engines to run.
 pub(super) fn as_a_scene(script: &str) -> String {
     format!(

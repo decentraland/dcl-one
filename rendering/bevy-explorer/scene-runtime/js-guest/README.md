@@ -10,7 +10,8 @@ handed where the scene's time went. How the hosts run it and what it can call is
   turns the object a scene passes into the request message and the reply into an object, so a
   new method on the host needs nothing here but a rebuild.
   The host's own services (`Http`, `WebSocket`, `Intl`, `LocalStorage`) are called the same
-  way by this runtime, and a scene is given no module for them.
+  way by this runtime, and a scene is given no module for them. `Host`, which has no messages,
+  is called from `src/prelude.js` for `setImmediate`.
 - `src/ecs.rs`, `src/component_bytes.rs`: the native core an SDK built from
   `library/js-sdk-toolchain` hands its components to (`ecs` on `~system/EngineApi`; `NativeCore`
   in `@dcl/ecs`). An SDK that does not look for it runs as before. `pending` answers with

@@ -39,6 +39,10 @@ reply that are protobuf messages.
   runtime calls them to give a scene `fetch`, `WebSocket`, `Intl` and `localStorage`, and no
   scene calls them. Their messages are `crates/dcl_js/proto` (package `explorer.scene_host`),
   which is not part of the protocol, so the SDK has no module for them.
+- `Host` is the host's own too, and has no messages. Its `NextTurn` is answered with nothing
+  once the host has had a turn, after the answers that were there before it: a scene's
+  `setImmediate` is that call. The native host answers it as it collects the calls that have
+  finished; the web host answers it itself, from a task of the scene's worker.
 - `BevyExplorerApi` is the system scene's. It has no messages: the guest runs the module V8
   runs (`crates/dcl_js/src/modules/SystemApi.js`) as it is, and each op it calls goes to the
   host by name with its arguments and result as JSON

@@ -2552,4 +2552,85 @@ mod tests {
         );
         assert_eq!(ended, "the scene ended without an error");
     }
+
+    // A scene whose `setImmediate` callback asks for another without end keeps asking the host
+    // for its next turn, and never waits on anything else. Killed, it ends as any other does.
+    #[test]
+    #[ignore = "needs the guest built: see scene-runtime/README.md"]
+    fn a_scene_that_asks_for_turn_after_turn_is_ended_by_being_killed() {
+        let scene_id = SceneId(bevy::prelude::Entity::from_raw(10));
+        let (response_sx, mut response_rx) = scene_response_channel();
+        let (_renderer_sx, renderer_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_global_sx, global_rx) = tokio::sync::broadcast::channel(8);
+        let context = CrdtContext::new(
+            scene_id,
+            "hash".to_owned(),
+            "title".to_owned(),
+            false,
+            false,
+            false,
+        );
+        let scene = r#"
+            module.exports.onStart = async function () {
+                await new Promise(() => {
+                    const again = () => setImmediate(again);
+                    again();
+                });
+            };
+            module.exports.onUpdate = async function () {};
+        "#;
+        let thread = std::thread::spawn(move || {
+            scene_thread(
+                SceneStart {
+                    code: Code::Interpreter(test_guest_module()),
+                    initial_crdt_store: CrdtStore::default(),
+                    scene_context: context,
+                    storage_root: "test-wasm-scene".to_owned(),
+                    scene_js: SceneJsFile(std::sync::Arc::new(scene.to_owned())),
+                    rewritten: false,
+                    crdt_component_interfaces: CrdtComponentInterfaces::default(),
+                    thread_sx: SceneResponseSender::new(scene_id, response_sx),
+                    thread_rx: renderer_rx,
+                    global_update_receiver: global_rx,
+                    super_user: None,
+                    scene_origin: bevy::prelude::Vec3::ZERO,
+                },
+                Outside {
+                    intl_defaults: Some(intl::defaults()),
+                    storage: Some(LocalStorage::new(None, |_| {})),
+                    ..Default::default()
+                },
+            )
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut next = || {
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(30), response_rx.recv()).await
+                })
+                .expect("the scene neither answered nor ended")
+        };
+        // its first message leaves as it first stops to wait, which is for the first turn
+        loop {
+            match next() {
+                Some((_, SceneResponse::Ok(..))) => break,
+                Some(_) => (),
+                None => panic!("the scene ended before it was killed"),
+            }
+        }
+        // it has been given many turns by now
+        std::thread::sleep(Duration::from_millis(300));
+        crate::terminate_scene(scene_id);
+        loop {
+            match next() {
+                Some((_, SceneResponse::Error(error))) => panic!("the scene ended: {error}"),
+                Some(_) => (),
+                None => break,
+            }
+        }
+        thread.join().expect("the scene thread panicked");
+    }
 }

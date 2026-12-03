@@ -9,10 +9,11 @@
 //! JavaScript around its ops (defaults, fan-out, reshaping) is done in that file, so every guest
 //! gets it.
 //!
-//! Four services are the host's own, for what a guest's runtime asks on a scene's behalf and no
-//! scene calls: `Http`, `WebSocket`, `Intl` and `LocalStorage`. Theirs are the files in this
-//! crate's `proto/` (`crate::host_proto`), which are not part of the protocol. The system
-//! scene's `BevyExplorerApi` has no messages: its ops go by name, as JSON.
+//! Five services are the host's own, for what a guest's runtime asks on a scene's behalf and no
+//! scene calls: `Http`, `WebSocket`, `Intl`, `LocalStorage` and `Host`. The first four's
+//! messages are the files in this crate's `proto/` (`crate::host_proto`), which are not part of
+//! the protocol; `Host` has none. The system scene's `BevyExplorerApi` has no messages: its ops
+//! go by name, as JSON.
 //!
 //! A method whose handle receives a stream is listed in its
 //! service's `STREAMS` and answered by its `stream`: items as they come, then the stream's end.
@@ -143,6 +144,7 @@ services! {
     "BevyExplorerApi" => bevy_explorer_api,
     "LocalStorage" => local_storage,
     "SceneCredits" => scene_credits,
+    "Host" => host,
 }
 
 const METHODS_PER_SERVICE: i32 = 256;
