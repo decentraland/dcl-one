@@ -54,33 +54,24 @@ function pressedToGlide(): SoundingPlayer {
   return player
 }
 
-test('the glider plays its opening sound once, on the tick it starts opening', () => {
+test('the glider plays its opening sound once, on the tick it starts opening and its opening clip starts', () => {
   const player = pressedToGlide()
   const oneShots = player.ticksUntil(GlideProp.OPENING, false)
   assert.deepEqual(oneShots, [GLIDER_SOUNDS.open])
+  assert.equal(player.pose?.state, 'Gliding_Start')
+  assert.equal(player.pose?.entered, true)
   assert.deepEqual(player.ticksUntil(GlideProp.GLIDING, false), [])
 })
 
-test('the glider plays its closing sound once, on the tick it starts closing', () => {
+test('the glider plays its closing sound once, on the tick it starts closing and its closing clip starts', () => {
   const player = pressedToGlide()
-  player.ticksUntil(GlideProp.GLIDING, false)
-  player.ticks(30, false)
-  player.release()
-  assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
-  assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, false), [])
-})
-
-test('the opening and closing sounds start on the tick the clip with the glider opening or closing starts', () => {
-  const player = pressedToGlide()
-  assert.deepEqual(player.ticksUntil(GlideProp.OPENING, false), [GLIDER_SOUNDS.open])
-  assert.equal(player.pose?.state, 'Gliding_Start')
-  assert.equal(player.pose?.entered, true)
   player.ticksUntil(GlideProp.GLIDING, false)
   player.ticks(30, false)
   player.release()
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
   assert.equal(player.pose?.state, 'Gliding_End')
   assert.equal(player.pose?.entered, true)
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, false), [])
 })
 
 // The landing clip carries the glider's closing from its first frame, and the glider's state starts closing a tick

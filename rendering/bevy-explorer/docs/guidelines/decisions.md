@@ -1519,6 +1519,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The glider's opening and closing sounds go out with the avatar's animation.** The movement
+  scene (`movement-scene/src/glider-sound.ts`) lists them in `MovementAnimation.sounds`, the
+  route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
+  clips that open and close the glider, and other clients that play the animation hear them too.
+  unity-explorer plays them for the local player only. The idle and moving loops are the scene's
+  own audio sources: they play for the local player only, follow the Scene volume, and are not
+  positional, where unity-explorer plays them at the glider of every avatar on the avatar mixer.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
