@@ -933,7 +933,9 @@ impl StreamsHandler {
                 .await
             {
                 Ok(super::transport::GuardedSend::Sent) => Ok(()),
-                Ok(super::transport::GuardedSend::Suppressed) => return Ok(None),
+                Ok(super::transport::GuardedSend::Suppressed) | Err(TransportError::Resync) => {
+                    return Ok(None);
+                }
                 Ok(super::transport::GuardedSend::Unsupported) => Err(TransportError::Resync),
                 Err(error) => Err(error),
             }

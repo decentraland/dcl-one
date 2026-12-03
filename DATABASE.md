@@ -3152,6 +3152,12 @@ deadline suppresses that attempt. Ordinary live rings go directly to the
 socket. The incoming-call lookup uses the callee index, participant existence
 and database-clock expiry when the client reconnects.
 
+`social_private_ring_recovery_misses_total{reason,stage}` counts each failed
+page read (`page`) or delivery check (`guard`) once. The reason is `timeout`
+when the deadline or pool acquisition times out, and `error` for other SQL
+errors. A guard also counts `not_pending` when its row is missing, locked or
+belongs to another recipient, or when the call has expired or been answered.
+
 At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
 The default call lifetime is 60 seconds. Production recovery latency and
 capacity remain unmeasured.
@@ -7896,9 +7902,12 @@ Neither table has an FK: queue rows outlive catalogue deletion.
 
 Workload and invariants for removal notices: one immutable recipient set per
 live removal, with a durable `recipient_cursor` advanced after each Social
-acceptance. In the catalogue removal transaction Explore freezes, for a Genesis
-place, the valid active admin wallets of its base parcel into `recipients`. For a
-World it freezes the exact scene place keys into `admin_keys` and each active admin
+acceptance. Overlapping workers use the same event and recipient key for Social
+delivery. A worker yields if its cursor update finds that a peer already advanced
+the cursor or acknowledged the row. In the catalogue removal transaction Explore
+freezes, for a Genesis place, the valid active admin wallets of its base parcel
+into `recipients`. For a World it freezes the exact scene place keys into
+`admin_keys` and each active admin
 there with its original granter into `admin_grants` (a JSON array of
 `[admin, granter]` pairs); World admins are not saved as recipients because
 maintenance must first check that the granter still holds the world-wide

@@ -188,7 +188,8 @@ async fn cleanup(
         let changed=sqlx::query("UPDATE explore.place_removal_pending SET recipient_cursor=$3 WHERE event_id=$1 AND recipient_cursor=$2 AND recipients_resolved")
             .bind(event.event_id).bind(index).bind(index+1).execute(&state.pool).await?;
         if changed.rows_affected() == 0 {
-            return Err(ApiError::internal("place notification checkpoint changed"));
+            // A peer advanced the immutable recipient list or acknowledged the event.
+            return Ok(());
         }
     }
     feed.acknowledge(event.event_id).await?;
@@ -628,6 +629,7 @@ mod tests {
 
     struct Directory {
         fail: AtomicBool,
+        delivery_barrier: std::sync::OnceLock<tokio::sync::Barrier>,
         stub: StubDirectory,
     }
     #[async_trait::async_trait]
@@ -667,6 +669,9 @@ mod tests {
             &self,
             n: &StreamingNotification,
         ) -> Result<(), sqlx::Error> {
+            if let Some(barrier) = self.delivery_barrier.get() {
+                barrier.wait().await;
+            }
             if self.fail.load(Ordering::SeqCst) {
                 Err(sqlx::Error::PoolClosed)
             } else {
@@ -686,6 +691,7 @@ mod tests {
     async fn setup(pool: sqlx::PgPool) -> (CommsState, Arc<Directory>, RemovedPlace) {
         let directory = Arc::new(Directory {
             fail: AtomicBool::new(false),
+            delivery_barrier: Default::default(),
             stub: StubDirectory::default(),
         });
         let state = CommsState::new(
@@ -714,6 +720,41 @@ mod tests {
         let event = sqlx::query_as("SELECT event_id, place_id, owner_address, world, world_name, base_position, positions, removed_at, cleaned_at, admin_keys, recipients, recipients_resolved, recipient_cursor, notify FROM explore.place_removal_pending WHERE place_id = $1").bind(&id).fetch_one(&pool).await.unwrap();
         (state, directory, event)
     }
+
+    #[tokio::test]
+    async fn concurrent_place_drains_accept_the_same_delivery_checkpoint() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (state, directory, event) = setup(pool.clone()).await;
+        let recipient = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        sqlx::query("UPDATE explore.place_removal_pending SET recipients_resolved=true, recipients=ARRAY[$2::text] WHERE event_id=$1")
+            .bind(event.event_id).bind(recipient).execute(&pool).await.unwrap();
+        directory
+            .delivery_barrier
+            .set(tokio::sync::Barrier::new(2))
+            .unwrap();
+        let feed = RemovedPlaces::new(pool.clone());
+        let state = Arc::new(state);
+        let (first, second) = tokio::join!(
+            cleanup(&state, &feed, &event),
+            cleanup(&state, &feed, &event)
+        );
+        first.unwrap();
+        second.unwrap();
+
+        assert_eq!(directory.stub.streaming_attempts.lock().len(), 2);
+        assert_eq!(directory.stub.streaming_notifications.lock().len(), 1);
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM explore.place_removal_pending WHERE event_id=$1)",
+        )
+        .bind(event.event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!pending);
+    }
+
     #[tokio::test]
     async fn failed_revocation_sweep_does_not_block_cleanup_or_metadata_inventory() {
         use axum::{Json, Router, extract::State, response::IntoResponse, routing::post};

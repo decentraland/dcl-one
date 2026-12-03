@@ -3,6 +3,7 @@ use super::{
     context::Context, drpc::stream_protocol::DeliveryGuard, proto::v2::*, pubsub::RingClaim,
 };
 use crate::comms::gatekeeper::bus::NatsBus;
+use crate::metrics::PRIVATE_RING_RECOVERY_MISSES;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,21 @@ const PAGE: usize = 256;
 const PAGE_DELAY: Duration = Duration::from_millis(25);
 pub(super) const CATCH_UP_COOLDOWN: Duration = Duration::from_secs(1);
 const SQL_DEADLINE: Duration = Duration::from_secs(1);
+
+async fn recovery_read<T>(
+    stage: &'static str,
+    read: impl Future<Output = sqlx::Result<T>>,
+) -> Option<T> {
+    let reason = match tokio::time::timeout(SQL_DEADLINE, read).await {
+        Ok(Ok(value)) => return Some(value),
+        Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => "timeout",
+        Ok(Err(_)) => "error",
+    };
+    PRIVATE_RING_RECOVERY_MISSES
+        .handle([reason, stage])
+        .increment(1);
+    None
+}
 
 pub(super) fn recovery_window(ctx: &Context) -> Duration {
     let lifetime_ms = ctx.voice_settings().private_voice_chat_expiration_ms;
@@ -61,12 +77,12 @@ async fn recover_subscriptions(ctx: &Context, bus: &dyn NatsBus, budget: &Semaph
                 Ok(None)
             }
         };
-        let result = tokio::time::timeout(SQL_DEADLINE, read).await;
-        if matches!(result, Ok(Ok(None))) || !bus.is_ready() {
+        let result = recovery_read("page", read).await;
+        if matches!(result, Some(None)) || !bus.is_ready() {
             // Retry the same registration page after the ready fence returns.
             continue;
         }
-        if let Ok(Ok(Some(calls))) = result {
+        if let Some(Some(calls)) = result {
             let calls: HashMap<_, _> = calls
                 .into_iter()
                 .map(|(id, caller, callee)| {
@@ -110,10 +126,11 @@ pub(super) fn delivery_guard(
         let callee = callee.clone();
         let claim = claim.clone();
         Box::pin(async move {
-            Ok(matches!(
-                tokio::time::timeout(SQL_DEADLINE, claim_pending(&ctx, &callee, id, &claim)).await,
-                Ok(Ok(true))
-            ))
+            Ok(
+                recovery_read("guard", claim_pending(&ctx, &callee, id, &claim))
+                    .await
+                    .unwrap_or(false),
+            )
         })
     })
 }
@@ -138,16 +155,74 @@ async fn claim_pending(
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM social.private_voice_chats WHERE id=$1 AND callee_address=$2 FOR SHARE SKIP LOCKED",
     ).bind(id).bind(callee).fetch_optional(&mut *tx).await?;
-    if locked.is_none() {
-        return Ok(false);
-    }
     // A fresh statement sees the participants inserted by a just-finished accept.
-    let pending: bool = sqlx::query_scalar(
+    let pending = locked.is_some() && sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM social.private_voice_chats c WHERE c.id=$1
            AND EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
            AND NOT EXISTS(SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id))"
     ).bind(id).bind(ctx.voice_settings().private_voice_chat_expiration_ms).fetch_one(&mut *tx).await?;
+    if !pending {
+        PRIVATE_RING_RECOVERY_MISSES
+            .handle(["not_pending", "guard"])
+            .increment(1);
+        return Ok(false);
+    }
     // Record the local handoff under the same row lock as end, reject and accept.
     // Dropping the read-only transaction releases its lock without awaiting socket I/O.
-    Ok(pending && claim.deliver())
+    Ok(claim.deliver())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::comms::gatekeeper::{bus::InProcessBus, voice::rooms::NoVoiceRuntime};
+    use crate::rpc::{State, pubsub::SocialEvent};
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_counts_read_failures_once_per_page_or_guard() {
+        let recorder = dcl_metrics::Registry::new(&[crate::SERVICE_FAMILIES])
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let pool = crate::rpc::tests::closed_pool();
+        pool.close().await;
+        let state = State::new(pool, Default::default(), None, Arc::new(NoVoiceRuntime));
+        let ctx = &state.ctx;
+        let pubsub = ctx.pubsub();
+        pubsub.enable_ring_recovery(1);
+        let mut stream = pubsub.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+        let _other = pubsub.subscribe_updates::<PrivateVoiceChatUpdate>("other");
+        let page = pubsub.private_subscription_page(0, pubsub.last_private_subscription(), PAGE);
+        let update = PrivateVoiceChatUpdate {
+            call_id: Uuid::new_v4().to_string(),
+            status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
+            ..Default::default()
+        };
+        page[0].1.recover(&update);
+        let event = stream.recv().await.unwrap();
+        let SocialEvent::PendingPrivateRing(_, claim) = &*event else {
+            panic!("guarded ring")
+        };
+        let guard = delivery_guard(ctx, "callee", &update, claim);
+        let budget = pubsub.ring_budget().unwrap();
+        let bus = InProcessBus::default();
+        let check = async || {
+            recover_subscriptions(ctx, &bus, budget).await;
+            assert!(!guard().await.unwrap());
+        };
+        let held = budget.acquire().await.unwrap();
+        check().await;
+        drop(held);
+        check().await;
+
+        let scrape = recorder.handle().render();
+        let name = "social_private_ring_recovery_misses_total";
+        for stage in ["page", "guard"] {
+            for reason in ["timeout", "error"] {
+                let expected = format!(r#"{name}{{reason="{reason}",stage="{stage}"}} 1"#);
+                assert!(scrape.lines().any(|line| line == expected), "{scrape}");
+            }
+        }
+    }
 }

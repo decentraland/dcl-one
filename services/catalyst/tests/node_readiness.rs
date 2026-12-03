@@ -167,7 +167,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         (cmd.spawn().unwrap(), url)
     };
     let jobs = [
-        "comms-place-maintenance",
+        "comms-place-removal",
         "comms-livekit-ban-removal",
         "comms-voice-expiration",
         "comms-streaming-cleanup",
@@ -198,6 +198,20 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     })
     .await
     .expect("primary holds the four cleanup leases");
+    // A primary running bundled maintenance needs this lock even when a
+    // newer worker owns the place-removal lease.
+    let mut bundled = db.pool.begin().await.unwrap();
+    let available: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtext($1), hashtext('comms-place-maintenance'))",
+    )
+    .bind(db.name())
+    .fetch_one(&mut *bundled)
+    .await
+    .unwrap();
+    assert!(
+        available,
+        "the bundled primary can still run its room sweep"
+    );
     let (mut standby, standby_url) = start(false);
     wait_for(
         &mut standby,
@@ -275,6 +289,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted AND classid=hashtext($2)::oid")
         .bind(successor).bind(db.name()).fetch_one(&db.pool).await.unwrap();
     assert_eq!(held, 4, "only the cleanup leases run on the standby");
+    bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
     db.drop().await;
     std::fs::remove_dir_all(root).unwrap();

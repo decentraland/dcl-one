@@ -777,13 +777,7 @@ impl Config {
                 }) {
                     continue;
                 }
-                if matches!(arg.get_action(), clap::ArgAction::SetTrue) {
-                    if value == "true" {
-                        argv.push(format!("--{long}"));
-                    }
-                } else {
-                    argv.push(format!("--{long}={value}"));
-                }
+                argv.push(format!("--{long}={value}"));
             }
             argv.extend(flags);
             argv
@@ -856,6 +850,33 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
+        let database = ("DATABASE_URL", "postgres:///catalyst");
+        let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
+        assert!(
+            !Config::parse_env_for_tests([database])
+                .unwrap()
+                .worlds
+                .serve_standalone
+        );
+        assert!(with_env("true").unwrap().worlds.serve_standalone);
+        assert!(!with_env("false").unwrap().worlds.serve_standalone);
+        for invalid in ["", "1", "TRUE", "typo"] {
+            assert!(with_env(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(
+            parse(&[
+                "x",
+                "--database-url=postgres:///catalyst",
+                "--serve-standalone"
+            ])
+            .unwrap()
+            .worlds
+            .serve_standalone
+        );
     }
 
     #[test]

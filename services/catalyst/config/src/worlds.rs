@@ -533,7 +533,15 @@ pub struct WorldsConfig {
     pub nats_url: Option<String>,
 
     /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
-    #[arg(long, env = "SERVE_STANDALONE", action = clap::ArgAction::SetTrue)]
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
     pub serve_standalone: bool,
 
     #[arg(

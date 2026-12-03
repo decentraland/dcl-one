@@ -101,7 +101,7 @@ pub struct AxumWsTransport {
     inbound_rx: Mutex<UnboundedReceiver<TransportMessage>>,
     outbound_tx: UnboundedSender<OrdinaryOutbound>,
     ordinary: Option<Arc<ordinary::OrdinaryLane>>,
-    guarded_tx: Sender<GuardedOutbound>,
+    guarded_tx: Sender<QueuedGuarded>,
     guarded_budget: Arc<ByteBudget>,
     closed: AtomicBool,
     close: Arc<SocketClose>,
@@ -330,24 +330,38 @@ impl Transport for AxumWsTransport {
         let _cancel_on_drop = delivery.cancel.clone().drop_guard();
         let (completion, receiver) = tokio::sync::oneshot::channel();
         let exchange = async {
-            let permit = self.guarded_budget.reserve(message.len()).await;
-            let envelope = GuardedOutbound {
+            let permit =
+                tokio::time::timeout_at(expires_at, self.guarded_budget.reserve(message.len()))
+                    .await
+                    .map_err(|_| TransportError::Resync)?;
+            let queued = Arc::new(parking_lot::Mutex::new(Some(GuardedOutbound {
                 _permit: Some(permit),
                 bytes: message,
                 delivery,
                 completion,
                 social_metrics: self.ordinary.is_some(),
+            })));
+            let receipt = async {
+                self.guarded_tx
+                    .send(Arc::downgrade(&queued))
+                    .await
+                    .map_err(|_| TransportError::Closed)?;
+                receiver.await.map_err(|_| TransportError::Closed)?
             };
-            self.guarded_tx
-                .send(envelope)
-                .await
-                .map_err(|_| TransportError::Closed)?;
-            receiver.await.map_err(|_| TransportError::Closed)?
+            tokio::pin!(receipt);
+            match tokio::time::timeout_at(expires_at, &mut receipt).await {
+                Ok(result) => result,
+                // Only one side can take the frame. Once the writer owns it, its
+                // receipt distinguishes an expired guard from an interrupted flush.
+                Err(_) if queued.lock().take().is_some() => Err(TransportError::Resync),
+                Err(_) => receipt.await,
+            }
         };
         tokio::select! {
+            biased;
             _ = self.close.ended() => Err(TransportError::Closed),
             _ = cancelled.cancelled() => Ok(GuardedSend::Suppressed),
-            result = tokio::time::timeout_at(expires_at, exchange) => result.unwrap_or(Err(TransportError::Closed)),
+            result = exchange => result,
         }
     }
 
@@ -365,6 +379,7 @@ impl Transport for AxumWsTransport {
 
 // Opt-in lane shares the existing writer; ordinary multiplexed procedure behavior stays intact.
 const GUARDED_CAPACITY: usize = 16;
+type QueuedGuarded = std::sync::Weak<parking_lot::Mutex<Option<GuardedOutbound>>>;
 struct GuardedOutbound {
     social_metrics: bool,
     _permit: Option<byte_budget::Permit>,
@@ -380,13 +395,13 @@ struct OrdinaryOutbound {
 enum Outbound {
     Idle(IdleAction),
     Ordinary(OrdinaryOutbound),
-    Guarded(GuardedOutbound),
+    Guarded(QueuedGuarded),
 }
 #[cfg(test)]
 async fn run_writer<S>(
     sink: &mut S,
     ordinary: UnboundedReceiver<OrdinaryOutbound>,
-    guarded: Receiver<GuardedOutbound>,
+    guarded: Receiver<QueuedGuarded>,
     close: &SocketClose,
 ) where
     S: futures::Sink<Message> + Unpin,
@@ -396,7 +411,7 @@ async fn run_writer<S>(
 async fn run_writer_with_idle<S>(
     sink: &mut S,
     mut ordinary: UnboundedReceiver<OrdinaryOutbound>,
-    mut guarded: Receiver<GuardedOutbound>,
+    mut guarded: Receiver<QueuedGuarded>,
     close: &SocketClose,
     idle: IdleTimer,
 ) where
@@ -449,7 +464,10 @@ async fn run_writer_with_idle<S>(
                 idle.activity();
                 drop(_permit);
             }
-            Outbound::Guarded(envelope) => {
+            Outbound::Guarded(queued) => {
+                let Some(envelope) = queued.upgrade().and_then(|frame| frame.lock().take()) else {
+                    continue;
+                };
                 if !write_guarded(sink, envelope, close).await {
                     break;
                 }
@@ -518,30 +536,34 @@ where
     }
     // A buffered sink can stall before start_send. Recheck eligibility only
     // after that wait, immediately before admitting the frame to the sink.
-    let ready = futures::future::poll_fn(|cx| std::pin::Pin::new(&mut *sink).poll_ready(cx));
-    let ready = tokio::select! {
-        _ = close.ended() => false,
-        _ = delivery.cancel.cancelled() => false,
-        result = tokio::time::timeout_at(delivery.expires_at, ready) => matches!(result, Ok(Ok(()))),
+    let check = async {
+        futures::future::poll_fn(|cx| std::pin::Pin::new(&mut *sink).poll_ready(cx))
+            .await
+            .map_err(|_| TransportError::Closed)?;
+        (delivery.guard)()
+            .await
+            .map_err(|()| TransportError::Resync)
     };
-    if !ready {
-        let _ = completion.send(Err(TransportError::Closed));
-        return false;
-    }
     let eligibility = tokio::select! {
-        _ = close.ended() => None,
-        _ = delivery.cancel.cancelled() => None,
-        result = tokio::time::timeout_at(delivery.expires_at, (delivery.guard)()) => Some(result.unwrap_or(Err(()))),
+        biased;
+        _ = close.ended() => Err(TransportError::Closed),
+        _ = delivery.cancel.cancelled() => Ok(false),
+        _ = tokio::time::sleep_until(delivery.expires_at) => Err(TransportError::Resync),
+        result = check => result,
     };
-    if matches!(eligibility, Some(Err(()))) {
-        let _ = completion.send(Err(TransportError::Resync));
-        return true;
-    }
+    let allowed = match eligibility {
+        Ok(allowed) => allowed,
+        Err(error) => {
+            let healthy = matches!(error, TransportError::Resync);
+            let _ = completion.send(Err(error));
+            return healthy;
+        }
+    };
     if tokio::time::Instant::now() >= delivery.expires_at {
         let _ = completion.send(Err(TransportError::Resync));
         return true;
     }
-    if eligibility != Some(Ok(true)) || completion.is_closed() || delivery.cancel.is_cancelled() {
+    if !allowed || completion.is_closed() || delivery.cancel.is_cancelled() {
         let _ = completion.send(Ok(GuardedSend::Suppressed));
         return true;
     }
@@ -549,6 +571,7 @@ where
     // revoke bytes already given to the sink/network. Any interrupted write retires it.
     let write = write_ready_binary(sink, bytes, social_metrics);
     let sent = tokio::select! {
+        biased;
         _ = close.ended() => false,
         _ = delivery.cancel.cancelled() => false,
         result = tokio::time::timeout_at(delivery.expires_at, write) => matches!(result, Ok(Ok(()))),
@@ -1076,6 +1099,65 @@ mod guarded_tests {
         settle().await;
         assert!(sink.retired.load(Ordering::Acquire));
         assert_eq!(handler.pending_ack_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_stream_delivers_the_next_update_after_guarded_item_expiry() {
+        for stall in ["queue", "ready", "guard"] {
+            let sink = SinkState::new(stall != "queue");
+            sink.ready.store(stall != "ready", Ordering::SeqCst);
+            let output = transport(sink.clone());
+            if stall == "queue" {
+                output.send(vec![99]).await.unwrap();
+                settle().await;
+            }
+            let (source, yielder) = Generator::create();
+            let encoded =
+                Generator::from_generator(source, |v: StreamMessage| Some(v.encode_to_vec()));
+            let handler = Arc::new(StreamsHandler::new());
+            let sender = handler.clone();
+            let connection = output.clone();
+            let task = tokio::spawn(async move {
+                sender
+                    .send_streams_through_transport(connection, encoded, 7, 1)
+                    .await
+            });
+            yielder
+                .yield_guarded_for(
+                    value(1),
+                    Arc::new(|| Box::pin(std::future::pending())),
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            settle().await;
+            assert_eq!(handler.pending_ack_count(), 1);
+            tokio::time::advance(Duration::from_secs(2)).await;
+            settle().await;
+            assert!(!task.is_finished(), "ordinary stream ended during {stall}");
+            assert_eq!(handler.pending_ack_count(), 0, "expired item needs no ACK");
+            sink.ready.store(true, Ordering::SeqCst);
+            sink.release();
+            yielder.r#yield(value(2)).await.unwrap();
+            settle().await;
+            let frames = sink.frames.lock().unwrap().clone();
+            assert_eq!(frames.len(), 1 + usize::from(stall == "queue"));
+            let next = StreamMessage::decode(frames.last().unwrap().as_slice()).unwrap();
+            assert_eq!(next.sequence_id, 1);
+            assert_eq!(next.payload, value(2).encode_to_vec());
+            handler.complete_test_ack(
+                7,
+                1,
+                1,
+                StreamMessage {
+                    ack: true,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            );
+            drop(yielder);
+            assert!(task.await.unwrap().is_ok());
+        }
     }
 
     #[tokio::test(start_paused = true)]

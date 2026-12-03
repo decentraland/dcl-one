@@ -308,6 +308,7 @@ async fn both_upgrades_wait_for_initial_social_subscription_without_slots_or_aut
 
 #[tokio::test]
 async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss() {
+    use crate::rpc::private_rings::CATCH_UP_COOLDOWN;
     use crate::rpc::service::ops;
     let Some(database) = crate::db::scratch::OwnedDatabase::new(
         "ring_recovery",
@@ -400,8 +401,9 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
         .publish_local(&me, SocialEvent::PrivateVoice(ring));
     bus.set_link(false);
     bus.set_link(true);
+    let scheduling_margin = Duration::from_millis(250);
     assert!(
-        tokio::time::timeout(Duration::from_millis(1200), rpc.next())
+        tokio::time::timeout(CATCH_UP_COOLDOWN + scheduling_margin, rpc.next())
             .await
             .is_err()
     );
@@ -425,7 +427,7 @@ async fn an_open_private_subscription_recovers_a_pending_ring_after_broker_loss(
     );
     assert!(bus.is_ready());
     assert!(
-        tokio::time::timeout(Duration::from_millis(2250), rpc.next())
+        tokio::time::timeout(2 * CATCH_UP_COOLDOWN + scheduling_margin, rpc.next())
             .await
             .is_err(),
         "a healthy recipient rang before the publishing replica reconnected"
@@ -722,6 +724,8 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
     else {
         return;
     };
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let ctx = test_ctx(
         Db::new(database.pool.clone()),
         Arc::new(FakeVoiceRooms::new(database.pool.clone())),
@@ -814,6 +818,13 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
             .await
             .unwrap();
     }
+    let scrape = recorder.handle().render();
+    assert!(scrape.contains(
+        r#"social_private_ring_recovery_misses_total{reason="not_pending",stage="guard"} 4"#
+    ));
+    assert!(scrape.contains(
+        r#"social_private_ring_recovery_misses_total{reason="timeout",stage="guard"} 1"#
+    ));
     drop(stream);
     let mut replacement = ctx
         .pubsub()

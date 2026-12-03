@@ -40,7 +40,7 @@ use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use dcl_metrics::ws::Socket;
-use futures::stream::{SplitSink, SplitStream};
+use futures::stream::SplitStream;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -327,7 +327,7 @@ impl Drop for Outbox {
 
 impl Outbox {
     fn spawn(
-        mut sink: SplitSink<Socket, Message>,
+        mut sink: impl futures::Sink<Message> + Unpin + Send + 'static,
         max_backpressure: usize,
         idle: IdleTimer,
         close: Arc<SocketClose>,
@@ -351,14 +351,20 @@ impl Outbox {
                 let closing = matches!(message, Message::Close(_));
                 let guarded = guard.is_some();
                 let sent = if let Some(guard) = guard {
-                    use futures::Sink;
-                    if futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
-                        .await
-                        .is_err()
-                    {
+                    let check = async {
+                        futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
+                            .await
+                            .ok()?;
+                        Some(allowed(guard).await)
+                    };
+                    let Some(eligible) = (tokio::select! {
+                        biased;
+                        _ = close.ended() => Some(false),
+                        result = check => result,
+                    }) else {
                         break;
-                    }
-                    if !allowed(guard).await {
+                    };
+                    if !eligible || close.is_ended() {
                         written.send_modify(|b| *b = b.saturating_sub(len));
                         continue;
                     }
@@ -1218,6 +1224,31 @@ pub(crate) async fn captured_event_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn policy_close_interrupts_a_pending_ring_check_and_flushes_the_close_frame() {
+        let (sink, mut frames) = futures::channel::mpsc::unbounded();
+        let close = Arc::new(SocketClose::default());
+        let outbox = Outbox::spawn(sink, 1024, IdleTimer::new(0), close.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let guard_started = entered.clone();
+        let guard: DeliveryGuard = Arc::new(move || {
+            guard_started.notify_one();
+            Box::pin(std::future::pending())
+        });
+        assert!(outbox.send("ring".into(), Some(guard)).is_ok());
+        entered.notified().await;
+        close.end(SLOW_CONSUMER.0, SLOW_CONSUMER.1);
+        outbox
+            .tx
+            .as_ref()
+            .unwrap()
+            .send((close_message(SLOW_CONSUMER), None))
+            .unwrap();
+        let frame = tokio::time::timeout(CLOSE_HANDSHAKE_BUDGET, frames.next()).await;
+        assert!(matches!(frame, Ok(Some(Message::Close(Some(frame)))) if frame.code == 1008));
+        assert_eq!(*outbox.buffered.borrow(), 0);
+    }
 
     #[tokio::test]
     async fn live_event_is_revalidated_after_socket_drain() {

@@ -162,6 +162,9 @@ fn serve_warns_once_with_only_the_names_of_retired_metrics_settings() {
 
 #[test]
 fn serve_requires_a_broker_unless_standalone_is_explicit() {
+    let (code, _, stderr) = invoke(&["serve"], &[("SERVE_STANDALONE", "typo")]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--serve-standalone"), "{stderr}");
     for broker in [None, Some(""), Some("  ")] {
         let variables: Vec<_> = broker.map(|url| ("NATS_URL", url)).into_iter().collect();
         let (code, stdout, stderr) = invoke(&["serve"], &variables);
