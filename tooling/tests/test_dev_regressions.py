@@ -670,10 +670,11 @@ class InventoryTests(unittest.TestCase):
                     script.replace(guard.RUNTIME, guard.RUNTIME.replace("catalyst-test", "catalyst-test NODE_CRATES=-p catalyst-comms")),
                     script.replace(guard.RUNTIME, ''),
                     script.replace(guard.RUNTIME, 'make -C "$FOUNDATION_DEV_ROOT" catalyst-test &'),
-                    script.replace('wait "$provisioned" || external=$?', 'wait "$provisioned" || true'),
+                    script.replace(guard.EXTERNAL_COMMAND + " || external=$?", guard.EXTERNAL_COMMAND + " || true"),
                     script.replace('      [ "$external" -eq 0 ] || exit "$external" ;;', '      ;;'),
-                    script.replace(guard.EXTERNAL_COMMAND + " > >(sed -u 's/^/[provisioned] /') 2>&1 &", guard.EXTERNAL_COMMAND + ' > /dev/null 2>&1 &'),
-                    script.replace('      trap \'kill -- -"$provisioned" 2>/dev/null || kill "$provisioned" 2>/dev/null; foundation-dev down\' EXIT\n', ''),
+                    script.replace(guard.EXTERNAL_COMMAND + " || external=$?",
+                                   guard.EXTERNAL_COMMAND + " > >(sed -u 's/^/[provisioned] /') 2>&1 &\n"
+                                   '      provisioned=$!\n      wait "$provisioned" || external=$?'),
                     script + '\nmake -C "$FOUNDATION_DEV_ROOT" catalyst-test']:
             with self.subTest(bad=bad[-100:]), self.assertRaises(ValueError):
                 guard.validate_runtime_script(bad)
@@ -1091,7 +1092,14 @@ export -f ulimit
             self.assertEqual(calls.count("python:tooling/dev-regressions.py --archipelago-external"), 1, calls)
             self.assertEqual(calls.count("python:tooling/archipelago-fixtures.py check"), 1, calls)
 
-    def test_external_failure_fails_the_step_beside_the_broad_runtime(self):
+    def test_the_provisioned_tests_start_after_the_broad_run_has_finished(self):
+        result, calls = self.run_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = calls.splitlines()
+        self.assertLess(lines.index("verified-exports"),
+                        lines.index("python:tooling/dev-regressions.py --archipelago-external"), calls)
+
+    def test_external_failure_fails_the_step_after_the_broad_runtime(self):
         result, calls = self.run_fixture("external-fail")
         self.assertEqual(result.returncode, 8, result.stdout + result.stderr)
         self.assertEqual(calls.count("python:tooling/dev-regressions.py --archipelago-external"), 1, calls)

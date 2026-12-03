@@ -19,16 +19,11 @@ VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/C
 BEVY = "cargo test --all --profile ci-test --locked -- --test-threads=1"
 EXTERNAL_COMMAND = "python3 tooling/dev-regressions.py --archipelago-external"
 RUNTIME = 'make -C "$FOUNDATION_DEV_ROOT" catalyst-test || broad=$?'
-# The provisioned tests run beside the broad runtime; the step waits for both and fails if either does.
-CONCURRENT = [
-    EXTERNAL_COMMAND + " > >(sed -u 's/^/[provisioned] /') 2>&1 &",
-    'provisioned=$!',
-    'trap \'kill -- -"$provisioned" 2>/dev/null || kill "$provisioned" 2>/dev/null; foundation-dev down\' EXIT',
+SEQUENCE = [
     'broad=0',
     RUNTIME,
     'external=0',
-    'wait "$provisioned" || external=$?',
-    "trap 'foundation-dev down' EXIT",
+    EXTERNAL_COMMAND + " || external=$?",
     '[ "$external" -eq 0 ] || echo "dev-test: the provisioned Archipelago tests failed with status $external"',
     '[ "$external" -eq 0 ] || [ "${GITHUB_ACTIONS:-}" != true ] || echo "::error title=Provisioned Archipelago tests failed::status $external"',
     '[ "$broad" -eq 0 ] || exit "$broad"',
@@ -418,8 +413,8 @@ def validate_runtime_script(script):
     require(logical.count(sequence) == 1, "vendor compile gate must run unconditionally before the default runtime")
     lines = [line.strip() for line in logical.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     start = lines.index(VENDOR) + 1
-    require(lines[start:start + len(CONCURRENT)] == CONCURRENT and logical.count(EXTERNAL_COMMAND) == 1,
-            "provisioned Archipelago tests must run exactly once after vendor tests, beside the broad runtime, and fail the step")
+    require(lines[start:start + len(SEQUENCE)] == SEQUENCE and logical.count(EXTERNAL_COMMAND) == 1,
+            "provisioned Archipelago tests must run exactly once after the broad runtime, which they must not overlap, and fail the step")
     fixture_commands = [
         "python3 -m unittest discover -s tooling/tests -p 'test_archipelago_fixtures.py'",
         "python3 tooling/archipelago-fixtures.py check",
@@ -688,11 +683,6 @@ def main():
         check_auth_stress()
         return
     if args.archipelago_external:
-        # Lead a process group so tooling/dev-test.sh can stop the test binaries and their brokers with it.
-        try:
-            os.setpgid(0, 0)
-        except OSError:
-            pass
         check_external()
         return
     manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())
