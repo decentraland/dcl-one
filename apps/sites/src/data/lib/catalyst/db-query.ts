@@ -2,13 +2,18 @@ import type { FetchPlacesParams } from "./types";
 
 type SqlQuery = { text: string; values: unknown[] };
 
+// The owner the node's places API serves and filters by (rows.rs place_columns, the owner filter
+// of query.rs): the one the place's document names, else its creator. It is written as the
+// expression explore.place_owner_idx indexes, so the filter reads that index.
+const PLACE_OWNER = "LOWER(COALESCE(raw->>'owner', creator_address))";
+
 // The node's place_columns (services/catalyst/explore/src/places/rows.rs) over unaliased
 // `FROM explore.place`: the counts and rates are projected as the node's place_columns
 // (rows.rs) projects them: this node's own votes add to the mirrored values until the
 // likes import covers a place; from then on the facts alone are served, NULL rates included.
 export const PLACE_COLUMNS = `
   id, title, description, raw->>'image' AS image,
-  creator_address AS owner,
+  ${PLACE_OWNER} AS owner,
   creator_address,
   COALESCE((SELECT array_agg(p::text) FROM jsonb_array_elements_text(raw->'positions') p), ARRAY[]::text[]) AS positions,
   base_position,
@@ -97,7 +102,7 @@ export function buildWhere(params: FetchPlacesParams): {
 
   const owner = params.owner?.trim();
   if (owner) {
-    clauses.push(`lower(creator_address) = $${idx}`);
+    clauses.push(`${PLACE_OWNER} = $${idx}`);
     values.push(owner.toLowerCase());
     idx += 1;
   }

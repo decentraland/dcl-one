@@ -33,6 +33,38 @@ describe("db places counts match the node's places API", () => {
     }
   });
 
+  it("owner is projected exactly as rows.rs place_columns does", () => {
+    const node = NODE_ROWS.match(/^\s*(.* AS owner),$/m)?.[1];
+    expect(node, "rows.rs projects owner").toBeDefined();
+    for (const query of [buildPlaceQuery("p").text, buildListQuery({}).text]) {
+      expect(query).toContain(`${node},`);
+      expect(query).not.toContain("creator_address AS owner");
+    }
+  });
+
+  it("the owner filter is the node's, over the expression explore.place_owner_idx indexes", () => {
+    const repo = (path: string) =>
+      readFileSync(fileURLToPath(new URL(`../../../../../../${path}`, import.meta.url)), "utf8");
+    const filter = repo("services/catalyst/explore/src/places/query.rs").match(
+      /let mut owner_clause = format!\("(.*) = \$\{idx\}"\);/,
+    )?.[1];
+    expect(filter, "query.rs filters by owner").toBeDefined();
+    const indexed = repo("schemas/10_explore.sql").match(
+      /^CREATE INDEX place_owner_idx ON explore\.place \((.*)\);$/m,
+    )?.[1];
+    expect(indexed, "10_explore.sql indexes the filtered expression").toBe(filter);
+    // The served owner and the filtered one are one expression, so a filter finds what a read shows.
+    expect(NODE_ROWS).toContain(`${filter} AS owner,`);
+
+    const where = buildWhere({ owner: " 0xABCdef " });
+    expect(where.clause).toContain(`${filter} = $1`);
+    expect(where.values).toEqual(["0xabcdef"]);
+    for (const query of [buildListQuery({ owner: "0xABC" }), buildCountQuery({ owner: "0xABC" })]) {
+      expect(query.text).toContain(`${filter} = $1`);
+      expect(query.values[0]).toBe("0xabc");
+    }
+  });
+
   it("a list waits for the places mirror's first complete pass as the node's does", () => {
     const copies = readFileSync(
       fileURLToPath(new URL("../../../../../../services/catalyst/explore/src/copies.rs", import.meta.url)),
