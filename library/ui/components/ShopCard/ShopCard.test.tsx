@@ -119,6 +119,24 @@ describe('ShopCard', () => {
     it('should show the discount', () => {
       expect(screen.getByText('-20%')).toBeInTheDocument()
     })
+
+    it('should keep the flame out of the accessible text', () => {
+      expect(screen.getByText('🔥', { exact: false })).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('should mark the card as discounted, for its outline', () => {
+      expect(screen.getByRole('article')).toHaveAttribute('data-discount', 'true')
+    })
+  })
+
+  describe('when rendered without a discount', () => {
+    beforeEach(() => {
+      setup({ price: <ShopCardPrice kind="credits" amount="120" /> })
+    })
+
+    it('should not mark the card as discounted', () => {
+      expect(screen.getByRole('article')).not.toHaveAttribute('data-discount')
+    })
   })
 
   describe('when the rarity is missing', () => {
