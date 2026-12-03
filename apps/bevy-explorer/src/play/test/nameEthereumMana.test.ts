@@ -1331,4 +1331,73 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(() => expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash: null }, message: expect.stringContaining('belongs to another checkout') }))
     expect(w.slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
   })
+
+  // Runs `hook` just before the `at`-th grant-lock request after arming: a wallet answer landing between two journal steps.
+  function hookedLocks(base: LockManager) {
+    let count = 0, fired = false
+    let armed: { at: number; hook: () => Promise<void> } | null = null
+    const locks = { request: async (key: string, opts: LockOptions, run: (lock: object | null) => Promise<void>) => {
+      if (!key.includes(':sender:') && armed && ++count === armed.at) {
+        const { hook } = armed
+        armed = null
+        await hook()
+        fired = true
+      }
+      return base.request(key, opts, run)
+    } } as unknown as LockManager
+    return { locks, arm(at: number, hook: () => Promise<void>) { count = 0; armed = { at, hook } }, fired: () => fired }
+  }
+
+  it.each(['direct', 'reassigned'] as const)('rechecks every claim when writing the outcome, so an answer landing just before it (%s) keeps it pending', async path => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const row = async (id: string) => (await journal.read(buyer)).find(r => r.id === id)!
+    // Alpha's checkout was ended with its wallet answer outstanding; Alpha and the hash's owner request the same approval.
+    const alpha = input('Alpha')
+    await journal.release(await journal.handoff(alpha, async () => 'approve'), 'hashless', Date.now(), () => true)
+    const beta = input('Beta')
+    let chain: ReturnType<typeof evidenceChain>
+    let owner: string
+    if (path === 'direct') {
+      // Beta holds the hash of its finalized, reverted approval.
+      await journal.handoff(beta, async () => 'approve')
+      chain = evidenceChain((await journal.update(buyer, beta.id, beta.attempt, { hash }))!)
+      chain.receipt.status = '0x0'
+      owner = beta.id
+    } else {
+      // Delta answered it as ambiguous; Beta, a registration, holds it bound; the transaction is an approval.
+      const delta = input('Delta')
+      await journal.release(await journal.handoff(delta, async () => 'approve'), 'hashless', Date.now(), () => true)
+      await journal.handoff(beta, async () => 'register')
+      await journal.update(buyer, beta.id, beta.attempt, { hash })
+      await journal.update(buyer, delta.id, delta.attempt, { hash })
+      const d = await row(delta.id)
+      chain = evidenceChain({ ...d, handoffs: [{ ...d.handoffs[0], hash, ambiguous: undefined }] })
+      owner = delta.id
+    }
+    const hooked = hookedLocks(ctx.locks())
+    const rail = createLiveNamePurchase({ ...ctx, locks: () => hooked.locks }, terms, chain.rpc)
+    await rail.buy({ ...request, name: 'Beta', operation: beta.id })
+    // Check again: reload, then (direct) claims and the outcome write, or (reassigned) claims, the move, a read and the
+    // owner's outcome write. Alpha's original wallet request answers the same hash just before that write.
+    hooked.arm(path === 'direct' ? 3 : 5, async () => { await journal.update(buyer, alpha.id, alpha.attempt, { hash }) })
+    const shown = slot.shown()!.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(shown))
+    await vi.waitFor(async () => expect((await row(owner)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' }))
+    expect(hooked.fired()).toBe(true)
+    // The transaction fits Alpha's call as well as the owner's: nobody is credited, and every claim keeps it as ambiguous.
+    const rows = await journal.read(buyer)
+    expect(rows.filter(r => nameState(r) !== 'pending')).toEqual([])
+    expect((await row(alpha.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash })
+    expect(rows.filter(r => r.handoffs.some(h => h.hash === hash))).toEqual([])
+    // Gamma waits until the buyer ends Beta, having seen the ambiguity.
+    await expect(journal.handoff(input('Gamma'), async () => 'register')).rejects.toThrow()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('belongs to another checkout') }))
+    slot.shown()!.handlers.onEndCheckout!()
+    expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', message: expect.stringContaining('belongs to another checkout') })
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect((await row(beta.id)).released).toBeDefined())
+    await expect(journal.handoff(input('Gamma'), async () => 'register')).resolves.toMatchObject({ name: 'Gamma' })
+  })
 })

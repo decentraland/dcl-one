@@ -9,7 +9,7 @@ import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
 import type { DialogSlot } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
@@ -111,7 +111,8 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       watch(latest)
     }, 15_000)
   }
-  async function reconcile(record: NameRecord, checked?: Evidence, settling = false): Promise<NameRecord> {
+  // `settling`: the claims a settlement weighed, which the outcome write must still find.
+  async function reconcile(record: NameRecord, checked?: Evidence, settling?: { claims: HashClaim[] }): Promise<NameRecord> {
     if (record.released && nameState(record) === 'pending') {
       const observed = await readNameOwnership(record, rpc).catch(() => undefined)
       if (observed) record = await journal.observe(record, observed)
@@ -123,23 +124,37 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     if (outcome === 'mismatch') return settling ? record : settle(record, h.hash)
     if (outcome !== 'confirmed' && outcome !== 'reverted') return record
     // Another claim on this hash must be excluded by the evidence first.
-    if (!settling) {
-      const { claims, consumed } = await journal.contest(record.buyer, h.hash)
-      if (consumed || claims.some(row => row.id !== record.id)) return settle(record, h.hash)
+    let claims = settling?.claims
+    if (!claims) {
+      const contest = await journal.contest(record.buyer, h.hash)
+      if (contest.consumed || contest.claims.some(row => row.id !== record.id)) return settle(record, h.hash)
+      claims = contest.claims.map(row => ({ id: row.id, attempt: row.handoffs.at(-1)!.id }))
     }
-    const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome })
+    const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome }, claims)
     if (updated) {
       publish(updated)
       return updated
     }
-    return (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+    const fresh = (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+    // The claims changed before the write (a new answer, say): attribution runs again on the current ones.
+    const now = fresh.handoffs.at(-1)
+    if (!settling && now?.outcome === 'pending' && (now.hash === h.hash || now.ambiguous === h.hash)) return settle(fresh, h.hash)
+    return fresh
   }
   // Who holds a hash several attempts claim, bound or as a wallet's ambiguous answer: the attempt whose own call the
   // finalized transaction is, and nobody when it is none of theirs. Started from any claimant and recomputed from storage
   // each time, so an interrupted move or an evidence read that failed is settled by a later check.
   async function settle(record: NameRecord, hash: string) {
-    const { claims, consumed } = await journal.contest(record.buyer, hash)
     const latest = async () => (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+    // A claim that arrives before the owner's outcome is written makes that write refuse: settle again, a few times.
+    for (let round = 0; round < 3; round++) {
+      const result = await settleOnce(hash, record.buyer)
+      if (result !== 'again') return latest()
+    }
+    return latest()
+  }
+  async function settleOnce(hash: string, buyer: string): Promise<'done' | 'again'> {
+    const { claims, consumed } = await journal.contest(buyer, hash)
     let owner: string | null = null
     // A hash a settled step already holds is that step's: every pending claim keeps it as ambiguous, no evidence needed.
     if (!consumed) {
@@ -152,18 +167,22 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       }))
       // An owner only where the evidence excludes every other claim: any unread claim waits for a retry, and calls the
       // transaction fits equally (the same approval, say) are all left ambiguous.
-      if (!verdicts.every(v => v === 'confirmed' || v === 'reverted' || v === 'mismatch')) return latest()
+      if (!verdicts.every(v => v === 'confirmed' || v === 'reverted' || v === 'mismatch')) return 'done'
       const fits = claims.filter((_, i) => verdicts[i] !== 'mismatch')
       owner = fits.length === 1 ? fits[0].id : null
     }
     const expected = claims.map(row => ({ id: row.id, attempt: row.handoffs.at(-1)!.id }))
-    if (!await journal.settleClaims(record.buyer, hash, expected, owner).catch(() => null)) return latest()
-    const rows = await journal.read(record.buyer)
+    if (!await journal.settleClaims(buyer, hash, expected, owner).catch(() => null)) return 'done'
+    const rows = await journal.read(buyer)
     for (const row of rows) if (expected.some(e => e.id === row.id)) publish(row)
     const credited = owner && rows.find(row => row.id === owner)
-    if (credited) await reconcile(credited, undefined, true).catch(() => undefined)
-    return latest()
+    if (!credited) return 'done'
+    const after = await reconcile(credited, undefined, { claims: expected }).catch(() => credited)
+    const step = after.handoffs.at(-1)!
+    return step.outcome === 'pending' && step.hash === hash && !sameSet(await journal.contest(buyer, hash), expected) ? 'again' : 'done'
   }
+  const sameSet = (contest: { claims: NameRecord[]; consumed: boolean }, expected: HashClaim[]) => !contest.consumed &&
+    contest.claims.length === expected.length && expected.every(e => contest.claims.some(row => row.id === e.id && row.handoffs.at(-1)!.id === e.attempt))
   // Keep the original wallet answer available for another storage attempt while this page lives.
   // The possibly-sent checkpoint already survives a reload even if saving the hash never succeeds.
   type Binding = { buyer: string; id: string; attempt: string; hash: string; releaseOwner: () => void }

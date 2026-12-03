@@ -89,6 +89,12 @@ function claimsHash(op: NameRecord, hash: string) {
   const h = op.handoffs.at(-1)
   return !!h && h.outcome === 'pending' && (h.hash === hash || (h.hash === null && h.ambiguous === hash))
 }
+/** One claim on a hash: an operation and its attempt. */
+export type HashClaim = { id: string; attempt: string }
+function sameClaims(rows: NameRecord[], hash: string, expected: HashClaim[]) {
+  const claiming = rows.filter(row => claimsHash(row, hash))
+  return claiming.length === expected.length && expected.every(e => claiming.some(row => row.id === e.id && row.handoffs.at(-1)!.id === e.attempt))
+}
 function prefix(buyer: string): string {
   if (!ADDRESS.test(buyer) || buyer !== buyer.toLowerCase()) throw storageError()
   return `dcl:shop:name-mana:v1:1:${buyer}:${network.mana}:${network.nameController}:`
@@ -326,12 +332,10 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
      * attempt whose own call it is, or none. Rechecked under the buyer lock: the same claims, all still pending. The
      * owner is written first, so an interrupted write leaves a state the next check settles again.
      */
-    async settleClaims(buyer: string, hash: string, expected: { id: string; attempt: string }[], owner: string | null) {
+    async settleClaims(buyer: string, hash: string, expected: HashClaim[], owner: string | null) {
       return locked(buyer, rows => {
         const claiming = rows.filter(row => claimsHash(row, hash))
-        const same = claiming.length === expected.length &&
-          expected.every(e => claiming.some(row => row.id === e.id && row.handoffs.at(-1)!.id === e.attempt))
-        if (!same || (owner !== null && (!claiming.some(row => row.id === owner) || consumes(rows, hash)))) throw shopBusy()
+        if (!sameClaims(rows, hash, expected) || (owner !== null && (!claiming.some(row => row.id === owner) || consumes(rows, hash)))) throw shopBusy()
         const ordered = [...claiming.filter(row => row.id === owner), ...claiming.filter(row => row.id !== owner)]
         for (const op of ordered) {
           const h = op.handoffs.at(-1)!
@@ -362,15 +366,20 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         return op
       })
     },
-    async update(buyer: string, id: string, attempt: string, change: { hash: string } | { outcome: Exclude<StepOutcome, 'pending'>; hash: string | null }) {
+    /**
+     * Saves an attempt's wallet answer, or its outcome. An outcome with a hash is written only for the exact `claims` the
+     * evidence was weighed against (by default, this attempt alone), with no settled step holding that hash: compared
+     * under this lock with every current claim, ambiguous ones included. A changed set keeps it pending.
+     */
+    async update(buyer: string, id: string, attempt: string, change: { hash: string } | { outcome: Exclude<StepOutcome, 'pending'>; hash: string | null }, claims?: HashClaim[]) {
       return locked(buyer, rows => {
         const op = rows.find(row => row.id === id)
         const h = op?.handoffs.at(-1)
         if (!op || !h || h.id !== attempt || h.outcome !== 'pending') return undefined
         if ('outcome' in change) {
           if (h.hash !== change.hash) return undefined
-          // Only the hash's sole bound holder can settle with it.
-          if (change.hash && rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash))) return undefined
+          if (change.hash !== null && (consumes(rows, change.hash) || !sameClaims(rows, change.hash, claims ?? [{ id: op.id, attempt: h.id }]) ||
+              rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash)))) return undefined
           h.outcome = change.outcome
         } else {
           if (h.hash && h.hash !== change.hash) throw storageError()
