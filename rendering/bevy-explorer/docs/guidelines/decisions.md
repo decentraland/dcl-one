@@ -1484,6 +1484,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, with the sounds of the gait the keys ask for,
+  only on the ground, above a movement blend of 0.1 and no sooner than the gait's interval
+  after the last step (walk 0.37 s, jog 0.31 s, run 0.25 s), counted between the marks so a
+  low frame rate drops no step. Kept differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s, run 0.21 and 0.54 s). The
+    run's second mark lies past the end of its 0.533 s clip, so that step sounds on the loop's
+    wrap, and such an avatar steps at other times than the local player.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is

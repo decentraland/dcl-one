@@ -172,6 +172,18 @@ test('an air jump sounds the double jump once, as it starts; the ground jump sou
   assert.ok(jumps[0].time < doubleJumps[0].time)
 })
 
+test('a landing sounds after a drop of more than half a metre, not after a smaller one', () => {
+  const landings = (drop: number) => {
+    const scene = new Scene()
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < 10; i++) scene.tick(model({ grounded: false, verticalSpeed: -1 }), drop * (1 - i / 10))
+    scene.tick(model(), 0)
+    return scene.heard.flatMap((h) => h.sounds).filter((s) => /^avatar_footstep_land0[12]\.wav$/.test(s))
+  }
+  assert.deepEqual(landings(0.45), [])
+  assert.equal(landings(0.55).length, 1)
+})
+
 test('every sound the scene lists is a file of the scene', () => {
   const listed = new Set<string>()
   for (const gait of ['walk', 'jog', 'run'] as const) {
