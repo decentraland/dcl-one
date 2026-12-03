@@ -1938,10 +1938,11 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| unchecked_profile_items(&parsed(pairs));
 
+    let mainnet_chain = ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137");
     for pairs in [
         &[db, eth][..],
         &[db, matic][..],
-        &[db, eth, matic, index, sepolia][..],
+        &[db, eth, matic, index, sepolia, mainnet_chain][..],
     ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(warning.contains("served as deployed"), "{warning}");
@@ -1951,6 +1952,7 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
         &[db][..],
         &[db, index][..],
         &[db, eth, matic, index][..],
+        &[db, eth, matic, index, sepolia][..],
         &[db, ("ETH_COLLECTIONS_SUBGRAPH_URL", " ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
@@ -1970,18 +1972,25 @@ fn world_writes_need_the_names_reader_unless_chain_checks_are_skipped() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| worlds_names_reader(&parsed(pairs));
 
-    // A node that walks the nft index reads the holders there; the indexer
-    // process publishes, `serve` reads the same database.
     for pairs in [
         &[db, writes, walks][..],
         &[db, writes, walks, ("MARKETPLACE_SUBGRAPH_URL", " ")][..],
         &[db, writes, walks, ("ETH_NETWORK", " mainnet ")][..],
+        &[db, writes, walks, sepolia][..],
     ] {
         assert_eq!(run(pairs).unwrap(), None, "{pairs:?}");
     }
 
-    // One that does not (the index off, or off mainnet) needs the subgraph.
-    for pairs in [&[db, writes][..], &[db, writes, walks, sepolia][..]] {
+    for pairs in [
+        &[db, writes][..],
+        &[
+            db,
+            writes,
+            walks,
+            sepolia,
+            ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137"),
+        ][..],
+    ] {
         let err = run(pairs).unwrap_err().to_string();
         assert!(err.contains("MARKETPLACE_SUBGRAPH_URL"), "{pairs:?}: {err}");
     }
