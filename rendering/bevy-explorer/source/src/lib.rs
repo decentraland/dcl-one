@@ -6,7 +6,6 @@ mod client_window_focus;
 mod commands;
 mod debug_panel;
 mod deep_link;
-mod ext;
 mod gpu_memory;
 mod memory;
 #[cfg(test)]
@@ -99,17 +98,14 @@ use visuals::VisualsPlugin;
 use wallet::WalletPlugin;
 use world_ui::WorldUiPlugin;
 
+use crate::commands::{
+    change_location, lock_preview, run_overrides, scene_distance, scene_threads, session_graphics,
+    set_fps, unlock_preview, ChangeLocationCommand, FpsCommand, LockPreviewCommand,
+    RunOverridesCommand, SceneDistanceCommand, SceneThreadsCommand, SessionGraphicsCommand,
+    UnlockPreviewCommand,
+};
 #[cfg(target_arch = "wasm32")]
 pub use crate::web::*;
-use crate::{
-    commands::{
-        change_location, lock_preview, run_overrides, scene_distance, scene_threads,
-        session_graphics, set_fps, unlock_preview, ChangeLocationCommand, FpsCommand,
-        LockPreviewCommand, RunOverridesCommand, SceneDistanceCommand, SceneThreadsCommand,
-        SessionGraphicsCommand, UnlockPreviewCommand,
-    },
-    ext::ReplaceIfSome,
-};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]

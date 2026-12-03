@@ -4,8 +4,7 @@ use bevy::{
     prelude::*,
 };
 use common::structs::{
-    AppConfig, ConfigField, SceneLoadDistance, IMPOSTER_DISTANCES_NORMAL,
-    IMPOSTER_DISTANCES_ULTRA,
+    AppConfig, ConfigField, SceneLoadDistance, IMPOSTER_DISTANCES_NORMAL, IMPOSTER_DISTANCES_ULTRA,
 };
 
 use super::{AppSetting, EnumAppSetting};

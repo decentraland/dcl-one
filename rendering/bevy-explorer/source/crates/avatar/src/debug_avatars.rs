@@ -587,7 +587,7 @@ const AUTOPILOT_CROWD_SEED: u64 = 1;
 
 /// The benchmark crowd ([`AutopilotCrowd`]): on the first `Measuring` frame, `count` demo avatars
 /// with seeded looks in the grid in front of where the player faces, and no Max Avatars cap for
-/// the session, so every one of them is built and drawn (and every other avatar in the realm is
+/// the run, so every one of them is built and drawn (and every other avatar in the realm is
 /// shown too). The resource goes once they are spawned, which ends the system. The app assembly
 /// checks `count` against [`AUTOPILOT_MAX_AVATARS`] before inserting it.
 fn spawn_autopilot_crowd(
@@ -595,7 +595,7 @@ fn spawn_autopilot_crowd(
     crowd: Res<AutopilotCrowd>,
     phase: Res<AutopilotPhase>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
-    mut session: ResMut<SessionGraphics>,
+    mut config: ResMut<AppConfig>,
 ) {
     if *phase != AutopilotPhase::Measuring {
         return;
@@ -604,7 +604,10 @@ fn spawn_autopilot_crowd(
         return;
     };
     commands.remove_resource::<AutopilotCrowd>();
-    session.max_avatars = Some(SessionGraphics::NO_AVATAR_CAP);
+    config.override_for_run(ConfigValue::MaxAvatars {
+        count: NO_AVATAR_CAP,
+        unlimited: false,
+    });
     // the grid stands in front of where the player faces, so the camera sees it whatever the
     // realm's spawn heading
     let (yaw, _, _) = player.rotation().to_euler(EulerRot::YXZ);
