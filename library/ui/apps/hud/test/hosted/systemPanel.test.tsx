@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { siteUrl } from '@hud-host'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { hasOpenPopup, resetPopups } from '../../design/popups'
 import { DISCORD_URL, SystemPanel, type SystemPanelProps } from '../../features/sidebar/panels/SystemPanel'
 
 // The panel the System button opens: the settings rows, the rule, the help rows and what each does.
@@ -15,7 +15,10 @@ function panel(over: Partial<SystemPanelProps> = {}): SystemPanelProps {
 const rows = (): (string | null)[] => within(screen.getByRole('dialog', { name: 'System' })).getAllByRole('button').map((r) => r.textContent)
 
 describe('System panel', () => {
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetPopups()
+  })
 
   it('is the dialog "System" with no heading: Settings, one rule, then the four help rows', () => {
     panel({ settingsKey: 'P' })
@@ -44,7 +47,6 @@ describe('System panel', () => {
 
   it.each([
     ['FAQ', () => siteUrl('/help/')],
-    ['Report Bug', () => bugReportUrl()],
     ['Contact Support', () => siteUrl('/help/')],
     ['Discord', () => DISCORD_URL]
   ])('%s opens its page in a new tab and closes the panel', async (name, url) => {
@@ -55,5 +57,14 @@ describe('System panel', () => {
     expect(open).toHaveBeenCalledWith(url(), '_blank', 'noopener')
     expect(props.onClose).toHaveBeenCalledTimes(1)
     expect(props.onSettings).not.toHaveBeenCalled()
+  })
+
+  it('Report Bug opens the bug report form, not a page, and closes the panel', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const props = panel()
+    await userEvent.click(screen.getByRole('button', { name: 'Report Bug' }))
+    expect(hasOpenPopup()).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    expect(props.onClose).toHaveBeenCalledTimes(1)
   })
 })

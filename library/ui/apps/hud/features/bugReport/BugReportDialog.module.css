@@ -1,0 +1,33 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hint {
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+}
+
+.error {
+  font-size: var(--fs-xs);
+  color: var(--danger-strong);
+}
+
+.body {
+  margin: 0;
+  font-size: var(--fs-md);
+  color: var(--text);
+}

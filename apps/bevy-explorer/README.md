@@ -89,6 +89,12 @@ so a QA build pointed at `decentraland.org` is `dev`. Setting the variable build
 the key ships with the next web build on `main` and the next desktop `workflow_dispatch`. It is part
 of the compiled engine's cache key, so that build recompiles the WASM.
 
+Bug reports: the HUD's Report Bug entries open a form whose report the engine sends to Sentry User
+Feedback, with the session's context and, when the player leaves it checked, the newest megabyte of
+its log (`crates/analytics/src/bug_report.rs`). The project is `BEVY_SENTRY_DSN`, a repository
+variable compiled in and part of the same cache key; a build without it has the form offer the help
+page instead.
+
 ## Actions and outputs
 
 | Root workflow | Work | Outputs |

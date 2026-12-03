@@ -1017,6 +1017,9 @@ jobs:
       # The Segment source the engine reports to (crates/analytics); unset, the shared key. Part
       # of the compiled engine's cache key (tooling/play-artifact.py engine-cache-key).
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
+      # The Sentry project in-client bug reports go to (crates/analytics/src/bug_report.rs); unset,
+      # the HUD offers the help page instead. Part of the same cache key.
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
       # Bevy Explorer / Benchmark refuses unoptimized web apps; while its fleet is off ('none'),
       # nothing measures a PR's, so PR builds skip wasm-opt.
       BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}
@@ -1567,6 +1570,7 @@ jobs:
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
     env:
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
     permissions:
       contents: read
     steps:

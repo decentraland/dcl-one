@@ -606,21 +606,16 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         level: Level::INFO,
         filter,
         custom_layer: |_| {
-            // the benchmark log when the page streams it
-            let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
+            use bevy::log::tracing_subscriber::{Layer, Registry};
+            // the benchmark log when the page streams it, and the tail a bug report attaches
+            let layer = Layer::<Registry>::and_then(
+                perf_output::stream::log_sink().map(PerfLogLayer::new),
+                analytics::log_tail::layer(),
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
-            {
-                use bevy::log::tracing_subscriber::{Layer, Registry};
-                Some(
-                    Box::new(<Option<PerfLogLayer> as Layer<Registry>>::and_then(
-                        benchmark_log,
-                        crate::perf::profiled_scopes::profiled_scopes_layer(),
-                    )) as BoxedLayer,
-                )
-            }
-            #[cfg(not(feature = "performance-profiler"))]
-            benchmark_log.map(|layer| Box::new(layer) as BoxedLayer)
+            let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
+            Some(Box::new(layer) as BoxedLayer)
         },
     });
 

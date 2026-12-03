@@ -17,7 +17,7 @@ import { BarButton, MaskIcon } from '@dcl/one-ui'
 import { ContextMenu, showToast } from '../../design'
 import { isNativeHud, serviceUrl } from '@hud-host'
 import { exitApplication } from '../gate/exitApplication'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { openBugReport } from '../bugReport/BugReportDialog'
 import { clickButton } from '@explorer-core/lib/analytics'
 import { userColor } from '@explorer-core/lib/identity'
 import { holeClip } from '@explorer-core/lib/holeClip'
@@ -699,7 +699,7 @@ export function LobbyHome({
             openPassport(profile.address)
           }}
           onSettings={() => openSection('settings')}
-          onReportBug={() => window.open(bugReportUrl(), '_blank', 'noopener')}
+          onReportBug={() => openBugReport('lobby')}
           // in world the engine keeps its account while a realm is loaded
           onSignOut={onClose == null ? session.logout : session.login.signedInAs != null && !isNativeHud() ? signOutOfWorld : null}
           onExit={exitApplication}
