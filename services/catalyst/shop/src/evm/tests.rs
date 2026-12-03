@@ -7,6 +7,8 @@
 //! mirror envelope and the direct signer's raw transaction. One live check
 //! runs only with `ECONOMY_LIVE_RPC_URL`.
 
+mod takeover;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1326,10 +1328,10 @@ async fn escrow_action_claims_cover_every_replay_state() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -1388,10 +1390,10 @@ async fn name_transfer_claims_cover_every_replay_state() {
                     to_address: CLAIM_COLLECTION,
                     chain_id: 1,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -7658,7 +7660,7 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
     let chain = Arc::new(ScriptedChain::default());
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
     let key = format!("release:{}", Uuid::new_v4());
-    let claim = |at| {
+    let claim = || {
         let pool = db.pool.clone();
         let key = key.clone();
         async move {
@@ -7673,20 +7675,20 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                at,
             )
             .await
             .unwrap()
         }
     };
-    let stalled_at = now() - chrono::Duration::minutes(5);
-    assert!(claim(stalled_at).await.claimed);
+    let first = claim().await;
+    assert!(first.claim.claimed);
+    let stalled_at = first.claimed_at.unwrap();
     sqlx::query("UPDATE shop.escrow_actions SET status = 'error' WHERE idempotency_key = $1")
         .bind(&key)
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(claim(now()).await.rearmed, "another caller re-arms it");
+    assert!(claim().await.claim.rearmed, "another caller re-arms it");
 
     let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
         .await
