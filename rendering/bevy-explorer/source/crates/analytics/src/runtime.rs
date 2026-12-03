@@ -424,42 +424,28 @@ mod tests {
         assert!(complete(Some(2))); // a new player profile finishes assembling
     }
 
-    #[test]
-    fn account_switch_resets_avatar_timing_on_the_same_player() {
-        let (mut app, mut listener) = runtime_app();
-        app.add_event::<AvatarLoadReport>()
-            .add_systems(Update, report_avatar);
-        let player = app.world_mut().spawn(PrimaryUser::default()).id();
-        let [first, pending, buffered, second] =
-            std::array::from_fn(|_| app.world_mut().spawn_empty().id());
-        let send = |app: &mut App, stage| {
-            app.world_mut()
-                .send_event(AvatarLoadReport::now(player, stage));
-        };
-        let start = |app: &mut App, build, key| {
-            send(app, AvatarLoadStage::Resolving);
-            send(
+    struct AvatarReportsApp {
+        app: App,
+        player: Entity,
+        listener: common::rpc::RpcStreamReceiver<system_bridge::AnalyticsEvent>,
+    }
+
+    impl AvatarReportsApp {
+        fn new() -> Self {
+            let (mut app, listener) = runtime_app();
+            app.add_event::<AvatarLoadReport>()
+                .add_systems(Update, report_avatar);
+            let player = app.world_mut().spawn(PrimaryUser::default()).id();
+            Self {
                 app,
-                AvatarLoadStage::Loading {
-                    build,
-                    outfit_key: Some(key),
-                    body_shape: "body".into(),
-                    wearables_count: 7,
-                    visible_wearables_count: 5,
-                },
-            );
-        };
-        let finish = |app: &mut App, build| {
-            send(
-                app,
-                AvatarLoadStage::Finished {
-                    build,
-                    body_shape: "body".into(),
-                },
-            );
-        };
-        let identify = |app: &mut App, account: Option<(&str, bool)>| {
-            app.world_mut()
+                player,
+                listener,
+            }
+        }
+
+        fn identify(&mut self, account: Option<(&str, bool)>) {
+            self.app
+                .world_mut()
                 .resource_scope(|world, mut config: Mut<SegmentConfig>| {
                     let reports = world.resource::<Events<AvatarLoadReport>>();
                     if let Some((address, guest)) = account {
@@ -468,51 +454,90 @@ mod tests {
                         config.reset_identity(reports);
                     }
                 });
-        };
+        }
 
-        identify(&mut app, Some(("0xa", false)));
-        start(&mut app, first, 1);
-        finish(&mut app, first);
-        start(&mut app, pending, 2);
-        app.update();
-        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+        fn stage(&mut self, stage: AvatarLoadStage) {
+            self.app
+                .world_mut()
+                .send_event(AvatarLoadReport::now(self.player, stage));
+        }
 
-        start(&mut app, buffered, 3);
-        finish(&mut app, buffered);
-        identify(&mut app, None);
-        identify(&mut app, Some(("0xb", false)));
-        finish(&mut app, pending);
-        app.update();
+        fn start_build(&mut self, key: u64) -> Entity {
+            let build = self.app.world_mut().spawn_empty().id();
+            self.stage(AvatarLoadStage::Resolving);
+            self.stage(AvatarLoadStage::Loading {
+                build,
+                outfit_key: Some(key),
+                body_shape: "body".into(),
+                wearables_count: 7,
+                visible_wearables_count: 5,
+            });
+            build
+        }
+
+        fn finish(&mut self, build: Entity) {
+            self.stage(AvatarLoadStage::Finished {
+                build,
+                body_shape: "body".into(),
+            });
+        }
+
+        fn events(&mut self) -> Vec<String> {
+            self.app.update();
+            std::iter::from_fn(|| self.listener.try_recv().ok().map(|event| event.event)).collect()
+        }
+    }
+
+    #[test]
+    fn account_switch_discards_in_flight_and_buffered_avatar_builds() {
+        let mut reports = AvatarReportsApp::new();
+        reports.identify(Some(("0xa", false)));
+        let pending = reports.start_build(1);
+        assert!(reports.events().is_empty());
+        reports.identify(None);
+        reports.identify(Some(("0xb", false)));
+        reports.finish(pending);
         assert!(
-            listener.try_recv().is_err(),
-            "a previous account's build was reported"
+            reports.events().is_empty(),
+            "previous account's in-flight build"
         );
 
-        start(&mut app, second, 1);
-        finish(&mut app, second);
-        app.update();
-        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
-        identify(&mut app, Some(("0xB", false)));
-        start(&mut app, second, 1);
-        finish(&mut app, second);
-        app.update();
+        let buffered = reports.start_build(2);
+        reports.finish(buffered);
+        reports.identify(Some(("0xc", false)));
         assert!(
-            listener.try_recv().is_err(),
-            "the same account and outfit were reported twice"
+            reports.events().is_empty(),
+            "previous account's buffered build"
         );
+    }
 
-        identify(&mut app, None);
-        identify(&mut app, Some(("0xb", false)));
-        start(&mut app, second, 1);
-        finish(&mut app, second);
-        app.update();
-        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+    #[test]
+    fn account_switch_samples_a_new_build_and_leaves_a_reused_avatar_unreported() {
+        let mut reports = AvatarReportsApp::new();
+        reports.identify(Some(("0xa", false)));
+        let first = reports.start_build(1);
+        reports.finish(first);
+        assert_eq!(reports.events(), ["avatar_resolved"]);
 
-        identify(&mut app, Some(("0xb", true)));
-        start(&mut app, second, 1);
-        finish(&mut app, second);
-        app.update();
-        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+        // Switch wallets, log back into the same wallet, then change its guest status.
+        for (logout, guest) in [(true, false), (true, false), (false, true)] {
+            if logout {
+                reports.identify(None);
+            }
+            reports.identify(Some(("0xb", guest)));
+            reports.stage(AvatarLoadStage::Resolving);
+            reports.stage(AvatarLoadStage::Unchanged);
+            assert!(reports.events().is_empty());
+
+            // Changing the outline rebuilds the same outfit on a new render entity.
+            let rebuilt = reports.start_build(1);
+            reports.finish(rebuilt);
+            assert_eq!(reports.events(), ["avatar_resolved"]);
+            reports.identify(Some(("0xB", guest)));
+            let rebuilt_again = reports.start_build(1);
+            reports.finish(rebuilt_again);
+            assert!(reports.events().is_empty());
+        }
     }
 
     #[test]

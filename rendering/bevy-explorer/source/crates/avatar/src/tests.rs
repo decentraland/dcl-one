@@ -1393,6 +1393,86 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
         && matches!(report.stage, AvatarLoadStage::Finished { build: actual, .. } if actual == build)));
 }
 
+#[cfg(feature = "explorer")]
+#[test]
+fn account_switch_reuses_the_rendered_avatar_until_an_outline_change_rebuilds_it() {
+    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+    let mut app = app_with_avatar_scenes();
+    app.init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
+        .init_resource::<ScenePointers>()
+        .add_systems(
+            Update,
+            (
+                update_base_avatar_shape,
+                select_avatar,
+                retag_avatars_on_style_change,
+                update_render_avatar,
+                spawn_scenes,
+                process_avatar,
+            )
+                .chain(),
+        );
+    let body = usable_body_gltf(app.world_mut());
+    let body_urn = base_wearables::default_bodyshape_urn();
+    register_test_body(app.world_mut(), body_urn.clone(), body);
+    let profile = |address: &str| {
+        let mut profile = UserProfile::default();
+        profile.content.eth_address = address.to_owned();
+        profile.content.user_id = Some(address.to_owned());
+        profile.content.avatar.body_shape = Some(body_urn.to_string());
+        profile.content.avatar.wearables.clear();
+        profile
+    };
+    let first = "0x0000000000000000000000000000000000000001";
+    let second = "0x0000000000000000000000000000000000000002";
+    let owner = app
+        .world_mut()
+        .spawn((Transform::default(), PrimaryUser::default(), profile(first)))
+        .id();
+    let mut cursor = Default::default();
+    let mut stages = |app: &mut App| {
+        let mut stages = Vec::new();
+        // The scene spawner instantiates the body after Update; the next Update processes it.
+        for _ in 0..3 {
+            app.update();
+            for report in take_load_reports(app.world(), &mut cursor) {
+                assert_eq!(report.owner, owner);
+                stages.push(report.stage);
+            }
+        }
+        stages
+    };
+    let completed = |stages: &[AvatarLoadStage]| match stages {
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Loading {
+            build,
+            outfit_key: Some(key),
+            ..
+        }, AvatarLoadStage::Finished {
+            build: finished, ..
+        }] if build == finished => (*build, *key),
+        _ => panic!("expected one completed player build, got {stages:?}"),
+    };
+    let (original, key) = completed(&stages(&mut app));
+    app.world_mut().entity_mut(owner).remove::<UserProfile>();
+    assert!(stages(&mut app).is_empty());
+    app.world_mut().entity_mut(owner).insert(profile(second));
+    assert!(matches!(
+        stages(&mut app).as_slice(),
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Unchanged]
+    ));
+    assert_eq!(app.world().get::<AvatarShape>(owner).unwrap().0.id, second);
+    assert!(app.world().get::<AvatarProcessed>(original).is_some());
+
+    let mut config = app.world_mut().resource_mut::<AppConfig>();
+    config.graphics.avatar_outline = !config.graphics.avatar_outline;
+    let (rebuilt, rebuilt_key) = completed(&stages(&mut app));
+    assert_ne!(rebuilt, original);
+    assert_eq!(rebuilt_key, key);
+    assert!(app.world().get::<AvatarProcessed>(rebuilt).is_some());
+}
+
 #[test]
 fn scene_selection_never_supplies_an_outfit_key_even_when_it_matches_the_player() {
     let mut app = app_with_avatar_scenes();
