@@ -71,18 +71,29 @@ impl Tail {
         self.bytes.extend(buf);
     }
 
+    /// The held bytes and whether their first line is cut: a copy, so the text is made after the
+    /// lock is released.
+    fn raw(&self) -> (Vec<u8>, bool) {
+        (self.bytes.iter().copied().collect(), self.cut)
+    }
+
     /// The held text from its first whole line on.
     fn snapshot(&self) -> String {
-        let mut bytes: Vec<u8> = self.bytes.iter().copied().collect();
-        if self.cut {
-            let start = bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(bytes.len(), |i| i + 1);
-            bytes.drain(..start);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
+        let (bytes, cut) = self.raw();
+        text_of(bytes, cut)
     }
+}
+
+/// `bytes` as text from its first whole line on, when its first line is `cut`.
+fn text_of(mut bytes: Vec<u8>, cut: bool) -> String {
+    if cut {
+        let start = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..start);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The tail as the benchmark layer's sink: it hands over each event's lines, already scrubbed, in
@@ -122,7 +133,8 @@ where
 
 /// The newest [`TAIL_BYTES`] of the session's log, starting at a whole line.
 pub(crate) fn log_tail() -> String {
-    TAIL.lock_ignore_poison().snapshot()
+    let (bytes, cut) = TAIL.lock_ignore_poison().raw();
+    text_of(bytes, cut)
 }
 
 /// The bytes held now, at most [`TAIL_BYTES`].

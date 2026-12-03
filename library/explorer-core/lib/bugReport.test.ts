@@ -9,7 +9,8 @@ describe('bug report contact', () => {
     ['player', false],
     ['player@example', false],
     ['two words@example.com', false],
-    ['a@b@c.co', false]
+    ['a@b@c.co', false],
+    ['a@.b.co', false]
   ])('takes %s as an email: %s', (value, ok) => {
     expect(isContactEmail(value)).toBe(ok)
   })

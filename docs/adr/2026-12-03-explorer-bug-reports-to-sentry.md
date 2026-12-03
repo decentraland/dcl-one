@@ -23,8 +23,9 @@ HUD. The engine, not the HUD, sends the report:
    flags, changed settings) and the newest megabyte of its log, as an
    `explorer.log` attachment, go only while the form's "Attach session details
    and logs" box is ticked (`includeSessionDetails`), as it is by default. After
-   a report Sentry took, the engine waits 10 seconds before it sends another; a
-   failed send does not hold the next one.
+   a send that reached Sentry, whatever it answered, the engine waits 10
+   seconds before it sends another; a send that never reached it does not hold
+   the next one.
 3. Every log line at INFO and above also goes to an in-memory tail
    (`crates/analytics/src/log_tail.rs`), on the desktop and on the web alike,
    written by the benchmark log's layer (`perf_output::PerfLogLayer`), which

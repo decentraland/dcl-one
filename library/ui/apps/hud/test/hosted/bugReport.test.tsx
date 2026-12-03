@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { bugReportUrl, type BugReportResult } from '@explorer-core/lib/bugReport'
-import { PopupHost, hasOpenPopup, resetPopups } from '../../design/popups'
+import { PopupHost, closeTopPopup, hasOpenPopup, resetPopups } from '../../design/popups'
 import { BugReportDialog, openBugReport } from '../../features/bugReport/BugReportDialog'
 import { DebugPanelHost } from '../../features/debug/DebugPanel'
 import { requestDebugPanel } from '../../features/debug/useDebugPanel'
@@ -136,6 +136,33 @@ describe('Bug report popup', () => {
     await screen.findByRole('dialog', { name: 'Report not sent' })
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(await screen.findByRole('dialog', { name: 'Discard this report?' })).toBeInTheDocument()
+  })
+
+  it('cannot be closed while the report is being sent', async () => {
+    let answer: (result: BugReportResult) => void = () => {}
+    host(() => new Promise((resolve) => { answer = resolve }))
+    act(() => openBugReport('system'))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    act(() => closeTopPopup())
+    expect(screen.getByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Discard this report?' })).toBeNull()
+    await act(async () => answer({ status: 'sent', id: 'e1' }))
+    expect(screen.getByRole('dialog', { name: 'Report sent' })).toBeInTheDocument()
+  })
+
+  it('goes to the help page from the failed screen without asking, and closes', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    host(failed)
+    act(() => openBugReport('system'))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Help page' }))
+    expect(screen.queryByRole('dialog', { name: 'Discard this report?' })).toBeNull()
+    expect(open).toHaveBeenCalledWith(bugReportUrl(), '_blank', 'noopener')
+    expect(hasOpenPopup()).toBe(false)
   })
 
   it('opens from the debug panel Session section', async () => {

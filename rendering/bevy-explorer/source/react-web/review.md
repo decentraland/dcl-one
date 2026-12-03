@@ -862,10 +862,11 @@ types (`BugReport`, `BugReportResult`). Expectations:
   changed settings and the newest megabyte of the log (INFO and above, credentials redacted). Without them only the
   words, the email, the version and the entry go.
 - **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, a report the engine cannot take) →
-  the help page only; failed (no answer within 30 s, Sentry unreachable, a send within 10 s of one Sentry took) → Try
+  the help page only; failed (no answer within 30 s, Sentry unreachable, a send within 10 s of one that reached Sentry) → Try
   again or the help page. The help page opens through the engine on the native host.
-- **Closing** with typed text that is not sent (the form, while sending, the failed screen) asks first (Cancel, ×,
-  Escape); a backdrop click does nothing then. The other result screens close freely.
+- **Closing** with typed text that is not sent (the form, the failed screen) asks first (Cancel, ×, Escape); a
+  backdrop click does nothing then. While a report is being sent nothing closes the form. "Help page" closes without
+  asking. The other result screens close freely.
 - The engine's debug panel section "Bug reports" shows the destination, the log held and the session's sent and
   failed counts.
 - Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading

@@ -14,7 +14,7 @@ use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde_json::{json, Value};
 use std::{
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU8, Ordering},
         Arc,
     },
     time::Duration,
@@ -37,8 +37,8 @@ const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 const MESSAGE_MAX_CHARS: usize = 4096;
 /// The longest email address there is.
 const CONTACT_MAX_CHARS: usize = 254;
-/// After a report Sentry took, the time before the next one is sent, so a HUD stuck in a loop
-/// cannot post megabyte envelopes. A failed send does not count.
+/// After a send that reached Sentry, whatever it answered, the time before the next one goes, so a
+/// HUD stuck in a loop cannot post megabyte envelopes. A send that never reached it does not count.
 const SEND_INTERVAL: Duration = Duration::from_secs(10);
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,6 +47,9 @@ pub(crate) struct BugReportPlugin;
 
 impl Plugin for BugReportPlugin {
     fn build(&self, app: &mut App) {
+        if Dsn::invalid() {
+            warn!("BEVY_SENTRY_DSN is set but is not an https Sentry DSN: bug reports are off");
+        }
         app.init_resource::<BugReportState>()
             .add_systems(Update, send_bug_reports)
             .add_console_command::<BugReportDebug, _>(bug_report_debug)
@@ -70,13 +73,21 @@ pub(crate) fn destination_configured() -> bool {
     Dsn::configured().is_some()
 }
 
-/// The session's sends: when the last one started and how many had failed then, and how they
-/// ended.
+/// The session's sends: when the last one started and where it got to, and how they ended.
 #[derive(Resource, Default)]
 struct BugReportState {
-    last_send: Option<(Duration, u32)>,
+    last_send: Option<(Duration, Arc<SendProgress>)>,
     outcomes: Arc<Outcomes>,
 }
+
+/// Where one send got to: [`IN_FLIGHT`], [`REACHED`] (Sentry answered, whatever it said) or
+/// [`UNREACHED`] (nothing was delivered).
+#[derive(Default)]
+struct SendProgress(AtomicU8);
+
+const IN_FLIGHT: u8 = 0;
+const REACHED: u8 = 1;
+const UNREACHED: u8 = 2;
 
 #[derive(Default)]
 struct Outcomes {
@@ -85,12 +96,12 @@ struct Outcomes {
 }
 
 impl BugReportState {
-    /// Whether a send at `now` must wait: the last one started under [`SEND_INTERVAL`] ago and has
-    /// not failed (it is in flight, or Sentry took it).
+    /// Whether a send at `now` must wait: the last one started under [`SEND_INTERVAL`] ago and is
+    /// in flight or reached Sentry.
     fn must_wait(&self, now: Duration) -> bool {
-        self.last_send.is_some_and(|(at, failed_then)| {
-            now.saturating_sub(at) < SEND_INTERVAL
-                && self.outcomes.failed.load(Ordering::Relaxed) == failed_then
+        self.last_send.as_ref().is_some_and(|(at, progress)| {
+            now.saturating_sub(*at) < SEND_INTERVAL
+                && progress.0.load(Ordering::Relaxed) != UNREACHED
         })
     }
 }
@@ -102,10 +113,11 @@ struct BugReportDebug;
 
 fn bug_report_debug(mut cmd: ConsoleCommand<BugReportDebug>, state: Res<BugReportState>) {
     let Some(Ok(_)) = cmd.take() else { return };
-    let destination = Dsn::configured().map_or_else(
-        || "none (BEVY_SENTRY_DSN unset)".to_owned(),
-        |dsn| dsn.envelope_url,
-    );
+    let destination = match Dsn::configured() {
+        Some(dsn) => dsn.envelope_url,
+        None if Dsn::invalid() => "none (BEVY_SENTRY_DSN invalid)".to_owned(),
+        None => "none (BEVY_SENTRY_DSN unset)".to_owned(),
+    };
     cmd.reply_ok(
         json!({
             "destination": destination,
@@ -148,6 +160,11 @@ impl Dsn {
     fn configured() -> Option<Self> {
         DSN.filter(|dsn| !dsn.trim().is_empty())
             .and_then(Self::parse)
+    }
+
+    /// The build sets a DSN this cannot parse.
+    fn invalid() -> bool {
+        DSN.is_some_and(|dsn| !dsn.trim().is_empty() && Self::parse(dsn).is_none())
     }
 
     /// Sentry's auth header, which keeps the key out of the URL and so out of any error that
@@ -289,15 +306,23 @@ fn push_item(out: &mut Vec<u8>, mut header: Value, payload: &[u8]) {
     out.push(b'\n');
 }
 
-async fn send(dsn: Dsn, body: Vec<u8>) -> Result<(), String> {
+/// Posts the envelope, marking `progress` once Sentry answers or the post fails before it does.
+async fn send(dsn: Dsn, body: Vec<u8>, progress: &SendProgress) -> Result<(), String> {
     let response = reqwest_client()
         .post(&dsn.envelope_url)
         .header("X-Sentry-Auth", dsn.auth_header())
         .body(body)
         .timeout(SEND_TIMEOUT)
         .send()
-        .await
-        .map_err(|e| format!("Sentry could not be reached: {}", e.without_url()))?;
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(e) => {
+            progress.0.store(UNREACHED, Ordering::Relaxed);
+            return Err(format!("Sentry could not be reached: {}", e.without_url()));
+        }
+    };
+    progress.0.store(REACHED, Ordering::Relaxed);
     let status = response.status();
     if status.is_success() {
         Ok(())
@@ -338,19 +363,24 @@ fn send_bug_reports(
             });
             continue;
         }
-        state.last_send = Some((now, state.outcomes.failed.load(Ordering::Relaxed)));
+        let progress = Arc::new(SendProgress::default());
+        state.last_send = Some((now, progress.clone()));
 
-        let common = config.common();
-        let session = SessionContext {
-            feature_flags: (flags.source() != FlagsSource::Pending).then(|| flags.report()),
-            settings_changed: snapshot(&settings),
-        };
-        let log = report.include_session_details.then(log_tail);
+        // nothing about the session is read without the player's consent
+        let session = report.include_session_details.then(|| {
+            let context = SessionContext {
+                feature_flags: (flags.source() != FlagsSource::Pending).then(|| flags.report()),
+                settings_changed: snapshot(&settings),
+            };
+            (context, log_tail())
+        });
         let event_id = Uuid::new_v4().simple().to_string();
         let body = envelope(
             &report,
-            common,
-            log.as_deref().map(|log| (&session, log)),
+            config.common(),
+            session
+                .as_ref()
+                .map(|(context, log)| (context, log.as_str())),
             &event_id,
             Utc::now(),
         );
@@ -365,7 +395,7 @@ fn send_bug_reports(
         let response = response.clone();
         IoTaskPool::get()
             .spawn_compat(async move {
-                let result = match send(dsn, body).await {
+                let result = match send(dsn, body, &progress).await {
                     Ok(()) => {
                         outcomes.sent.fetch_add(1, Ordering::Relaxed);
                         BugReportResult::Sent { id: event_id }
@@ -439,6 +469,7 @@ mod tests {
             "player@example",
             "two words@example.com",
             "a@b@c.co",
+            "a@.b.co",
         ] {
             assert!(validate(report("x", Some(email))).is_err(), "{email}");
         }
@@ -463,17 +494,25 @@ mod tests {
         );
     }
 
-    // A send waits for the last one only while it is in flight or was taken, within the interval.
+    // A send waits for the last one, within the interval, while it is in flight or once it reached
+    // Sentry; a send that never reached it lets the next one go at once.
     #[test]
-    fn only_a_send_that_did_not_fail_holds_the_next_one() {
+    fn only_a_send_that_reached_sentry_holds_the_next_one() {
         let mut state = BugReportState::default();
         let at = Duration::from_secs(100);
+        let soon = at + Duration::from_secs(1);
         assert!(!state.must_wait(at));
-        state.last_send = Some((at, 0));
-        assert!(state.must_wait(at + Duration::from_secs(1)));
+        let progress = Arc::new(SendProgress::default());
+        state.last_send = Some((at, progress.clone()));
+        // in flight
+        assert!(state.must_wait(soon));
         assert!(!state.must_wait(at + SEND_INTERVAL));
-        state.outcomes.failed.fetch_add(1, Ordering::Relaxed);
-        assert!(!state.must_wait(at + Duration::from_secs(1)));
+        // Sentry answered, even with a refusal: the upload happened
+        progress.0.store(REACHED, Ordering::Relaxed);
+        assert!(state.must_wait(soon));
+        // nothing was delivered
+        progress.0.store(UNREACHED, Ordering::Relaxed);
+        assert!(!state.must_wait(soon));
     }
 
     fn lines(envelope: &[u8]) -> Vec<String> {

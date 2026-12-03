@@ -13,5 +13,5 @@ export const BUG_REPORT_CONTACT_MAX = 254
 /** A plausible email: something, an at sign, a host with a dot, no spaces. The team only reads
  *  it; the engine applies the same check (`crates/analytics/src/bug_report.rs`). */
 export function isContactEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  return /^[^\s@]+@[^\s@.][^\s@]*\.[^\s@]+$/.test(value)
 }

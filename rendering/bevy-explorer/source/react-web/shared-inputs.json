@@ -11451,11 +11451,11 @@
     },
     {
       "path": "library/explorer-core/lib/bugReport.test.ts",
-      "sha256": "9cacabb1ee6c46766813129ae902c3a1956bae710bd97afa99a421276a23098f"
+      "sha256": "a385ff9cc4a1f4cfc990e7fa425fb0e3ffec80b7cb0f8b6f71ea4d40e983f2c6"
     },
     {
       "path": "library/explorer-core/lib/bugReport.ts",
-      "sha256": "0657d41bc94b508e1039d1e46e7de7fe5bb4446a54ed930ed248fbd8bdb0876b"
+      "sha256": "b1f41ce4ded484eab5ea2ca2ecd0cbf66874627189b23e5a2f19997743f5044a"
     },
     {
       "path": "library/explorer-core/lib/cancelLayers.ts",
@@ -13527,7 +13527,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/bugReport/BugReportDialog.tsx",
-      "sha256": "cf0a082dfd3ed119976366746e24f36495a79ae86066f135b40f4e6a8e8f3b66"
+      "sha256": "17a0f4a98e70a53fcc75fd05b17a869cc451f710598f0f2ff711911490184b96"
     },
     {
       "path": "library/ui/apps/hud/features/bugReport/helpPage.ts",
@@ -15059,7 +15059,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bugReport.test.tsx",
-      "sha256": "35c57913cfda901e48c1031b2b27a4f489e76682e06db3a9572015fc450bb829"
+      "sha256": "3056ea05a063982590f777c90b65abec096b9b6ab5d137479d2eb385ee7ef0b7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.clicks.test.tsx",

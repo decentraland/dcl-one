@@ -19,27 +19,38 @@ import styles from './BugReportDialog.module.css'
 
 type Status = 'editing' | 'sending' | BugReportResult['status']
 
-/** Opens the form. While a typed report is open, Escape and Cancel ask before discarding it and a
- *  backdrop click does nothing. */
+/** What closing the form would do: nothing to lose, typed text not sent, or a send under way. */
+export type BugReportHold = 'free' | 'unsent' | 'sending'
+
+/** Opens the form. Escape, × and Cancel ask before discarding typed text that is not sent, and do
+ *  nothing while it is being sent; a backdrop click closes only a form with nothing to lose. */
 export function openBugReport(source: BugReportSource): void {
-  const typed = { current: false }
-  openPopup((close) => <BugReportDialog source={source} onTyped={(t) => { typed.current = t }} onClose={close} />, {
-    backdropClickCloses: () => !typed.current,
-    confirmClose: () =>
-      !typed.current ||
-      showConfirm({ title: 'Discard this report?', body: 'What you typed will be lost.', confirmLabel: 'Discard', cancelLabel: 'Keep editing' })
-  })
+  let hold: BugReportHold = 'free'
+  const dismiss = openPopup(
+    (close) => <BugReportDialog source={source} onHold={(h) => { hold = h }} onClose={close} onDismiss={() => dismiss()} />,
+    {
+      backdropClickCloses: () => hold === 'free',
+      confirmClose: () =>
+        hold === 'free' ||
+        (hold === 'unsent' &&
+          showConfirm({ title: 'Discard this report?', body: 'What you typed will be lost.', confirmLabel: 'Discard', cancelLabel: 'Keep editing' }))
+    }
+  )
 }
 
 export function BugReportDialog({
   source,
-  onTyped,
-  onClose
+  onHold,
+  onClose,
+  onDismiss
 }: {
   source: BugReportSource
-  /** Whether the form holds typed text that closing would lose. */
-  onTyped?: (typed: boolean) => void
+  /** What closing the form would do now. */
+  onHold?: (hold: BugReportHold) => void
+  /** The player's request to close, which the host may question. */
   onClose: () => void
+  /** Closes without asking: the player chose to take the report elsewhere. Defaults to onClose. */
+  onDismiss?: () => void
 }): React.JSX.Element {
   const session = useSession()
   const descriptionId = useId()
@@ -59,15 +70,17 @@ export function BugReportDialog({
   const sending = status === 'sending'
   const canSend = message.trim() !== '' && !contactInvalid && editing
 
-  // typed text is lost on close while it is not sent: on the form, while sending and on the failed
-  // screen, which keeps it for another try; the other result screens close freely
-  const unsent = status === 'editing' || status === 'sending' || status === 'failed'
+  // typed text not sent is lost on close: on the form and on the failed screen, which keeps it for
+  // another try; a send under way cannot be called back; the other result screens close freely
+  const typed = message.trim() !== '' || trimmedContact !== ''
+  const hold: BugReportHold = sending ? 'sending' : typed && (editing || status === 'failed') ? 'unsent' : 'free'
   useEffect(() => {
-    onTyped?.(unsent && (message.trim() !== '' || trimmedContact !== ''))
-  }, [onTyped, unsent, message, trimmedContact])
+    onHold?.(hold)
+  }, [onHold, hold])
 
   const openHelp = (): void => {
-    onClose()
+    const leave = onDismiss ?? onClose
+    leave()
     openHelpPage(session)
   }
 
@@ -104,7 +117,7 @@ export function BugReportDialog({
           </>
         }
       >
-        <p className={styles.body} role="status">This version can't send reports from here. Please describe the problem on the help page.</p>
+        <p className={styles.body} role="status">The report could not be sent from here. Please describe the problem on the help page.</p>
       </ModalShell>
     )
 
@@ -123,10 +136,10 @@ export function BugReportDialog({
     )
 
   return (
-    <ModalShell title="Report a bug" ariaLabel="Report a bug" onClose={onClose} size="md" actionsEqual
+    <ModalShell title="Report a bug" ariaLabel="Report a bug" onClose={onClose} closeButton={!sending} size="md" actionsEqual
       actions={
         <>
-          <Button appearance="hud" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button appearance="hud" variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>
           <Button appearance="hud" variant="primary" disabled={!canSend} aria-busy={sending || undefined} onClick={() => void send()}>
             {sending ? 'Sending…' : 'Send'}
           </Button>
