@@ -16,7 +16,7 @@ import type { AuthIdentity } from "@/data/lib/auth/types";
 import { placesKeys, PLACES_STALE_MS } from "@/data/lib/catalyst/places/discover";
 import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { copyToClipboard } from "@/data/lib/creators/clipboard";
-import { openSignIn } from "@/features/components/auth/signin-store";
+import { openSignIn } from "../components/auth/signin-store";
 
 export type ActionNotice = { message: string; error?: boolean };
 type Action = "Like" | "Dislike" | "Favorite";
