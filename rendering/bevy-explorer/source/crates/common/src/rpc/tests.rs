@@ -414,3 +414,23 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
         assert_eq!(rx.try_recv().unwrap(), answer);
     }
 }
+
+// a file crosses the msgpack IPC as one binary value, and still reaches a scene as a list of numbers
+#[test]
+fn read_file_content_is_binary_on_the_ipc_and_a_number_list_for_scenes() {
+    let response = ReadFileResponse {
+        content: vec![0, 127, 128, 255],
+        hash: "h".into(),
+    };
+    let bytes = rmp_encode(&response).unwrap();
+    // fixarray of 2, then bin8 of length 4 and the bytes verbatim
+    assert_eq!(&bytes[..7], &[0x92, 0xc4, 4, 0, 127, 128, 255]);
+    let decoded: ReadFileResponse = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(decoded.content, response.content);
+    assert_eq!(decoded.hash, "h");
+
+    let json = serde_json::to_value(&response).unwrap();
+    assert_eq!(json["content"], serde_json::json!([0, 127, 128, 255]));
+    let from_json: ReadFileResponse = serde_json::from_value(json).unwrap();
+    assert_eq!(from_json.content, response.content);
+}
