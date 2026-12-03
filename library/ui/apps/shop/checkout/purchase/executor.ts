@@ -385,7 +385,6 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
   }
   const items = split ? [{ ...checkoutLineFor(units[0]!), creditsCents: split.creditsCents }] : units.map(checkoutLineFor);
   const post = (named?: NamedAuthorization) => authorizeUsdCreditGroup(items, "website", ctx.client, ctx.review, split?.session, named);
-  let auth: CreditBatchAuthorization;
   // Named only with a UUID: an empty or malformed id, or a dispatch hook without one, starts nothing rather than run unnamed.
   if (named(deps) && !OPERATION_ID.test(deps.operationId ?? "")) {
     const failure: GroupFailure = { kind: "refused", message: "This purchase couldn't start. Nothing was charged." };
@@ -418,7 +417,7 @@ async function runCreditsGroup(deps: CheckoutDeps, group: CartGroup, lines: Reso
     dispatchSafe(store, keyId, { type: "failed", failure });
     return { status: "failed", failure, released: [], ...(short ? { topUp: { requiredCents: short.requiredCents, balanceCents: short.balanceCents } } : {}), ...(refusal ? { refusal } : {}) };
   }
-  auth = asked.auth;
+  const auth = asked.auth;
   const creditId = auth.credit.id;
   // The caller keeps the credit before anything else is done with it: unkept, it is released and nothing is signed.
   if (!checkpoint(() => deps.onAuthorized?.({ id: creditId, expiresAt: Math.floor(Number(auth.credit.expiresAt)) }))) {
