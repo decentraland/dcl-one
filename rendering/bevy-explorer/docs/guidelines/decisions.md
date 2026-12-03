@@ -224,24 +224,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
   values are run overrides of shadows, render scale and bloom: never saved, with their settings
   shown disabled while lowered. A host's render scale for the run stops the controller and stays.
-  - It reads the frame's wall time and the CPU timers of the frame-time breakdown, because a
-    GPU time is not available, or not reliable, on every platform. Where it is trusted the
-    breakdown has a bottleneck verdict, and a descent needs it to put the frame on the GPU,
-    alone or level with the CPU: on the main thread, the render thread, the present wait or the
-    frame-rate cap, lowering graphics cannot shorten the frame. With no verdict (a browser on
-    macOS, an adapter with no GPU time) the wall time and the CPU timers decide alone; the
-    setting is opt-in, and that path is the one measured to help.
+  - It reads the frame's wall time, the CPU timers and the GPU time of the frame-time
+    breakdown. Where the GPU time is present, a descent needs its median over the reading to be
+    at least the CPU side's; where it is absent or unreliable (a browser on macOS, an adapter
+    with no GPU time) the wall time and the CPU timers decide alone, and that path is the one
+    measured to help. The breakdown's bottleneck verdict is not used: it names the frame-rate
+    cap or the present wait before it looks at the GPU time, and a GPU-bound frame shows up
+    natively as present wait.
   - Descents are slow. A new controller (start, after a boundary, after a settings change)
     reads nothing for 30 seconds. A descent starts when the median frame time over 30 seconds
-    is over 110% of the target, the CPU side is under 85% of the frame, the verdict allows it
-    and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
+    is over 110% of the target, the CPU side is under 85% of the frame, the GPU time (where
+    present) is at least the CPU side and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
     the descent ends on the first rung whose frame is shorter than where the descent started
     (by the larger of 1.5 ms and 6%). A frame near its target is not enough by itself: after a
     descent that started just over the threshold it shows the frame eased, not that the rung
     did it. The gain is measured across rungs because frames snap to the display's refresh, so
     one rung alone may change nothing. The
-    next descent waits 2 minutes. A descent in which no rung helped returns to where it
-    started, and the next one waits 2 minutes, doubling each time up to 10 minutes.
+    next descent after a kept rung waits 2 minutes. A descent in which no rung helped returns
+    to where it started and is not repeated until the next boundary.
   - It never raises graphics within a scene: a frame held at its cap shows no headroom, so a
     climb could only be tried as a visible trial. The player's graphics come back at a
     boundary: a loading screen or teleport, leaving the world (signed out, held before it or

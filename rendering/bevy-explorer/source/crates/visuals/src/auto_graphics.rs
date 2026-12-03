@@ -1,10 +1,9 @@
 //! Auto Graphics: while the median frame time over a long reading stays over its target, the CPU
-//! does not account for it and, where the frame has a bottleneck verdict, that verdict puts the
-//! frame on the GPU, the session's graphics are
-//! lowered one rung of a ladder at a time (`ladder`). Each rung of a descent is read over a short
-//! window, and the descent ends on the first rung that shortened the frame, measured from where it
-//! started; a descent in which no rung helped returns to where it started
-//! and the next one waits for a hold that doubles. The rungs, in the order measured to buy the
+//! does not account for it and the GPU time, where there is one, is at least the CPU side, the
+//! session's graphics are lowered one rung of a ladder at a time (`ladder`). Each rung of a
+//! descent is read over a short window, and the descent ends on the first rung that shortened the
+//! frame, measured from where it started; a descent in which no rung helped returns to where it
+//! started and is not repeated until the next boundary. The rungs, in the order measured to buy the
 //! most frame time on the web: shadows off (the sun's and the scene lights'), the render scale
 //! down to the player's floor (50%) in Render Resolution steps, bloom off. The lowered values are
 //! run overrides of the config (`AppConfig::override_for_run`): they are never saved, their
@@ -18,17 +17,19 @@
 //! takes no reading for a warm-up. A pause of the window or viewport only drops the reading in
 //! progress and ends a trial on the rung it started from.
 //!
-//! It decides on the frame's wall time and the CPU timers of [`FrameTimeBreakdown`]. Where the
-//! GPU time is trusted the breakdown has a bottleneck verdict, and a descent needs it to say the
-//! GPU (alone or level with the CPU); where there is none (a browser on macOS, an adapter with no
-//! GPU time) the wall time and the CPU timers decide alone. Where the display's refresh is not known, a frame pinned at a common
-//! refresh period that a full descent did not shorten sets the effective target, which outlives a
+//! It decides on the frame's wall time, the CPU timers and the GPU time of
+//! [`FrameTimeBreakdown`]. Where the GPU time is present, a descent needs its median to be at least
+//! the CPU side's; where it is absent or unreliable (a browser on macOS) the wall time and the CPU
+//! timers decide alone. The breakdown's bottleneck verdict is not used: it names the frame-rate cap
+//! or the present wait before it looks at the GPU time, and a GPU-bound frame shows up natively as
+//! present wait. Where the display's refresh is not known, a frame pinned at a common refresh
+//! period that a full descent did not shorten sets the effective target, which outlives a
 //! boundary: it is a property of the display.
 
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use common::{
-    perf::{FrameBottleneck, FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
+    perf::{FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
     structs::{
         AppConfig, BloomSetting, ConfigField, ConfigValue, GraphicsSettings, ShadowSetting,
         UNCAPPED_FPS,
@@ -74,10 +75,6 @@ const MIN_GAIN_MS: f32 = 1.5;
 const MIN_GAIN_SHARE: f32 = 0.06;
 /// The wait before the next descent after a rung was kept.
 const RUNG_HOLD_SECONDS: f64 = 120.0;
-/// The first wait after a descent in which no rung helped; each further one doubles, up to the
-/// longest.
-const FIRST_HOLD_SECONDS: f64 = 120.0;
-const LONGEST_HOLD_SECONDS: f64 = 600.0;
 /// How long the controller stays on a lower rung before the player is told: a descent stops on
 /// several rungs on its way down, and the message names where it ended.
 const ANNOUNCE_AFTER_SECONDS: f64 = 10.0;
@@ -122,12 +119,14 @@ struct Controller {
     phase: Phase,
     frame_ms: Vec<f32>,
     cpu_ms: Vec<f32>,
+    /// The frames of the window that have a GPU time.
+    gpu_ms: Vec<f32>,
     window_started: Option<f64>,
     settle_until: f64,
     warm_until: f64,
     lower_hold_until: f64,
-    /// The wait after the next descent in which no rung helps.
-    failed_hold_seconds: f64,
+    /// A descent in which no rung helped has ended: none is tried again by this controller.
+    gave_up: bool,
     /// The frame time the display is taken to hold frames to, learned where its refresh is not
     /// known; 0 until then.
     display_ms: f32,
@@ -137,6 +136,8 @@ struct Controller {
     last_target_ms: f32,
     last_frame_ms: f32,
     last_cpu_ms: f32,
+    /// The median GPU time of the last completed reading; `None` when it had none.
+    last_gpu_ms: Option<f32>,
 }
 
 impl Controller {
@@ -148,16 +149,18 @@ impl Controller {
             phase: Phase::Steady,
             frame_ms: Vec::new(),
             cpu_ms: Vec::new(),
+            gpu_ms: Vec::new(),
             window_started: None,
             settle_until: 0.0,
             warm_until: now + WARMUP_SECONDS,
             lower_hold_until: 0.0,
-            failed_hold_seconds: FIRST_HOLD_SECONDS,
+            gave_up: false,
             display_ms,
             trial_spread: 0.0,
             last_target_ms: 0.0,
             last_frame_ms: 0.0,
             last_cpu_ms: 0.0,
+            last_gpu_ms: None,
         }
     }
 
@@ -182,16 +185,16 @@ impl Controller {
         self.settle_until = now + SETTLE_SECONDS;
     }
 
-    /// Takes one frame's wall time and CPU time at `now` (seconds) and returns the rung to use.
-    /// `cpu_ms` is the longer of the main world's and the render world's busy time.
-    /// `gpu_can_be_the_cause` is [`gpu_can_be_the_cause`] of the frame's bottleneck verdict. The ladder's length stays the same for the
-    /// controller's life: a new ladder is a new controller.
+    /// Takes one frame's wall time, CPU time and GPU time at `now` (seconds) and returns the rung
+    /// to use. `cpu_ms` is the longer of the main world's and the render world's busy time;
+    /// `gpu_ms` is the frame's GPU time, `None` where it is absent or unreliable. The ladder's
+    /// length stays the same for the controller's life: a new ladder is a new controller.
     fn frame(
         &mut self,
         now: f64,
         frame_ms: f32,
         cpu_ms: f32,
-        gpu_can_be_the_cause: bool,
+        gpu_ms: Option<f32>,
         limits: Limits,
     ) -> i32 {
         if frame_ms > STALL_MS {
@@ -208,6 +211,7 @@ impl Controller {
         let started = *self.window_started.get_or_insert(now);
         self.frame_ms.push(frame_ms);
         self.cpu_ms.push(cpu_ms);
+        self.gpu_ms.extend(gpu_ms);
         if now - started < window_seconds || self.frame_ms.len() < MIN_WINDOW_FRAMES {
             return self.steps;
         }
@@ -216,11 +220,13 @@ impl Controller {
         let last = self.frame_ms.len() - 1;
         let spread = (self.frame_ms[last * 9 / 10] - self.frame_ms[last / 10]) / frame;
         let cpu = median(&mut self.cpu_ms);
+        let gpu = (!self.gpu_ms.is_empty()).then(|| median(&mut self.gpu_ms));
         self.clear_window();
         self.last_target_ms = limits.target_ms;
         self.last_frame_ms = frame;
         self.last_cpu_ms = cpu;
-        self.decide(now, frame, cpu, spread, gpu_can_be_the_cause, limits);
+        self.last_gpu_ms = gpu;
+        self.decide(now, frame, cpu, gpu, spread, limits);
         self.steps
     }
 
@@ -229,8 +235,8 @@ impl Controller {
         now: f64,
         frame_ms: f32,
         cpu_ms: f32,
+        gpu_ms: Option<f32>,
         spread: f32,
-        gpu_can_be_the_cause: bool,
         limits: Limits,
     ) {
         if !limits.refresh_known {
@@ -242,9 +248,12 @@ impl Controller {
             Phase::Steady => {
                 let over_target = frame_ms > target_ms * OVER_TARGET;
                 let cpu_bound = cpu_ms >= frame_ms * CPU_BOUND_SHARE;
+                // with no GPU time the wall time and the CPU timers decide alone
+                let gpu_bound = gpu_ms.is_none_or(|gpu| gpu >= cpu_ms);
                 if over_target
                     && !cpu_bound
-                    && gpu_can_be_the_cause
+                    && gpu_bound
+                    && !self.gave_up
                     && self.steps > 0
                     && now >= self.lower_hold_until
                 {
@@ -265,16 +274,13 @@ impl Controller {
                 if helped(from_ms, frame_ms) {
                     self.phase = Phase::Steady;
                     self.lower_hold_until = now + RUNG_HOLD_SECONDS;
-                    self.failed_hold_seconds = FIRST_HOLD_SECONDS;
                 } else if self.steps > 0 {
                     self.set_steps(self.steps - 1, now);
                 } else {
                     // every rung was tried and none helped
                     self.phase = Phase::Steady;
                     self.set_steps(from_steps, now);
-                    self.lower_hold_until = now + self.failed_hold_seconds;
-                    self.failed_hold_seconds =
-                        (self.failed_hold_seconds * 2.0).min(LONGEST_HOLD_SECONDS);
+                    self.gave_up = true;
                     if !limits.refresh_known {
                         self.learn_display_rate(from_ms, target_ms);
                     }
@@ -315,6 +321,7 @@ impl Controller {
     fn clear_window(&mut self) {
         self.frame_ms.clear();
         self.cpu_ms.clear();
+        self.gpu_ms.clear();
         self.window_started = None;
     }
 }
@@ -356,9 +363,11 @@ impl Plugin for AutoGraphicsPlugin {
                     ("Target frame ms", "targetMs"),
                     ("Frame ms (median)", "frameMs"),
                     ("CPU ms (median)", "cpuMs"),
+                    ("GPU ms (median)", "gpuMs"),
                     ("Display ms (0: not learned)", "displayMs"),
                     ("Warm-up left (s)", "warmUpSeconds"),
                     ("Next descent allowed in (s)", "lowerHoldSeconds"),
+                    ("Waiting for a boundary", "waitingForBoundary"),
                     ("Messages raised", "notices"),
                 ],
                 actions: &[("Raise sample message", "/auto_graphics_notice")],
@@ -526,17 +535,6 @@ fn track_settled(
     settled.map(|(since, _)| now - since)
 }
 
-/// Whether lowering graphics can shorten the frame, by its bottleneck verdict. A verdict exists
-/// where the GPU time is trusted, and then only one that puts the frame on the GPU, alone or
-/// level with the CPU, allows a descent. With no verdict the GPU is not ruled out: the frame's
-/// wall time and the CPU timers decide alone.
-fn gpu_can_be_the_cause(bottleneck: Option<FrameBottleneck>) -> bool {
-    matches!(
-        bottleneck,
-        None | Some(FrameBottleneck::Gpu | FrameBottleneck::CpuAndGpuBalanced)
-    )
-}
-
 /// Overrides what `rung` lowers and ends what the controller overrode and `rung` does not lower.
 /// The config is written only for a value that changes.
 fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: AutoGraphics) {
@@ -675,21 +673,18 @@ fn auto_adjust_graphics(
     let target_ms = target_frame_ms(&config, refresh_hz);
     // The longer of the main world's schedules less the limiter's sleep (which is inside them and
     // is not work) and the render world's CPU time: how long the busiest thread works in a
-    // frame, from the last frame's timers. The breakdown's `cpu_busy_ms` is another figure, used
-    // only to classify the bottleneck: the smoothed whole frame less the waits that pace it (the
-    // limiter's sleep, or on the web the app loop's idle time and the render handoff wait), so it
-    // also counts main-thread time outside the schedules.
+    // frame, from the last frame's timers.
     let cpu_ms = (breakdown.main_world_schedules_ms - breakdown.frame_limiter_sleep_ms)
         .max(breakdown.render_world_cpu_ms);
-    let gpu_can_be_the_cause = gpu_can_be_the_cause(breakdown.bottleneck);
     let frame_ms = time.delta_secs_f64() as f32 * 1000.0;
     let limits = Limits {
         target_ms,
         refresh_known: refresh_hz.is_some(),
     };
-    let steps = running
-        .controller
-        .frame(now, frame_ms, cpu_ms, gpu_can_be_the_cause, limits);
+    let steps =
+        running
+            .controller
+            .frame(now, frame_ms, cpu_ms, breakdown.gpu_frame_time_ms, limits);
     if state.display_ms != running.controller.display_ms {
         state.display_ms = running.controller.display_ms;
     }
@@ -711,11 +706,12 @@ fn auto_adjust_graphics(
 /// Read Auto Graphics: `enabled`, `phase` (`off`, `steady`, `trying lower`), `rung` and `rungs` (0
 /// is the lowest graphics, the last the player's own), what the controller lowered (`shadows`,
 /// `renderScale`, `bloom`: `null` while the player's own setting is in effect), the last reading
-/// (`targetMs`, `frameMs` and `cpuMs`, the frame and CPU medians, and `displayMs`, the display's
-/// frame time, 0 until learned), `stopped` (`"hostRenderScale"` while a host's render scale keeps the
+/// (`targetMs`, `frameMs`, `cpuMs` and `gpuMs`, the frame, CPU and GPU medians, the last `null` when
+/// no frame had a GPU time, and `displayMs`, the display's frame time, 0 until learned), `stopped` (`"hostRenderScale"` while a host's render scale keeps the
 /// controller off with the setting on, else `null`), the seconds left of the warm-up
-/// (`warmUpSeconds`, 0 after) and before the next descent may start (`lowerHoldSeconds`) and
-/// `notices`, the number of messages the controller raised this session (the sample message is
+/// (`warmUpSeconds`, 0 after) and before the next descent may start after a kept rung
+/// (`lowerHoldSeconds`), `waitingForBoundary` (a descent in which no rung helped ended, and none is
+/// tried until the next boundary) and `notices`, the number of messages the controller raised this session (the sample message is
 /// not counted).
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/auto_graphics_state")]
@@ -748,9 +744,11 @@ fn auto_graphics_state(
             "targetMs": controller.map(|c| c.last_target_ms),
             "frameMs": controller.map(|c| c.last_frame_ms),
             "cpuMs": controller.map(|c| c.last_cpu_ms),
+            "gpuMs": controller.and_then(|c| c.last_gpu_ms),
             "displayMs": controller.map(|c| c.display_ms),
             "warmUpSeconds": controller.map(|c| remaining(c.warm_until)),
             "lowerHoldSeconds": controller.map(|c| remaining(c.lower_hold_until)),
+            "waitingForBoundary": controller.map(|c| c.gave_up),
             "notices": streams.raised,
         })
         .to_string(),
@@ -809,7 +807,7 @@ mod tests {
         while *now < until {
             let (frame_ms, cpu_ms) = cost(controller.steps());
             *now += f64::from(frame_ms) / 1000.0;
-            lowest = lowest.min(controller.frame(*now, frame_ms, cpu_ms, true, LIMITS));
+            lowest = lowest.min(controller.frame(*now, frame_ms, cpu_ms, None, LIMITS));
         }
         lowest
     }
@@ -866,7 +864,7 @@ mod tests {
             let slow = (40.0..50.0).contains(&now);
             let frame_ms = if slow { 30.0 } else { CAP_MS };
             now += f64::from(frame_ms) / 1000.0;
-            assert_eq!(controller.frame(now, frame_ms, 8.0, true, LIMITS), 10);
+            assert_eq!(controller.frame(now, frame_ms, 8.0, None, LIMITS), 10);
         }
     }
 
@@ -895,33 +893,33 @@ mod tests {
     }
 
     #[test]
-    fn a_descent_in_which_nothing_helps_returns_and_the_hold_doubles() {
+    fn a_descent_in_which_nothing_helps_is_not_repeated_until_a_boundary() {
         let mut controller = controller();
         let mut now = 0.0;
         let mut previous = 10;
-        let mut starts = Vec::new();
-        let mut ends = Vec::new();
-        while now < 2500.0 {
+        let mut descents = 0;
+        while now < 1500.0 {
             now += 0.03;
-            let steps = controller.frame(now, 30.0, 10.0, true, LIMITS);
+            let steps = controller.frame(now, 30.0, 10.0, None, LIMITS);
             if previous == 10 && steps < 10 {
-                starts.push(now);
-            }
-            if previous < 10 && steps == 10 {
-                ends.push(now);
+                descents += 1;
             }
             previous = steps;
         }
-        assert!(ends.len() >= 3 && starts.len() >= 4, "{starts:?} {ends:?}");
-        let mut hold = FIRST_HOLD_SECONDS;
-        for i in 0..3 {
-            let waited = starts[i + 1] - ends[i];
-            assert!(
-                waited >= hold - 0.1,
-                "waited {waited:.1} s for a hold of {hold} s"
-            );
-            hold *= 2.0;
+        assert_eq!(descents, 1);
+        assert_eq!(
+            (controller.steps(), controller.phase()),
+            (10, Phase::Steady)
+        );
+        assert!(controller.gave_up);
+        // a boundary makes a new controller, which tries again
+        let mut next = Controller::new(10, now, 0.0);
+        let mut lowered = false;
+        while now < 1500.0 + WARMUP_SECONDS + WINDOW_SECONDS + 5.0 {
+            now += 0.03;
+            lowered |= next.frame(now, 30.0, 10.0, None, LIMITS) < 10;
         }
+        assert!(lowered);
     }
 
     #[test]
@@ -932,30 +930,37 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_the_gpu_cannot_be_the_cause_of_is_left_alone() {
+    fn a_slow_frame_whose_gpu_time_is_under_the_cpu_time_is_left_alone() {
         let mut controller = controller();
         let mut now = 0.0;
         while now < 200.0 {
             now += 0.03;
-            assert_eq!(controller.frame(now, 30.0, 10.0, false, LIMITS), 10);
+            assert_eq!(controller.frame(now, 30.0, 10.0, Some(6.0), LIMITS), 10);
         }
+        assert_eq!(controller.last_gpu_ms, Some(6.0));
     }
 
     #[test]
-    fn a_descent_needs_a_gpu_verdict_where_there_is_one() {
-        assert!(gpu_can_be_the_cause(None));
-        assert!(gpu_can_be_the_cause(Some(FrameBottleneck::Gpu)));
-        assert!(gpu_can_be_the_cause(Some(
-            FrameBottleneck::CpuAndGpuBalanced
-        )));
-        for elsewhere in [
-            FrameBottleneck::MainThreadCpu,
-            FrameBottleneck::RenderThreadCpu,
-            FrameBottleneck::SwapchainPresentWait,
-            FrameBottleneck::FrameRateLimiter,
-        ] {
-            assert!(!gpu_can_be_the_cause(Some(elsewhere)));
+    fn a_slow_frame_whose_gpu_time_is_at_least_the_cpu_time_is_lowered_for() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        let mut lowest = 10;
+        while now < 200.0 {
+            now += 0.03;
+            lowest = lowest.min(controller.frame(now, 30.0, 10.0, Some(10.0), LIMITS));
         }
+        assert!(lowest < 10);
+    }
+
+    #[test]
+    fn with_no_gpu_time_the_frame_time_and_the_cpu_timers_decide() {
+        let mut slow = controller();
+        let mut now = 0.0;
+        let lowest = run(&mut slow, &mut now, 200.0, |_| (30.0, 10.0));
+        assert!(lowest < 10);
+        assert_eq!(slow.last_gpu_ms, None);
+        let mut cpu_bound = controller();
+        assert_eq!(run(&mut cpu_bound, &mut 0.0, 200.0, |_| (30.0, 28.0)), 10);
     }
 
     #[test]
@@ -966,7 +971,7 @@ mod tests {
         assert_eq!((controller.steps(), controller.phase()), (6, Phase::Steady));
         while now < 1600.0 {
             now += f64::from(CAP_MS) / 1000.0;
-            assert_eq!(controller.frame(now, CAP_MS, 8.0, true, LIMITS), 6);
+            assert_eq!(controller.frame(now, CAP_MS, 8.0, None, LIMITS), 6);
         }
     }
 
@@ -1021,7 +1026,7 @@ mod tests {
         let mut lowest = 10;
         while now < 400.0 {
             now += f64::from(CAP_MS) / 1000.0;
-            lowest = lowest.min(controller.frame(now, CAP_MS, 8.0, true, web));
+            lowest = lowest.min(controller.frame(now, CAP_MS, 8.0, None, web));
         }
         assert_eq!(lowest, 0);
         assert_eq!(
@@ -1031,13 +1036,13 @@ mod tests {
         assert!((controller.display_ms - CAP_MS).abs() < 0.01);
         while now < 700.0 {
             now += f64::from(CAP_MS) / 1000.0;
-            assert_eq!(controller.frame(now, CAP_MS, 8.0, true, web), 10);
+            assert_eq!(controller.frame(now, CAP_MS, 8.0, None, web), 10);
             assert_eq!(controller.phase(), Phase::Steady);
         }
         // a frame clearly faster than that period shows the display is faster
         while now < 800.0 {
             now += 0.008;
-            controller.frame(now, 8.0, 4.0, true, web);
+            controller.frame(now, 8.0, 4.0, None, web);
         }
         assert_eq!(controller.display_ms, 0.0);
     }
@@ -1052,7 +1057,7 @@ mod tests {
         let mut now = 0.0;
         while now < 200.0 {
             now += f64::from(CAP_MS) / 1000.0;
-            assert_eq!(controller.frame(now, CAP_MS, 8.0, true, web), 10);
+            assert_eq!(controller.frame(now, CAP_MS, 8.0, None, web), 10);
         }
     }
 
@@ -1068,7 +1073,7 @@ mod tests {
         while now < 250.0 {
             let frame_ms = if controller.steps() > 5 { 16.67 } else { 8.33 };
             now += f64::from(frame_ms) / 1000.0;
-            controller.frame(now, frame_ms, 4.0, true, web);
+            controller.frame(now, frame_ms, 4.0, None, web);
         }
         assert_eq!((controller.steps(), controller.phase()), (5, Phase::Steady));
     }

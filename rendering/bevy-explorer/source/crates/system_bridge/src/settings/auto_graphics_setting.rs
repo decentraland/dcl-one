@@ -35,7 +35,7 @@ impl AppSetting for AutoGraphicsSetting {
     }
 
     fn description(&self) -> String {
-        "Auto Graphics\n\nOn: while the frame rate is under its target, graphics are lowered for this session, one step at a time and only while each step makes frames shorter: shadows off first, then the render resolution down to 50%, then bloom off. They go back up when there is room again, and a message says when they were lowered. Your saved settings do not change. Off: graphics always follow your settings.".to_owned()
+        "Auto Graphics\n\nOn: while the frame rate is under its target, graphics are lowered for this session, one step at a time and only while each step makes frames shorter: shadows off first, then the render resolution down to 50%, then bloom off. They come back at a teleport or loading screen, when one of those settings is changed, or when this setting is turned off, and a message says when they were lowered. While lowered, those settings show the lowered value and cannot be changed. Your saved settings do not change. Off: graphics always follow your settings.".to_owned()
     }
 
     fn save(&self, config: &mut AppConfig) {
