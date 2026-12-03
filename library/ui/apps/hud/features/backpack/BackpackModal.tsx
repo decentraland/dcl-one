@@ -9,7 +9,10 @@ import { holeClip } from '@explorer-core/lib/holeClip'
 import { useFocusTrap } from '../../lib/useFocusTrap'
 import styles from './BackpackModal.module.css'
 
-export function BackpackModal({ label = 'Backpack', onClose, children }: { label?: string; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
+/** `page`: the Backpack's 1600×1000 frame. `wide`: the Shop's, 1740×910, as wide as its header needs, under the lobby's top bar. */
+export type LobbyModalSize = 'page' | 'wide'
+
+export function BackpackModal({ label = 'Backpack', size = 'page', onClose, children }: { label?: string; size?: LobbyModalSize; onClose: () => void; children: React.ReactNode }): React.JSX.Element {
   const frameRef = useRef<HTMLDivElement>(null)
   const { avatarPreviewRect: preview, avatarPreviewReady } = useSession()
   // Keyboard focus moves into the frame, Tab and Shift+Tab stay in it, and it goes back to the opener on close.
@@ -28,7 +31,7 @@ export function BackpackModal({ label = 'Backpack', onClose, children }: { label
         }}
         aria-hidden="true"
       />
-      <div ref={frameRef} className={styles.frame} role="dialog" aria-modal="true" aria-label={label} data-lobby-modal="" tabIndex={-1}>
+      <div ref={frameRef} className={size === 'wide' ? `${styles.frame} ${styles.wide}` : styles.frame} role="dialog" aria-modal="true" aria-label={label} data-lobby-modal="" tabIndex={-1}>
         {children}
         <HeaderButton className={styles.close} aria-label="Close" onClick={onClose}>
           <Close size={12} />

@@ -1,5 +1,6 @@
-/* The page in a centred 1600×1000 card on the 1920×1080 canvas; the page lays itself out for that
-   size (its own in-modal rules). */
+/* The page in a centred card on the 1920×1080 canvas, 1600×1000 (`wide`: 1740×910, 90px in from each side
+   and 85px from the top and bottom, so the lobby's top bar shows above it); the page lays itself out for
+   that size (its own in-modal rules). */
 .root {
   position: fixed;
   inset: 0;
@@ -22,6 +23,10 @@
   border-radius: var(--r-xl);
   overflow: hidden;
   font-family: var(--font-family);
+}
+.wide {
+  width: 1740px;
+  height: 910px;
 }
 /* It takes focus when it opens (the focus trap); the ring is its controls', not the frame's. */
 .frame:focus {

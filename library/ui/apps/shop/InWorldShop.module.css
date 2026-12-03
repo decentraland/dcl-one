@@ -48,13 +48,33 @@
   background: var(--black-40);
   pointer-events: auto;
 }
-/* In the lobby's modal (BackpackModal): the page stacks on its own, so the modal's Close draws and takes the
-   pointer over the header, which leaves room for it (42px, 20px in). */
+/* In the lobby's modal (BackpackModal, `wide`): the page stacks on its own, so the modal's Close draws and takes
+   the pointer over the header, which leaves room for it (42px, 20px in). Under the header, the stage fills the
+   frame's height, and the avatar's window with it. */
 .inModal {
   isolation: isolate;
 }
 .inModal .head {
   padding-right: 82px;
+}
+.inModal .stage {
+  bottom: 0;
+  height: auto;
+}
+.inModal .preview {
+  height: 100%;
+}
+.inModal .cutout {
+  mask-size:
+    100% 100%,
+    573px calc(100% - 68px);
+}
+.inModal .avatarLoading {
+  top: 50%;
+}
+.inModal .emoteControls {
+  top: auto;
+  bottom: 78px;
 }
 .title {
   margin: 0;
@@ -67,6 +87,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  min-width: 0;
   margin-left: auto;
 }
 .menuWrap {
@@ -88,8 +109,11 @@
   top: 52px;
   z-index: 5;
 }
+/* The search gives way first where the header is short of room (a narrower frame, more tabs or balances), so the
+   balances, the cart and the modal's Close always show. */
 .searchWrap {
-  width: 396px;
+  flex: 0 1 396px;
+  min-width: 180px;
 }
 .cart {
   display: flex;

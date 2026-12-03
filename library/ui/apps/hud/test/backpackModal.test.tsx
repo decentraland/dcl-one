@@ -38,6 +38,21 @@ const focused = (): string | null => (document.activeElement as HTMLElement | nu
 
 // A menu page over the lobby (the Backpack, the Shop) takes the keyboard while it is open.
 describe('the lobby modal', () => {
+  it('is the Shop’s wider frame when asked for, and the Backpack’s otherwise', () => {
+    const frame = (size?: 'wide') => (
+      <SessionProvider value={session}>
+        <BackpackModal label={size ? 'Shop' : 'Backpack'} size={size} onClose={() => undefined}>
+          <span />
+        </BackpackModal>
+      </SessionProvider>
+    )
+    render(frame('wide'))
+    expect(screen.getByRole('dialog', { name: 'Shop' }).className).toMatch(/wide/)
+    cleanup()
+    render(frame())
+    expect(screen.getByRole('dialog', { name: 'Backpack' }).className).not.toMatch(/wide/)
+  })
+
   it('moves focus into itself and gives it back to the opener on close', () => {
     const { rerender } = render(view(false))
     const opener = screen.getByRole('button', { name: 'Shop pill' })
