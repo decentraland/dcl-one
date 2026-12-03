@@ -1080,6 +1080,11 @@ CREATE INDEX legacy_order_updated_idx ON shop.legacy_order (updated_at DESC);
 -- (/v1/orders?status=open&sortBy=cheapest).
 CREATE INDEX legacy_order_open_idx ON shop.legacy_order (contract_address, price) WHERE status = 'open';
 CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE status = 'open';
+-- Every contract's open orders cheapest first with their expiry beside the
+-- price: the v1 catalogue's price prefix reads `status = 'open' AND
+-- expires_at > now ORDER BY price` and tests the expiry on the index entry, so
+-- an expired order costs no heap fetch.
+CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
