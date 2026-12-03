@@ -30,6 +30,7 @@ pnpm run typecheck                     # tsc
 pnpm test                              # the driver's tests (a stub page in headless Chrome)
 DCL_E2E_ACCOUNT_KEYS=0x... pnpm run e2e --inworld       # the InWorld scenarios against zone
 pnpm run e2e --visual                  # the Visual suite (build the scenes first, see below)
+pnpm run e2e --showcase                # the synthetic input showcase, by hand only (see below)
 pnpm run e2e --filter 'opens the Backpack'              # a scenario-name pattern, not a file name
 pnpm run gpu-probe                     # the GPU the browser gives, started as the scenarios start it (chrome://gpu to report/)
 pnpm run gpu-probe --adapter nvidia    # and once more on that adapter when the browser runs on another (Windows)
@@ -139,6 +140,33 @@ realm and the parcel are the tool's own, and it uses no account key.
 The tool takes no wait or sleep lines. To pace a longer script, pipe in a feed script that writes
 each line when it is due and reads stdout to decide the next one, for example counting the reply
 lines before going on. Because lines run one at a time, a feed cannot make two commands overlap.
+
+### The synthetic input showcase
+
+`specs/showcase/` drives the `149,149-synthetic-input-showcase` scene of the
+[`sdk7-test-scenes`](https://github.com/decentraland/sdk7-test-scenes) repository station by
+station, as the scene's driving script (`MCP_SHOWCASE.md` in its folder) lays them out: the
+pre-flight, then stations S1 to S12, one spec file each. Each scenario is named after its station
+(`S4 ...`), and each file's header maps its scenarios to the script's steps. A step that needs
+something this client has no console line for (a scene UI element pressed by id, a camera turned
+by a delta) is a `todo` naming what is missing, which the report counts apart from a pass. The
+scenarios assert what the script states as stable: log lines, orderings, which entity a pointer
+command reached, a board's counters; never the numbers it lists as varying from client to client.
+
+The group runs only when named, by hand: CI does not run it.
+
+```sh
+pnpm run e2e --showcase                                   # the deployed scene: 149,149 of sdk7testscenes.dcl.eth on the target's backend
+DCL_E2E_SHOWCASE_SCENE=<absolute path>/scenes/149,149-synthetic-input-showcase \
+  pnpm run e2e --showcase                                 # a local folder, built with `npm run build`, on a loopback realm
+pnpm run e2e --showcase --filter '^S4 '                   # one station
+```
+
+Both open the client as a scene preview (`?preview&guest=1` on the web, `--preview` for the
+standalone), which registers `/move_player_to` and `/debug_pointer`, and arrive at 149,149 as a
+guest; every station then moves between the script's marks with `/move_player_to --camera-target`
+and starts from the scene's RESET ALL STATIONS button. `DCL_E2E_SHOWCASE_REALM` names another
+world or realm holding the scene at 149,149. The report is per scenario, as for the other groups.
 
 ## Avatar sweep
 
@@ -576,6 +604,7 @@ change on the left updates what is on the right in the same change, then runs th
 | A scene under `scenes/`, its parcels or spawn, `specs/visual/scenes.ts`, the 960x540 window or the tolerance | The references, re-recorded in CI (`record`) and committed in a PR; `scenes/README.md` | the visual scenarios in CI |
 | `/scene_loading_state`'s `firstRing` or the first-ring timing it reads (`crates/scene_runner/src/load_timing.rs`), `scripts/loading-time.ts`, `driver/loading-time.ts` or `loading-time.json` | `SceneStateReport` in `driver/explorer.ts`, `driver/loading-time.ts` and `test/loading-time.test.ts`; "Loading-time check" above; the Explorer readme's "Agents and tests" and `docs/guidelines/running.md` "Test commands" | `cargo test -p scene_runner load_timing`; `pnpm test` |
 | `/screenshot` (bare reply, options, or its `--count`, `--frame` and `--state` forms) | `screenshot`, `captureSequence`, `captureFrame`, `captureState` and `saveCaptureFrames` in `driver/explorer.ts`, `test/explorer.test.ts`; the Creator Hub's `BevyRenderer.ts` and the editor host read the bare reply | `pnpm test`; a Visual scenario for the bare frame, e.g. `pnpm run e2e --visual --filter 'core matches its reference'` (it writes `frame.png`; the comparison needs the CI references) |
+| The showcase scene's stations, marks or log lines (`MCP_SHOWCASE.md` and `src/` of `149,149-synthetic-input-showcase` in `sdk7-test-scenes`), or `specs/showcase/` | The station's spec file and its header; `specs/showcase/showcase.ts` for the `[INIT]` line shapes and the RESET button; "The synthetic input showcase" above | `pnpm run typecheck`; `pnpm run e2e --showcase` by hand, against the deployed scene and a local folder |
 | `scripts/drive.ts`: its flags, its stdin lines or its JSON lines | "Drive a scene by hand or by agent" above, the Explorer readme's "Agents and tests", `test/drive.test.ts` | `pnpm test` |
 | A path moved under `apps/bevy-explorer/e2e`, `local-harness/web-driver`, `tooling/bevy-e2e-*.py` or the workflow, or a new read outside this folder | The workflow's `paths` filters and the scenarios job's `sparse-checkout`, `tooling/bevy-ci.py` and `tooling/tests/test_bevy_ci.py`, the LFS patterns in `.gitattributes`, the links in this README | the tooling tests |
 | A file under `apps/bevy-explorer/src/play` (the Sites `/play` web host, which Sites compiles) | Nothing here: the suite drives `react-web`'s web artifact and reads none of that folder, and this workflow's `paths` filter excludes it. A change to the shared HUD it hosts (`library/ui/apps/hud`, `library/explorer-core`) follows the rows above | none |
