@@ -36,7 +36,7 @@ let
     pnpmInstallFlags = [ "--prod" ];
     dontBuild = true;
     installPhase = ''
-      test -e node_modules/.bin/react-router-serve
+      test -e node_modules/@react-router/serve/package.json
       mkdir -p "$out"
       cp -a node_modules "$out/node_modules"
     '';
@@ -125,6 +125,9 @@ let
       mkdir -p "$out/src/data"
       cp -r build "$out/build"
       cp package.json "$out/package.json"
+      # The server entry (scripts/serve/main.mts) and the one module it imports.
+      mkdir -p "$out/scripts/serve"
+      cp scripts/serve/main.mts scripts/serve/content-etag.mts "$out/scripts/serve/"
       ln -s ${runtimeDeps}/node_modules "$out/node_modules"
       cp -r src/data/fixtures "$out/src/data/fixtures"
       test -s "$out/build/server/index.js"
@@ -164,7 +167,7 @@ in runCommand "foundation-sites${settlementSuffix}-${version}" {
     ln -s "$entry" "$out/build/client/assets/"
   done
   # The avatar preview from the same Explorer build: its page at /avatar-preview/, revalidated,
-  # and its content-hashed files among the client's immutable /assets/ (react-router-serve).
+  # and its content-hashed files among the client's immutable /assets/ (scripts/serve/main.mts).
   for path in avatar-preview assets/avatar-preview; do
     if [ -e "$out/build/client/$path" ]; then
       echo "/$path exists in both the Sites client and the Explorer build" >&2
@@ -193,14 +196,16 @@ in runCommand "foundation-sites${settlementSuffix}-${version}" {
   fi
   ln -s ${uiGallery} "$out/build/client/ui-gallery"
   ln -s ${docsContent} "$out/content/docs"
-  # react-router-serve resolves the client directory beside the server path it is given,
-  # without following symlinks, so the assembled tree serves the Explorer files.
+  # The server resolves the client directory beside the server path it is given, without
+  # following symlinks, so the assembled tree serves the Explorer files. Every store file
+  # has one modification time, so the entry validates the revalidated files by their bytes.
   makeWrapper ${nodejs-slim_26}/bin/node "$out/bin/sites-server" \
-    --add-flags "$out/node_modules/@react-router/serve/bin.cjs $out/build/server/index.js" \
+    --add-flags "$out/scripts/serve/main.mts $out/build/server/index.js" \
     --set-default SITES_STATE_DIR /data \
     --set PLAY_WEB_DIR "$out/build/client/play" \
     --chdir "$out"
   test -s "$out/build/server/index.js"
+  test -s "$out/scripts/serve/main.mts"
   test -s "$out/build/client/play/sites-play.json"
   test -s "$out/build/client/avatar-preview/index.html"
   test -s "$out/build/client/ui-gallery/index.html"
