@@ -8930,13 +8930,18 @@ Invariants:
     counted over the row's life: its first send, every retry and every admin
     re-arm);
   - is not stopped with as many released hashes as `retry_released_count`.
-    A retry whose gas estimate reverts (the contract refuses the reclaim as
-    it stands, for instance because the item left escrow by another path)
-    sets it to the row's released hashes, fenced on the row still being the
-    `error` that retry left. Any other failure before the record (an RPC or
-    transport error, the nonce lock, fees, a released hash's receipt lookup)
-    leaves the row retryable after the settle grace, and a crash before the
-    stop only means one more retry;
+    A retry whose gas estimate reverts sets it to the row's released hashes,
+    fenced on the row still being the `error` that retry left, only when the
+    collection's `ownerOf` names an owner other than the escrow (the item
+    left escrow by another path). A paused escrow or a relayer the escrow no
+    longer authorizes reverts every reclaim alike, so while the escrow still
+    owns the item, or `ownerOf` reverts or cannot be read, the revert is
+    logged as an error and the row stays retryable. Any other failure before
+    the record (an RPC or transport error, the nonce lock, fees, a released
+    hash's receipt lookup) also leaves the row retryable after the settle
+    grace. A crash after the failure mark and before the stop costs one more
+    retry. A crash between the re-arm and the record leaves the row
+    `pending` with no `tx_hash`; the runbook below lists it;
   - was claimed (`created_at`) at most seven days ago by the database clock;
   - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
     `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
@@ -8972,7 +8977,8 @@ Invariants:
 - Every reclaim the reconciler stops sending is logged once, as an error,
   with its reason: one released at the cap, claimed more than seven days
   ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
-  released; one whose retry's estimate reverted, when it is stopped. Rows
+  released; one whose retry's estimate reverted with the item out of escrow,
+  when it is stopped; a revert that does not stop the row, at each revert. Rows
   naming another escrow are counted as above.
 
 Runbook: reclaims left in escrow. List the reclaims released as dead that

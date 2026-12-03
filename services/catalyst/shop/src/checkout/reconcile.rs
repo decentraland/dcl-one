@@ -219,8 +219,9 @@ const DEAD_RECLAIM: &str =
 /// - fewer than [`MAX_RELEASED_RECLAIM_TXS`] released transactions;
 /// - not stopped with the released transactions it holds
 ///   (`retry_released_count`): the reconciler's last retry had its gas
-///   estimate reverted (for instance, the item left escrow by another path),
-///   and is not tried again until another transaction is released;
+///   estimate reverted with the item no longer in escrow (`ownerOf` names
+///   another owner), and is not tried again until another transaction is
+///   released;
 /// - claimed at most [`recorded::DEAD_RELEASE_MAX_AGE_DAYS`] ago by the
 ///   database clock (`created_at`; a released row has no `recorded_at`), so
 ///   an old reclaim is never sent long after it was asked for;
@@ -338,7 +339,7 @@ async fn retry_dead_reclaims(
                 retried += 1;
                 tracing::warn!(row_id = row.id, tx_hash = %tx_hash, "reconcile: reclaim released as dead sent again");
             }
-            Err(e) => report_failed_retry(&state.pool, row.id, claimed_at, &e).await,
+            Err(e) => report_failed_retry(&state.pool, signer, &row, escrow, claimed_at, &e).await,
         }
     }
     retried
@@ -409,23 +410,47 @@ async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &s
 }
 
 /// Logs a retry that did not send, and stops retrying a reclaim whose
-/// gas estimate reverted: the contract refuses the reclaim as it stands (for
-/// instance, the item left escrow by another path), so it is an operator's.
+/// gas estimate reverted once the item is no longer in escrow (for instance,
+/// it left by another path), so the reclaim is an operator's.
+///
+/// A revert alone does not tell why: a paused escrow or a relayer it no
+/// longer authorizes reverts every reclaim alike. So the stop is written
+/// only when the collection's `ownerOf` answers an owner other than the
+/// escrow. While the escrow still owns the item, or `ownerOf` cannot be read
+/// or reverts, the row stays retryable and the cause is logged as an error.
+/// Any other failure (an RPC or transport error, the nonce lock, fees, a
+/// released hash's receipt lookup) also leaves the row retryable after the
+/// settle grace.
+///
 /// The stop sets `retry_released_count` to the row's released transactions,
 /// fenced on the row still being the `error` this claim's failure left
-/// (`updated_at` at or after the claim time). Any other failure (an RPC or
-/// transport error, the nonce lock, fees, a released hash's receipt lookup)
-/// leaves the row retryable after the settle grace. A crash before the stop
-/// is written only means one more retry, whose estimate reverts again.
+/// (`updated_at` at or after the claim time). A crash after the failure mark
+/// and before the stop costs one more retry, whose estimate reverts again. A
+/// crash between the re-arm and the record leaves the row `pending` with no
+/// `tx_hash` (DATABASE.md, reclaims left in escrow).
 async fn report_failed_retry(
     pool: &sqlx::PgPool,
-    id: i64,
+    signer: &DirectSigner,
+    row: &DeadReclaim,
+    escrow: alloy_primitives::Address,
     claimed_at: NaiveDateTime,
     error: &crate::evm::errors::ApiError,
 ) {
+    let id = row.id;
     if !matches!(error, crate::evm::errors::ApiError::RelayReverted(_)) {
         tracing::warn!(row_id = id, error = %error, "reconcile: reclaim released as dead not sent by this pass; it is retried after the settle grace, or its recorded transaction is re-sent by the sweep");
         return;
+    }
+    match escrowed_item_owner(signer, row).await {
+        Ok(owner) if owner != escrow => {}
+        Ok(_) => {
+            tracing::error!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted though the escrow still owns the item (is the escrow paused, or the relayer no longer authorized?); it is retried after the settle grace");
+            return;
+        }
+        Err(why) => {
+            tracing::error!(row_id = id, error = %error, reason = %why, "reconcile: the gas estimate of a reclaim released as dead reverted and the item's owner is unknown; it is retried after the settle grace");
+            return;
+        }
     }
     let stopped: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
         "UPDATE shop.escrow_actions \
@@ -440,7 +465,7 @@ async fn report_failed_retry(
     .await;
     match stopped {
         Ok(Some(_)) => {
-            tracing::error!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted; it is not sent again automatically (DATABASE.md, reclaims left in escrow)");
+            tracing::error!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted and the item is no longer in escrow; it is not sent again automatically (DATABASE.md, reclaims left in escrow)");
         }
         Ok(None) => {
             tracing::warn!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted, but the row moved on");
@@ -448,6 +473,36 @@ async fn report_failed_retry(
         Err(e) => {
             tracing::warn!(row_id = id, error = %error, db_error = %e, "reconcile: the gas estimate of a reclaim released as dead reverted; recording the stop failed, so it is tried again");
         }
+    }
+}
+
+mod erc721_abi {
+    alloy_sol_types::sol! {
+        function ownerOf(uint256 tokenId) external view returns (address);
+    }
+}
+
+/// The current owner of the row's item: the collection's `ownerOf` on the
+/// signer's chain. A revert, an unreadable answer or an RPC error is an
+/// error.
+async fn escrowed_item_owner(
+    signer: &DirectSigner,
+    row: &DeadReclaim,
+) -> Result<alloy_primitives::Address, String> {
+    use alloy_sol_types::SolCall;
+    let (Some(collection), Some(token_id)) = (row.collection.as_deref(), row.token_id.as_deref())
+    else {
+        return Err("the row lacks its collection or token".into());
+    };
+    let collection =
+        super::calls::parse_address("collection", collection).map_err(|e| e.to_string())?;
+    let token_id = super::calls::parse_token_id(token_id).map_err(|e| e.to_string())?;
+    let data = erc721_abi::ownerOfCall { tokenId: token_id }.abi_encode();
+    match signer.chain().call_view(collection, data).await {
+        Ok(Some(bytes)) => erc721_abi::ownerOfCall::abi_decode_returns(&bytes)
+            .map_err(|e| format!("ownerOf answered undecodable bytes: {e}")),
+        Ok(None) => Err("ownerOf reverted".into()),
+        Err(e) => Err(format!("ownerOf failed: {e}")),
     }
 }
 

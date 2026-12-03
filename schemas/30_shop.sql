@@ -17007,8 +17007,9 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- released reclaim and sends it again while it holds fewer than three
 -- released hashes, was claimed at most seven days ago and, for an admin
 -- grant reclaim, its grant is `revoked`; `retry_released_count` keeps how many
--- it held when a retry's gas estimate reverted, and a row with that many is
--- not retried again (other failures stay retryable). A row
+-- it held when a retry's gas estimate reverted with the item no longer in
+-- escrow, and a row with that many is not retried again (other failures stay
+-- retryable). A row
 -- recorded before these columns has no `signed_tx` and is settled from its
 -- receipt alone.
 CREATE TABLE shop.escrow_actions (

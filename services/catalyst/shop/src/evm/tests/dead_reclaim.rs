@@ -390,10 +390,10 @@ async fn a_retry_that_fails_on_a_transient_fault_is_tried_again() {
     db.drop().await;
 }
 
-/// A retry whose gas estimate reverts (the contract refuses the reclaim as
-/// it stands) is stopped: the reconciler does not try it again.
+/// A retry whose gas estimate reverts once the item left escrow (`ownerOf`
+/// names another owner) is stopped: the reconciler does not try it again.
 #[tokio::test]
-async fn a_retry_whose_estimate_reverts_is_not_tried_again() {
+async fn a_retry_whose_estimate_reverts_after_the_item_left_escrow_is_not_tried_again() {
     let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_revert").await else {
         return;
     };
@@ -401,6 +401,7 @@ async fn a_retry_whose_estimate_reverts_is_not_tried_again() {
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
     let id = seeded_reclaim(&db.pool, "reclaim:revert", ESCROW, Some(vec![some_hash(3)])).await;
 
+    *chain.token_owner.lock().unwrap() = Some(PrivateKeySigner::random().address());
     chain.revert_estimates.store(1, SeqCst);
     assert_eq!(escrow_pass(&state).await, 0);
     assert_eq!(action_status(&db.pool, id).await, "error");
@@ -409,6 +410,55 @@ async fn a_retry_whose_estimate_reverts_is_not_tried_again() {
     escrow_pass(&state).await;
     assert!(chain.accepted_hashes().is_empty(), "not tried again");
     assert_eq!(action_status(&db.pool, id).await, "error");
+    db.drop().await;
+}
+
+/// A retry whose gas estimate reverts while the escrow still owns the item
+/// (a paused escrow or a relayer it no longer authorizes reverts every
+/// reclaim alike), or while `ownerOf` cannot tell, is not stopped: the next
+/// pass after the settle grace sends it.
+#[tokio::test]
+async fn a_retry_whose_estimate_reverts_while_the_item_is_in_escrow_is_tried_again() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_revert_held").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let held = seeded_reclaim(&db.pool, "reclaim:held", ESCROW, Some(vec![some_hash(3)])).await;
+
+    *chain.token_owner.lock().unwrap() = Some(ESCROW.parse::<Address>().unwrap());
+    chain.revert_estimates.store(1, SeqCst);
+    assert_eq!(escrow_pass(&state).await, 0);
+    assert_eq!(action_status(&db.pool, held).await, "error");
+    assert_eq!(
+        retry_released_count(&db.pool, held).await,
+        None,
+        "not stopped"
+    );
+    escrow_pass(&state).await;
+    assert_eq!(chain.accepted_hashes().len(), 1, "tried again and sent");
+    assert_ne!(action_status(&db.pool, held).await, "error");
+
+    // `ownerOf` reverts: the owner is unknown, so the row is not stopped
+    // either.
+    *chain.token_owner.lock().unwrap() = None;
+    let unknown = seeded_reclaim(
+        &db.pool,
+        "reclaim:unknown",
+        ESCROW,
+        Some(vec![some_hash(4)]),
+    )
+    .await;
+    chain.revert_estimates.store(1, SeqCst);
+    assert_eq!(escrow_pass(&state).await, 0);
+    assert_eq!(
+        retry_released_count(&db.pool, unknown).await,
+        None,
+        "not stopped"
+    );
+    escrow_pass(&state).await;
+    assert_eq!(chain.accepted_hashes().len(), 2, "tried again and sent");
+    assert_ne!(action_status(&db.pool, unknown).await, "error");
     db.drop().await;
 }
 

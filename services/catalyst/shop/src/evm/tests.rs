@@ -5245,6 +5245,8 @@ struct ScriptedChain {
     fail_nonce_reads: std::sync::atomic::AtomicU32,
     /// The next this many `eth_estimateGas` calls answer an execution revert.
     revert_estimates: std::sync::atomic::AtomicU32,
+    /// What `ownerOf` answers on any collection; unset, it reverts.
+    token_owner: Mutex<Option<Address>>,
     pass_sends: std::sync::atomic::AtomicU32,
     drop_sends: std::sync::atomic::AtomicU32,
     taken_nonces: std::sync::atomic::AtomicU32,
@@ -5387,6 +5389,17 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                     "0x1"
                 };
                 ok(json!({ "status": status, "blockNumber": "0x10", "logs": logs }))
+            }
+            "eth_call" if chain.token_owner.lock().unwrap().is_some() => {
+                let data = req["params"][0]["data"].as_str().unwrap_or("");
+                let data = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
+                let owner = chain.token_owner.lock().unwrap().unwrap();
+                if data.starts_with(&<chain_abi::ownerOfCall as SolCall>::SELECTOR) {
+                    return ok(json!(format!("0x{:0>64}", hex::encode(owner))));
+                }
+                Json(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                )
             }
             _ => Json(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
