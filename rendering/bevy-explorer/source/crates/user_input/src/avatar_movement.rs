@@ -1,6 +1,5 @@
 use std::f32::consts::TAU;
 
-use avatar::animate::{animate, track_scene_emote_request, SceneEmoteDropped, SceneEmoteRequest};
 use bevy::{
     diagnostic::FrameCount,
     math::DVec3,
@@ -9,7 +8,7 @@ use bevy::{
 };
 use common::{
     dynamics::{landed, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS, PLAYER_GROUND_THRESHOLD},
-    inputs::{CommonInputAction, MOVE_SET},
+    inputs::MOVE_SET,
     sets::{PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
@@ -21,7 +20,6 @@ use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
-            pb_input_modifier::{self, StandardInput},
             AvatarAnimationState, ColliderLayer, MovementAnimation, PbAvatarLocomotionSettings,
             PbAvatarMovement, PbAvatarMovementInfo, PbPhysicsCombinedForce,
             PbPhysicsCombinedImpulse,
@@ -95,15 +93,6 @@ impl Plugin for AvatarMovementPlugin {
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
                 start_movement_periods,
-                // after the request's tracking ends the requests that no longer wait, so a clip
-                // that just started is not ended; before `animate` takes the command
-                drop_scene_emote_on_input
-                    .after(ActivePlayerComponent::<InputModifier>::pick_by_priority)
-                    .after(
-                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
-                    )
-                    .after(track_scene_emote_request)
-                    .before(animate),
             )
                 .in_set(SceneSets::PostLoop),
         );
@@ -150,7 +139,7 @@ fn update_locomotion_speeds(
     )>,
 ) {
     for (user, modifiers, active, mut speeds) in player.iter_mut() {
-        let base = user.with_modifiers(modifiers);
+        let base = modifiers.map_or_else(|| user.clone(), |m| m.combine(user));
         let settings = active.map(|a| &a.component.0);
         speeds.set_if_neq(locomotion_speeds(&base, settings));
     }
@@ -624,88 +613,6 @@ fn movement_suppressed(
         || movement.initiated_at <= movement_control.accept_movement_after
 }
 
-/// Length of the movement axis above which input drops a scene's waiting emote, as the movement
-/// scene ends a playing one (`EMOTE_END_INPUT`, `movement-scene/src/emote.ts`): a stick at rest can
-/// read a little drift, which moves nothing.
-const DROP_SCENE_EMOTE_INPUT: f32 = 0.1;
-
-/// The movement scene's coyote window (`JUMP_COYOTE_TIME`, `movement-scene/src/constants.ts`): a
-/// jump pressed this long after walking off a ledge is a ground jump, neither an air jump nor a
-/// glide.
-const JUMP_COYOTE_TIME: f64 = 0.14;
-
-/// Drops the player's waiting scene emote (`SceneEmoteRequest`) on input that would move them, as
-/// the movement scene reads it: with the input modifier it is sent and while the engine applies
-/// its movement. The movement axis past `DROP_SCENE_EMOTE_INPUT` drops it while any gait (walk,
-/// jog, run) is free. The jump drops it while the jump it makes is free: held on the ground; in
-/// the air only a new press, a ground jump within `JUMP_COYOTE_TIME` of walking off a ledge and
-/// otherwise an air jump or a glide.
-fn drop_scene_emote_on_input(
-    mut commands: Commands,
-    player: Query<
-        (
-            Entity,
-            &AvatarDynamicState,
-            &ActivePlayerComponent<InputModifier>,
-            &ActivePlayerComponent<AvatarMovement>,
-        ),
-        (
-            With<PrimaryUser>,
-            With<SceneEmoteRequest>,
-            Without<SceneEmoteDropped>,
-        ),
-    >,
-    movement_control: Res<EngineMovementControl>,
-    input: InputManager,
-    time: Res<Time>,
-) {
-    let Ok((entity, dynamics, modifier, movement)) = player.single() else {
-        return;
-    };
-    if movement_suppressed(&movement_control, movement) {
-        return;
-    }
-    let grounded = landed(dynamics.ground_height);
-
-    let standard = match modifier.component.0.as_ref().and_then(|m| m.mode.as_ref()) {
-        Some(pb_input_modifier::Mode::Standard(standard)) => Some(standard),
-        _ => None,
-    };
-    let disabled =
-        |flag: fn(&StandardInput) -> bool| standard.is_some_and(|s| s.disable_all() || flag(s));
-    let gait_free = !(disabled(StandardInput::disable_walk)
-        && disabled(StandardInput::disable_jog)
-        && disabled(StandardInput::disable_run));
-    let moves = gait_free
-        && input
-            .get_analog(MOVE_SET, InputPriority::Scene)
-            .length_squared()
-            > DROP_SCENE_EMOTE_INPUT.powi(2);
-
-    let jumps = if grounded {
-        input.is_down(CommonInputAction::IaJump, InputPriority::Scene)
-            && !disabled(StandardInput::disable_jump)
-    } else if input.just_down(CommonInputAction::IaJump, InputPriority::Scene) {
-        let now = time.elapsed_secs_f64();
-        let coyote = dynamics.jump_time <= 0.0
-            && dynamics
-                .grounded_at
-                .is_some_and(|at| now - at < JUMP_COYOTE_TIME);
-        if coyote {
-            !disabled(StandardInput::disable_jump)
-        } else {
-            !(disabled(StandardInput::disable_double_jump)
-                && disabled(StandardInput::disable_gliding))
-        }
-    } else {
-        false
-    };
-
-    if moves || jumps {
-        commands.entity(entity).try_insert(SceneEmoteDropped);
-    }
-}
-
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar
 // orientation from the scene-driven movement info. Kept separate from velocity
 // application (`apply_movement`) and ordered ahead of `apply_ground_collider_movement`
@@ -768,7 +675,6 @@ pub(crate) fn apply_movement(
             find_ground(&mut scenes, transform.translation, moves_with_ground);
         start_jump_on_take_off(&mut dynamic_state, rose, time_res.elapsed_secs_f64());
         end_jump_on_landing(&mut dynamic_state);
-        record_grounded(&mut dynamic_state, time_res.elapsed_secs_f64());
         *last_step = LastMovementStep {
             requested_velocity: Some(Vector3::world_vec_from_vec3(&requested)),
             actual_velocity: Some(Vector3::world_vec_from_vec3(&Vec3::ZERO)),
@@ -859,7 +765,6 @@ pub(crate) fn apply_movement(
         find_ground(&mut scenes, transform.translation, moves_with_ground);
     start_jump_on_take_off(&mut dynamic_state, rose, time_res.elapsed_secs_f64());
     end_jump_on_landing(&mut dynamic_state);
-    record_grounded(&mut dynamic_state, time_res.elapsed_secs_f64());
 }
 
 /// Zero for a step with no elapsed time, such as the first frame.
@@ -919,14 +824,6 @@ fn start_jump_on_take_off(dynamic_state: &mut AvatarDynamicState, rose: bool, no
 fn end_jump_on_landing(dynamic_state: &mut AvatarDynamicState) {
     if landed(dynamic_state.ground_height) && dynamic_state.velocity.y <= 0.0 {
         dynamic_state.jump_time = -1.0;
-    }
-}
-
-/// Record the time of a step that ended on the ground (`grounded_at`): a jump pressed soon after
-/// walking off a ledge is a ground jump in the movement scene.
-fn record_grounded(dynamic_state: &mut AvatarDynamicState, now: f64) {
-    if landed(dynamic_state.ground_height) {
-        dynamic_state.grounded_at = Some(now);
     }
 }
 
@@ -1426,9 +1323,6 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod scene_emote_drop_tests;
 
 #[cfg(test)]
 mod scene_reach_tests;

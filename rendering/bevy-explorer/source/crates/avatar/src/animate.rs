@@ -183,10 +183,7 @@ impl Plugin for AvatarAnimationPlugin {
         {
             app.add_systems(
                 Update,
-                (
-                    (handle_trigger_emotes, track_scene_emote_request).chain(),
-                    broadcast_emote,
-                )
+                (handle_trigger_emotes, broadcast_emote)
                     .before(animate)
                     .in_set(SceneSets::PostLoop),
             );
@@ -263,24 +260,6 @@ pub(crate) fn emote_download_hashes<'a>(
 
 #[derive(Component, Default)]
 pub struct LastEmoteCommand(EmoteCommand);
-
-/// On the player while a full-body emote a scene asked for (`triggerEmote`, `triggerSceneEmote`)
-/// has not started: while `animate` holds it for the avatar to stand still, and while its clip
-/// loads. The emotes of system scenes, the HUD's among them, are the player's own and get none.
-/// Input that would move the player meanwhile drops it (`SceneEmoteDropped`): the player has
-/// moved on from the moment the scene chose, while their own emote waits for them to stand still.
-///
-/// `command` is the `EmoteCommand` the request was made for. Other systems replace the player's
-/// command (the console's `/emote`), and a request applies only while its command is current.
-#[derive(Component, Clone, Debug, PartialEq)]
-pub struct SceneEmoteRequest {
-    pub command: EmoteCommand,
-}
-
-/// On the player beside a `SceneEmoteRequest` that input dropped: `animate` never plays it. Kept
-/// until the next emote command, so the debug panel shows the drop.
-#[derive(Component)]
-pub struct SceneEmoteDropped;
 
 /// The body shape and equipped emote urns whose clips have all loaded, on the player. Present
 /// only while it matches what they have equipped; `preload_equipped_emotes` stops asking while it
@@ -426,69 +405,16 @@ fn handle_trigger_emotes(
     }
 
     for (emote, source) in perms.drain_success(common::structs::PermissionType::PlayEmote) {
-        // the request is what counts as using an emote: one that input drops before it starts too
         if !emote.urn.is_empty() {
             triggered.write(PlayerEmoteTriggered {
                 urn: emote.urn.clone(),
                 source,
             });
         }
-        let mut entity = commands.entity(player);
-        entity.try_remove::<SceneEmoteDropped>();
-        if source == "scene" && emote.mask == EmoteMask::FullBody && !emote.urn.is_empty() {
-            entity.try_insert(SceneEmoteRequest {
-                command: emote.clone(),
-            });
-        } else {
-            entity.try_remove::<SceneEmoteRequest>();
-        }
-        entity.try_insert(emote);
+        commands.entity(player).try_insert(emote);
     }
 
     for _ in perms.drain_fail(common::structs::PermissionType::PlayEmote) {}
-}
-
-/// Follows the player's `SceneEmoteRequest` until its emote starts: the request ends once its clip
-/// starts, when `animate` ends the emote before it starts, or when another command replaces it.
-/// A started emote is not dropped on input: the movement scene ends it, its animation no longer
-/// idle. The movement pipeline drops a request on input (`SceneEmoteDropped`) after this ends the
-/// requests that no longer wait and before `animate` takes the command.
-#[cfg(feature = "explorer")]
-pub fn track_scene_emote_request(
-    mut commands: Commands,
-    player: Query<(
-        Entity,
-        &EmoteCommand,
-        Option<&LastEmoteCommand>,
-        Option<&ActiveEmote>,
-        &SceneEmoteRequest,
-        Has<SceneEmoteDropped>,
-    )>,
-) {
-    let Ok((entity, command, last, active, request, dropped)) = player.single() else {
-        return;
-    };
-    if request.command != *command {
-        commands
-            .entity(entity)
-            .try_remove::<(SceneEmoteRequest, SceneEmoteDropped)>();
-        return;
-    }
-    if dropped {
-        return;
-    }
-    // `animate` took the command: it loads its clip, or it started or ended the emote
-    if last.is_some_and(|last| last.0 == *command) {
-        // the play system stamps the duration once the clip has started
-        let loading = active.is_some_and(|active| {
-            active.source == ActiveEmoteSource::TriggeredEmote
-                && active.generation == command.timestamp
-                && active.duration_ms.is_none()
-        });
-        if !loading {
-            commands.entity(entity).try_remove::<SceneEmoteRequest>();
-        }
-    }
 }
 
 // Broadcast the local player's triggered emotes. Sourced from `ActiveEmote` (set by `animate` and
@@ -763,7 +689,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub fn animate(
+fn animate(
     mut commands: Commands,
     mut avatars: Query<(
         Entity,
@@ -774,7 +700,6 @@ pub fn animate(
         Option<&ForeignAvatar>,
         Option<&mut LastEmoteCommand>,
         Option<Ref<SceneDrivenAnim>>,
-        Option<(&SceneEmoteRequest, Has<SceneEmoteDropped>)>,
     )>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
@@ -782,7 +707,7 @@ pub fn animate(
 ) {
     let (gravity, jump_height) = player
         .single()
-        .map(|(user, modifiers)| user.with_modifiers(modifiers))
+        .map(|(p, m)| m.map(|m| m.combine(p)).unwrap_or(p.clone()))
         .map(|p| (-10.0f32, p.jump_height))
         .unwrap_or((-20.0, 1.25));
     let gravity = gravity.min(-0.1);
@@ -797,7 +722,6 @@ pub fn animate(
         maybe_foreign,
         last_emote,
         maybe_scene_anim,
-        scene_request,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -911,22 +835,6 @@ pub fn animate(
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
             requested_emote = None;
-        }
-
-        // A scene's emote that input dropped before it started never plays, whether it waited
-        // for the avatar to stand still or for its clip. The emote it was to replace stays ended:
-        // the request had already superseded it, so the avatar returns to locomotion rather than
-        // to an emote nobody asks for any more.
-        if let Some(command) = emote.filter(|command| {
-            scene_request.is_some_and(|(request, dropped)| dropped && request.command == **command)
-        }) {
-            requested_emote = None;
-            if emote_changed {
-                debug!("drop scene emote on input {:?}", command.urn);
-                commands
-                    .entity(avatar_ent)
-                    .try_insert(LastEmoteCommand(command.clone()));
-            }
         }
 
         // check / cancel requested emote
@@ -2686,434 +2594,5 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
-    }
-}
-
-/// A scene's emote that waits to start, and input dropping it, through the systems the plugin
-/// runs, in its order: the trigger, the request's tracking, a stand-in for the movement pipeline's
-/// input check (`SceneEmoteDropped`, which the forward key sets) and `animate`, then a
-/// stand-in for the play system that starts every clip at once unless a test holds it loading.
-/// The player stands on a scene's parcel; the HUD's emotes come from a system scene.
-#[cfg(all(test, feature = "explorer"))]
-mod scene_emote_input_tests {
-    use common::structs::{
-        AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, SceneDrivenAnimationRequest,
-        StartupScene, StartupScenes,
-    };
-    use dcl_types::SceneId;
-    use scene_runner::{
-        initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
-        permissions::PermissionManager,
-        renderer_context::RendererSceneContext,
-    };
-
-    use super::*;
-
-    const SCENE: &str = "scene";
-    const HUD: &str = "hud";
-    const WAVE: &str = "wave";
-    const CLAP: &str = "clap";
-    const FORWARD: KeyCode = KeyCode::KeyW;
-
-    /// Urns whose clips are still loading: the play stand-in leaves them unstarted.
-    #[derive(Resource, Default)]
-    struct LoadingClips(Vec<&'static str>);
-
-    /// The emotes reported as used, with their source, as the analytics reader takes them.
-    #[derive(Resource, Default)]
-    struct Used(Vec<(String, &'static str)>);
-
-    fn collect_used(mut events: EventReader<PlayerEmoteTriggered>, mut used: ResMut<Used>) {
-        used.0
-            .extend(events.read().map(|event| (event.urn.clone(), event.source)));
-    }
-
-    /// The movement pipeline's input check, for input that would move the player: the forward key
-    /// drops a waiting request.
-    fn drop_on_forward(
-        mut commands: Commands,
-        player: Query<Entity, (With<SceneEmoteRequest>, Without<SceneEmoteDropped>)>,
-        keys: Res<ButtonInput<KeyCode>>,
-    ) {
-        if keys.pressed(FORWARD) {
-            for entity in &player {
-                commands.entity(entity).insert(SceneEmoteDropped);
-            }
-        }
-    }
-
-    /// The play system's report on a full-body clip it starts: its duration.
-    fn play_loaded_clips(mut avatars: Query<&mut ActiveEmote>, loading: Res<LoadingClips>) {
-        for mut active in &mut avatars {
-            let held = loading
-                .0
-                .iter()
-                .any(|urn| EmoteUrn::new(urn).is_ok_and(|urn| urn == active.urn));
-            if !held {
-                active.duration_ms = Some(1000);
-            }
-        }
-    }
-
-    struct Harness {
-        app: App,
-        player: Entity,
-        scene: Entity,
-        hud: Entity,
-    }
-
-    impl Harness {
-        /// The player on the ground on the scene's parcel, running under the movement scene's
-        /// animation, so a full-body emote waits.
-        fn new() -> Self {
-            let mut app = App::new();
-            app.init_resource::<Time>()
-                .init_resource::<AppConfig>()
-                .init_resource::<CurrentRealm>()
-                .init_resource::<ScenePointers>()
-                .init_resource::<LiveScenes>()
-                .init_resource::<PortableScenes>()
-                .init_resource::<PermissionManager>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<LoadingClips>()
-                .init_resource::<Used>()
-                .add_event::<RpcCallEvent>()
-                .add_event::<PermissionUsed>()
-                .add_event::<PlayerEmoteTriggered>()
-                .add_event::<EmoteLifecycleEvent>()
-                .add_systems(
-                    Update,
-                    (
-                        (handle_trigger_emotes, track_scene_emote_request).chain(),
-                        drop_on_forward,
-                        animate,
-                        play_loaded_clips,
-                        collect_used,
-                    )
-                        .chain(),
-                );
-            let player = app
-                .world_mut()
-                .spawn((
-                    PrimaryUser::default(),
-                    GlobalTransform::from_xyz(8.0, 0.0, -8.0),
-                    AvatarDynamicState::default(),
-                    running(false),
-                ))
-                .id();
-            app.insert_resource(PrimaryPlayerRes(player));
-            let scene = spawn_scene(&mut app, SCENE);
-            app.world_mut().resource_mut::<ScenePointers>().insert(
-                IVec2::ZERO,
-                PointerResult::Exists {
-                    hash: SCENE.to_owned(),
-                    urn: None,
-                },
-            );
-            let hud = spawn_scene(&mut app, HUD);
-            app.insert_resource(StartupScenes {
-                scenes: vec![StartupScene {
-                    source: String::new(),
-                    super_user: true,
-                    preview: false,
-                    hot_reload: None,
-                    hash: Some(HUD.to_owned()),
-                    failed: false,
-                    flagged: false,
-                }],
-            });
-            let mut harness = Self {
-                app,
-                player,
-                scene,
-                hud,
-            };
-            harness.update();
-            harness.update();
-            assert_eq!(harness.playing(), None);
-            harness
-        }
-
-        fn update(&mut self) {
-            self.app.update();
-        }
-
-        fn trigger(&mut self, from: Entity, hash: &str, urn: &str, mask: EmoteMask) {
-            self.app.world_mut().send_event(RpcCallEvent {
-                origin: RpcOrigin::Scene {
-                    entity: from,
-                    hash: hash.into(),
-                },
-                call: RpcCall::TriggerEmote {
-                    urn: urn.to_owned(),
-                    r#loop: true,
-                    mask,
-                },
-            });
-        }
-
-        /// A scene's full-body emote for the player (`triggerEmote`, `triggerSceneEmote`).
-        fn scene_emote(&mut self, urn: &str) {
-            self.trigger(self.scene, SCENE, urn, EmoteMask::FullBody);
-        }
-
-        /// The player's own emote, from the HUD.
-        fn own_emote(&mut self, urn: &str) {
-            self.trigger(self.hud, HUD, urn, EmoteMask::FullBody);
-        }
-
-        fn press(&mut self, key: KeyCode) {
-            self.app
-                .world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(key);
-        }
-
-        fn release(&mut self, key: KeyCode) {
-            self.app
-                .world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .release(key);
-        }
-
-        /// The movement scene's animation: a non-idle one holds a full-body emote off.
-        fn moving(&mut self, moving: bool) {
-            self.app
-                .world_mut()
-                .entity_mut(self.player)
-                .insert(running(!moving));
-        }
-
-        /// The console's `/emote`, which replaces the player's command.
-        fn console_emote(&mut self, urn: &str) {
-            let timestamp = self
-                .app
-                .world()
-                .get::<EmoteCommand>(self.player)
-                .map_or(0, |command| command.timestamp + 1);
-            self.app
-                .world_mut()
-                .entity_mut(self.player)
-                .insert(EmoteCommand {
-                    urn: urn.to_owned(),
-                    timestamp,
-                    r#loop: false,
-                    mask: EmoteMask::FullBody,
-                });
-        }
-
-        fn loading(&mut self, urns: &[&'static str]) {
-            self.app.world_mut().resource_mut::<LoadingClips>().0 = urns.to_vec();
-        }
-
-        /// Stops moving and lets a waiting emote start.
-        fn stand_still(&mut self) {
-            self.release(FORWARD);
-            self.moving(false);
-            self.update();
-            self.update();
-        }
-
-        /// The full-body emote the player plays.
-        fn playing(&self) -> Option<EmoteUrn> {
-            let active = self.app.world().get::<ActiveEmote>(self.player)?;
-            (active.source() == ActiveEmoteSource::TriggeredEmote).then(|| active.urn.clone())
-        }
-
-        fn upper_body(&self) -> Option<EmoteUrn> {
-            let masked = self.app.world().get::<MaskedEmote>(self.player)?;
-            masked.active_request().map(|playback| playback.urn.clone())
-        }
-
-        /// The emotes reported as used since the last call, with their source.
-        fn used(&mut self) -> Vec<(String, &'static str)> {
-            std::mem::take(&mut self.app.world_mut().resource_mut::<Used>().0)
-        }
-    }
-
-    fn urn(urn: &str) -> Option<EmoteUrn> {
-        EmoteUrn::new(urn).ok()
-    }
-
-    fn running(idle: bool) -> SceneDrivenAnim {
-        SceneDrivenAnim {
-            active: Some(SceneDrivenAnimationRequest {
-                urn: "run".to_owned(),
-                r#loop: true,
-                speed: 1.0,
-                idle,
-                ..Default::default()
-            }),
-        }
-    }
-
-    fn spawn_scene(app: &mut App, hash: &str) -> Entity {
-        let scene = app.world_mut().spawn_empty().id();
-        let context = RendererSceneContext::new(
-            SceneId::DUMMY,
-            hash.to_owned(),
-            "storage_root".to_owned(),
-            false,
-            0,
-            "title".to_owned(),
-            IVec2::ZERO,
-            HashSet::from_iter([IVec2::ZERO]),
-            vec![],
-            Default::default(),
-            vec![],
-            scene,
-            0.0,
-            false,
-            "sdk_version",
-            false,
-            false,
-        );
-        app.world_mut().entity_mut(scene).insert(context);
-        app.world_mut()
-            .resource_mut::<LiveScenes>()
-            .scenes
-            .insert(hash.to_owned(), scene);
-        scene
-    }
-
-    /// The request is reported as used once, dropped or not.
-    #[test]
-    fn movement_input_drops_a_waiting_scene_emote() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.update();
-        assert_eq!(harness.playing(), None);
-        assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
-
-        harness.press(FORWARD);
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), None);
-        assert_eq!(harness.used(), []);
-    }
-
-    #[test]
-    fn a_scene_emote_without_input_plays_once_the_player_stands_still() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.update();
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), urn(WAVE));
-    }
-
-    #[test]
-    fn the_players_own_emote_waits_through_movement_input() {
-        let mut harness = Harness::new();
-        harness.own_emote(WAVE);
-        harness.press(FORWARD);
-        harness.update();
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), urn(WAVE));
-        assert_eq!(harness.used(), [(WAVE.to_owned(), "self")]);
-    }
-
-    #[test]
-    fn an_upper_body_scene_emote_plays_over_movement_input() {
-        let mut harness = Harness::new();
-        harness.press(FORWARD);
-        harness.trigger(harness.scene, SCENE, WAVE, EmoteMask::UpperBody);
-        harness.update();
-        harness.update();
-
-        assert_eq!(harness.upper_body(), urn(WAVE));
-        assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
-        assert!(!harness
-            .app
-            .world()
-            .entity(harness.player)
-            .contains::<SceneEmoteRequest>());
-    }
-
-    /// The request follows the last of two in a frame, the command the player is left with.
-    #[test]
-    fn input_drops_the_last_of_two_scene_emotes_in_a_frame() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.scene_emote(CLAP);
-        harness.press(FORWARD);
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), None);
-    }
-
-    /// The console's `/emote` replaces a waiting scene emote: the player's own, it waits through
-    /// input, and the report shows no scene emote.
-    #[test]
-    fn the_consoles_emote_replaces_a_waiting_scene_emote() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.update();
-        harness.console_emote(CLAP);
-        harness.press(FORWARD);
-        harness.update();
-        let player = harness.app.world().entity(harness.player);
-        assert!(!player.contains::<SceneEmoteRequest>());
-        assert!(!player.contains::<SceneEmoteDropped>());
-
-        harness.stand_still();
-        assert_eq!(harness.playing(), urn(CLAP));
-    }
-
-    #[test]
-    fn a_scene_emote_dropped_as_it_arrives_ends_the_playing_one() {
-        let mut harness = Harness::new();
-        harness.stand_still();
-        harness.own_emote(WAVE);
-        harness.update();
-        assert_eq!(harness.playing(), urn(WAVE));
-
-        harness.scene_emote(CLAP);
-        harness.press(FORWARD);
-        harness.update();
-
-        assert_eq!(harness.playing(), None);
-    }
-
-    #[test]
-    fn movement_input_drops_a_scene_emote_whose_clip_is_loading() {
-        let mut harness = Harness::new();
-        harness.stand_still();
-        harness.loading(&[WAVE]);
-        harness.scene_emote(WAVE);
-        harness.update();
-        assert_eq!(harness.playing(), urn(WAVE));
-
-        harness.press(FORWARD);
-        harness.update();
-        harness.loading(&[]);
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), None);
-    }
-
-    #[test]
-    fn a_new_command_clears_a_dropped_scene_emote() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.press(FORWARD);
-        harness.update();
-        let player = harness.player;
-        assert!(harness
-            .app
-            .world()
-            .entity(player)
-            .contains::<SceneEmoteDropped>());
-
-        harness.own_emote(CLAP);
-        harness.update();
-        let player = harness.app.world().entity(player);
-        assert!(!player.contains::<SceneEmoteRequest>());
-        assert!(!player.contains::<SceneEmoteDropped>());
     }
 }

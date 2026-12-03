@@ -69,13 +69,6 @@ impl Default for PrimaryUser {
     }
 }
 
-impl PrimaryUser {
-    /// The player's settings with the area and input modifiers in force applied.
-    pub fn with_modifiers(&self, modifiers: Option<&PlayerModifiers>) -> PrimaryUser {
-        modifiers.map_or_else(|| self.clone(), |modifiers| modifiers.combine(self))
-    }
-}
-
 /// A player's wallet address: on every peer from its spawn, and on the local player while a
 /// profile is set (not between login and the profile being set, nor in server mode).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +126,7 @@ pub struct ActiveAvatarArea {
 }
 
 impl PlayerModifiers {
-    fn combine(&self, user: &PrimaryUser) -> PrimaryUser {
+    pub fn combine(&self, user: &PrimaryUser) -> PrimaryUser {
         PrimaryUser {
             walk_speed: self.walk_speed.unwrap_or(user.walk_speed),
             jog_speed: self.run_speed.unwrap_or(user.jog_speed),
@@ -2418,9 +2411,6 @@ pub struct AvatarDynamicState {
     /// Height of the feet above the ground the avatar can stand on.
     pub ground_height: f32,
     pub jump_time: f64,
-    /// Primary player only: the time (`Time::elapsed_secs_f64`) of the last movement step that
-    /// ended on the ground; `None` before the first.
-    pub grounded_at: Option<f64>,
     pub move_kind: MoveKind,
 }
 
