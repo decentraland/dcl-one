@@ -362,8 +362,11 @@ pub(crate) fn update_avatar_modifier_area(
                     // component: listed only while one is on
                     let blocks = modifier.disable_all()
                         || modifier.disable_walk()
+                        || modifier.disable_jog()
                         || modifier.disable_run()
                         || modifier.disable_jump()
+                        || modifier.disable_double_jump()
+                        || modifier.disable_gliding()
                         || modifier.disable_emote();
                     if blocks
                         && maybe_foreign.is_none()
@@ -727,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scenes_input_modifier_blocks_jogging_air_jumps_and_gliding() {
+    fn a_scene_disabling_only_jogging_air_jumps_or_gliding_is_in_force() {
         use crate::{
             initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
             permissions::PermissionManager,
@@ -812,8 +815,7 @@ mod tests {
             app.update();
         }
         let modifiers = app.world().get::<PlayerModifiers>(player).unwrap();
-        assert!(modifiers.block_jog && modifiers.block_double_jump && modifiers.block_gliding);
-        assert!(!(modifiers.block_walk || modifiers.block_run || modifiers.block_jump));
+        assert_eq!(modifiers.locomotion_scenes, [scene]);
     }
 
     #[test]
