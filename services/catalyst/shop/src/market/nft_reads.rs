@@ -1260,15 +1260,18 @@ fn on_sale_ctes_sql(now_ms_p: &str, latest: &str, scope: &OnSaleScope) -> String
     )
 }
 
-/// The listings an on-sale read can price, as predicates on `on_sale`'s
-/// legacy orders (`o`) and v3 listings (`u`). Every read that builds
-/// `on_sale` keeps only rows with an `order_price` (an on-sale or price
-/// filter, or the listed half of a split sort), and a row's price is its
-/// owner's own order: the legacy lookup needs `o.seller = b.owner` and the
-/// v3 lookups `signer = b.owner`. So:
-/// - an owner's read keeps that owner's listings. A lessor's page also
-///   holds the LAND the venue holds for it, listed by the venue, so it is
-///   not scoped;
+/// Predicates on `on_sale`'s legacy orders (`o`) and v3 listings (`u`)
+/// that narrow its candidates by seller, signer or registry, leaving out
+/// only listings that cannot price one of the read's rows. Every read that
+/// builds `on_sale` keeps only rows with an `order_price` (an on-sale or
+/// price filter, or the listed half of a split sort), and a row's price is
+/// its owner's own order: the legacy lookup needs `o.seller = b.owner` and
+/// the v3 lookups `signer = b.owner`. A kept listing may still price none
+/// (the owner's order on a token someone else now holds): the final join
+/// rules it out. So:
+/// - an owner's read keeps the legacy orders whose seller is that owner and
+///   the v3 listings that owner signed. A lessor's page also holds the LAND
+///   the venue holds for it, listed by the venue, so it is not scoped;
 /// - a read of the LAND registries or the NAME registrar alone keeps those
 ///   contracts' listings, all on `ethereum`: its legs read no other token.
 ///
