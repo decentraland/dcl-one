@@ -1242,6 +1242,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'externalUrlOpened', requestId: msg.requestId, ok: true })
       return
     }
+    if (msg.kind === 'checkPlatformBan') {
+      reply({ kind: 'platformBanChecked', requestId: msg.requestId, ban: { banned: false, reason: '', customMessage: null, expiresAt: null } })
+      return
+    }
 
     if (msg.kind === 'sendChat') {
       // Echo the local player's message back (the engine would broadcast it); a DM is stored first.

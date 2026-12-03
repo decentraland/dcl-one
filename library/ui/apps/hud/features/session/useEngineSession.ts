@@ -104,6 +104,7 @@ import type {
   GalleryWriteMessage,
   GalleryWearablesMessage,
   ExternalUrlOpenedMessage,
+  PlatformBanCheckedMessage,
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
@@ -1082,7 +1083,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1254,8 +1255,16 @@ export interface EngineSession {
   travelError: string | null
   dismissTravelError: () => void
   /** The signed-in wallet's known platform ban (null when not banned, unknown or failed), and
-   *  whether the last travel was refused for it. */
-  platformBan: { notice: PlatformBanNotice | null; travelRefused: boolean; dismissTravelRefused: () => void }
+   *  whether the last travel was refused for it. `recheck` (a click on a ban notification) has the
+   *  engine check now; `confirmed` once that check, or the last notice when it gave no answer,
+   *  says banned. */
+  platformBan: {
+    notice: PlatformBanNotice | null
+    travelRefused: boolean
+    dismissTravelRefused: () => void
+    confirmed: boolean
+    recheck: () => Promise<void>
+  }
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
@@ -1550,6 +1559,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [travelError, setTravelError] = useState<string | null>(null)
   const [platformBan, setPlatformBan] = useState<PlatformBanNotice | null>(null)
   const [banRefusedTravel, setBanRefusedTravel] = useState(false)
+  const [banConfirmed, setBanConfirmed] = useState(false)
+  const platformBanRef = useRef(platformBan)
+  platformBanRef.current = platformBan
+  const banRecheckPending = useRef(false)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
   const [playerReady, setPlayerReady] = useState(false)
   // Ref twin of playerReady: the destination pick runs in a callback that would close over a
@@ -2883,6 +2896,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'galleryWrite':
         case 'galleryWearables':
         case 'externalUrlOpened':
+        case 'platformBanChecked':
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
@@ -2953,6 +2967,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
+          if (!msg.ban.banned) setBanConfirmed(false)
           break
         case 'portables': {
           const before = portableStates.current
@@ -3714,6 +3729,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     async (url: string): Promise<boolean> => (await bridgeCall('externalUrlOpened', (requestId) => ({ kind: 'openExternalUrl', requestId, url })))?.ok === true,
     [bridgeCall]
   )
+  const recheckPlatformBan = useCallback(async (): Promise<void> => {
+    if (banRecheckPending.current) return
+    banRecheckPending.current = true
+    try {
+      const ban = (await bridgeCall('platformBanChecked', (requestId) => ({ kind: 'checkPlatformBan', requestId })))?.ban
+      if (ban == null) {
+        // no answer: what the engine last said stands
+        setBanConfirmed(platformBanRef.current != null)
+        return
+      }
+      setPlatformBan(ban.banned ? ban : null)
+      setBanConfirmed(ban.banned)
+    } finally {
+      banRecheckPending.current = false
+    }
+  }, [bridgeCall])
   const fetchSatelliteTile = useCallback(
     async (path: string): Promise<string | null> => {
       const msg = await bridgeCall('satelliteTile', (requestId) => ({ kind: 'getSatelliteTile', requestId, path }))
@@ -4813,6 +4844,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // clears the ban and the refused travel, and retires the travel id and loader in flight
     setPlatformBan(null)
     setBanRefusedTravel(false)
+    setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
   }, [closeAllPanels, resetEvents, setUiHidden])
@@ -5683,7 +5715,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     loadingAdvances,
     travelError,
     dismissTravelError,
-    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel },
+    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
     travellingTo,
     fatalError,
     reload: () => location.reload(),

@@ -116,6 +116,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_world_access_stream(),
             op_get_platform_ban_stream(),
             op_read_platform_ban_stream(),
+            op_check_platform_ban(),
             op_set_world_password(),
             op_get_portables_stream(),
             op_read_portables_stream(),
@@ -837,6 +838,15 @@ pub async fn op_read_platform_ban_stream(
 ) -> Result<JsPlain<Option<PlatformBanNotice>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_platform_ban_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<PlatformBanNotice>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_check_platform_ban(state).await?,
     ))
 }
 

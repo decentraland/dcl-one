@@ -243,6 +243,8 @@ pub enum SystemApi {
     SetWorldPassword(Option<world_access::WorldPassword>),
     /// The signed-in wallet's platform ban: now, then again on every change.
     GetPlatformBanStream(RpcStreamSender<PlatformBanNotice>),
+    /// Checks the platform ban now and answers what is known once that check ends.
+    CheckPlatformBan(RpcResultSender<PlatformBanNotice>),
     SetInteractableArea(Vec4),
     GetMicState(RpcResultSender<MicState>),
     SetMicEnabled(bool),

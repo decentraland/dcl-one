@@ -585,7 +585,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   social reconnect until the next snapshot (unity-explorer also resets only on the next
   `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
-  not need), on sign-in, on a realm change, on `/ban_block_refresh` and, as a periodic chance to
+  not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
+  (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
+  request ends) and, as a periodic chance to
   notice a ban while the client idles, every 300 s (unity-explorer checks at start-up only; no
   push reaches an idle client here, and the period promises no freshness, as a failed check
   fails open, as there, and the state says so instead of guessing; a failed check keeps a ban
@@ -648,8 +650,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
   ban answered during the first entry keeps it open over the world (B1); a refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
-  first world entry opens nothing until a travel is refused, and an open notice words the period
-  again each minute. Differences from
+  first world entry opens nothing until a travel is refused or the player clicks the ban's
+  notification: the click has the engine check again, and the blocking notice opens only while
+  the ban still stands, so a notification kept after the ban was lifted opens nothing. A ban
+  warning's notification opens Support, and a lifted ban's leads nowhere. An open notice words
+  the period again each minute. Differences from
   unity-explorer, which checks once in its login flow and ends on a terminal blocked screen with
   Exit and Support:
   - Entering does not wait for the first check: an unknown or failed check lets the player in,
@@ -659,6 +664,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     refusal of the scene adapter then applies.
   - In-world realm changes are refused too, which unity-explorer does not check.
   - Sign Out instead of Exit: the web has no application to exit.
+  - A notification's re-check that fails keeps a ban already known and opens the notice;
+    unity-explorer takes a failed request as not banned and opens nothing.
   - The notice words the period as unity-explorer does (hours under a day, else days, rounded
     up) and adds the ban's custom message.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,

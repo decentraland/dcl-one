@@ -614,6 +614,11 @@ pub async fn op_read_platform_ban_stream(
 }
 
 #[wasm_bindgen]
+pub async fn op_check_platform_ban(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_check_platform_ban(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub fn op_set_world_password(state: &WorkerContext, password: Option<String>) {
     dcl_js::system_api::op_set_world_password(state.rc(), password);
 }

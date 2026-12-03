@@ -1096,6 +1096,19 @@ pub async fn op_read_platform_ban_stream(
     Ok(read_stream(state, rid).await)
 }
 
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<impl State>>,
+) -> Result<PlatformBanNotice, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::CheckPlatformBan(sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
 pub fn op_set_world_password(state: Rc<RefCell<impl State>>, password: Option<String>) {
     state
         .borrow_mut()
