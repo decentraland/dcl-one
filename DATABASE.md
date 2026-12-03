@@ -6014,6 +6014,19 @@ ledger locks `collections`, `nft`, `sales` and `trade_events` cursors in
 that order. It can block on a fold while holding earlier cursor locks,
 which delays those walkers as well.
 
+The NFT fold's transaction also sets `plan_cache_mode = force_custom_plan`,
+so each of its statements is planned for its own `since`:
+- the pre-count of touched keys;
+- the ownership and order folds;
+- the legacy order fold;
+- the LAND data fold.
+
+Without it, a statement prepared on a pooled connection may switch to a
+generic plan. That plan cannot see the bound, so it scans every
+`shop.nft_event` row: 17.5 s for the pre-count on the dev database, against
+0.1 ms planned for its values. See the
+[NFT fold measurement](METRICS.md#nft-fold-custom-plans-2026-12-03).
+
 **Binding.** `chain_id` is the chain the history was read from, as the
 source proved it at the claim. The walk checks the source's chain every
 pass; a source of another chain fails that projection's pass alone, which
