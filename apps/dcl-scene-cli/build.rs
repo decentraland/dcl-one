@@ -21,6 +21,7 @@ fn main() -> Result<()> {
     prost_build::Config::new().compile_fds(fds)?;
     generate_abgen_embed()?;
     generate_livekit_embed()?;
+    generate_server_engine_embed()?;
     generate_basisu_embed()?;
     generate_skills_embed()?;
     generate_play_embed()?;
@@ -861,6 +862,199 @@ fn fetch_pinned_livekit(lock: &ReleaseLock, asset: &str, bin_name: &str) -> Resu
     let _ = std::fs::remove_dir_all(&stage);
     let _ = std::fs::remove_file(&archive);
     Ok(unpacked)
+}
+
+/// The Explorer's headless engine `start` runs a scene's authoritative server
+/// on (src/host.rs): the package pinned in server-engine-release.lock (shared
+/// cache, sha256-verified), SERVER_ENGINE_EMBED_BIN, or nothing, on a target
+/// the engine is not published for or with SERVER_ENGINE_EMBED_BIN=none. Two
+/// executables that must stay in one folder, the engine and its scene-runtime
+/// sidecar, stored deflate-compressed like abgen.
+fn generate_server_engine_embed() -> Result<()> {
+    println!("cargo:rerun-if-env-changed=SERVER_ENGINE_EMBED_BIN");
+    println!("cargo:rerun-if-env-changed=SERVER_ENGINE_EMBED_CACHE");
+    println!("cargo:rerun-if-changed=server-engine-release.lock");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let dest = out_dir.join("server_engine_embed_data.rs");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let exe = |name: &str| match target_os.as_str() {
+        "windows" => format!("{name}.exe"),
+        _ => name.to_string(),
+    };
+    let (bin_name, sidecar_name) = (exe("headless"), exe("dcl_deno_ipc"));
+
+    let named = std::env::var("SERVER_ENGINE_EMBED_BIN").unwrap_or_default();
+    let (dir, version): (Option<PathBuf>, String) = if named.eq_ignore_ascii_case("none")
+        || named.eq_ignore_ascii_case("off")
+    {
+        (None, "none".to_string())
+    } else if !named.is_empty() {
+        let bin = PathBuf::from(&named);
+        let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
+        if !bin.is_file() || !dir.join(&sidecar_name).is_file() {
+            panic!(
+                "SERVER_ENGINE_EMBED_BIN={named} must point at the headless engine, with {sidecar_name} in the same folder, or be `none`"
+            );
+        }
+        if bin.file_name().map(|n| n.to_string_lossy().into_owned()) != Some(bin_name.clone()) {
+            panic!("SERVER_ENGINE_EMBED_BIN={named}: the engine's file name must be {bin_name}");
+        }
+        (Some(dir), "custom".to_string())
+    } else {
+        let lock = ReleaseLock::read("server-engine-release.lock")?;
+        match server_engine_platform(&target_os, &target_arch) {
+            Some(platform) => (
+                Some(fetch_pinned_server_engine(
+                    &lock,
+                    platform,
+                    &bin_name,
+                    &sidecar_name,
+                )?),
+                lock.version.clone(),
+            ),
+            None => {
+                println!(
+                    "cargo:warning=no server engine embedded for {target_os}/{target_arch}: the headless engine is not published for it. \
+                     `start` runs a scene's authoritative server under node; set SERVER_ENGINE_EMBED_BIN to embed a local build"
+                );
+                (None, "none".to_string())
+            }
+        }
+    };
+
+    let mut code = String::from(
+        "/// (file name, deflate stream, uncompressed length); empty when this build embeds no engine.\npub static FILES: &[(&str, &[u8], usize)] = &[\n",
+    );
+    let mut hash: u64 = 0xcbf29ce484222325;
+    if let Some(dir) = &dir {
+        let blob_dir = out_dir.join("server-engine-embed");
+        std::fs::create_dir_all(&blob_dir)?;
+        for name in [&bin_name, &sidecar_name] {
+            let abs = dir.join(name);
+            println!("cargo:rerun-if-changed={}", abs.display());
+            let raw = std::fs::read(&abs)?;
+            fnv1a64(&mut hash, name.as_bytes());
+            fnv1a64(&mut hash, &raw);
+            let blob = blob_dir.join(format!("{name}.z"));
+            std::fs::write(&blob, deflate(&raw))?;
+            code.push_str(&format!(
+                "    ({name:?}, include_bytes!({:?}), {}),\n",
+                blob.display().to_string(),
+                raw.len()
+            ));
+        }
+    }
+    code.push_str("];\n");
+    code.push_str(&format!("pub const BIN_NAME: &str = {bin_name:?};\n"));
+    code.push_str(&format!("pub const VERSION: &str = {version:?};\n"));
+    code.push_str(&match dir {
+        Some(_) => format!("pub const TAG: &str = \"{hash:016x}\";\n"),
+        None => "pub const TAG: &str = \"none\";\n".to_string(),
+    });
+    std::fs::write(&dest, code)
+}
+
+/// The platform suffix of the engine's package for the build target, none
+/// where it is not published.
+fn server_engine_platform(os: &str, arch: &str) -> Option<&'static str> {
+    Some(match (os, arch) {
+        ("linux", "x86_64") => "linux-x64",
+        ("macos", "aarch64") => "darwin-arm64",
+        ("macos", "x86_64") => "darwin-x64",
+        ("windows", "x86_64") => "win32-x64",
+        _ => return None,
+    })
+}
+
+fn server_engine_cache_dir() -> PathBuf {
+    embed_cache_dir("SERVER_ENGINE_EMBED_CACHE", "dcl-scene-cli-server-engine")
+}
+
+/// The folder holding the pinned engine and its sidecar for `platform`.
+fn fetch_pinned_server_engine(
+    lock: &ReleaseLock,
+    platform: &str,
+    bin_name: &str,
+    sidecar_name: &str,
+) -> Result<PathBuf> {
+    let sha = lock.entries.get(platform).unwrap_or_else(|| {
+        panic!("server-engine-release.lock has no sha256 for platform {platform}");
+    });
+    let cache = server_engine_cache_dir()
+        .join(&lock.version)
+        .join(platform);
+    let dist = cache.join("dist");
+    if dist.join(bin_name).is_file() && dist.join(sidecar_name).is_file() {
+        return Ok(dist);
+    }
+    std::fs::create_dir_all(&cache)?;
+
+    let url = lock
+        .url
+        .replace("{version}", &lock.version)
+        .replace("{platform}", platform);
+    let archive = cache.join(format!("archive.tgz.{}", std::process::id()));
+    println!(
+        "cargo:warning=downloaded pinned server engine {} ({platform}) into {}",
+        lock.version,
+        cache.display()
+    );
+    let status = std::process::Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "--retry-delay", "2", "-o"])
+        .arg(&archive)
+        .arg(&url)
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        other => {
+            let _ = std::fs::remove_file(&archive);
+            panic!(
+                "could not download the pinned server engine from {url} ({other:?}).\n\
+                 to build without network access, unpack that archive yourself and set \
+                 SERVER_ENGINE_EMBED_BIN=<dir>/{bin_name}, or SERVER_ENGINE_EMBED_BIN=none to embed no engine"
+            );
+        }
+    }
+    let got = sha256_hex(&std::fs::read(&archive)?);
+    if &got != sha {
+        let _ = std::fs::remove_file(&archive);
+        panic!("{url} hashed to {got}, but server-engine-release.lock pins {sha}");
+    }
+
+    let stage = cache.join(format!("stage.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage)?;
+    let status = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&stage)
+        .status()?;
+    assert!(
+        status.success(),
+        "tar failed to unpack {}",
+        archive.display()
+    );
+    let unpacked = stage.join("package").join("bin");
+    for name in [bin_name, sidecar_name] {
+        let file = unpacked.join(name);
+        assert!(file.is_file(), "no bin/{name} inside {url}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    if std::fs::rename(&unpacked, &dist).is_err() && !dist.join(bin_name).is_file() {
+        panic!(
+            "could not publish the unpacked server engine into {}",
+            cache.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_file(&archive);
+    Ok(dist)
 }
 
 /// The one member of a zip whose file name is `name`, written to `dest`.

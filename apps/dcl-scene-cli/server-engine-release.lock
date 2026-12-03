@@ -1,0 +1,32 @@
+# The Explorer's headless engine that dcl-scene-cli binaries embed, so `start`
+# runs a scene's authoritative server on the engine that runs it once it is
+# deployed, with nothing installed.
+#
+# The engine is rendering/bevy-explorer/source built with `--bin headless`,
+# published by .github/workflows/bevy-explorer-headless.yml as one npm package
+# per platform (@dcl-regenesislabs/bevy-headless-server-<platform>), each
+# holding the `headless` executable and its `dcl_deno_ipc` sidecar, which must
+# stay in one folder.
+#
+# build.rs reads this file, downloads the package of the build target into a
+# cache, verifies it against the sha256 below, and embeds the two executables
+# deflated. SERVER_ENGINE_EMBED_BIN=<path to headless> embeds that engine and
+# the sidecar beside it instead (a local build, an offline build), and
+# SERVER_ENGINE_EMBED_BIN=none embeds nothing: `start` then runs the server
+# under node unless DCL_SCENE_CLI_SERVER_BIN names an engine.
+#
+# A target with no package below (linux arm64) embeds nothing.
+#
+# To move the pin: set `version` to a published version of the packages and
+# replace each hash with the sha256 of its tarball,
+#   curl -fsSL <url> | sha256sum
+#
+# Keys are the packages' platform suffixes.
+
+version = 0.1.0-46972265171.commit-676677f
+url = https://registry.npmjs.org/@dcl-regenesislabs/bevy-headless-server-{platform}/-/bevy-headless-server-{platform}-{version}.tgz
+
+linux-x64    = c86f1f0d10d5a582f572c5b582ff3a98cc3bf27517aa4ee5c2ccb0f53417afff
+darwin-arm64 = d2345fea22308d5aaa434792351cfaf7541b0421812d4d5e462400ed569033e2
+darwin-x64   = 5b4929bfa036a5604cbb27f01f2287724b0ef18d4d75ac8722b71c4432dd5de5
+win32-x64    = 9faba5fa723ae5f9bf2f3dcf522ddf1ef705fd29e98d69149364292c0d2680c2

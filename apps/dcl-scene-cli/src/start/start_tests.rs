@@ -1148,6 +1148,7 @@ fn ready_block(port: u16) -> JoinBlock {
         realm_override: None,
         native_hud: true,
         native_bin: None,
+        server_room: false,
     }
 }
 

@@ -2,10 +2,14 @@
 //!
 //! scene.json's `authoritativeMultiplayer` can flip under a running preview
 //! (the /scene page's switch, a hand edit), so the isolate lives in a slot on
-//! [`AppState`] that follows the flag, not in a local of `start`. The host
-//! joins the built-in ws-room and has no LiveKit transport, so while the scene
-//! has a server the preview keeps comms there: clients on a LiveKit scene room
-//! would never meet it.
+//! [`AppState`] that follows the flag, not in a local of `start`.
+//!
+//! The server is the Explorer's headless engine when this preview has it and
+//! a LiveKit server: the engine joins the LiveKit scene room as
+//! `authoritative-server`, where clients are. Otherwise it is the node
+//! harness, which joins the built-in ws-room and has no LiveKit transport, so
+//! while the scene has that server the preview keeps comms there: clients on
+//! a LiveKit scene room would never meet it.
 
 use super::AppState;
 use crate::live_reload::ReloadEvent;
@@ -21,6 +25,15 @@ pub(super) fn note_voice_off() {
     );
 }
 
+/// Said once at startup, when the engine is named and no LiveKit server is.
+pub(super) fn note_engine_needs_livekit() {
+    ux::note(format!(
+        "the scene's server runs under node, not the headless engine of {}: the engine joins \
+         LiveKit scene rooms only and this preview has no LiveKit server",
+        crate::host::ENGINE_BIN_ENV
+    ));
+}
+
 impl AppState {
     /// Whether the first project runs with a server: its scene.json flag as
     /// it reads now, unless `--no-host` took the server away.
@@ -32,7 +45,8 @@ impl AppState {
     }
 
     /// The LiveKit server clients are sent to. None while the scene has a
-    /// server, whatever `livekit` holds.
+    /// server under node, whatever `livekit` holds: the headless engine is in
+    /// the LiveKit scene room, the node harness is not.
     /// Returns once the built-in livekit-server, started beside the preview
     /// rather than before it, has answered or been given up on: at once in
     /// every other case. What names the comms transport waits here, so a
@@ -44,7 +58,16 @@ impl AppState {
     }
 
     pub(super) fn voice(&self) -> Option<&crate::livekit::Livekit> {
-        self.livekit.get().filter(|_| !self.hosts_scene())
+        self.livekit
+            .get()
+            .filter(|_| self.server_engine.is_some() || !self.hosts_scene())
+    }
+
+    /// The path the engine of this preview asks for its scene room under.
+    pub(super) fn server_room_secret(&self) -> Option<&str> {
+        self.server_engine
+            .as_ref()
+            .map(|_| self.server_secret.as_str())
     }
 
     /// The router's clones of the state outlive `start`; the isolate must not.
@@ -69,7 +92,9 @@ impl AppState {
 
     /// Bring the server isolate in line with the flag: attach it when the flag
     /// is on, drop it when it is off, and after `rebuilt` was built swap a
-    /// running one for a fresh isolate, since it runs the bundle it loaded.
+    /// running node isolate for a fresh one, since it runs the bundle it
+    /// loaded. The headless engine stays: it reloads the scene on the
+    /// preview's reload message, as an explorer does.
     pub(super) fn follow_host(&self, rebuilt: Option<&Path>) {
         let Some(first) = self.first_project() else {
             return;
@@ -78,7 +103,8 @@ impl AppState {
         let stale = rebuilt.is_some_and(|root| root == first.root);
         let mut slot = self.host.lock().unwrap_or_else(PoisonError::into_inner);
         let was_running = slot.is_some();
-        if was_running && (!wanted || stale) {
+        let follows_reloads = slot.as_ref().is_some_and(crate::host::Isolate::is_engine);
+        if was_running && (!wanted || (stale && !follows_reloads)) {
             *slot = None;
         }
         if !wanted {
@@ -92,19 +118,33 @@ impl AppState {
         if slot.is_some() {
             return;
         }
-        match crate::host::spawn_isolate(
-            &first.root,
-            &format!("http://127.0.0.1:{}", self.port),
-            "room-1",
-        ) {
+        let preview = format!("http://127.0.0.1:{}", self.port);
+        let spawned = match &self.server_engine {
+            Some(bin) => crate::host::spawn_engine(
+                bin,
+                &first.root,
+                &preview,
+                &format!("{preview}/server-room/{}", self.server_secret),
+                &{
+                    let (x, y) = crate::joinblock::base_coords(&first.scene_json);
+                    format!("{x},{y}")
+                },
+            ),
+            None => crate::host::spawn_isolate(&first.root, &preview, "room-1"),
+        };
+        match spawned {
             Ok(isolate) => {
+                let engine = isolate.is_engine();
                 *slot = Some(isolate);
-                ux::note_arrow(if was_running {
+                ux::note_arrow(if engine {
+                    "authoritative server attached: the headless engine, in the LiveKit scene room \
+                     (scene.json authoritativeMultiplayer; --no-host or --no-server to skip)"
+                } else if was_running {
                     "authoritative host restarted on the new build"
                 } else {
                     "authoritative host attached (scene.json authoritativeMultiplayer; --no-host or --no-server to skip)"
                 });
-                if self.livekit.get().is_some() && !was_running {
+                if self.livekit.get().is_some() && !was_running && !engine {
                     ux::note(
                         "comms moved to the built-in ws-room while the scene has a server, which has no \
                          LiveKit transport; clients already in the preview rejoin to meet it",

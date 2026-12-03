@@ -34,6 +34,7 @@ pub mod rolldown_backend;
 pub mod scene;
 pub mod scene_files;
 pub mod sdk_cache;
+pub mod server_engine_embed;
 pub mod shutdown;
 pub mod signed_fetch;
 pub mod skills;

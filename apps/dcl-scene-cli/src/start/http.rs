@@ -264,6 +264,62 @@ pub(super) async fn get_scene_adapter(
     Json(json!({ "adapter": adapter })).into_response()
 }
 
+/// The scene room of the scene's server: `POST
+/// /server-room/<secret>/get-server-scene-adapter`, what the Explorer's
+/// headless engine signs once it runs a scene of this preview. The token it
+/// gets back names it `authoritative-server` in that scene's LiveKit room,
+/// the identity explorers take the scene's authoritative traffic from, so it
+/// is minted only under the path segment this preview gave the engine it
+/// spawned, only for a scene this preview serves, and only where the preview
+/// has a LiveKit server: the engine joins no other kind of scene room.
+pub(super) async fn get_server_scene_adapter(
+    State(st): State<Arc<AppState>>,
+    axum::extract::Path(secret): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let known = st
+        .server_room_secret()
+        .is_some_and(|ours| super::constant_time_eq(&secret, ours));
+    if !known {
+        return (
+            StatusCode::NOT_FOUND,
+            "this preview runs no server engine under that path\n",
+        )
+            .into_response();
+    }
+    st.voice_settled().await;
+    let Some(lk) = st.livekit.get() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this preview has no LiveKit server for the scene's server to join\n",
+        )
+            .into_response();
+    };
+    let path = format!("/server-room/{secret}/get-server-scene-adapter");
+    let (signer, metadata) = match verified_signer(&headers, &path).await {
+        Ok(v) => v,
+        Err(refused) => return *refused,
+    };
+    let Some(scene_id) = scene_id_from(Some(&metadata), None) else {
+        return no_scene_id();
+    };
+    let served = st
+        .projects()
+        .iter()
+        .any(|p| scene_id_for(p, &st.machine) == scene_id);
+    if !served {
+        return (
+            StatusCode::FORBIDDEN,
+            "that scene is not one this preview serves\n",
+        )
+            .into_response();
+    }
+    let room = lk.scene_room(&scene_id);
+    let adapter = lk.adapter(crate::host::ENGINE_IDENTITY, &room, &preview_host(&headers));
+    tracing::info!(scene_id, signer, room, "livekit server adapter minted");
+    Json(json!({ "adapter": adapter })).into_response()
+}
+
 fn no_scene_id() -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -1454,6 +1510,186 @@ mod tests {
             resp.status(),
             StatusCode::BAD_REQUEST,
             "signed but no scene"
+        );
+    }
+
+    /// A preview that runs the scene of `tmp` with the headless engine, and
+    /// that scene's id.
+    fn engine_state(tmp: &testkit::Tmp, livekit: bool) -> (State<Arc<AppState>>, String) {
+        let project = Project {
+            root: tmp.0.clone(),
+            scene_json: json!({ "scene": { "base": "0,0", "parcels": ["0,0"] } }),
+        };
+        let mut st = testkit::state(vec![project.clone()]);
+        st.offline_comms = false;
+        st.server_engine = Some(PathBuf::from("/opt/engine/headless"));
+        st.server_secret = "s3cret".to_string();
+        if livekit {
+            st.livekit = std::sync::OnceLock::from(
+                crate::livekit::Livekit::new(
+                    "ws://127.0.0.1:7880",
+                    "devkey",
+                    "devsecret",
+                    "LocalPreview",
+                )
+                .unwrap(),
+            );
+        }
+        let scene_id = scene_id_for(&project, &st.machine);
+        (State(Arc::new(st)), scene_id)
+    }
+
+    /// What the engine signs: the path under its secret, the scene in the metadata.
+    fn engine_signed(wallet: &dcl_auth::Wallet, secret: &str, scene_id: &str) -> HeaderMap {
+        let path = format!("/server-room/{secret}/get-server-scene-adapter");
+        let metadata = json!({
+            "realmName": "LocalPreview",
+            "sceneId": scene_id,
+            "intent": "dcl:explorer:comms-handshake",
+            "signer": "dcl:explorer",
+            "isGuest": true,
+            "realm": { "serverName": "LocalPreview" }
+        })
+        .to_string();
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8000"));
+        for (k, v) in crate::world::signed_headers_meta(wallet, "post", &path, &metadata).unwrap()
+        {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(&v).unwrap(),
+            );
+        }
+        h
+    }
+
+    fn secret_path(secret: &str) -> axum::extract::Path<String> {
+        axum::extract::Path(secret.to_string())
+    }
+
+    #[tokio::test]
+    async fn the_server_adapter_names_the_engine_authoritative_in_the_scene_room() {
+        let tmp = testkit::Tmp::new("server-adapter");
+        let (st, scene_id) = engine_state(&tmp, true);
+        let wallet = crate::random_test_wallet();
+        let resp = get_server_scene_adapter(
+            st,
+            secret_path("s3cret"),
+            engine_signed(&wallet, "s3cret", &scene_id),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let adapter = adapter_of(resp).await;
+        assert!(
+            adapter.starts_with("livekit:ws://127.0.0.1:7880?access_token="),
+            "{adapter}"
+        );
+        let claims = token_claims(&adapter);
+        assert_eq!(claims["sub"], "authoritative-server");
+        assert_eq!(
+            claims["video"]["room"],
+            format!("scene:LocalPreview:{scene_id}")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_server_adapter_is_refused_without_the_secret_the_scene_or_the_signature() {
+        let tmp = testkit::Tmp::new("server-adapter-refused");
+        let wallet = crate::random_test_wallet();
+        let refused = |resp: Response, status: StatusCode| async move {
+            assert_eq!(resp.status(), status);
+            let body = body_text(resp).await;
+            assert!(!body.contains("access_token"), "a token leaked: {body}");
+        };
+
+        let (st, scene_id) = engine_state(&tmp, true);
+        refused(
+            get_server_scene_adapter(
+                st.clone(),
+                secret_path("guess"),
+                engine_signed(&wallet, "guess", &scene_id),
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        refused(
+            get_server_scene_adapter(
+                st.clone(),
+                secret_path("s3cret"),
+                engine_signed(&wallet, "s3cret", "b64-another"),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        // signed for another path: the signature does not cover this request
+        let resp = get_server_scene_adapter(
+            st.clone(),
+            secret_path("s3cret"),
+            engine_signed(&wallet, "other", &scene_id),
+        )
+        .await;
+        assert!(resp.status().is_client_error(), "{}", resp.status());
+        assert!(!body_text(resp).await.contains("access_token"));
+
+        // a preview whose server is the node harness mints no such identity
+        let mut node = testkit::state(vec![]);
+        node.offline_comms = false;
+        node.server_secret = "s3cret".to_string();
+        refused(
+            get_server_scene_adapter(
+                State(Arc::new(node)),
+                secret_path("s3cret"),
+                engine_signed(&wallet, "s3cret", &scene_id),
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+
+        let (no_livekit, scene_id) = engine_state(&tmp, false);
+        refused(
+            get_server_scene_adapter(
+                no_livekit,
+                secret_path("s3cret"),
+                engine_signed(&wallet, "s3cret", &scene_id),
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn clients_stay_on_livekit_when_the_engine_serves_the_scene() {
+        let tmp = testkit::Tmp::new("server-adapter-voice");
+        let project = |flag: bool| Project {
+            root: tmp.0.clone(),
+            scene_json: json!({
+                "authoritativeMultiplayer": flag,
+                "scene": { "base": "0,0", "parcels": ["0,0"] }
+            }),
+        };
+        let with = |engine: bool| {
+            let mut st = testkit::state(vec![project(true)]);
+            st.offline_comms = false;
+            st.server_engine = engine.then(|| PathBuf::from("/opt/engine/headless"));
+            st.livekit = std::sync::OnceLock::from(
+                crate::livekit::Livekit::new(
+                    "ws://127.0.0.1:7880",
+                    "devkey",
+                    "devsecret",
+                    "LocalPreview",
+                )
+                .unwrap(),
+            );
+            st
+        };
+        assert!(with(true).voice().is_some(), "the engine is in the LiveKit room");
+        assert!(
+            with(false).voice().is_none(),
+            "the node harness is on the ws-room, so clients are sent there"
         );
     }
 

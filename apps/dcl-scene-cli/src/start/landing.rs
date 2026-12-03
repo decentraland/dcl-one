@@ -13,7 +13,7 @@ mod layout_card;
 use super::chrome::{Nav, document, esc, html};
 use super::deploy_page::{known_account, nav_badge};
 use super::{AppState, forwarded_host, forwarded_prefix, forwarded_proto};
-use crate::joinblock::{self, desktop_deep_link, mobile_deep_link, scene_title, web_join_url};
+use crate::joinblock::{self, desktop_deep_link, mobile_deep_link, scene_title};
 use crate::netinfo;
 use crate::scene::Project;
 use crate::scene::b64_content_hash;
@@ -273,7 +273,7 @@ fn launch_targets(
         joinblock::web_blocked(&player, realm)
             .as_deref()
             .unwrap_or("Opens the web explorer in this browser — no install"),
-        web_join_url(&player, realm, position),
+        joinblock::web_join_url_for(&player, realm, position, st.server_engine.is_some()),
         Carry::Nothing,
     ));
     let mut phone = Target::new(

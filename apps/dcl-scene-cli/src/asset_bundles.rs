@@ -188,6 +188,26 @@ pub(crate) fn kill_process_group(pgid: i32) {
     unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
+/// SIGTERM to one process, for a group leader that ends its helpers itself.
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "signals a process through libc")]
+pub(crate) fn terminate_process(pid: i32) {
+    if pid > 0 {
+        // SAFETY: kill(2) takes plain integers and reads no memory of ours.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+/// SIGKILL to what is left of a process group; a group that is gone is fine.
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "signals a process group through libc")]
+pub(crate) fn kill_process_group_now(pgid: i32) {
+    if pgid > 0 {
+        // SAFETY: kill(2) takes plain integers and reads no memory of ours.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    }
+}
+
 pub fn kill_sidecar_group() {
     #[cfg(unix)]
     kill_process_group(SIDECAR_PGID.swap(0, std::sync::atomic::Ordering::SeqCst));
