@@ -48,11 +48,7 @@ pub struct PrimaryUser {
     pub block_all: bool,
     pub block_run: bool,
     pub block_walk: bool,
-    pub block_jog: bool,
     pub block_jump: bool,
-    /// Blocks a jump in the air; a glide stays available unless `block_gliding` is set too.
-    pub block_double_jump: bool,
-    pub block_gliding: bool,
     pub block_emote: bool,
 }
 
@@ -67,10 +63,7 @@ impl Default for PrimaryUser {
             block_all: false,
             block_run: false,
             block_walk: false,
-            block_jog: false,
             block_jump: false,
-            block_double_jump: false,
-            block_gliding: false,
             block_emote: false,
         }
     }
@@ -124,10 +117,7 @@ pub struct PlayerModifiers {
     pub block_all: bool,
     pub block_run: bool,
     pub block_walk: bool,
-    pub block_jog: bool,
     pub block_jump: bool,
-    pub block_double_jump: bool,
-    pub block_gliding: bool,
     pub block_emote: bool,
     pub areas: Vec<ActiveAvatarArea>,
     /// The scenes whose areas hide the primary player's avatar, passport or nametag now.
@@ -153,10 +143,7 @@ impl PlayerModifiers {
             block_all: self.block_all || user.block_all,
             block_run: self.block_run || user.block_run,
             block_walk: self.block_walk || user.block_walk,
-            block_jog: self.block_jog || user.block_jog,
             block_jump: self.block_jump || user.block_jump,
-            block_double_jump: self.block_double_jump || user.block_double_jump,
-            block_gliding: self.block_gliding || user.block_gliding,
             block_emote: self.block_emote || user.block_emote,
         }
     }
@@ -3183,6 +3170,30 @@ mod tests {
         for bad in ["3", "3,", "a,", "a,5", ""] {
             assert!(IVec2Arg::from_str(bad).is_err(), "{bad}");
         }
+    }
+
+    /// the saved player settings hold the player's own speeds and blocks, not a scene's input
+    /// modifier
+    #[test]
+    fn the_saved_player_settings_keep_their_keys() {
+        let settings = serde_json::to_value(PrimaryUser::default()).unwrap();
+        let mut keys = settings.as_object().unwrap().keys().collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "block_all",
+                "block_emote",
+                "block_jump",
+                "block_run",
+                "block_walk",
+                "jog_speed",
+                "jump_height",
+                "run_jump_height",
+                "run_speed",
+                "walk_speed",
+            ]
+        );
     }
 
     /// the removed `cel_shading` field in a saved config must not stop it loading

@@ -377,11 +377,7 @@ pub(crate) fn update_avatar_modifier_area(
                     modifiers.block_all |= modifier.disable_all();
                     modifiers.block_run |= modifier.disable_all() || modifier.disable_run();
                     modifiers.block_walk |= modifier.disable_all() || modifier.disable_walk();
-                    modifiers.block_jog |= modifier.disable_all() || modifier.disable_jog();
                     modifiers.block_jump |= modifier.disable_all() || modifier.disable_jump();
-                    modifiers.block_double_jump |=
-                        modifier.disable_all() || modifier.disable_double_jump();
-                    modifiers.block_gliding |= modifier.disable_all() || modifier.disable_gliding();
                     modifiers.block_emote |= modifier.disable_all() || modifier.disable_emote();
                 }
             }
