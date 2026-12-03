@@ -3538,6 +3538,7 @@ dependencies = [
  "alloy-core",
  "anyhow",
  "async-compat",
+ "base64 0.22.1",
  "bevy",
  "bevy_kira_audio",
  "dcl_component",

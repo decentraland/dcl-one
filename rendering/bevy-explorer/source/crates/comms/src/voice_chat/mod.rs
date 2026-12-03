@@ -21,9 +21,10 @@ use bevy_console::ConsoleCommand;
 use common::structs::AudioSettings;
 use common::{
     rpc::RpcStreamSender,
+    scrub::credentials,
     sets::SceneSets,
     structs::{ClientWindowFocus, SystemAudio},
-    util::{redact_access_token, AsH160},
+    util::AsH160,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 #[cfg(not(target_arch = "wasm32"))]
@@ -643,7 +644,7 @@ fn drive_voice_chat(
 
     // the social service
     for VoiceEventReceived(event) in social_events.read() {
-        debug!(target: "comms::voice_chat", "social event {}", redact_access_token(&format!("{event:?}")));
+        debug!(target: "comms::voice_chat", "social event {}", credentials(&format!("{event:?}")));
         match event {
             VoiceEvent::Connected => inputs.0.push_back(Input::SocialConnected),
             VoiceEvent::Disconnected => inputs.0.push_back(Input::SocialDisconnected),
@@ -674,7 +675,7 @@ fn drive_voice_chat(
         let mut pending = std::mem::take(&mut voice.pending);
         pending.retain_mut(|p| match (p.0)() {
             Some(reply) => {
-                debug!(target: "comms::voice_chat", "reply {}", redact_access_token(&format!("{reply:?}")));
+                debug!(target: "comms::voice_chat", "reply {}", credentials(&format!("{reply:?}")));
                 inputs.0.push_back(Input::Reply(reply));
                 false
             }
@@ -796,7 +797,7 @@ fn drive_voice_chat(
     // the query cannot see a room spawned by an earlier effect of this drive
     let mut spawned: Option<Entity> = None;
     for effect in effects {
-        debug!(target: "comms::voice_chat", "effect {}", redact_access_token(&format!("{effect:?}")));
+        debug!(target: "comms::voice_chat", "effect {}", credentials(&format!("{effect:?}")));
         match effect {
             Effect::Rpc(rpc) => {
                 let (query, pending) = query(rpc);
@@ -818,7 +819,7 @@ fn drive_voice_chat(
                     commands.entity(entity).despawn();
                 }
                 let Some(("livekit", address)) = url.split_once(':') else {
-                    warn!(target: "comms::voice_chat", "unsupported voice adapter `{}`", redact_access_token(&url));
+                    warn!(target: "comms::voice_chat", "unsupported voice adapter `{}`", credentials(&url));
                     inputs.0.push_back(Input::RoomDisconnected {
                         terminal: true,
                         ending: CallEnding::Refused,
