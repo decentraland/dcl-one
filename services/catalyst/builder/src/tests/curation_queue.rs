@@ -73,7 +73,22 @@ fn iso(secs: i64) -> String {
 /// Hands the Polygon catalogue to the collections index, published at
 /// [`FOLD`].
 async fn index_owns(pool: &PgPool) {
-    crate::chain_index::catalogue::owning::own(pool, "matic", CHAIN, FOLD, 0).await;
+    index_owns_at(pool, CHAIN, 0).await;
+}
+
+/// [`index_owns`] by an index walking `chain`, published `age_secs` ago.
+async fn index_owns_at(pool: &PgPool, chain: i64, age_secs: i64) {
+    crate::chain_index::catalogue::owning::own(pool, "matic", chain, FOLD, age_secs).await;
+}
+
+/// A change to the collections index's cursor on `matic`.
+async fn cursor(pool: &PgPool, set: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.chain_cursor SET {set} WHERE indexer = 'collections' AND network = 'matic'"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// A collection of the shop's catalogue, as the index projects it.
@@ -119,7 +134,33 @@ async fn curation(
     approved: bool,
     curator: Option<&str>,
 ) -> String {
-    let tx_hash = format!("0x{:064x}", block * 100 + i64::from(log_index));
+    let id = event(pool, contract, block, log_index, approved).await;
+    if let Some(curator) = curator {
+        sqlx::query(
+            "INSERT INTO shop.collection_event_tx \
+               (network, block_number, log_index, tx_hash, tx_index, resolved, curator) \
+             VALUES ('matic', $1, $2, $3, 0, true, $4)",
+        )
+        .bind(block)
+        .bind(log_index)
+        .bind(tx_hash(block, log_index))
+        .bind(curator)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+/// A `SetApproved` of `contract` the walk read, without the transaction the
+/// gate resolves for it.
+async fn event(
+    pool: &PgPool,
+    contract: &str,
+    block: i64,
+    log_index: i32,
+    approved: bool,
+) -> String {
     sqlx::query(
         "INSERT INTO shop.collection_event \
            (network, block_number, log_index, block_time, kind, contract_address, flag) \
@@ -133,21 +174,29 @@ async fn curation(
     .execute(pool)
     .await
     .unwrap();
-    if let Some(curator) = curator {
-        sqlx::query(
-            "INSERT INTO shop.collection_event_tx \
-               (network, block_number, log_index, tx_hash, tx_index, resolved, curator) \
-             VALUES ('matic', $1, $2, $3, 0, true, $4)",
-        )
-        .bind(block)
-        .bind(log_index)
-        .bind(&tx_hash)
-        .bind(curator)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-    format!("{contract}-{tx_hash}-{log_index}")
+    format!("{contract}-{}-{log_index}", tx_hash(block, log_index))
+}
+
+/// The transaction row the gate wrote for an event, left unsettled by a
+/// repair still running: unresolved while the gate is still reading it, or
+/// resolved with a NULL curator before the strict rule.
+async fn gate_row(pool: &PgPool, block: i64, log_index: i32, resolved: bool) {
+    sqlx::query(
+        "INSERT INTO shop.collection_event_tx \
+           (network, block_number, log_index, tx_hash, tx_index, resolved, curator, strict) \
+         VALUES ('matic', $1, $2, $3, 0, $4, NULL, false)",
+    )
+    .bind(block)
+    .bind(log_index)
+    .bind(tx_hash(block, log_index))
+    .bind(resolved)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn tx_hash(block: i64, log_index: i32) -> String {
+    format!("0x{:064x}", block * 100 + i64::from(log_index))
 }
 
 fn block_time(block: i64) -> i64 {
@@ -320,6 +369,135 @@ async fn the_mirror_serving_the_catalogue_answers_no_queue() {
         Value::Null,
         "an index without a current publication lists no queue either"
     );
+}
+
+/// The collections gate settles an event only once it has proven what its
+/// transaction is, and the repair of pre-upgrade history runs collection by
+/// collection. A collection whose repair has not finished — a row the gate
+/// is still reading, or one resolved with no curator before the strict rule
+/// — reads unknown and keeps its row without a curation, never with the
+/// verdict of an event the repair has not proven.
+#[tokio::test]
+async fn a_collection_whose_repair_is_unfinished_is_listed_without_a_curation() {
+    let Some(n) = node().await else {
+        return;
+    };
+    let unresolved = under_review(&n.pool, 1_700_000_500).await;
+    curation(&n.pool, &unresolved, 10, 0, false, Some(CURATOR)).await;
+    event(&n.pool, &unresolved, 20, 0, true).await;
+    gate_row(&n.pool, 20, 0, false).await;
+
+    let unchecked = under_review(&n.pool, 1_700_000_400).await;
+    curation(&n.pool, &unchecked, 11, 0, false, Some(CURATOR)).await;
+    event(&n.pool, &unchecked, 21, 0, true).await;
+    gate_row(&n.pool, 21, 0, true).await;
+    index_owns(&n.pool).await;
+
+    let data = queue(&n).await;
+    let listed: Vec<(&str, &Value)> = data["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), &row["curation"]))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (unresolved.as_str(), &Value::Null),
+            (unchecked.as_str(), &Value::Null)
+        ],
+        "an unfinished repair costs the collection its curation, and never its row"
+    );
+}
+
+/// The queue says `[]` only where the index serves the catalogue and the
+/// backlog is empty: "nothing to curate" is not "this node cannot tell".
+#[tokio::test]
+async fn a_current_publication_with_no_backlog_answers_an_empty_queue() {
+    let Some(n) = node().await else {
+        return;
+    };
+    catalogue(&n.pool, &contract(), "matic", 1_700_000_600, true, true).await;
+    index_owns(&n.pool).await;
+
+    assert_eq!(queue(&n).await["collections"], json!([]));
+}
+
+/// The queue is read for what a page shows, so a publication of any age
+/// serves it: the shared readiness rule bounds a publication's age for a
+/// price or a write, never for this listing.
+#[tokio::test]
+async fn a_publication_past_the_freshness_window_still_lists_the_queue() {
+    let Some(n) = node().await else {
+        return;
+    };
+    let contract = under_review(&n.pool, 1_700_000_500).await;
+    index_owns_at(&n.pool, CHAIN, 7200).await;
+
+    assert_eq!(queue(&n).await["collections"][0]["id"], json!(contract));
+}
+
+/// An index that cannot describe the catalogue for the builder's chain
+/// lists no queue: one bound to another chain, one quarantined, and one
+/// recovering from a divergence each answer the committee alone.
+#[tokio::test]
+async fn an_index_that_cannot_describe_the_catalogue_answers_no_queue() {
+    let Some(n) = node().await else {
+        return;
+    };
+    under_review(&n.pool, 1_700_000_500).await;
+
+    index_owns_at(&n.pool, CHAIN + 1, 0).await;
+    assert_eq!(
+        queue(&n).await["collections"],
+        Value::Null,
+        "an index bound to another chain lists no queue"
+    );
+
+    index_owns(&n.pool).await;
+    for (why, set, clear) in [
+        (
+            "quarantined",
+            "quarantined_at = timezone('UTC', now()), quarantine_reason = 'a test'",
+            "quarantined_at = NULL, quarantine_reason = NULL",
+        ),
+        (
+            "recovering from a divergence",
+            "diverged_at = timezone('UTC', now())",
+            "diverged_at = NULL",
+        ),
+    ] {
+        cursor(&n.pool, set).await;
+        assert_eq!(
+            queue(&n).await["collections"],
+            Value::Null,
+            "an index {why} lists no queue"
+        );
+        cursor(&n.pool, clear).await;
+        assert_eq!(
+            queue(&n).await["collections"].as_array().map(Vec::len),
+            Some(1),
+            "and lists it again once it is not {why}"
+        );
+    }
+}
+
+/// A failed curations read answers the committee with `collections: null`,
+/// as a chain the index does not walk would: the route never turns a read
+/// it could not finish into an empty queue or a 500.
+#[tokio::test]
+async fn a_failed_curations_read_answers_no_queue() {
+    let Some(n) = node().await else {
+        return;
+    };
+    under_review(&n.pool, 1_700_000_500).await;
+    index_owns(&n.pool).await;
+    sqlx::query("ALTER TABLE shop.collection_event_tx RENAME TO collection_event_tx_gone")
+        .execute(&n.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(queue(&n).await["collections"], Value::Null);
 }
 
 /// The queue is newest first, ties broken by contract address, and stops
