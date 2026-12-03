@@ -55,9 +55,10 @@ pub struct ListenerScope {
     pub expires_at_ms: i64,
 }
 
-/// Parcels in `r`, which must be ordered and on the map.
+/// Parcels in `r`, which must be ordered; saturates for a rect far off the map.
 pub(crate) fn area(r: &ParcelRect) -> i64 {
-    (i64::from(r.max_x) - i64::from(r.min_x) + 1) * (i64::from(r.max_z) - i64::from(r.min_z) + 1)
+    (i64::from(r.max_x) - i64::from(r.min_x) + 1)
+        .saturating_mul(i64::from(r.max_z) - i64::from(r.min_z) + 1)
 }
 
 fn is_ordered(r: &ParcelRect) -> bool {
@@ -389,6 +390,10 @@ mod tests {
             "(2,1) and (3,1) are not granted"
         );
         assert!(!s.admits(&aoi(vec![rect(1, 1, 0, 0)])), "inverted");
+        assert!(
+            !s.admits(&aoi(vec![rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX)])),
+            "unvalidated and far off the map"
+        );
     }
 
     #[test]

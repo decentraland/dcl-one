@@ -441,6 +441,37 @@ async fn a_grant_may_cover_exactly_the_parcel_budget() {
     )));
 }
 
+/// An AoI both outside its grant and over the budget is the grant's refusal (20), which the
+/// engine renews on, not a field's (15), which it treats as final.
+#[tokio::test]
+async fn an_aoi_outside_the_grant_and_over_the_budget_is_refused_as_the_grant() {
+    let f = Fixture::new().await;
+    let mut srv = f.server();
+    srv.max_scene_listener_parcels = 8 + SCENE_LISTENER_REALM_BUDGET_COST;
+    let bytes = f.handshake(
+        aoi(REALM, vec![rect(0, 0, 9, 9)]),
+        Some(f.valid_grant().await),
+    );
+    let mut action = Action::Ignore;
+    let metrics = crate::pulse::metrics::render_recorded(|| {
+        action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
+    });
+    assert!(is_grant_rejection(&action), "{action:?}");
+    assert!(
+        metrics.contains("outcome=\"grant_out_of_scope\""),
+        "{metrics}"
+    );
+
+    // off the map altogether, where the rect's area cannot be trusted
+    let mut srv = f.server();
+    let bytes = f.handshake(
+        aoi(REALM, vec![rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX)]),
+        Some(f.valid_grant().await),
+    );
+    let action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
+    assert!(is_grant_rejection(&action), "{action:?}");
+}
+
 /// An irregular world scene of a few thousand parcels: a ring with notches, a staircase and
 /// scattered lots. Its grant and the handshake carrying it fit Pulse's message.
 #[tokio::test]

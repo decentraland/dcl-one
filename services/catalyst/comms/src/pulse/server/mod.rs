@@ -700,6 +700,12 @@ impl PulseServer {
                 }
             };
 
+        // before the AoI is priced: one outside the grant is the grant's refusal, not a field's
+        if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
+            crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
+            return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
+        }
+
         // a scoped listener never needs the whitelist's exemption: its AoI fits the grant
         let enforce_budget = scope.is_some() || self.enforces_listener_budget(peer, &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
@@ -711,11 +717,6 @@ impl PulseServer {
                 reason: DisconnectReason::InvalidHandshakeField,
             };
         };
-
-        if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
-            crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
-            return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
-        }
 
         if !self
             .ip_limiter
