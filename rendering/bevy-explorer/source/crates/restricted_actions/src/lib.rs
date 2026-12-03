@@ -6,6 +6,8 @@ mod home;
 mod hud_streams;
 mod item_purchase;
 mod map_pins;
+#[cfg(test)]
+mod player_move_tests;
 pub mod portables;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene_credits;
@@ -146,10 +148,18 @@ impl Plugin for RestrictedActionsPlugin {
     }
 }
 
+/// Horizontal travel, in metres, below which a timed move keeps the avatar's facing.
+const MIN_FACED_TRAVEL: f32 = 1e-3;
+
 /// The kind of active player move, each with its own completion and cancellation semantics.
 enum PlayerMoveKind {
     /// Physics-suppressed linear interpolation from `from` to `target` over `duration` seconds.
-    Interpolate { from: Vec3, duration: f32 },
+    /// The avatar faces its travel for the move and turns to `arrival_rotation` when it arrives.
+    Interpolate {
+        from: Vec3,
+        duration: f32,
+        arrival_rotation: Option<Quat>,
+    },
     /// Movement-scene-driven walk to `target`; the engine broadcasts the target each frame and
     /// waits for the movement scene to confirm completion via `AvatarMovement::walk_success`.
     Walk {
@@ -407,6 +417,14 @@ fn apply_player_move(
             camera_rotation,
             origin,
         } => {
+            // The facing the request asks for: applied at once by a teleport, on arrival by a
+            // timed move.
+            let requested_rotation = looking_at.map(|looking_at| {
+                Transform::IDENTITY
+                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
+                    .rotation
+            });
+
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);
                 let from = player_transform.translation;
@@ -414,11 +432,22 @@ fn apply_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .insert("player_move");
+                // A move with no horizontal travel has no direction to face.
+                let travel = (world_target - from) * Vec3::new(1.0, 0.0, 1.0);
+                if travel.length_squared() > MIN_FACED_TRAVEL * MIN_FACED_TRAVEL {
+                    player_transform.look_to(travel, Vec3::Y);
+                }
+                // `update_player_move` reports the move's own velocity from its first step.
+                dynamics.velocity = Vec3::ZERO;
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
                     response: response.unwrap(),
-                    kind: PlayerMoveKind::Interpolate { from, duration: d },
+                    kind: PlayerMoveKind::Interpolate {
+                        from,
+                        duration: d,
+                        arrival_rotation: requested_rotation,
+                    },
                 });
             } else {
                 player_transform.translation = world_target;
@@ -431,21 +460,18 @@ fn apply_player_move(
                 if let Some(r) = response {
                     r.send(true);
                 }
-            }
 
-            if let Some(looking_at) = looking_at {
-                let rotation = Transform::IDENTITY
-                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
-                    .rotation;
-                dynamics.velocity =
-                    rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                player_transform.rotation = rotation;
-                // Hold this imposed facing against the scene-driven orientation pipeline:
-                // ignore any AvatarMovement initiated up to now, giving the controller
-                // scene time to read the new transform and echo the facing back. Without
-                // this, the next apply_movement re-applies the scene's stale orientation
-                // and the avatar snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
+                if let Some(rotation) = requested_rotation {
+                    dynamics.velocity =
+                        rotation * player_transform.rotation.inverse() * dynamics.velocity;
+                    player_transform.rotation = rotation;
+                    // Hold this imposed facing against the scene-driven orientation pipeline:
+                    // ignore any AvatarMovement initiated up to now, giving the controller
+                    // scene time to read the new transform and echo the facing back. Without
+                    // this, the next apply_movement re-applies the scene's stale orientation
+                    // and the avatar snaps back (e.g. a keeper placed facing the kicker).
+                    movement_control.accept_movement_after = now;
+                }
             }
 
             if let Some(camera_rotation) = camera_rotation {
@@ -508,6 +534,7 @@ pub fn update_player_move(
         (
             Entity,
             &mut Transform,
+            &mut AvatarDynamicState,
             &mut ActivePlayerMove,
             Ref<ActivePlayerComponent<AvatarMovement>>,
         ),
@@ -517,7 +544,8 @@ pub fn update_player_move(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
+    let Ok((entity, mut transform, mut dynamics, mut active, movement)) = player.single_mut()
+    else {
         movement_info.0.walk_target = None;
         movement_info.0.walk_threshold = None;
         return;
@@ -526,7 +554,11 @@ pub fn update_player_move(
     active.elapsed += time.delta_secs();
 
     match &active.kind {
-        PlayerMoveKind::Interpolate { from, duration } => {
+        PlayerMoveKind::Interpolate {
+            from,
+            duration,
+            arrival_rotation,
+        } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
             // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
             if active.elapsed > time.delta_secs() && movement.is_changed() {
@@ -552,7 +584,18 @@ pub fn update_player_move(
                     .suppress_avatar_physics
                     .remove("player_move");
                 movement_control.deliberate_penetration = true;
+                if let Some(rotation) = arrival_rotation {
+                    transform.rotation = *rotation;
+                }
+                // Hold the facing the move leaves against the controller's ticks sent before
+                // now, as a teleport's facing is held: one of them may predate the move.
+                movement_control.accept_movement_after = time.elapsed_secs_f64();
                 commands.entity(entity).remove::<ActivePlayerMove>();
+            } else {
+                // The suppression leaves the avatar's velocity to this move: its horizontal
+                // travel, which animates the avatar and is what other clients are sent. A
+                // rise is no jump, so it adds nothing.
+                dynamics.velocity = (active.target - *from) * Vec3::new(1.0, 0.0, 1.0) / *duration;
             }
         }
 

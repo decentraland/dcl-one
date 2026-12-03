@@ -1484,6 +1484,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **A timed `movePlayerTo` is the engine's move, animation included (#3353).** With a
+  `duration` the engine carries the avatar along a straight line at a constant speed
+  (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
+  move and turns to `avatarTarget` on arrival; a cancelled move never turns to it, and a move
+  straight up or down keeps the facing it had. While the move holds `suppress_avatar_physics`
+  the controller scene's velocity, orientation and animation are all ignored: the move writes
+  the avatar's horizontal velocity, and the avatar animates from it (walk up to 2.6 m/s, run
+  above), which is also the velocity other clients are sent. Kept differences from
+  unity-explorer, which eases the position with a smoothstep, holds the avatar grounded and
+  picks walk, jog or run from each frame's speed: the speed here is constant, the engine's two
+  clips play instead of the movement scene's table, and a move that lifts the avatar above the
+  landed height plays the fall pose.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is

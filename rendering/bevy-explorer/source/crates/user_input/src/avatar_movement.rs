@@ -168,11 +168,16 @@ fn update_priority_scene(
 // Resolves the active scene's `MovementAnimation.src` against the scene content map
 // (path -> content hash) and writes a ready-to-play request onto the primary player's
 // `SceneDrivenAnim` component for the avatar animation system to consume.
+//
+// While the engine holds the avatar's physics suppressed it moves the avatar itself, so the
+// scene's animation describes a movement that is not applied: none is requested, and the avatar
+// animates from its velocity.
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
     scenes: Query<&RendererSceneContext>,
     portables: Res<PortableScenes>,
+    movement_control: Res<EngineMovementControl>,
     ipfas: IpfsAssetServer,
     mut logged_failures: Local<HashSet<String>>,
 ) {
@@ -180,6 +185,9 @@ fn update_scene_driven_animation(
         return;
     };
     let request = (|| {
+        if !movement_control.suppress_avatar_physics.is_empty() {
+            return None;
+        }
         let anim = active.component.animation.as_ref()?;
         let scene_ent = active.scene();
         if scene_ent == Entity::PLACEHOLDER {
@@ -670,7 +678,10 @@ pub(crate) fn apply_movement(
     let suppress = movement_suppressed(&movement_control, movement);
 
     if suppress || requested == Vec3::ZERO {
-        dynamic_state.velocity = Vec3::ZERO;
+        // Whoever holds the physics suppression moves the avatar and reports its velocity.
+        if movement_control.suppress_avatar_physics.is_empty() {
+            dynamic_state.velocity = Vec3::ZERO;
+        }
         (dynamic_state.ground_height, *ground) =
             find_ground(&mut scenes, transform.translation, moves_with_ground);
         start_jump_on_take_off(&mut dynamic_state, rose, time_res.elapsed_secs_f64());
@@ -1320,6 +1331,165 @@ mod tests {
                 jog: 7.0,
                 run: 20.0
             }
+        );
+    }
+
+    fn velocity_of(app: &App, player: Entity) -> Vec3 {
+        app.world()
+            .get::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity
+    }
+
+    fn hold_physics(app: &mut App, held: bool) {
+        let mut control = app.world_mut().resource_mut::<EngineMovementControl>();
+        if held {
+            control.suppress_avatar_physics.insert("test");
+        } else {
+            control.suppress_avatar_physics.remove("test");
+        }
+    }
+
+    #[test]
+    fn a_held_physics_suppression_leaves_the_velocity_to_its_holder() {
+        let start = Vec3::new(8.0, 0.0, -8.0);
+        let moved_at = Vec3::new(3.0, 0.0, 0.0);
+        let (mut app, player) = movement_app(start);
+        app.update();
+        hold_physics(&mut app, true);
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = moved_at;
+
+        // the scene's own velocity is applied to neither the position nor the reported velocity
+        let end = run_for(&mut app, player, Vec3::new(0.0, 0.0, 5.0), 3);
+        assert_eq!(end, start);
+        assert_eq!(velocity_of(&app, player), moved_at);
+
+        // nor does a scene that asks for no movement clear it
+        run_for(&mut app, player, Vec3::ZERO, 1);
+        assert_eq!(velocity_of(&app, player), moved_at);
+
+        // once released, the step reports its own again
+        hold_physics(&mut app, false);
+        run_for(&mut app, player, Vec3::ZERO, 1);
+        assert_eq!(velocity_of(&app, player), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_tick_from_before_an_imposed_facing_stops_the_avatar() {
+        let start = Vec3::new(8.0, 0.0, -8.0);
+        let (mut app, player) = movement_app(start);
+        app.update();
+        run_for(&mut app, player, Vec3::new(2.0, 0.0, 0.0), 2);
+        assert_ne!(velocity_of(&app, player), Vec3::ZERO);
+
+        // the scene's tick was sent at 0: one sent no later than this is stale
+        app.world_mut()
+            .resource_mut::<EngineMovementControl>()
+            .accept_movement_after = 0.0;
+        let held = app.world().get::<Transform>(player).unwrap().translation;
+        let end = run_for(&mut app, player, Vec3::new(2.0, 0.0, 0.0), 1);
+        assert_eq!(end, held);
+        assert_eq!(velocity_of(&app, player), Vec3::ZERO);
+    }
+
+    /// `update_scene_driven_animation` for a player whose controller scene asks for `Walk.glb`,
+    /// which the scene's content holds.
+    fn scene_animation_app() -> (App, Entity) {
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        use ipfs::{ContentMap, IpfsIo, IpfsResource};
+
+        let mut app = App::new();
+        let ipfs = IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        );
+        ipfs.add_collection(
+            "scene".to_owned(),
+            ContentMap::from_content([("Walk.glb".to_owned(), "bafywalk".to_owned())]),
+            None,
+            None,
+        );
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .insert_resource(IpfsResource {
+                inner: std::sync::Arc::new(ipfs),
+            })
+            .init_resource::<PortableScenes>()
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, update_scene_driven_animation);
+
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            dcl_types::SceneId(scene),
+            "scene".to_owned(),
+            String::new(),
+            true,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            default(),
+            Vec::new(),
+            default(),
+            Vec::new(),
+            scene,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+
+        let mut movement = ActivePlayerComponent::<AvatarMovement>::from_config(&default());
+        movement.scene = scene;
+        movement.component.animation = Some(MovementAnimation {
+            src: "Walk.glb".to_owned(),
+            r#loop: true,
+            speed: 1.0,
+            ..default()
+        });
+        let player = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), movement))
+            .id();
+        (app, player)
+    }
+
+    fn requested_animation(app: &App, player: Entity) -> Option<String> {
+        app.world()
+            .get::<SceneDrivenAnim>(player)
+            .unwrap()
+            .active
+            .as_ref()
+            .map(|request| request.src.clone())
+    }
+
+    #[test]
+    fn a_held_physics_suppression_requests_no_scene_animation() {
+        let (mut app, player) = scene_animation_app();
+        app.update();
+        assert_eq!(
+            requested_animation(&app, player).as_deref(),
+            Some("Walk.glb")
+        );
+
+        hold_physics(&mut app, true);
+        app.update();
+        assert_eq!(requested_animation(&app, player), None);
+
+        hold_physics(&mut app, false);
+        app.update();
+        assert_eq!(
+            requested_animation(&app, player).as_deref(),
+            Some("Walk.glb")
         );
     }
 }
