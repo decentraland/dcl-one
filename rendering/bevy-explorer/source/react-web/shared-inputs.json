@@ -1172,6 +1172,10 @@
           "kind": "regular"
         },
         {
+          "name": "priceBand.ts",
+          "kind": "regular"
+        },
+        {
           "name": "queryCache.ts",
           "kind": "regular"
         }
@@ -19281,11 +19285,11 @@
     },
     {
       "path": "library/ui/components/ItemLabel/ItemLabel.module.css",
-      "sha256": "30ae7b2cff97302047627d648d9e87c2eacb3dc60203d17e581b8d07f93afe0e"
+      "sha256": "317e245bcb92bc131a6631427c037cf3382b0148de6cca7f7d86a3deed6a137c"
     },
     {
       "path": "library/ui/components/ItemLabel/ItemLabel.tsx",
-      "sha256": "bc56975158afd878f1e418112f00edb858de5e543cac1a37e2000b779c8c8567"
+      "sha256": "a6dd83f0b5987eb83777b6c85239014e452137750ab4c9bc72a98744271ab785"
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.module.css",

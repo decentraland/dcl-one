@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon } from "@dcl/one-ui";
+import { Button, EmptyState, ItemLabel, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -36,6 +36,7 @@ import { indexUnavailable } from "@shop/discovery/freshness";
 import { useSaleActive } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useSeo } from "../discovery/catalogue-document";
 import { t } from "@shop/discovery/intl";
+import { creditsPriceBand, manaPriceBand } from "@shop/discovery/priceBand";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { categoryHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { categoryIcon, genderIcon } from "../discovery/lib/itemIcons";
@@ -667,6 +668,10 @@ export default function ItemDetail() {
         chainId: current.chainId,
       }
     : null;
+  const priceBand = !forSale ? null : listingPrice?.credits != null
+    ? creditsPriceBand(listingPrice.credits)
+    : manaPriceBand(listingPrice?.mana);
+  const priceBandCurrency = listingPrice?.credits != null ? "credits" : "MANA";
   const showCompareAt = saleActive && !!eligibility?.allowed.includes("credits") && current.compareAtCredits != null;
   // Signed in, an item Credits can pay for is bought over the page, as upstream's, in every host today (the Explorer's
   // native shop included, as upstream's web view). A MANA-only resale keeps the payment choice on the page, and so would
@@ -773,6 +778,11 @@ export default function ItemDetail() {
                 {favItemId ? <FavoriteButton contractAddress={contractAddress} itemId={favItemId} name={current.name} placement="title" /> : null}
               </div>
               <div className="shop-detail__chips">
+                {priceBand ? (
+                  <ItemLabel variant="price" data-testid="detail-price-band" title={`Price range in ${priceBandCurrency}`}>
+                    {priceBand}
+                  </ItemLabel>
+                ) : null}
                 <Tooltip anchor={rarityAnchor} label={rarityTip(rarity)} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
                   {rarityHref(rarity) ? (
                     <Link ref={setRarityAnchor} className="shop-detail__chip" data-variant="rarity" to={rarityHref(rarity)!} style={{ "--chip-bg": rarityCardPalette(rarity).label } as CSSProperties} data-testid="detail-rarity-link">

@@ -43,6 +43,20 @@
     background: var(--dcl-transparencies-black-40);
   }
 
+  .root[data-variant='price'] {
+    height: 30px;
+    padding: var(--dcl-space-4) var(--dcl-space-8) var(--dcl-space-4) 6px;
+    border-radius: var(--dcl-radius-sm);
+    background: var(--dcl-transparencies-black-20);
+    color: var(--dcl-neutrals-snow);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: normal;
+    letter-spacing: 0;
+    text-transform: uppercase;
+  }
+
   @media (forced-colors: active) {
     .root {
       border: 1px solid CanvasText;

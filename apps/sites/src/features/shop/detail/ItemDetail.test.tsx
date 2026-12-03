@@ -78,6 +78,17 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
 }
 
 describe("the item route (a collection item, sold by its creator)", () => {
+  it.each([["9000000000000000000", "cheaper"], ["10000000000000000000", "normal"], ["101000000000000000000", "expensive"]])("shows the MANA price band for %s wei", async (manaWei, label) => {
+    itemPage({ overrides: { "/v3/catalog/unified": { data: [{ ...catalogFixtures.PRIMARY_WEARABLE, priceCredits: 0, manaWei }], total: 1 } } });
+    expect(await screen.findByTestId("detail-price-band")).toHaveTextContent(label);
+  });
+
+  it("classifies a credit-only item using its credit price", async () => {
+    itemPage();
+    await screen.findByRole("heading", { level: 1, name: "Nacho Hat" });
+    expect(await screen.findByTestId("detail-price-band")).toHaveTextContent("normal");
+  });
+
   it("loading: the preview and the info column hold skeletons", async () => {
     itemPage({ scenario: "loading" });
     await act(async () => {});
@@ -514,6 +525,7 @@ describe("the token route (one existing copy)", () => {
   it("web3 resale: MANA is the only choice", async () => {
     tokenPage({ session: "web3", offers: { kind: "resale" } });
     expect(await screen.findByTestId("cta-buy")).toHaveTextContent("Buy with MANA");
+    expect(await screen.findByTestId("detail-price-band")).toHaveTextContent("cheaper");
     expect(screen.queryByTestId("pay-credits")).toBeNull();
   });
 
