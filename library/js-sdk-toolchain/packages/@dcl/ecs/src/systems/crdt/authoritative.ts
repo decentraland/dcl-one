@@ -25,6 +25,7 @@
 // through its transports as they are by then, sends it the tick's messages. The core wrote
 // them, and they are not here to hand on.
 import { Entity, EntityState, MAX_U16 } from '../../engine/entity'
+import type { ComponentDefinition } from '../../engine'
 import type { PreEngine } from '../../engine/types'
 import { componentNumberFromName } from '../../components/component-number'
 import { ReadWriteByteBuffer } from '../../serialization/ByteBuffer'
@@ -35,6 +36,7 @@ import { PutComponentOperation } from '../../serialization/crdt/putComponent'
 import { AuthoritativePutComponentOperation } from '../../serialization/crdt/authoritativePutComponent'
 import { CrdtMessageType, CrdtMessageHeader, CrdtMessage } from '../../serialization/crdt/types'
 import type { OnChangeFunction } from './index'
+import { listedComponents } from './listed'
 import { BuiltWith, NativeCore, NativeReceiving, ReceiveMessage, Transport } from './types'
 
 /**
@@ -275,6 +277,9 @@ export function authoritativeCrdtSceneSystem(
     return shared
   }
 
+  // what is kept of the engine's components from tick to tick
+  const { components, changed, remaining, offered, coreWrites, tellPending, quiet } = listedComponents(engine)
+
   // What the core wrote comes back only for a component with onChange callbacks waiting.
   function reportWrittenByCore(written: number[]) {
     if (!onProcessEntityComponentChange) return
@@ -316,9 +321,14 @@ export function authoritativeCrdtSceneSystem(
     // the components the core writes first, as they come first in a bundle (`sendMessages`)
     if (core.hold) holdCoreChanges(core)
 
-    for (const component of engine.componentsIter()) {
-      if (component.__useNativeCore?.(core)) continue
-      for (const message of component.getCrdtUpdates()) {
+    let list = components()
+    let reached: Set<ComponentDefinition<unknown>> | undefined
+    for (let at = 0; at < list.length; at++) {
+      const entry = list[at]
+      if (entry.written ?? offered(entry, core)) continue
+      const component = entry.component
+      const updates = component.getCrdtUpdates()
+      for (const message of updates) {
         if (transport.filter(message as any)) {
           if (message.type === CrdtMessageType.PUT_COMPONENT) {
             PutComponentOperation.write(message.entityId, message.timestamp, message.componentId, message.data, buffer)
@@ -335,6 +345,10 @@ export function authoritativeCrdtSceneSystem(
               : undefined
           onProcessEntityComponentChange(message.entityId, message.type, component, rawValue)
         }
+      }
+      if (!quiet(entry, updates) && changed()) {
+        list = remaining(list, at, (reached ??= new Set()))
+        at = -1
       }
     }
 
@@ -363,9 +377,21 @@ export function authoritativeCrdtSceneSystem(
     const crdtMessages = getMessages(broadcastMessages)
     const buffer = new ReadWriteByteBuffer()
 
+    // whether the core writes its own components one by one as they are gone through here
+    const holds = shared !== undefined && core?.hold !== undefined
+    let list = components()
+    let reached: Set<ComponentDefinition<unknown>> | undefined
+    let told = core ? tellPending(core, holds) : 0
     // Generate CRDT messages from component updates
-    for (const component of engine.componentsIter()) {
-      for (const message of component.getCrdtUpdates(shared)) {
+    for (let at = 0; at < list.length; at++) {
+      const entry = list[at]
+      // One the core writes that has nothing to tell has no changes to yield and nothing for
+      // the core to write.
+      if (told !== 0 && entry.told !== told && (entry.written ?? coreWrites(entry))) continue
+      const component = entry.component
+      const updates = component.getCrdtUpdates(shared)
+      let ran = !quiet(entry, updates)
+      for (const message of updates) {
         const offset = buffer.currentWriteOffset()
         // Only create messages if there's a transport that will handle it
         if (transports.some((t) => t.filter(message))) {
@@ -395,8 +421,16 @@ export function authoritativeCrdtSceneSystem(
       // `onChange` callback is then called between the same two components as without a core,
       // and what the scene changes while another transport's send is waited for is the next
       // tick's.
-      if (shared && core?.hold && component.__useNativeCore?.(core)) {
-        reportWrittenByCore(core.hold(false, component.componentId))
+      if (holds && (entry.written ?? offered(entry, core!))) {
+        reportWrittenByCore(core!.hold!(false, entry.id))
+        ran = true
+      }
+      if (ran) {
+        if (changed()) {
+          list = remaining(list, at, (reached ??= new Set()))
+          at = -1
+        }
+        if (told !== 0) told = tellPending(core!, false)
       }
     }
 
