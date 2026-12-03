@@ -30,13 +30,14 @@ than once. Check here before correcting something surprising.
   a glb whose copy went early with its own preload. The renderer asks for a mesh's pipelines
   only while a view draws it, so this moves the prop's pipeline compile from its first play to
   the preload. Hiding the copy instead (`Visibility::Hidden`) or culling it would skip the
-  compile. It is hidden only until it is set up, and shown only if every vertex it draws stays
-  within `PROP_WARMUP_REACH` of the origin along each axis (a box, not a radius), checked once
-  per glb: the glb comes from a scene, which must not be able to show it. The hover glow's
-  pipeline still compiles on the prop's first hover: the copy must not get `Highlight`, whose
-  glow is drawn in screen space and would show at the origin. A scene texture camera that shows
-  avatars on a layer other than 0 also compiles its pipelines on the prop's first play, since
-  the copy draws on layer 0 only.
+  compile. It is hidden only until it is set up, and shown only if every vertex of its meshes,
+  those of the parts the prop hides too, stays within `PROP_WARMUP_REACH` of the origin along
+  each axis (a box, not a radius), checked on each copy: the glb comes from a scene, which must
+  not be able to show it, and that scene's `GltfContainer` of the glb shares its meshes and can
+  change them in place. The hover glow's pipeline still compiles on the prop's first hover: the
+  copy must not get `Highlight`, whose glow is drawn in screen space and would show at the
+  origin. A scene texture camera that shows avatars on a layer other than 0 also compiles its
+  pipelines on the prop's first play, since the copy draws on layer 0 only.
 - **bevy 0.16 ignores `Changed<MeshTag>`** in GPU mesh extraction. A tag that changes on its own
   stays stale in the mesh uniform. After writing the tag, call `set_changed` on the `Mesh3d`
   so the entity re-extracts. The particle system does this every frame.

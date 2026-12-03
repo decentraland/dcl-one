@@ -13,10 +13,11 @@
 //!
 //! The copy sits at the world origin, outside any scene, and draws in every view, so the scene
 //! that ships the glb must not be able to make it visible. Its meshes are uploaded and it is
-//! shown only once every vertex it draws is known to stay within `PROP_WARMUP_REACH` of the
-//! origin along each axis, checked once per glb; a glb whose copy would reach further, or whose
-//! vertices cannot be followed, is not drawn at all, and its meshes reach the GPU only if its
-//! prop is played.
+//! shown only once every vertex of its meshes, those of the parts the prop hides too, is known
+//! to stay within `PROP_WARMUP_REACH` of the origin along each axis, checked on each copy: the
+//! scene's `GltfContainer` of the same glb shares its meshes and can change them in place. A glb
+//! whose copy would reach further, or whose vertices cannot be followed, is not drawn at all,
+//! and its meshes reach the GPU only if its prop is played.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -63,17 +64,16 @@ impl Plugin for PropWarmupPlugin {
     }
 }
 
-/// What the warm-up has found out about each glb, so that a later preload of it, such as the one
-/// of a replaced `AssetLoad`, neither checks nor draws it again for nothing. A glb loaded again is
-/// another asset.
+/// What the warm-up has settled about each glb, so that a later preload of it, such as the one of
+/// a replaced `AssetLoad`, does not draw it again for nothing. A glb found within reach is not
+/// settled: a copy that goes early with its preload leaves it to the next preload, whose copy is
+/// checked again, since the scene's `GltfContainer` of the glb may have changed its meshes since.
+/// A glb loaded again is another asset.
 #[derive(Resource, Default)]
 struct PropVerdicts(HashMap<AssetId<Gltf>, PropVerdict>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PropVerdict {
-    /// Every vertex its copy draws stays within reach. A copy that goes early with its preload
-    /// leaves the glb to the next preload, whose copy is drawn without a second check.
-    WithinReach,
     /// Its copy would reach further, or its vertices cannot be followed: it is never drawn.
     OutOfReach,
     /// A copy has been drawn to the end of its warm-up: its pipelines are cached.
@@ -167,11 +167,14 @@ fn spawn_prop_warmups(
     }
 }
 
-/// Check that every mesh the copy draws stays within reach, once per glb, and drop the copy
-/// otherwise, before any of them is uploaded. Then make them drawable the way the played prop's
-/// are: uploaded, and drawn by every view (camera, prepass, shadow cascades) wherever they are,
-/// except the parts the prop hides and the meshes under them. The glb's lights go: they would
-/// light the world around the origin while the copy is drawn.
+/// Check that every mesh of the copy stays within reach, and drop the copy otherwise, before any
+/// of them is uploaded. The meshes under the parts the prop hides are checked too, though they
+/// are not drawn: the scene's `GltfContainer` of the glb shares them, and where a node draws a
+/// mesh unskinned it strips the mesh's joint attributes in place, for every node that draws it.
+/// Then make the drawn meshes drawable the way the played prop's are: uploaded, and drawn by
+/// every view (camera, prepass, shadow cascades) wherever they are. The parts the prop hides are
+/// hidden. The glb's lights go: they would light the world around the origin while the copy is
+/// drawn.
 fn set_up_prop_warmup(
     trigger: Trigger<SceneInstanceReady>,
     mut commands: Commands,
@@ -199,44 +202,41 @@ fn set_up_prop_warmup(
         .take_while(|entity| *entity != root)
         .any(|entity| names.get(entity).is_ok_and(hidden_prop_part))
     };
-    let mut drawn = Vec::new();
+    let mut copy_meshes = Vec::new();
     for entity in scene_spawner.iter_instance_entities(warmup.instance) {
         if lights.contains(entity) {
             commands.entity(entity).try_despawn();
-        } else if names.get(entity).is_ok_and(hidden_prop_part) {
+            continue;
+        }
+        if names.get(entity).is_ok_and(hidden_prop_part) {
             commands.entity(entity).try_insert(Visibility::Hidden);
-        } else if let Ok((mesh, skin)) = entity_meshes.get(entity) {
-            if !under_hidden_part(entity) {
-                drawn.push((entity, mesh.id(), skin));
-            }
+        }
+        if let Ok((mesh, skin)) = entity_meshes.get(entity) {
+            copy_meshes.push((entity, mesh.id(), skin));
         }
     }
-    let verdict = *verdicts.0.entry(warmup.gltf).or_insert_with(|| {
-        let globals = global_transforms(root, &transforms, &children);
-        let within_reach = drawn.iter().all(|(entity, mesh, skin)| {
-            meshes.get(*mesh).is_some_and(|mesh| {
-                drawn_within_reach(
-                    mesh,
-                    globals.get(entity),
-                    *skin,
-                    &globals,
-                    &inverse_bindposes,
-                )
-            })
-        });
-        if within_reach {
-            PropVerdict::WithinReach
-        } else {
-            PropVerdict::OutOfReach
-        }
+    let globals = global_transforms(root, &transforms, &children);
+    let within_reach = copy_meshes.iter().all(|(entity, mesh, skin)| {
+        meshes.get(*mesh).is_some_and(|mesh| {
+            drawn_within_reach(
+                mesh,
+                globals.get(entity),
+                *skin,
+                &globals,
+                &inverse_bindposes,
+            )
+        })
     });
-    if verdict == PropVerdict::OutOfReach {
+    if !within_reach {
+        verdicts.0.insert(warmup.gltf, PropVerdict::OutOfReach);
         commands.entity(root).try_despawn();
         return;
     }
-    for (entity, mesh, _) in drawn {
-        upload_cpu_mesh(&mut meshes, mesh);
-        commands.entity(entity).try_insert(NoFrustumCulling);
+    for (entity, mesh, _) in copy_meshes {
+        if !under_hidden_part(entity) {
+            upload_cpu_mesh(&mut meshes, mesh);
+            commands.entity(entity).try_insert(NoFrustumCulling);
+        }
     }
     commands.entity(root).try_insert(Visibility::Inherited);
     warmup.frames_left = Some(PROP_WARMUP_FRAMES);
@@ -426,6 +426,8 @@ mod tests {
         morph_targets: bool,
         /// the mesh of the base the prop hides
         base_triangle: [[f32; 3]; 3],
+        /// the base draws the prop's mesh, unskinned, instead of its own
+        base_draws_prop_mesh: bool,
     }
 
     impl Default for TestProp {
@@ -438,6 +440,7 @@ mod tests {
                 joint_weights: [1.0, 0.0, 0.0, 0.0],
                 joints_without_skin: false,
                 morph_targets: false,
+                base_draws_prop_mesh: false,
             }
         }
     }
@@ -508,7 +511,12 @@ mod tests {
                 ChildOf(armature),
             ))
             .id();
-        scene.spawn((Name::new("Body"), Mesh3d(base_mesh.clone()), ChildOf(base)));
+        let body_mesh = if prop.base_draws_prop_mesh {
+            prop_mesh.clone()
+        } else {
+            base_mesh.clone()
+        };
+        scene.spawn((Name::new("Body"), Mesh3d(body_mesh), ChildOf(base)));
         scene.spawn((DirectionalLight::default(), ChildOf(armature)));
         let scene = app
             .world_mut()
@@ -968,18 +976,31 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_part_past_the_reach_leaves_its_prop_drawn() {
+    fn a_hidden_part_past_the_reach_keeps_its_prop_from_being_drawn() {
         let mut app = app();
+        // its meshes are checked as the drawn ones are: one of them may be a drawn part's too
         let prop = TestProp {
             base_triangle: UNIT_TRIANGLE.map(|vertex| vertex.map(|axis| axis * 1e7)),
             ..default()
         };
         let (_, prop_mesh, base_mesh) = preloaded_prop(&mut app, "Glide_Avatar", prop);
-        app.update();
-        app.update();
-        assert_eq!(drawn_props(&mut app), 1);
-        assert!(uploaded(&app, &prop_mesh));
+        assert_never_drawn(&mut app, &prop_mesh);
         assert!(!uploaded(&app, &base_mesh));
+    }
+
+    #[test]
+    fn a_skinned_prop_whose_mesh_a_hidden_part_draws_unskinned_is_never_drawn() {
+        let mut app = app();
+        // the scene's `GltfContainer` of the same glb strips the joint attributes of a mesh a
+        // node draws unskinned, in place, while the copy draws it skinned
+        let prop = TestProp {
+            triangle: UNIT_TRIANGLE,
+            inverse_bindpose: Some(Mat4::IDENTITY),
+            base_draws_prop_mesh: true,
+            ..default()
+        };
+        let (_, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
     }
 
     #[derive(Resource, Default)]
@@ -1011,28 +1032,31 @@ mod tests {
         assert!(app.world().get::<PropWarmupSpawned>(second).is_some());
     }
 
-    #[test]
-    fn a_glb_whose_copy_goes_early_is_drawn_again_without_a_second_check() {
-        let mut app = app();
-        let (first, prop_mesh, _) = preloaded_emote(&mut app, "Glide_Avatar");
+    /// Draws a glb's copy, then replaces its `AssetLoad` by one with the same glb before the copy
+    /// has counted down, after `change` has had its way with the glb's meshes. Returns the new
+    /// preload.
+    fn preload_again_as_the_copy_is_drawn(
+        app: &mut App,
+        change: impl FnOnce(&mut Assets<Mesh>, &Handle<Mesh>),
+    ) -> Entity {
+        let (first, prop_mesh, _) = preloaded_emote(app, "Glide_Avatar");
         app.update();
         app.update();
-        assert_eq!(drawn_props(&mut app), 1);
+        assert_eq!(drawn_props(app), 1);
 
-        // nothing changes a glb's vertices once loaded; here they move past the reach, which a
-        // second check would see
-        let far = UNIT_TRIANGLE
-            .map(|vertex| vertex.map(|axis| axis * 1e7))
-            .to_vec();
-        app.world_mut()
-            .resource_mut::<Assets<Mesh>>()
-            .get_mut(&prop_mesh)
-            .unwrap()
-            .insert_attribute(Mesh::ATTRIBUTE_POSITION, far);
-
-        // an `AssetLoad` replaced by one with the same glb before the copy has counted down
-        let second = preload_again(&mut app, first);
+        change(
+            &mut app.world_mut().resource_mut::<Assets<Mesh>>(),
+            &prop_mesh,
+        );
+        let second = preload_again(app, first);
         app.world_mut().despawn(first);
+        second
+    }
+
+    #[test]
+    fn a_glb_whose_copy_goes_early_is_drawn_again() {
+        let mut app = app();
+        let second = preload_again_as_the_copy_is_drawn(&mut app, |_, _| {});
         app.update();
         app.update();
         app.update();
@@ -1040,6 +1064,28 @@ mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].1, second);
         assert_eq!(drawn_props(&mut app), 1);
+    }
+
+    #[test]
+    fn a_glb_whose_vertices_moved_past_the_reach_is_not_drawn_again() {
+        let mut app = app();
+        // as the scene's `GltfContainer` of the same glb edits a mesh in place
+        let second = preload_again_as_the_copy_is_drawn(&mut app, |meshes, prop_mesh| {
+            let far = UNIT_TRIANGLE
+                .map(|vertex| vertex.map(|axis| axis * 1e7))
+                .to_vec();
+            meshes
+                .get_mut(prop_mesh)
+                .unwrap()
+                .insert_attribute(Mesh::ATTRIBUTE_POSITION, far);
+        });
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(drawn_props(&mut app), 0);
+        }
+        assert!(warmups(&mut app).is_empty());
+        assert_eq!(props(&mut app), 0);
+        assert!(app.world().get::<PropWarmupSpawned>(second).is_some());
     }
 
     thread_local! {
