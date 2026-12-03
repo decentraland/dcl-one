@@ -556,11 +556,11 @@ The project uses a specific release strategy to ensure electron-updater works co
 
 A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths (`creator-hub-desktop.yml`, `change_path`):
 
-- a commit whose message starts with `major` or `breaking` raises the major version (`0.61.0` → `1.0.0`);
-- one that starts with `minor` or `feat` raises the minor version;
+- a commit whose subject or body starts with `major` or `breaking` (lowercase) raises the major version (`0.61.0` → `1.0.0`);
+- one whose subject or body starts with `minor` or `feat` raises the minor version;
 - anything else raises the patch version.
 
-The conventional `feat!:` form does not raise the major version. To release a new major version, merge a pull request whose squash title starts with `major:`, then start the release run.
+The conventional forms don't raise the major version: `feat!:` matches the minor pattern, and a `BREAKING CHANGE:` footer is not at the start of the body. To release a new major version, merge a pull request whose squash title starts with `major:`, then start the release run. The run publishes the installers as a pre-release; installed apps update to it only after `creator-hub-promote.yml` makes it Latest.
 
 ### Asset Distribution
 
