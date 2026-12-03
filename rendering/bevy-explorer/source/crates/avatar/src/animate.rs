@@ -2853,6 +2853,7 @@ mod scene_emote_input_tests {
                     hot_reload: None,
                     hash: Some(HUD.to_owned()),
                     failed: false,
+                    flagged: false,
                 }],
             });
             let mut harness = Self {
