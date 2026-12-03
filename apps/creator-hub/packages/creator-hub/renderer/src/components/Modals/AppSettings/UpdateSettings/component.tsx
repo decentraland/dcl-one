@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import Button from '@ui/atoms/Button';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
-import { InfoOutlinedIcon as InfoOutlined } from '@ui/atoms/icons-material';
+import Button from '/@/atoms/Button';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
+import { InfoOutlinedIcon as InfoOutlined } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';
 import { useDispatch, useSelector } from '#store';
 import { checkForUpdates, downloadUpdate, installUpdate } from '/@/modules/store/settings/slice';

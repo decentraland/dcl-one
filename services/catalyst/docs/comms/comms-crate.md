@@ -120,7 +120,12 @@ the repository structure checks. Comms links no Explore code: it reads Explore's
 ## Deployment generation ownership
 
 The root `pulse_generation` module owns one existing `jobs::Leases` PostgreSQL
-session lease per deployment audience. On that exact held session it allocates from
+session lease per deployment audience. The lease is taken in `JOB_LEASE_NAMESPACE`
+(default `catalyst`), which `catalyst pulse` reads from its environment with
+`JOB_LEASE_KEEPALIVE_MS` and `JOB_LEASE_POLL_MS`. Two Pulse processes exclude
+each other only under the same namespace: changing it stops every Pulse process
+of the deployment before one starts under the new value, and the epoch row alone
+orders two that overlap. On that exact held session it allocates from
 `social.archipelago_v4_connection_epoch` and commits a fresh UUID/epoch binding in
 `social.pulse_authority_generation` before starting Pulse. The row contains only
 `deployment_audience`, `epoch`, `source_incarnation` and a naive UTC `updated_at`;
@@ -704,6 +709,7 @@ as `authoritative-server`):
 - The runtime is upstream bevy-explorer `headless --orchestrated`, unpatched and keyless, one engine per world. The one engine change left, as an upstream PR: report a room joined only once LiveKit confirms it.
 - Presence, world capacity and the room-empty rule exclude `authoritative-server`.
 - Pulse scene listeners must chain to the authoritative address, scoped to their parcels. Pulse admits a listener handshake only from `AUTHORITATIVE_SERVER_ADDRESS` and any `PULSE_SCENE_LISTENER_WALLETS` (`catalyst secrets init` copies the address into Pulse's file), and refuses every listener with neither; the parcel scope is not yet enforced. Verify this requirement through the private acceptance review.
+- For an authenticated authoritative host or a trusted source IP, Pulse waives the parcel budget on handshakes and updates with an encoded area of interest up to 4096 bytes. Additional listener wallets use the configured parcel budget.
 
 ## Acceptance evidence
 
