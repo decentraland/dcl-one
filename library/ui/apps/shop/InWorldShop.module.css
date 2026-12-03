@@ -48,6 +48,14 @@
   background: var(--black-40);
   pointer-events: auto;
 }
+/* In the lobby's modal (BackpackModal): the page stacks on its own, so the modal's Close draws and takes the
+   pointer over the header, which leaves room for it (42px, 20px in). */
+.inModal {
+  isolation: isolate;
+}
+.inModal .head {
+  padding-right: 82px;
+}
 .title {
   margin: 0;
   font-size: var(--type-36);
