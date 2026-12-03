@@ -8,8 +8,8 @@
   initial-value: 0;
 }
 
-/* Figma: Tabs bar / Tabs. The pill variant follows decentraland.org's events tabs (ExperiencesTabs);
-   where the reference and Figma differ, the reference wins and the comment names both values. */
+/* The default underline follows the horizontal tab on Figma's Tabs page. The compact variant uses
+   the profile strip's spacing. The pill variant follows decentraland.org's events tabs (ExperiencesTabs). */
 @layer dcl.components {
   .root {
     display: inline-flex;
@@ -48,8 +48,9 @@
   .underline {
     composes: text6c6162656c2f6d642d63617073 from '../../foundations/typography/text-styles.module.css';
     --tab-bar: var(--dcl-primary-primary);
+    --tab-inline-padding: var(--dcl-space-4);
     height: 64px;
-    padding: 0;
+    padding: 0 var(--tab-inline-padding);
     /* The bar grows from and shrinks to the centre like the Explorer HUD's underline. A background stays inside
        the tab, where a transformed bar would overshoot the edges of a scrolling TabsBar. */
     background: linear-gradient(var(--tab-bar), var(--tab-bar)) center bottom /
@@ -77,20 +78,21 @@
 
   .underline.mobile {
     height: 35px;
-    padding: var(--dcl-space-8) var(--dcl-space-0) var(--dcl-space-12);
+    padding: var(--dcl-space-8) var(--tab-inline-padding) var(--dcl-space-12);
     font-size: var(--dcl-font-size-label-xs-caps);
   }
 
   @media (max-width: 767.98px) {
     .underline:not(.desktop) {
       height: 35px;
-      padding: var(--dcl-space-8) var(--dcl-space-0) var(--dcl-space-12);
+      padding: var(--dcl-space-8) var(--tab-inline-padding) var(--dcl-space-12);
       font-size: var(--dcl-font-size-label-xs-caps);
     }
   }
 
   .compact {
     composes: underline;
+    --tab-inline-padding: var(--dcl-space-0);
   }
 
   @media (min-width: 1024px) {

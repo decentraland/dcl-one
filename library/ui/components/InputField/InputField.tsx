@@ -34,6 +34,8 @@ export type InputFieldProps = Omit<
   error?: string
   counter?: string
   suffix?: string
+  /** Fixed text before the editable value, such as a currency prefix. */
+  prefixText?: string
   leadingIcon?: ReactNode
   trailingIcon?: ReactNode
   allowPasswordReveal?: boolean
@@ -52,6 +54,7 @@ export function InputField({
   error,
   counter,
   suffix,
+  prefixText,
   leadingIcon,
   trailingIcon,
   allowPasswordReveal = false,
@@ -106,9 +109,10 @@ export function InputField({
   delete sanitized.dangerouslySetInnerHTML
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
+  const prefixId = prefixText?.trim() ? `${inputId}-prefix` : undefined
   const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
   const ids =
-    [describedBy, descriptionId, errorId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
+    [describedBy, descriptionId, errorId, prefixId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
     undefined
   return (
     <FieldChrome
@@ -132,6 +136,11 @@ export function InputField({
           {hasRenderableContent(leadingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
               {leadingIcon}
+            </span>
+          ) : null}
+          {prefixId ? (
+            <span id={prefixId} className={styles.prefix}>
+              {prefixText}
             </span>
           ) : null}
           <input

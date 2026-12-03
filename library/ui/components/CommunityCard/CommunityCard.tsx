@@ -74,8 +74,13 @@ export function CommunityCard({
       <div className={styles.container} role="progressbar" aria-label={loadingLabel} aria-busy="true">
         <div className={`${styles.card} ${styles.loading}`}>
           <Skeleton className={styles.skeletonCover} />
-          <Skeleton className={styles.skeletonName} />
-          <Skeleton className={styles.skeletonLine} />
+          <div className={styles.body}>
+            <div className={styles.header}>
+              <Skeleton className={styles.skeletonName} />
+              <Skeleton className={styles.skeletonLine} />
+            </div>
+            <Skeleton className={styles.skeletonCTA} />
+          </div>
         </div>
       </div>
     )
@@ -90,24 +95,30 @@ export function CommunityCard({
           <CardImage className={styles.cover} src={image} alt="" priority={priority} />
         </div>
         <div className={styles.body}>
-          <Heading className={styles.name}>
-            {href ? (
-              <Link className={styles.link} href={href} onClick={onOpen}>
-                {name}
-              </Link>
-            ) : (
-              name
-            )}
-          </Heading>
-          {ownerName ? <p className={styles.owner}>{ownerName}</p> : null}
-          <p className={styles.meta}>
-            <span className={styles.privacy}>
-              <PrivacyIcon size={12} aria-hidden="true" />
-              {privacy === 'private' ? labels.private : labels.public}
-            </span>
-            {membersLabel ? <span className={styles.members}>{membersLabel}</span> : null}
-          </p>
-          {about ? <p className={styles.description}>{about}</p> : null}
+          <div className={styles.header}>
+            <Heading className={styles.name}>
+              {href ? (
+                <Link className={styles.link} href={href} onClick={onOpen}>
+                  {name}
+                </Link>
+              ) : (
+                name
+              )}
+            </Heading>
+            {ownerName ? <p className={styles.owner}>{ownerName}</p> : null}
+            <p className={styles.meta}>
+              <span className={styles.privacy}>
+                <PrivacyIcon size={14} aria-hidden="true" />
+                {privacy === 'private' ? labels.private : labels.public}
+              </span>
+              {membersLabel ? <span className={styles.members}>{membersLabel}</span> : null}
+            </p>
+          </div>
+          {about ? (
+            <div className={styles.description}>
+              <p className={styles.descriptionText}>{about}</p>
+            </div>
+          ) : null}
           <span className={styles.cta} aria-hidden="true">
             {labels.view}
           </span>

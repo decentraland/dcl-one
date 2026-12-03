@@ -1,6 +1,5 @@
-/* Figma: Communities / CommunityCard (View, Hover, Loading). The card is 280px wide in Figma and fills its
-   grid cell here, so the cover's two heights are cqw of that width (260 / 280 and 206 / 280); a cqw
-   length has no token. */
+/* Figma's community-card is 280px wide. The cover scales with its grid cell using the 200px
+   resting, 155px revealed and 231px loading heights at the design width. */
 @layer dcl.reset, dcl.foundations, dcl.components;
 
 @layer dcl.components {
@@ -9,14 +8,13 @@
     width: 100%;
   }
 
-  /* The reveal swaps room between the cover and the description (54 of the 280px card in Figma), so the
-     card's own box keeps its height at rest, on hover and on focus, and its row does not move. */
+  /* The cover gives the description the same space it gives up, so the grid row stays put. */
   .card {
-    --reveal: 19.286cqw;
+    --reveal: 16.071cqw;
+    --cta-height: 40px;
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--dcl-space-12);
     box-sizing: border-box;
     width: 100%;
     overflow: hidden;
@@ -34,7 +32,7 @@
   .media {
     position: relative;
     flex: none;
-    height: 92.857cqw;
+    height: 71.429cqw;
     overflow: hidden;
     border-radius: var(--dcl-radius-lg);
     transition: height 200ms;
@@ -48,14 +46,19 @@
   .body {
     display: flex;
     flex-direction: column;
-    gap: var(--dcl-space-4);
     box-sizing: border-box;
     min-width: 0;
-    padding: 0 var(--dcl-space-16) var(--dcl-space-16);
+    padding: var(--dcl-space-12) var(--dcl-space-16) var(--dcl-space-16);
+  }
+
+  .header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
   }
 
   .name {
-    composes: text626f64792f6d642d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    composes: text68656164696e672f34 from '../../foundations/typography/text-styles.module.css';
     margin: 0;
     overflow: hidden;
     white-space: nowrap;
@@ -76,8 +79,9 @@
   }
 
   .owner {
-    composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     margin: 0;
+    line-height: 20px;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -89,7 +93,7 @@
     display: flex;
     align-items: center;
     gap: var(--dcl-space-8);
-    min-height: 20px; /* Figma's 20px row; no token */
+    min-height: 22px;
     margin: 0;
     color: var(--dcl-transparencies-white-60);
   }
@@ -107,40 +111,44 @@
 
   /* Revealed by keyboard focus, and by hover on a device that hovers from 768px. */
   .description {
-    composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
-    display: -webkit-box;
     flex: none;
     height: 0;
-    margin: 0;
     overflow: hidden;
     opacity: 0;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
     transition:
       height 200ms,
       opacity 200ms;
   }
 
-  /* Figma's CardCTA "View": 38px, a 10px corner (the nearest radius token is 12px), white at 10%. */
+  /* Keep the reveal space for the cover swap and clip the text at a line boundary. */
+  .descriptionText {
+    composes: text626f64792f7873 from '../../foundations/typography/text-styles.module.css';
+    display: -webkit-box;
+    max-block-size: 2lh;
+    max-block-size: round(down, var(--reveal), 1lh);
+    margin: 0;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
   .cta {
-    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    composes: text627574746f6e2f6d64 from '../../foundations/typography/text-styles.module.css';
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 38px; /* Figma's 38px CTA; no token */
-    margin-top: var(--dcl-space-8);
+    height: var(--cta-height);
+    margin-top: var(--dcl-space-12);
     border-radius: var(--dcl-radius-md);
     background: var(--dcl-transparencies-white-10);
     text-transform: uppercase;
     transition: background 200ms;
   }
 
-  /* Figma "Hover": the cover drops from 260 to 206 of the 280px card and the description takes the room;
-     without a description the cover stays. Keyboard focus does the same on any device, so a keyboard on a
-     hover-less tablet still reveals the description; pointer hover only where it exists and from 768px. */
+  /* Pointer hover follows desktop settings. A keyboard can reveal the description at any width. */
   .card:has(.description):has(:focus-visible) .media {
-    height: calc(92.857cqw - var(--reveal));
+    height: calc(71.429cqw - var(--reveal));
   }
 
   .card:has(:focus-visible) .description {
@@ -154,7 +162,7 @@
 
   @media (hover: hover) and (min-width: 768px) {
     .card:has(.description):hover .media {
-      height: calc(92.857cqw - var(--reveal));
+      height: calc(71.429cqw - var(--reveal));
     }
 
     .card:hover .description {
@@ -176,33 +184,43 @@
     }
   }
 
-  /* Figma "Loading": the cover and two text bars (22px and 16px tall, no token) on a 20% black card. */
   .loading {
-    gap: var(--dcl-space-12);
-    padding-bottom: var(--dcl-space-16);
     background: var(--dcl-transparencies-black-20);
+  }
+
+  .loading .body {
+    gap: var(--dcl-space-12);
+  }
+
+  .loading .header {
+    gap: var(--dcl-space-8);
   }
 
   .skeletonCover {
     display: block;
     width: 100%;
-    height: 92.857cqw;
+    height: 82.5cqw;
     border-radius: var(--dcl-radius-lg);
   }
 
   .skeletonName {
     display: block;
-    width: 71%;
-    height: 22px;
-    margin-left: var(--dcl-space-16);
+    width: min(200px, 100%);
+    height: 20px;
     border-radius: var(--dcl-radius-full);
   }
 
   .skeletonLine {
     display: block;
-    width: 50%;
-    height: 16px;
-    margin-left: var(--dcl-space-16);
+    width: min(140px, 100%);
+    height: 14px;
     border-radius: var(--dcl-radius-full);
+  }
+
+  .skeletonCTA {
+    display: block;
+    width: 100%;
+    height: var(--cta-height);
+    border-radius: var(--dcl-radius-md);
   }
 }

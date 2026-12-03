@@ -9714,10 +9714,6 @@
       "path": "library/ui/components/CloseButton",
       "entries": [
         {
-          "name": "CloseButton.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "CloseButton.module.css",
           "kind": "regular"
         },
@@ -9868,6 +9864,10 @@
       "path": "library/ui/components/CountBadge",
       "entries": [
         {
+          "name": "CountBadge.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "CountBadge.module.css",
           "kind": "regular"
         },
@@ -9914,10 +9914,6 @@
     {
       "path": "library/ui/components/Dropdown",
       "entries": [
-        {
-          "name": "Dropdown.figma.ts",
-          "kind": "regular"
-        },
         {
           "name": "Dropdown.module.css",
           "kind": "regular"
@@ -9985,6 +9981,10 @@
     {
       "path": "library/ui/components/EventCard",
       "entries": [
+        {
+          "name": "EventCard.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "EventCard.module.css",
           "kind": "regular"
@@ -10145,6 +10145,10 @@
           "kind": "regular"
         },
         {
+          "name": "ItemLabel.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "ItemLabel.module.css",
           "kind": "regular"
         },
@@ -10225,10 +10229,6 @@
       "path": "library/ui/components/Modal",
       "entries": [
         {
-          "name": "MessageModal.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "Modal.module.css",
           "kind": "regular"
         },
@@ -10242,22 +10242,6 @@
         },
         {
           "name": "ModalIllustration.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalImg.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalImgConnection.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalPlusCheckbox.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModalSingleCTA.figma.ts",
           "kind": "regular"
         }
       ]
@@ -10284,10 +10268,6 @@
       "entries": [
         {
           "name": "NavBar.composition.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "NavBar.figma.ts",
           "kind": "regular"
         },
         {
@@ -10345,10 +10325,6 @@
       "path": "library/ui/components/NavMenuItem",
       "entries": [
         {
-          "name": "NavMenuItem.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "NavMenuItem.module.css",
           "kind": "regular"
         },
@@ -10365,10 +10341,6 @@
     {
       "path": "library/ui/components/NavMenuTab",
       "entries": [
-        {
-          "name": "NavMenuTab.figma.ts",
-          "kind": "regular"
-        },
         {
           "name": "NavMenuTab.module.css",
           "kind": "regular"
@@ -10387,10 +10359,6 @@
       "path": "library/ui/components/NavNotificationsButton",
       "entries": [
         {
-          "name": "NavNotificationsButton.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "NavNotificationsButton.module.css",
           "kind": "regular"
         },
@@ -10407,10 +10375,6 @@
     {
       "path": "library/ui/components/NavProfileButton",
       "entries": [
-        {
-          "name": "NavProfileButton.figma.ts",
-          "kind": "regular"
-        },
         {
           "name": "NavProfileButton.module.css",
           "kind": "regular"
@@ -10479,6 +10443,10 @@
     {
       "path": "library/ui/components/PaginationDots",
       "entries": [
+        {
+          "name": "PaginationDots.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "PaginationDots.module.css",
           "kind": "regular"
@@ -10655,10 +10623,6 @@
     {
       "path": "library/ui/components/SearchBar",
       "entries": [
-        {
-          "name": "SearchBar.figma.ts",
-          "kind": "regular"
-        },
         {
           "name": "SearchBar.module.css",
           "kind": "regular"
@@ -10854,10 +10818,6 @@
           "kind": "regular"
         },
         {
-          "name": "TabsBar.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "TabsBar.module.css",
           "kind": "regular"
         },
@@ -10887,26 +10847,6 @@
           "kind": "regular"
         },
         {
-          "name": "CommunityType.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "Location.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "ModeratonType.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "Realm.figma.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "Status.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "Tag.module.css",
           "kind": "regular"
         },
@@ -10923,10 +10863,6 @@
     {
       "path": "library/ui/components/TitleBar",
       "entries": [
-        {
-          "name": "TitleBar.figma.ts",
-          "kind": "regular"
-        },
         {
           "name": "TitleBar.module.css",
           "kind": "regular"
@@ -19005,15 +18941,15 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3db772b93549da16b62a8724667199b2c5f11b9ad138ffe834040a1a15b58633"
+      "sha256": "8cfd4157120a92242b9fdb5fba0e3ce442fa105f442ffe451c6cb4d639d6e74d"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
-      "sha256": "5923039a68df472549277bd90b7d08117ae09ee3f4f904dd07e74776f020c77b"
+      "sha256": "2d5cb4aa9a69c0ac0c240493635df124ccf39664999723a0423b7116fa7e6242"
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "ab0e75a03ff5552d97cc7af2b3661ee118c76137adf2ba50f30a3f63ae767b51"
+      "sha256": "26d08667c4ff3964ff74dcd8de8914a7357feff1b5454fa119b852ca64728d5c"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -19069,11 +19005,11 @@
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
-      "sha256": "a41548a1fdd7450b6ffce9a96af804fb61d4771825b61afaf002a8299ab2f8a5"
+      "sha256": "b731b310cef7834c05e567817e0120182d406adb25a87f68359ed453088c495d"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.tsx",
-      "sha256": "c3e49d320f8c45649bd5bc647f2948fe329348b7c86500eb79857f865c1f7233"
+      "sha256": "1ee58413e1f8b90278a6f4ae9fce622ce8e21689b324ed101c858fdd167df05a"
     },
     {
       "path": "library/ui/components/CodeInput/CodeInput.module.css",
@@ -19097,11 +19033,11 @@
     },
     {
       "path": "library/ui/components/CommunityCard/CommunityCard.module.css",
-      "sha256": "b0708d055279c62bd8192473130f472ead1dd26ceec5074845e35508df9da3e4"
+      "sha256": "7479aaebb7bdf3a77e86efcc1c16de32f851465f629a869c58d3fa9384519e53"
     },
     {
       "path": "library/ui/components/CommunityCard/CommunityCard.tsx",
-      "sha256": "b58523579d32eba7daed767855110bccd36586a3f117f8b7f8492b188f9ed716"
+      "sha256": "072db87ad71bd6f34457e4499cdde786206590206417abc7fbbe3af53e096303"
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
@@ -19225,7 +19161,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "97ec599068c542ef6832154808ba27bfb2333c4d74d0e10339dca652b9dbf895"
+      "sha256": "910bc6267ffa1aed35272be7179cc8025ac5ff52cbbc2c8b1c034b1b05d7dd35"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -19233,7 +19169,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.tsx",
-      "sha256": "61e533df312571c11bb7d88b07dbfd1b32aa8e19e35468800b02eab1737f529b"
+      "sha256": "b80adba0d40b5c108b8b5aa99e7fbf700b56b29b4f4155135de2976e17e26741"
     },
     {
       "path": "library/ui/components/InputField/InputFieldWebControls.tsx",
@@ -19417,11 +19353,11 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
-      "sha256": "730c6bb8d1faac901970832a97b57713d7aa7c2785b3e86e053a391a88fa7589"
+      "sha256": "7148389d7529e434a626788556113403855aeba7b031f75ca17e2bfb4e2b406a"
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.tsx",
-      "sha256": "d0ea014c88badf37e643f2f642a60c3141faf21bd244f362a6376364bf1260b6"
+      "sha256": "83c7ca0b2138cc3cf46ef4a40786d0cd12f7ae797bbd1669179657f1151764e4"
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.module.css",
@@ -19429,7 +19365,7 @@
     },
     {
       "path": "library/ui/components/ProfilePic/ProfilePic.tsx",
-      "sha256": "a877d08a759bd1bc14fd3a758748818e2c27b0e562208e4ee2c238c0f101ff3a"
+      "sha256": "5ab6076a9d733baa6f5ddeefbde26912d1ac0a5944e043888f7fb222edb17e83"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
@@ -19529,7 +19465,7 @@
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
-      "sha256": "6fb9be7197c39bfd0c62b33a9c84e476cff00de68f5ad794e2f47e5acbc468a2"
+      "sha256": "7745b7825468bf38571b22777034f386ef1f4855cf8f1f93a0b3cf40ae5365ec"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css.d.ts",
