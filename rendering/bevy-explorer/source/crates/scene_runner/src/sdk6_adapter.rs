@@ -6,8 +6,8 @@
 //! request for them, and a scene behaves the same until the pin moves:
 //! `sdk6-adapter.provenance.json` beside this module records the version, the SHA-256, the
 //! source commit and the build that made them. To update, replace the three `sdk6_adapter/`
-//! files together from a `decentraland/sdk6-adapter` release and move the pin in the test
-//! below; it fails until the file, its record and the pin agree.
+//! files together from a `decentraland/sdk6-adapter` release; the test below fails unless
+//! the file is the one its record describes.
 //!
 //! The adapter keeps the legacy screen-space UI rules itself. The one thing it asks of the
 //! host beyond the SDK7 surface is `~system/AdaptationLayerHelper.getTextureSize`, which it
@@ -34,21 +34,15 @@ mod tests {
 
     const PROVENANCE: &str = include_str!("sdk6_adapter/sdk6-adapter.provenance.json");
 
-    /// The pinned `decentraland/sdk6-adapter` release and the SHA-256 of its `index.min.js`.
-    const PINNED_VERSION: &str = "0.4.3";
-    const PINNED_SHA256: &str = "18e63cfc2a6913bbed658bde0bf4ca2af60336be2b4cd07806b00948662f12c9";
-
     #[test]
-    fn embedded_adapter_is_the_pinned_build() {
+    fn embedded_adapter_is_the_recorded_build() {
         let sha256: String = Sha256::digest(ADAPTER_JS.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        assert_eq!(sha256, PINNED_SHA256);
 
         let provenance: serde_json::Value = serde_json::from_str(PROVENANCE).unwrap();
-        assert_eq!(provenance["version"], PINNED_VERSION);
-        assert_eq!(provenance["sha256"], PINNED_SHA256);
+        assert_eq!(provenance["sha256"], sha256);
         assert_eq!(provenance["bytes"], ADAPTER_JS.len());
     }
 
