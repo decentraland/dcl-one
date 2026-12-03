@@ -1,4 +1,4 @@
-.PHONY: check develop windoctor windoctor-install figma-key-guard owners bevy-web bevy-headless bevy-avatar-render catalyst-build catalyst-test sites-install sites-build
+.PHONY: check develop windoctor windoctor-install windoctor-uninstall figma-key-guard owners bevy-web bevy-headless bevy-avatar-render catalyst-build catalyst-test sites-install sites-build
 
 NODE_CRATES = --workspace --exclude dcl-scene-cli --exclude dcl-scene-authoring --exclude dcl-scene-build --exclude dcl-preview-tunnel --exclude dcl-preview-tunnel-protocol --features catalyst/test-support
 
@@ -39,6 +39,16 @@ endif
 windoctor-install:
 ifeq ($(OS),Windows_NT)
 	$(WINDOCTOR) install $(if $(filter command line,$(origin YES)),$(if $(filter 1 yes y true,$(YES)),--yes)) $(if $(filter command line,$(origin DEPS)),$(DEPS))
+else
+	@echo "windoctor is for Windows; on Linux and macOS use nix develop (docs/development.md)" >&2; exit 2
+endif
+
+# Undoes what windoctor-install did for the named tools, DEPS="a b" or DEPS=all: runs the uninstall
+# command of each tool it installed and removes the user PATH entries and variables it set, after
+# one confirmation (YES=1 skips it). Without DEPS it lists what windoctor installed or changed.
+windoctor-uninstall:
+ifeq ($(OS),Windows_NT)
+	$(WINDOCTOR) uninstall $(if $(filter command line,$(origin YES)),$(if $(filter 1 yes y true,$(YES)),--yes)) $(if $(filter command line,$(origin DEPS)),$(DEPS))
 else
 	@echo "windoctor is for Windows; on Linux and macOS use nix develop (docs/development.md)" >&2; exit 2
 endif

@@ -66,7 +66,8 @@ and pnpm, at the versions in [`tooling/versions.toml`](tooling/versions.toml). O
 macOS, `nix develop` provides them ([development](docs/development.md); the flake's versions are
 not yet compared with the manifest, and its Node is 26); on Windows, `make windoctor`
 checks each area's tools against the manifest (`AREAS=sites` checks one area and the core tools)
-and `make windoctor-install DEPS=<name>` installs one.
+and `make windoctor-install DEPS=<name>` installs one (`make windoctor-uninstall DEPS=<name>`
+undoes what it installed or changed).
 Images build with Nix (`nix build .#image-apis`, `.#image-sites`, `.#image-gateway`; see
 [images](infra/containers/README.md)).
 

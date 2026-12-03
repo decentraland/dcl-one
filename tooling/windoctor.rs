@@ -66,12 +66,25 @@ mod doctor {
             selection: Vec<String>,
         },
         /// Install the named tools. Each install prints its exact command and runs it only after
-        /// you answer yes.
+        /// you answer yes. A tool found where its installer puts it, but not on PATH, or not
+        /// named by the variable the build reads, is set up without asking: its directory goes on
+        /// your user PATH, or the variable is set for your user.
         Install {
-            /// Tool names, or `all` for every missing or broken one. None lists the names and
-            /// installs nothing.
+            /// Tool names, or `all` for every missing, broken or unconfigured one. None lists the
+            /// names and installs nothing.
             tools: Vec<String>,
             /// Run each printed command without asking.
+            #[arg(long)]
+            yes: bool,
+        },
+        /// Undo what `install` did for the named tools: run the uninstall command of each tool it
+        /// installed, and remove the user PATH entries and variables it set. Lists everything
+        /// first and asks once.
+        Uninstall {
+            /// Tool names, or `all`. None lists what windoctor installed or changed and removes
+            /// nothing.
+            tools: Vec<String>,
+            /// Remove without asking.
             #[arg(long)]
             yes: bool,
         },
@@ -88,12 +101,20 @@ Make targets (Git Bash):
   make windoctor-install DEPS=all       install every missing or broken tool
   make windoctor-install DEPS=a YES=1   install without asking (install --yes)
   make windoctor-install                list the tool names, install nothing
+  make windoctor-uninstall DEPS=a       undo what install did for a (DEPS=all: everything)
+  make windoctor-uninstall              list what windoctor installed or changed
 
 Status:
   installed     present at the required version
   missing       not found
   broken        present but at another version, or its version probe fails
-  unconfigured  present, but an environment variable it needs is not set; install skips it
+  unconfigured  present, but not on PATH or not named by a variable the build reads; install
+                sets PATH or the variable when it shows how, else follow the hint
+
+windoctor first takes the PATH entries and variables Windows saved after this terminal started,
+so a tool installed from another terminal is found; open a new terminal before building.
+What install installs or changes is recorded in %LOCALAPPDATA%\\dcl-one\\windoctor-changes.txt,
+which uninstall reads.
 
 Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an install failed,
 2 usage or manifest error.";
@@ -110,9 +131,11 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         let root_path = repository_root_path()
             .context("cannot find the repository root; run it from inside the checkout")?;
         let manifest = HostDependenciesManifest::load(&root_path)?;
+        let refreshed = refresh_environment(&manifest);
         match cli.command {
-            Subcommand::Check { selection } => check(&root_path, &manifest, &selection),
+            Subcommand::Check { selection } => check(&root_path, &manifest, &selection, &refreshed),
             Subcommand::Install { tools, yes } => install(&root_path, &manifest, &tools, yes),
+            Subcommand::Uninstall { tools, yes } => uninstall(&manifest, &tools, yes),
         }
     }
 
@@ -169,6 +192,12 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         /// `env-dir`: the directory under `env` that must be on PATH; it holds the probe's
         /// program.
         bin_dir: Option<String>,
+        /// Where the tool's installers put the probe's program, searched when PATH does not
+        /// give the required version: `%NAME%` is an environment variable, `*` any name.
+        #[serde(default)]
+        dirs: Vec<String>,
+        /// The Windows command that removes what `install` installed, with its placeholders.
+        uninstall: Option<String>,
     }
 
     /// The manifest's `match`.
@@ -257,9 +286,34 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         Absent,
         /// Present, but its probe failed or it lacks a required part.
         Unusable(String),
-        /// Present, but an environment variable the build reads does not point at it.
-        Unconfigured(String),
+        /// Present, but PATH or an environment variable the build reads does not point at it;
+        /// `fix` is the change that would, when windoctor knows it.
+        Unconfigured {
+            reason: String,
+            fix: Option<Fix>,
+        },
         Version(String),
+    }
+
+    fn unconfigured(reason: String) -> ProbeResult {
+        ProbeResult::Unconfigured { reason, fix: None }
+    }
+
+    /// A change to the user's environment that makes a present tool usable; `install` makes it
+    /// without asking.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Fix {
+        AddToPath(PathBuf),
+        SetVariable(String, PathBuf),
+    }
+
+    impl Fix {
+        fn describe(&self) -> String {
+            match self {
+                Fix::AddToPath(dir) => format!("add {} to your user PATH", dir.display()),
+                Fix::SetVariable(name, value) => format!("set {name} to {}", value.display()),
+            }
+        }
     }
 
     /// A host dependency's ProbeResult judged against its pin.
@@ -293,16 +347,44 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             }
         }
 
-        fn status(&self, root_path: &Path) -> (HostDependencyStatus, String) {
+        fn status(&self, root_path: &Path) -> (HostDependencyStatus, String, Option<Fix>) {
             match self.probe(root_path) {
-                ProbeResult::Absent => (HostDependencyStatus::Missing, "-".into()),
-                ProbeResult::Unusable(reason) => (HostDependencyStatus::Broken, reason),
-                ProbeResult::Unconfigured(reason) => (HostDependencyStatus::Unconfigured, reason),
-                ProbeResult::Version(version) if self.version_requirement().accepts(&version) => {
-                    (HostDependencyStatus::Installed, version)
+                ProbeResult::Absent => (HostDependencyStatus::Missing, "-".into(), None),
+                ProbeResult::Unusable(reason) => (HostDependencyStatus::Broken, reason, None),
+                ProbeResult::Unconfigured { reason, fix } => {
+                    (HostDependencyStatus::Unconfigured, reason, fix)
                 }
-                ProbeResult::Version(version) => (HostDependencyStatus::Broken, version),
+                ProbeResult::Version(version) if self.version_requirement().accepts(&version) => {
+                    (HostDependencyStatus::Installed, version, None)
+                }
+                ProbeResult::Version(version) => (HostDependencyStatus::Broken, version, None),
             }
+        }
+
+        /// The variable that points the build at the tool, if one does.
+        fn variable(&self) -> Option<&str> {
+            match self.kind.as_deref() {
+                Some("cef") => Some("CEF_PATH"),
+                Some("chrome") => Some("CHROME_PATH"),
+                Some("cargo-target-dir") => Some("CARGO_TARGET_DIR"),
+                _ => self.env.as_deref(),
+            }
+        }
+
+        /// The probe's program in the manifest's `dirs`, newest directory first.
+        fn programs_in_dirs(&self) -> Vec<PathBuf> {
+            let Some(name) = self
+                .probe
+                .as_deref()
+                .and_then(|probe| probe.split_whitespace().next())
+            else {
+                return vec![];
+            };
+            self.dirs
+                .iter()
+                .flat_map(|dir| matching_dirs(&expand_variables(dir)))
+                .filter_map(|dir| program_in(&dir, name))
+                .collect()
         }
 
         fn probe(&self, root_path: &Path) -> ProbeResult {
@@ -334,7 +416,42 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 .probe_dir
                 .as_ref()
                 .map_or(root_path.to_path_buf(), |dir| root_path.join(dir));
-            version_of(&probe.split_whitespace().collect::<Vec<_>>(), &dir)
+            let words: Vec<&str> = probe.split_whitespace().collect();
+            let on_path = version_of(&words, &dir);
+            if matches!(&on_path, ProbeResult::Version(version) if self.version_requirement().accepts(version))
+            {
+                return on_path;
+            }
+            // Installers often put the program where PATH does not reach, or where an older one
+            // or a stub (the Microsoft Store's python.exe) comes first.
+            let mut first_found = None;
+            for program in self.programs_in_dirs() {
+                if find_program(words[0]).is_some_and(|found| same_directory(&found, &program)) {
+                    continue;
+                }
+                let program_text = program.to_string_lossy().into_owned();
+                let mut located = words.clone();
+                located[0] = &program_text;
+                let result = version_of(&located, &dir);
+                if let ProbeResult::Version(version) = &result {
+                    if self.version_requirement().accepts(version) {
+                        let program_dir =
+                            program.parent().map(Path::to_path_buf).unwrap_or_default();
+                        return ProbeResult::Unconfigured {
+                            reason: format!(
+                                "{version} in {}, which PATH does not reach first",
+                                program_dir.display()
+                            ),
+                            fix: Some(Fix::AddToPath(program_dir)),
+                        };
+                    }
+                }
+                first_found.get_or_insert(result);
+            }
+            match (on_path, first_found) {
+                (ProbeResult::Absent, Some(found)) => found,
+                (on_path, _) => on_path,
+            }
         }
 
         /// The directory a variable names must hold `file`; the version is the probe's, or
@@ -347,26 +464,30 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             };
             let Some(dir) = env::var_os(variable).filter(|dir| !dir.is_empty()) else {
                 // The probe's program on PATH counts only when `file` sits beside it or one level up.
-                let found_beside_program = self
+                let beside_program = self
                     .probe
                     .as_deref()
                     .and_then(|probe| probe.split_whitespace().next())
                     .and_then(find_program)
-                    .is_some_and(|program| {
+                    .and_then(|program| {
                         program
                             .ancestors()
                             .skip(1)
                             .take(2)
-                            .any(|dir| dir.join(file).is_file())
+                            .find(|dir| dir.join(file).is_file())
+                            .map(Path::to_path_buf)
                     });
                 let in_default_dir = self
                     .default_dir
                     .as_ref()
-                    .is_some_and(|default_dir| Path::new(default_dir).join(file).is_file());
-                return if found_beside_program || in_default_dir {
-                    ProbeResult::Unconfigured(format!("{variable} is not set"))
-                } else {
-                    ProbeResult::Absent
+                    .map(|default_dir| PathBuf::from(expand_variables(default_dir)))
+                    .filter(|default_dir| default_dir.join(file).is_file());
+                return match beside_program.or(in_default_dir) {
+                    Some(found) => ProbeResult::Unconfigured {
+                        reason: format!("{variable} is not set"),
+                        fix: Some(Fix::SetVariable(variable.clone(), found)),
+                    },
+                    None => ProbeResult::Absent,
                 };
             };
             // The variable may name `file` itself, as clang-sys accepts for libclang.dll.
@@ -393,10 +514,10 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 env::split_paths(&path).any(|entry| same_directory(&entry, &program_dir))
             });
             if !on_path {
-                return ProbeResult::Unconfigured(format!(
-                    "{} is not on PATH",
-                    program_dir.display()
-                ));
+                return ProbeResult::Unconfigured {
+                    reason: format!("{} is not on PATH", program_dir.display()),
+                    fix: Some(Fix::AddToPath(program_dir)),
+                };
             }
             let Some(probe) = &self.probe else {
                 return ProbeResult::Version("present".into());
@@ -437,9 +558,17 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 .replace("{cef_dir}", &cef_dir)
         }
 
-        /// An unconfigured tool gets only its hint: installing again would not configure it.
-        fn hint_text(&self, status: HostDependencyStatus) -> String {
+        /// An unconfigured tool gets only the change `install` makes, or its hint: installing again
+        /// would not configure it.
+        fn hint_text(&self, status: HostDependencyStatus, fix: Option<&Fix>) -> String {
             let hint = self.expand_placeholders(&self.hint);
+            if let Some(fix) = fix {
+                return format!(
+                    "`make windoctor-install DEPS={}` will {}",
+                    self.name,
+                    fix.describe()
+                );
+            }
             if status == HostDependencyStatus::Unconfigured {
                 return hint;
             }
@@ -458,6 +587,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         root_path: &Path,
         manifest: &HostDependenciesManifest,
         selection: &[String],
+        refreshed: &Refreshed,
     ) -> Result<ExitCode> {
         if let Some(name) = selection.iter().find(|name| {
             !manifest.is_area(name)
@@ -485,18 +615,18 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                             && host_dependency.areas.iter().any(|area| area == "core"))
                 })
         };
-        let checked: Vec<(&HostDependency, HostDependencyStatus, String)> = manifest
+        let checked: Vec<(&HostDependency, HostDependencyStatus, String, Option<Fix>)> = manifest
             .host_dependencies
             .iter()
             .filter(|host_dependency| selected(host_dependency))
             .map(|host_dependency| {
-                let (status, found) = host_dependency.status(root_path);
-                (host_dependency, status, found)
+                let (status, found, fix) = host_dependency.status(root_path);
+                (host_dependency, status, found, fix)
             })
             .collect();
         let rows: Vec<[String; 4]> = checked
             .iter()
-            .map(|(host_dependency, status, found)| {
+            .map(|(host_dependency, status, found, _)| {
                 [
                     host_dependency.name.clone(),
                     host_dependency.version_requirement().describe(),
@@ -510,22 +640,38 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         // command wraps there instead of widening every row.
         let failing: Vec<_> = checked
             .iter()
-            .filter(|(_, status, _)| *status != HostDependencyStatus::Installed)
+            .filter(|(_, status, _, _)| *status != HostDependencyStatus::Installed)
             .collect();
         if !failing.is_empty() {
             println!();
         }
-        for (host_dependency, status, found) in &failing {
+        for (host_dependency, status, found, fix) in &failing {
             println!("{}:", host_dependency.name);
             if found_cell(found) != found.as_str() {
                 println!("  {found}");
             }
-            println!("  {}", host_dependency.hint_text(*status));
+            println!("  {}", host_dependency.hint_text(*status, fix.as_ref()));
+        }
+        // Found only through what Windows saved after this terminal started: builds run from it
+        // do not see those yet.
+        let stale: Vec<&str> = checked
+            .iter()
+            .filter(|(host_dependency, status, _, _)| {
+                *status != HostDependencyStatus::Missing && refreshed.reaches(host_dependency)
+            })
+            .map(|(host_dependency, ..)| host_dependency.name.as_str())
+            .collect();
+        if !stale.is_empty() {
+            println!(
+                "\nFound through PATH entries or variables Windows saved after this terminal started: {}. \
+                 Builds started here do not see them; open a new terminal.",
+                stale.join(", ")
+            );
         }
         let count = |wanted: HostDependencyStatus| {
             failing
                 .iter()
-                .filter(|(_, status, _)| *status == wanted)
+                .filter(|(_, status, _, _)| *status == wanted)
                 .count()
         };
         let installable =
@@ -542,7 +688,10 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             );
         }
         if unconfigured > 0 {
-            println!("\n{unconfigured} unconfigured. Follow its hint above; installing does not change it.");
+            println!(
+                "\n{unconfigured} unconfigured. Where the hint names the change, `install` makes it \
+                 (your user PATH or a user variable); otherwise follow the hint."
+            );
         }
         Ok(ExitCode::FAILURE)
     }
@@ -591,20 +740,33 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
     ) -> Result<ExitCode> {
         add_cargo_bin_to_path();
         let mut failed = false;
+        // What the calling terminal does not see: PATH entries and variables saved since it started.
+        let mut for_new_terminals = ForNewTerminals::default();
         for host_dependency in selected_host_dependencies(manifest, names)? {
-            let (status, found) = host_dependency.status(root_path);
+            let name = &host_dependency.name;
+            let (status, found, fix) = host_dependency.status(root_path);
             if status == HostDependencyStatus::Installed {
-                if names.contains(&host_dependency.name) {
-                    println!("{}: already installed ({found})", host_dependency.name);
+                if names.contains(name) {
+                    println!("{name}: already installed ({found})");
                 }
                 continue;
             }
             println!(
-                "\n{}: {} (required {}, found {found})",
-                host_dependency.name,
+                "\n{name}: {} (required {}, found {found})",
                 status.label(),
                 host_dependency.version_requirement().describe()
             );
+            // Present where PATH or the variable does not reach: no install, no question.
+            if let Some(fix) = fix {
+                if !apply_fix(host_dependency, &fix, &mut for_new_terminals) {
+                    failed = true;
+                    continue;
+                }
+                let (after, found, _) = host_dependency.status(root_path);
+                println!("  {name}: {} ({found})", after.label());
+                failed |= after != HostDependencyStatus::Installed;
+                continue;
+            }
             // Installing again would not set the variable.
             if status == HostDependencyStatus::Unconfigured {
                 println!(
@@ -636,15 +798,41 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             }
             match shell(&command).current_dir(root_path).status() {
                 Ok(exit) if exit.success() => {
+                    if status == HostDependencyStatus::Missing {
+                        record_install(host_dependency);
+                    } else {
+                        println!("  Not recorded for uninstall: it changed the {name} that was already here.");
+                    }
+                    // The installer saved PATH for new processes; this one takes it too.
+                    for_new_terminals.path.extend(refresh_process_path());
                     add_cargo_bin_to_path();
-                    let (after, found) = host_dependency.status(root_path);
-                    println!("  {}: {} ({found})", host_dependency.name, after.label());
+                    let (mut after, mut found, fix) = host_dependency.status(root_path);
+                    if let Some(fix) = fix {
+                        if apply_fix(host_dependency, &fix, &mut for_new_terminals) {
+                            (after, found, _) = host_dependency.status(root_path);
+                        }
+                    }
+                    println!("  {name}: {} ({found})", after.label());
                     // A later install may run this tool (cargo, npm, corepack) from PATH.
                     match after {
                         HostDependencyStatus::Installed => {}
                         HostDependencyStatus::Missing => {
-                            println!("  Open a new shell so its PATH changes apply, then run the install again.");
-                            return Ok(ExitCode::FAILURE);
+                            let looked: Vec<String> = host_dependency
+                                .dirs
+                                .iter()
+                                .map(|dir| expand_variables(dir))
+                                .collect();
+                            println!(
+                                "  The install finished, but windoctor finds no {name} on PATH{}. Put the \
+                                 directory it installed to on PATH, then run the install again.",
+                                if looked.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" or in {}", looked.join(", "))
+                                }
+                            );
+                            failed = true;
+                            break;
                         }
                         HostDependencyStatus::Broken | HostDependencyStatus::Unconfigured => {
                             println!(
@@ -667,11 +855,776 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 }
             }
         }
+        for_new_terminals.print();
         Ok(if failed {
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
         })
+    }
+
+    /// Makes `fix` in the user's saved environment and in this process, and records it for
+    /// uninstall. False, with the reason printed, when it fails.
+    fn apply_fix(
+        host_dependency: &HostDependency,
+        fix: &Fix,
+        for_new_terminals: &mut ForNewTerminals,
+    ) -> bool {
+        let name = &host_dependency.name;
+        let result = (|| -> Result<()> {
+            match fix {
+                Fix::AddToPath(dir) => {
+                    let dir_text = dir.to_string_lossy().into_owned();
+                    let (saved, kind) = registry::user("Path", false)?
+                        .unwrap_or((String::new(), registry::REG_EXPAND_SZ));
+                    // First among the user's entries, as installers that set PATH put theirs,
+                    // so an older program or a stub later in the list does not answer.
+                    if let Some(updated) = path_list_with(&saved, &dir_text) {
+                        registry::set_user("Path", &updated, kind)?;
+                        append_record(Record {
+                            tool: name.clone(),
+                            change: Change::PathEntry(dir_text),
+                        })?;
+                    }
+                    let path = env::var_os("PATH").unwrap_or_default();
+                    if let Ok(joined) =
+                        env::join_paths(std::iter::once(dir.clone()).chain(env::split_paths(&path)))
+                    {
+                        env::set_var("PATH", joined);
+                    }
+                    for_new_terminals.path.push(dir.clone());
+                }
+                Fix::SetVariable(variable, value) => {
+                    let value_text = value.to_string_lossy().into_owned();
+                    registry::set_user(variable, &value_text, registry::REG_SZ)?;
+                    append_record(Record {
+                        tool: name.clone(),
+                        change: Change::Variable(variable.clone(), value_text.clone()),
+                    })?;
+                    env::set_var(variable, &value_text);
+                    for_new_terminals
+                        .variables
+                        .push((variable.clone(), value_text));
+                }
+            }
+            registry::announce_change();
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let done = fix.describe();
+                println!("  Done without asking: {done}.");
+                true
+            }
+            Err(error) => {
+                println!("  Could not {}: {error:#}", fix.describe());
+                false
+            }
+        }
+    }
+
+    /// Records the uninstall command of a tool `install` installed where none was.
+    fn record_install(host_dependency: &HostDependency) {
+        let name = &host_dependency.name;
+        let Some(uninstall) = &host_dependency.uninstall else {
+            println!("  windoctor has no uninstall command for {name}.");
+            return;
+        };
+        let record = Record {
+            tool: name.clone(),
+            change: Change::Installed(host_dependency.expand_placeholders(uninstall)),
+        };
+        match append_record(record) {
+            Ok(()) => println!("  Recorded for `make windoctor-uninstall DEPS={name}`."),
+            Err(error) => println!("  Not recorded for uninstall: {error:#}"),
+        }
+    }
+
+    /// PATH entries and variables saved for new processes during this run.
+    #[derive(Default)]
+    struct ForNewTerminals {
+        path: Vec<PathBuf>,
+        variables: Vec<(String, String)>,
+    }
+
+    impl ForNewTerminals {
+        fn print(&self) {
+            let mut path: Vec<&PathBuf> = vec![];
+            for dir in &self.path {
+                if !path.iter().any(|known| same_directory(known, dir)) {
+                    path.push(dir);
+                }
+            }
+            if path.is_empty() && self.variables.is_empty() {
+                return;
+            }
+            println!(
+                "\nThis terminal keeps the PATH and variables it started with. Open a new terminal, \
+                 or run this in Git Bash:"
+            );
+            if !path.is_empty() {
+                let dirs: Vec<String> = path.iter().map(|dir| msys_path(dir)).collect();
+                println!("  export PATH=\"{}:$PATH\"", dirs.join(":"));
+            }
+            for (variable, value) in &self.variables {
+                println!("  export {variable}='{}'", value.replace('\'', r"'\''"));
+            }
+        }
+    }
+
+    /// The tools windoctor runs on. Windows cannot delete a running program, so
+    /// tooling\windoctor.ps1 runs their uninstall commands after windoctor exits.
+    const RUNNING_TOOLS: [&str; 2] = ["rust-script", "rustup"];
+
+    fn runs_after_exit(record: &Record) -> bool {
+        matches!(record.change, Change::Installed(_))
+            && RUNNING_TOOLS.contains(&record.tool.as_str())
+    }
+
+    fn uninstall(
+        manifest: &HostDependenciesManifest,
+        names: &[String],
+        yes: bool,
+    ) -> Result<ExitCode> {
+        let record_path = record_path()?;
+        let records = read_records(&record_path)?;
+        if names.is_empty() {
+            if records.is_empty() {
+                println!("windoctor has installed or changed nothing on this machine.");
+            } else {
+                println!("Nothing removed. windoctor installed or changed, oldest first:");
+                for record in &records {
+                    println!("  {:<18} {}", record.tool, record.change.describe());
+                }
+                println!("Name the tools to undo, or `all`.");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(name) = names.iter().find(|name| {
+            *name != "all"
+                && !manifest
+                    .host_dependencies
+                    .iter()
+                    .any(|host_dependency| &host_dependency.name == *name)
+        }) {
+            bail!("unknown tool `{name}`; `tooling\\windoctor.ps1 uninstall` lists what windoctor installed");
+        }
+        let everything = names.iter().any(|name| name == "all");
+        // Newest first, so a PATH entry goes before the install it pointed at.
+        let selected: Vec<usize> = (0..records.len())
+            .rev()
+            .filter(|&index| everything || names.contains(&records[index].tool))
+            .collect();
+        if selected.is_empty() {
+            println!(
+                "windoctor installed or changed nothing for {}.",
+                names.join(", ")
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        println!("windoctor will undo, newest first:");
+        for &index in &selected {
+            let record = &records[index];
+            println!(
+                "  {:<18} {}{}",
+                record.tool,
+                record.change.describe_undo(),
+                if runs_after_exit(record) {
+                    " (by tooling\\windoctor.ps1 once windoctor exits)"
+                } else {
+                    ""
+                }
+            );
+        }
+        if !confirm("Undo them?", yes) {
+            println!("Nothing removed.");
+            return Ok(ExitCode::FAILURE);
+        }
+        let mut done = vec![false; records.len()];
+        let mut after_exit = vec![];
+        let mut failed = false;
+        for &index in &selected {
+            let record = &records[index];
+            if runs_after_exit(record) {
+                after_exit.push(record.clone());
+                done[index] = true;
+                continue;
+            }
+            match undo(record) {
+                Ok(()) => done[index] = true,
+                Err(error) => {
+                    println!("  {}: {error:#}", record.tool);
+                    failed = true;
+                }
+            }
+        }
+        let remaining: Vec<Record> = records
+            .iter()
+            .zip(&done)
+            .filter(|(_, done)| !**done)
+            .map(|(record, _)| record.clone())
+            .collect();
+        write_records(&record_path, &remaining)?;
+        if !after_exit.is_empty() {
+            write_records(&pending_path(&record_path), &after_exit)?;
+        }
+        if selected
+            .iter()
+            .any(|&index| !matches!(records[index].change, Change::Installed(_)))
+        {
+            println!("\nThis terminal keeps the PATH and variables it started with; open a new terminal.");
+        }
+        Ok(if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
+    }
+
+    /// Undoes one recorded change; a PATH entry or variable the user has since removed or changed
+    /// is left alone.
+    fn undo(record: &Record) -> Result<()> {
+        match &record.change {
+            Change::Installed(command) => {
+                println!("{}: {command}", record.tool);
+                let exit = shell(command)
+                    .status()
+                    .context("the command could not start")?;
+                if !exit.success() {
+                    bail!("the command failed: {exit}");
+                }
+            }
+            Change::PathEntry(dir) => {
+                let saved = registry::user("Path", false)?;
+                match saved
+                    .as_ref()
+                    .and_then(|(list, kind)| Some((path_list_without(list, dir)?, *kind)))
+                {
+                    Some((updated, kind)) => {
+                        registry::set_user("Path", &updated, kind)?;
+                        registry::announce_change();
+                        println!("{}: removed {dir} from your user PATH", record.tool);
+                    }
+                    None => println!("{}: {dir} is no longer in your user PATH", record.tool),
+                }
+            }
+            Change::Variable(variable, value) => match registry::user(variable, false)? {
+                Some((current, _)) if current == *value => {
+                    registry::delete_user(variable)?;
+                    registry::announce_change();
+                    println!("{}: removed {variable}", record.tool);
+                }
+                Some((current, _)) => println!(
+                    "{}: {variable} is now {current}, not what windoctor set; left as it is",
+                    record.tool
+                ),
+                None => println!("{}: {variable} is no longer set", record.tool),
+            },
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The record of what install did
+
+    /// One change `install` made, undone by `uninstall`.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Change {
+        /// The tool was installed; the command removes it.
+        Installed(String),
+        /// The directory was added to the user PATH.
+        PathEntry(String),
+        /// The user variable was set to the value.
+        Variable(String, String),
+    }
+
+    impl Change {
+        fn describe(&self) -> String {
+            match self {
+                Change::Installed(command) => format!("installed; removed by `{command}`"),
+                Change::PathEntry(dir) => format!("added {dir} to your user PATH"),
+                Change::Variable(variable, value) => format!("set {variable} to {value}"),
+            }
+        }
+
+        fn describe_undo(&self) -> String {
+            match self {
+                Change::Installed(command) => format!("run `{command}`"),
+                Change::PathEntry(dir) => format!("remove {dir} from your user PATH"),
+                Change::Variable(variable, value) => {
+                    format!("remove {variable} (windoctor set it to {value})")
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Record {
+        tool: String,
+        change: Change,
+    }
+
+    impl Record {
+        fn line(&self) -> String {
+            match &self.change {
+                Change::Installed(command) => format!("{}\tinstalled\t{command}", self.tool),
+                Change::PathEntry(dir) => format!("{}\tpath\t{dir}", self.tool),
+                Change::Variable(variable, value) => {
+                    format!("{}\tvariable\t{variable}\t{value}", self.tool)
+                }
+            }
+        }
+
+        fn parse(line: &str) -> Option<Record> {
+            let mut fields = line.splitn(3, '\t');
+            let (tool, kind, rest) = (fields.next()?, fields.next()?, fields.next()?);
+            let change = match kind {
+                "installed" => Change::Installed(rest.to_string()),
+                "path" => Change::PathEntry(rest.to_string()),
+                "variable" => {
+                    let (variable, value) = rest.split_once('\t')?;
+                    Change::Variable(variable.to_string(), value.to_string())
+                }
+                _ => return None,
+            };
+            Some(Record {
+                tool: tool.to_string(),
+                change,
+            })
+        }
+    }
+
+    const RECORD_HEADER: &str = "\
+# What windoctor installed or changed on this machine, oldest first; `windoctor uninstall` undoes it.
+# Lines, tab-separated: <tool> installed <uninstall command> | <tool> path <user PATH entry> |
+# <tool> variable <name> <value>. tooling\\windoctor.ps1 adds the tools it installs before windoctor.
+";
+
+    /// The record, %LOCALAPPDATA%\dcl-one\windoctor-changes.txt: machine-wide like the installs.
+    fn record_path() -> Result<PathBuf> {
+        let local = env::var_os("LOCALAPPDATA")
+            .filter(|dir| !dir.is_empty())
+            .context("LOCALAPPDATA is not set")?;
+        Ok(PathBuf::from(local)
+            .join("dcl-one")
+            .join("windoctor-changes.txt"))
+    }
+
+    /// The uninstall commands tooling\windoctor.ps1 runs once windoctor exits.
+    fn pending_path(record_path: &Path) -> PathBuf {
+        record_path.with_extension("pending")
+    }
+
+    fn parse_records(text: &str) -> Result<Vec<Record>> {
+        text.trim_start_matches('\u{feff}')
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|(index, line)| {
+                Record::parse(line).with_context(|| format!("line {} is not a record", index + 1))
+            })
+            .collect()
+    }
+
+    fn read_records(path: &Path) -> Result<Vec<Record>> {
+        match fs::read_to_string(path) {
+            Ok(text) => parse_records(&text).with_context(|| path.display().to_string()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+            Err(error) => Err(error).with_context(|| path.display().to_string()),
+        }
+    }
+
+    fn write_records(path: &Path, records: &[Record]) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+        }
+        let mut text = RECORD_HEADER.to_string();
+        for record in records {
+            text.push_str(&record.line());
+            text.push('\n');
+        }
+        fs::write(path, text).with_context(|| path.display().to_string())
+    }
+
+    fn append_record(record: Record) -> Result<()> {
+        let path = record_path()?;
+        let mut records = read_records(&path)?;
+        records.push(record);
+        write_records(&path, &records)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The saved environment
+
+    /// What windoctor took from the environment Windows saved, because this process started
+    /// before it changed.
+    #[derive(Default)]
+    struct Refreshed {
+        path: Vec<PathBuf>,
+        variables: Vec<String>,
+    }
+
+    impl Refreshed {
+        /// Whether the tool is found through something taken from the saved environment.
+        fn reaches(&self, host_dependency: &HostDependency) -> bool {
+            if host_dependency
+                .variable()
+                .is_some_and(|variable| self.variables.iter().any(|name| name == variable))
+            {
+                return true;
+            }
+            host_dependency
+                .probe
+                .as_deref()
+                .and_then(|probe| probe.split_whitespace().next())
+                .and_then(find_program)
+                .and_then(|program| program.parent().map(Path::to_path_buf))
+                .is_some_and(|dir| self.path.iter().any(|entry| same_directory(entry, &dir)))
+        }
+    }
+
+    /// Brings this process up to the environment Windows saved for new processes: the system and
+    /// user PATH entries this PATH lacks go at its end, and each variable windoctor reads that is
+    /// unset here takes its saved value. A tool installed from another terminal is then found.
+    fn refresh_environment(manifest: &HostDependenciesManifest) -> Refreshed {
+        let mut refreshed = Refreshed {
+            path: refresh_process_path(),
+            variables: vec![],
+        };
+        let names = manifest
+            .host_dependencies
+            .iter()
+            .filter_map(HostDependency::variable)
+            .chain(["CARGO_HOME"]);
+        for name in names {
+            if env::var_os(name).is_some_and(|value| !value.is_empty())
+                || refreshed.variables.iter().any(|known| known == name)
+            {
+                continue;
+            }
+            let saved = [registry::user(name, true), registry::machine(name, true)]
+                .into_iter()
+                .filter_map(|value| value.ok().flatten())
+                .map(|(value, _)| value)
+                .find(|value| !value.is_empty());
+            if let Some(value) = saved {
+                env::set_var(name, value);
+                refreshed.variables.push(name.to_string());
+            }
+        }
+        refreshed
+    }
+
+    /// Appends to this process's PATH the saved system and user entries it lacks; returns them.
+    fn refresh_process_path() -> Vec<PathBuf> {
+        let saved: Vec<PathBuf> = [
+            registry::machine("Path", true),
+            registry::user("Path", true),
+        ]
+        .into_iter()
+        .filter_map(|value| value.ok().flatten())
+        .flat_map(|(list, _)| env::split_paths(&list).collect::<Vec<_>>())
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .collect();
+        let mut current: Vec<PathBuf> = env::var_os("PATH")
+            .map(|path| env::split_paths(&path).collect())
+            .unwrap_or_default();
+        let mut added = vec![];
+        for entry in saved {
+            if !current.iter().any(|dir| same_directory(dir, &entry)) {
+                current.push(entry.clone());
+                added.push(entry);
+            }
+        }
+        if !added.is_empty() {
+            if let Ok(joined) = env::join_paths(&current) {
+                env::set_var("PATH", joined);
+            }
+        }
+        added
+    }
+
+    /// A PATH list (as saved, `;`-separated, maybe with `%NAME%`) with `dir` first, or None when
+    /// it already holds it. Everything else is kept as written.
+    fn path_list_with(list: &str, dir: &str) -> Option<String> {
+        if list
+            .split(';')
+            .any(|entry| same_directory(Path::new(&expand_variables(entry)), Path::new(dir)))
+        {
+            return None;
+        }
+        Some(if list.is_empty() {
+            dir.to_string()
+        } else {
+            format!("{dir};{list}")
+        })
+    }
+
+    /// The PATH list without `dir`, or None when it does not hold it.
+    fn path_list_without(list: &str, dir: &str) -> Option<String> {
+        let entries: Vec<&str> = list.split(';').collect();
+        let kept: Vec<&str> = entries
+            .iter()
+            .copied()
+            .filter(|entry| {
+                entry.is_empty()
+                    || !same_directory(Path::new(&expand_variables(entry)), Path::new(dir))
+            })
+            .collect();
+        (kept.len() != entries.len()).then(|| kept.join(";"))
+    }
+
+    /// `%NAME%` replaced by the variable's value; an unset one stays as written.
+    fn expand_variables(text: &str) -> String {
+        let mut expanded = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('%') {
+            let after = &rest[start + 1..];
+            let Some(length) = after.find('%') else {
+                break;
+            };
+            let value = Some(&after[..length])
+                .filter(|name| !name.is_empty())
+                .and_then(|name| env::var(name).ok())
+                .filter(|value| !value.is_empty());
+            match value {
+                Some(value) => {
+                    expanded.push_str(&rest[..start]);
+                    expanded.push_str(&value);
+                    rest = &after[length + 1..];
+                }
+                None => {
+                    expanded.push_str(&rest[..=start]);
+                    rest = after;
+                }
+            }
+        }
+        expanded.push_str(rest);
+        expanded
+    }
+
+    /// The existing directories a pattern names, newest first; `*` stands for any name within one
+    /// part. A pattern with an unset `%NAME%` names none.
+    fn matching_dirs(pattern: &str) -> Vec<PathBuf> {
+        if pattern.contains('%') {
+            return vec![];
+        }
+        let mut dirs: Vec<PathBuf> = vec![];
+        for (index, part) in pattern.split(['\\', '/']).enumerate() {
+            if index == 0 {
+                dirs = vec![PathBuf::from(format!("{part}\\"))];
+            } else if part.is_empty() {
+                continue;
+            } else if part.contains('*') {
+                dirs = dirs
+                    .iter()
+                    .filter_map(|dir| fs::read_dir(dir).ok())
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .filter(|entry| wildcard_match(part, &entry.file_name().to_string_lossy()))
+                    .map(|entry| entry.path())
+                    .collect();
+            } else {
+                dirs = dirs.iter().map(|dir| dir.join(part)).collect();
+            }
+        }
+        dirs.retain(|dir| dir.is_dir());
+        dirs.sort_by_key(|dir| std::cmp::Reverse(numbers(&dir.to_string_lossy())));
+        dirs
+    }
+
+    /// `*` matches any run of characters; case does not count.
+    fn wildcard_match(pattern: &str, name: &str) -> bool {
+        let (pattern, name) = (pattern.to_ascii_lowercase(), name.to_ascii_lowercase());
+        let parts: Vec<&str> = pattern.split('*').collect();
+        let Some(mut rest) = name.strip_prefix(parts[0]) else {
+            return false;
+        };
+        let Some((last, middle)) = parts[1..].split_last() else {
+            return rest.is_empty();
+        };
+        for part in middle {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+        rest.len() >= last.len() && rest.ends_with(last)
+    }
+
+    /// `C:\Program Files\x` as Git Bash writes it: `/c/Program Files/x`.
+    fn msys_path(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        match text.split_once(':') {
+            Some((drive, rest)) if drive.len() == 1 => {
+                format!("/{}{rest}", drive.to_ascii_lowercase())
+            }
+            _ => text,
+        }
+    }
+
+    /// The user's and the machine's saved environment (HKCU\Environment and the Session
+    /// Manager's), which new processes start with.
+    mod registry {
+        use anyhow::{bail, Result};
+        use std::ffi::c_void;
+
+        const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+        const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+        const USER_KEY: &str = "Environment";
+        const MACHINE_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        pub const REG_SZ: u32 = 1;
+        pub const REG_EXPAND_SZ: u32 = 2;
+        const RRF_RT_REG_SZ: u32 = 0x2;
+        const RRF_RT_REG_EXPAND_SZ: u32 = 0x4;
+        const RRF_NOEXPAND: u32 = 0x1000_0000;
+        const ERROR_FILE_NOT_FOUND: i32 = 2;
+        const ERROR_MORE_DATA: i32 = 234;
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(
+                key: isize,
+                sub_key: *const u16,
+                value: *const u16,
+                flags: u32,
+                kind: *mut u32,
+                data: *mut c_void,
+                size: *mut u32,
+            ) -> i32;
+            fn RegSetKeyValueW(
+                key: isize,
+                sub_key: *const u16,
+                value: *const u16,
+                kind: u32,
+                data: *const c_void,
+                size: u32,
+            ) -> i32;
+            fn RegDeleteKeyValueW(key: isize, sub_key: *const u16, value: *const u16) -> i32;
+        }
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn SendMessageTimeoutW(
+                window: isize,
+                message: u32,
+                wparam: usize,
+                lparam: isize,
+                flags: u32,
+                timeout: u32,
+                result: *mut usize,
+            ) -> isize;
+        }
+
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain(Some(0)).collect()
+        }
+
+        /// A string value and its type, or None when it is not set. `expand` expands the
+        /// `%NAME%` in a REG_EXPAND_SZ value, which is then reported as REG_SZ.
+        fn read(
+            key: isize,
+            sub_key: &str,
+            name: &str,
+            expand: bool,
+        ) -> Result<Option<(String, u32)>> {
+            let flags = if expand {
+                RRF_RT_REG_SZ
+            } else {
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND
+            };
+            let (sub_key_wide, name_wide) = (wide(sub_key), wide(name));
+            let mut capacity = 512u32;
+            for _ in 0..8 {
+                let mut buffer = vec![0u16; capacity as usize / 2];
+                let mut size = capacity;
+                let mut kind = 0u32;
+                // SAFETY: the strings end in NUL, and size is the buffer's length in bytes.
+                let status = unsafe {
+                    RegGetValueW(
+                        key,
+                        sub_key_wide.as_ptr(),
+                        name_wide.as_ptr(),
+                        flags,
+                        &mut kind,
+                        buffer.as_mut_ptr().cast(),
+                        &mut size,
+                    )
+                };
+                match status {
+                    0 => {
+                        let length = (size as usize / 2).min(buffer.len());
+                        let text = String::from_utf16_lossy(&buffer[..length]);
+                        return Ok(Some((text.trim_end_matches('\0').to_string(), kind)));
+                    }
+                    ERROR_FILE_NOT_FOUND => return Ok(None),
+                    ERROR_MORE_DATA => capacity = size.max(capacity * 2) + 2,
+                    error => bail!("reading {name} from {sub_key} failed (Windows error {error})"),
+                }
+            }
+            bail!("reading {name} from {sub_key} failed: it keeps growing")
+        }
+
+        pub fn user(name: &str, expand: bool) -> Result<Option<(String, u32)>> {
+            read(HKEY_CURRENT_USER, USER_KEY, name, expand)
+        }
+
+        pub fn machine(name: &str, expand: bool) -> Result<Option<(String, u32)>> {
+            read(HKEY_LOCAL_MACHINE, MACHINE_KEY, name, expand)
+        }
+
+        pub fn set_user(name: &str, value: &str, kind: u32) -> Result<()> {
+            let (sub_key, name_wide, data) = (wide(USER_KEY), wide(name), wide(value));
+            // SAFETY: the strings end in NUL; the size counts data's bytes, its NUL included.
+            let status = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    sub_key.as_ptr(),
+                    name_wide.as_ptr(),
+                    kind,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            if status != 0 {
+                bail!("writing {name} to the user environment failed (Windows error {status})");
+            }
+            Ok(())
+        }
+
+        pub fn delete_user(name: &str) -> Result<()> {
+            let (sub_key, name_wide) = (wide(USER_KEY), wide(name));
+            // SAFETY: the strings end in NUL.
+            let status = unsafe {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, sub_key.as_ptr(), name_wide.as_ptr())
+            };
+            if status != 0 && status != ERROR_FILE_NOT_FOUND {
+                bail!("removing {name} from the user environment failed (Windows error {status})");
+            }
+            Ok(())
+        }
+
+        /// Tells running programs (Explorer, which starts new terminals) that the saved
+        /// environment changed.
+        pub fn announce_change() {
+            const HWND_BROADCAST: isize = 0xffff;
+            const WM_SETTINGCHANGE: u32 = 0x001a;
+            const SMTO_ABORTIFHUNG: u32 = 0x0002;
+            let area = wide("Environment");
+            let mut result = 0usize;
+            // SAFETY: the string ends in NUL and outlives the call, which waits at most 5 s.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE,
+                    0,
+                    area.as_ptr() as isize,
+                    SMTO_ABORTIFHUNG,
+                    5000,
+                    &mut result,
+                );
+            }
+        }
     }
 
     /// The longest `found` text the check table shows; the pinned CEF build, the longest version,
@@ -876,7 +1829,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
     /// left to the installer, which replaces its destination; anything else is unconfigured.
     fn cef_build_in(dir: &Path, pinned_build: &str, cef_path_set: bool) -> ProbeResult {
         let not_a_cef_directory = || {
-            ProbeResult::Unconfigured(format!(
+            unconfigured(format!(
                 "{} is not a CEF install; point CEF_PATH at a CEF directory, an empty one, or a path that does not exist yet",
                 dir.display()
             ))
@@ -890,7 +1843,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 return ProbeResult::Absent;
             }
             Err(error) => {
-                return ProbeResult::Unconfigured(format!(
+                return unconfigured(format!(
                     "{} cannot be read ({error}); fix its permissions or point CEF_PATH elsewhere",
                     dir.display()
                 ));
@@ -908,10 +1861,10 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         if build != pinned_build {
             ProbeResult::Version(build)
         } else if !cef_path_set {
-            ProbeResult::Unconfigured(format!(
-                "CEF_PATH is not set ({} holds {build})",
-                dir.display()
-            ))
+            ProbeResult::Unconfigured {
+                reason: format!("CEF_PATH is not set ({} holds {build})", dir.display()),
+                fix: Some(Fix::SetVariable("CEF_PATH".into(), dir.to_path_buf())),
+            }
         } else {
             ProbeResult::Version(build)
         }
@@ -1031,7 +1984,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
         else {
-            return ProbeResult::Unconfigured("CARGO_TARGET_DIR is not set".into());
+            return unconfigured("CARGO_TARGET_DIR is not set".into());
         };
         let target = std::path::absolute(&target).unwrap_or(target);
         let cargo_home = env::var_os("CARGO_HOME")
@@ -1153,6 +2106,11 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
     /// A program on PATH with an executable extension from PATHEXT (pnpm is pnpm.cmd). npm and
     /// corepack put extensionless sh shims beside their .cmd files, and Windows cannot start those.
     fn find_program(name: &str) -> Option<PathBuf> {
+        env::split_paths(&env::var_os("PATH")?).find_map(|dir| program_in(&dir, name))
+    }
+
+    /// The program `name` in `dir`, with an executable extension from PATHEXT.
+    fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
         let pathext = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
         let extensions: Vec<String> = pathext
             .split(';')
@@ -1167,12 +2125,10 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
         } else {
             extensions
         };
-        env::split_paths(&env::var_os("PATH")?).find_map(|dir| {
-            extensions
-                .iter()
-                .map(|extension| dir.join(format!("{name}{extension}")))
-                .find(|path| path.is_file())
-        })
+        extensions
+            .iter()
+            .map(|extension| dir.join(format!("{name}{extension}")))
+            .find(|path| path.is_file())
     }
 
     fn program(name: &str) -> PathBuf {
@@ -1296,12 +2252,147 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             let manifest = HostDependenciesManifest::parse(text).unwrap();
             let host_dependency = &manifest.host_dependencies[0];
             assert_eq!(
-                host_dependency.hint_text(HostDependencyStatus::Missing),
+                host_dependency.hint_text(HostDependencyStatus::Missing, None),
                 "setup a; set A_DIR"
             );
             assert_eq!(
-                host_dependency.hint_text(HostDependencyStatus::Unconfigured),
+                host_dependency.hint_text(HostDependencyStatus::Unconfigured, None),
                 "set A_DIR"
+            );
+            let fix = Fix::SetVariable("A_DIR".into(), PathBuf::from(r"C:\a"));
+            assert_eq!(
+                host_dependency.hint_text(HostDependencyStatus::Unconfigured, Some(&fix)),
+                r"`make windoctor-install DEPS=a` will set A_DIR to C:\a"
+            );
+        }
+
+        #[test]
+        fn expands_variables() {
+            env::set_var("WINDOCTOR_TEST_HOME", r"C:\home");
+            env::remove_var("WINDOCTOR_TEST_UNSET");
+            assert_eq!(
+                expand_variables(r"%WINDOCTOR_TEST_HOME%\bin"),
+                r"C:\home\bin"
+            );
+            assert_eq!(
+                expand_variables(r"%WINDOCTOR_TEST_UNSET%\bin;%WINDOCTOR_TEST_HOME%"),
+                r"%WINDOCTOR_TEST_UNSET%\bin;C:\home"
+            );
+            assert_eq!(expand_variables("100% sure"), "100% sure");
+            assert_eq!(expand_variables("%%"), "%%");
+        }
+
+        #[test]
+        fn matches_wildcards() {
+            assert!(wildcard_match("Python3*", "python313"));
+            assert!(!wildcard_match("Python3*", "Python27"));
+            assert!(wildcard_match(
+                "Ninja-build.Ninja_*",
+                "Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe"
+            ));
+            assert!(wildcard_match("a*b*c", "a-x-b-y-c"));
+            assert!(!wildcard_match("a*b*c", "a-c-b"));
+            assert!(wildcard_match("exact", "EXACT"));
+            assert!(!wildcard_match("exact", "exactly"));
+        }
+
+        #[test]
+        fn finds_the_newest_matching_dir() {
+            let root = env::temp_dir().join(format!("windoctor-dirs-test-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            for dir in ["Python311", "Python313", "Other"] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let root_text = root.to_string_lossy();
+            assert_eq!(
+                matching_dirs(&format!(r"{root_text}\Python3*")),
+                [root.join("Python313"), root.join("Python311")]
+            );
+            assert_eq!(
+                matching_dirs(&format!(r"{root_text}\Other")),
+                [root.join("Other")]
+            );
+            assert!(matching_dirs(&format!(r"{root_text}\Missing")).is_empty());
+            assert!(matching_dirs(r"%WINDOCTOR_TEST_UNSET_DIR%\bin").is_empty());
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn edits_a_saved_path_list() {
+            assert_eq!(
+                path_list_with(r"C:\a;%WINDOCTOR_TEST_UNSET%\b", r"C:\c").as_deref(),
+                Some(r"C:\c;C:\a;%WINDOCTOR_TEST_UNSET%\b")
+            );
+            assert_eq!(path_list_with("", r"C:\c").as_deref(), Some(r"C:\c"));
+            assert_eq!(path_list_with(r"C:\a;c:\C\", r"C:\c"), None);
+            env::set_var("WINDOCTOR_TEST_ROOT", r"C:\root");
+            assert_eq!(
+                path_list_with(r"%WINDOCTOR_TEST_ROOT%\bin", r"C:\root\bin"),
+                None
+            );
+            assert_eq!(
+                path_list_without(r"C:\a;;c:\c\;C:\b", r"C:\c").as_deref(),
+                Some(r"C:\a;;C:\b")
+            );
+            assert_eq!(path_list_without(r"C:\a;C:\b", r"C:\c"), None);
+        }
+
+        #[test]
+        fn reads_and_writes_records() {
+            let records = vec![
+                Record {
+                    tool: "node".into(),
+                    change: Change::Installed("winget uninstall --id OpenJS.NodeJS.LTS -e".into()),
+                },
+                Record {
+                    tool: "pnpm".into(),
+                    change: Change::PathEntry(r"C:\Users\x\AppData\Local\corepack\shims".into()),
+                },
+                Record {
+                    tool: "llvm".into(),
+                    change: Change::Variable(
+                        "LIBCLANG_PATH".into(),
+                        r"C:\Program Files\LLVM\bin".into(),
+                    ),
+                },
+            ];
+            let mut text = format!("\u{feff}{RECORD_HEADER}");
+            for record in &records {
+                text.push_str(&record.line());
+                text.push('\n');
+            }
+            assert_eq!(parse_records(&text).unwrap(), records);
+            assert!(parse_records("node\tremoved\tx\n").is_err());
+            assert!(parse_records("llvm\tvariable\tLIBCLANG_PATH\n").is_err());
+            assert!(runs_after_exit(&Record {
+                tool: "rustup".into(),
+                change: Change::Installed("x".into())
+            }));
+            assert!(!runs_after_exit(&Record {
+                tool: "rustup".into(),
+                change: Change::PathEntry("x".into())
+            }));
+        }
+
+        #[test]
+        fn writes_git_bash_paths() {
+            assert_eq!(
+                msys_path(Path::new(r"C:\Program Files\LLVM\bin")),
+                "/c/Program Files/LLVM/bin"
+            );
+            assert_eq!(msys_path(Path::new(r"\\server\share")), "//server/share");
+        }
+
+        #[test]
+        fn reads_the_saved_environment() {
+            // Every Windows user environment has TEMP; the system one has Path.
+            let (temp, _) = registry::user("TEMP", true).unwrap().expect("TEMP");
+            assert!(!temp.contains('%'), "{temp}");
+            assert!(registry::user("TEMP", false).unwrap().is_some());
+            assert!(registry::machine("Path", true).unwrap().is_some());
+            assert_eq!(
+                registry::user("WINDOCTOR_TEST_NEVER_SET", true).unwrap(),
+                None
             );
         }
 
@@ -1357,7 +2448,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                 match cef_build_in(&root.join(name), pinned, cef_path_set) {
                     ProbeResult::Absent => "absent",
                     ProbeResult::Unusable(_) => "unusable",
-                    ProbeResult::Unconfigured(_) => "unconfigured",
+                    ProbeResult::Unconfigured { .. } => "unconfigured",
                     ProbeResult::Version(build) if build == pinned => "pinned",
                     ProbeResult::Version(_) => "other version",
                 }
@@ -1386,7 +2477,7 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
             assert_eq!(outcome("older", false), "other version");
             assert!(matches!(
                 cef_build_in(Path::new(r"C:\"), pinned, true),
-                ProbeResult::Unconfigured(_)
+                ProbeResult::Unconfigured { .. }
             ));
             fs::remove_dir_all(&root).unwrap();
         }
@@ -1459,6 +2550,14 @@ Exit codes: 0 every checked tool is installed, 1 a tool is not installed or an i
                     assert!(
                         host_dependency.env.is_some() && host_dependency.file.is_some(),
                         "{}",
+                        host_dependency.name
+                    );
+                }
+                // What install (or the wrapper, for rust-script) installs, uninstall can remove.
+                if host_dependency.install.is_some() || host_dependency.name == "rust-script" {
+                    assert!(
+                        host_dependency.uninstall.is_some(),
+                        "{} has no uninstall",
                         host_dependency.name
                     );
                 }

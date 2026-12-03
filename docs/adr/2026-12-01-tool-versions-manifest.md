@@ -38,7 +38,11 @@ and its Windows install command.
   `make windoctor`. It reads only the manifest, checks a machine against it per area, including
   the Windows-only tools (the Visual Studio C++ Build Tools, the Windows SDK, LLVM for
   `LIBCLANG_PATH`, the shared FFmpeg build and the Explorer's target directory rules), and
-  installs a missing tool after the user confirms the printed command. It is a single Rust file
+  installs a missing tool after the user confirms the printed command. A tool that is present
+  where its installer puts it, but not on PATH or not named by the variable the build reads, is
+  set up without a question: its directory goes on the user PATH, or the user variable is set.
+  It records what it installs and changes, and `windoctor uninstall` undoes exactly that, after
+  one confirmation. It is a single Rust file
   run through rust-script, with its direct dependencies (`anyhow`, `clap`, `serde`, `toml`) pinned
   exactly in its embedded manifest; without a lockfile, their own dependencies resolve at build
   time. A tool whose version is `any` (Git, just, wasm-pack, CMake, Chrome, ...) is deliberately

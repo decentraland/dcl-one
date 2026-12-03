@@ -17,6 +17,11 @@
 #              probe, if any, gives the version) and cargo-target-dir
 #   install    the Windows command, run by cmd /D /C; {version}, {major}, {components}, {targets}
 #              and {cef_dir} are replaced
+#   uninstall  the Windows command that removes what install installed, with the same placeholders;
+#              `windoctor uninstall` runs it only for a tool windoctor installed where none was
+#   dirs       where the installers put the probe's program, searched when PATH does not give the
+#              required version; `%NAME%` is an environment variable, `*` any name. install puts
+#              the directory it is found in on the user PATH, without asking
 #   hint       shown when there is no install command, or beside it
 
 [areas]
@@ -32,12 +37,16 @@ areas = ["core"]
 version = "any"
 probe = "git --version"
 install = "winget install --source winget --id Git.Git -e"
+uninstall = "winget uninstall --source winget --id Git.Git -e"
+dirs = ["%ProgramFiles%\\Git\\cmd"]
 
 [tools.git-lfs]
 areas = ["core"]
 version = "any"
 probe = "git-lfs --version"
 install = "winget install --source winget --id GitHub.GitLFS -e"
+uninstall = "winget uninstall --source winget --id GitHub.GitLFS -e"
+dirs = ["%ProgramFiles%\\Git LFS", "%ProgramFiles%\\Git\\mingw64\\bin"]
 hint = "then run `git lfs install --local && git lfs pull` in the checkout"
 
 [tools.git-bash]
@@ -45,6 +54,7 @@ areas = ["core"]
 version = "any"
 kind = "git-bash"
 install = "winget install --source winget --id Git.Git -e"
+uninstall = "winget uninstall --source winget --id Git.Git -e"
 hint = "Git for Windows ships Git Bash; `make`, `just` and the shell scripts run from it"
 
 [tools.python]
@@ -53,6 +63,9 @@ version = "3.12"
 match = "at-least"
 probe = "python --version"
 install = "winget install --source winget --id Python.Python.{version} -e"
+uninstall = "winget uninstall --source winget --id Python.Python.{version} -e"
+# The python.org installer leaves PATH alone by default, and the Microsoft Store stub answers.
+dirs = ["%LOCALAPPDATA%\\Programs\\Python\\Python3*", "%ProgramFiles%\\Python3*"]
 
 # The make targets run `python3`; the python.org installer ships only python.exe and py.exe.
 [tools.python3-command]
@@ -67,6 +80,8 @@ version = "24.16.0"
 match = "major"
 probe = "node --version"
 install = "winget install --source winget --id OpenJS.NodeJS.LTS -e --version {version}"
+uninstall = "winget uninstall --source winget --id OpenJS.NodeJS.LTS -e"
+dirs = ["%ProgramFiles%\\nodejs"]
 hint = "with nvm-windows: `nvm install {version} && nvm use {version}`"
 
 [tools.corepack]
@@ -74,6 +89,8 @@ areas = ["core", "sites", "e2e"]
 version = "any"
 probe = "corepack --version"
 install = "npm install --global corepack"
+uninstall = "npm uninstall --global corepack"
+dirs = ["%APPDATA%\\npm", "%ProgramFiles%\\nodejs"]
 
 [tools.pnpm]
 areas = ["core", "sites", "e2e"]
@@ -81,22 +98,31 @@ version = "12.21.0"
 # Inside a project that pins pnpm, so corepack answers with that pin.
 probe = "pnpm --version"
 probe_dir = "apps/ui3"
-# `enable` writes the shims; `install` fetches the pinned pnpm.
-install = "corepack enable pnpm && cd apps/ui3 && corepack install"
-hint = "corepack runs the pnpm each package.json pins; remove another pnpm earlier on PATH. With Node under Program Files, run the install in an administrator terminal"
+# `enable` writes the shims; `install` fetches the pinned pnpm. The shims go to a user directory:
+# beside a Node under Program Files they would need an administrator terminal. corepack needs the
+# directory to exist.
+install = "mkdir \"%LOCALAPPDATA%\\corepack-shims\" 2>nul & corepack enable --install-directory \"%LOCALAPPDATA%\\corepack-shims\" pnpm && cd apps/ui3 && corepack install"
+uninstall = "corepack disable --install-directory \"%LOCALAPPDATA%\\corepack-shims\" pnpm && rmdir \"%LOCALAPPDATA%\\corepack-shims\""
+dirs = ["%LOCALAPPDATA%\\corepack-shims", "%ProgramFiles%\\nodejs"]
+hint = "corepack runs the pnpm each package.json pins; remove another pnpm earlier on PATH"
 
 [tools.rustup]
 areas = ["core"]
 version = "any"
 probe = "rustup --version"
 install = "winget install --source winget --id Rustlang.Rustup -e"
+uninstall = "winget uninstall --source winget --id Rustlang.Rustup -e"
+dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 hint = "see https://rustup.rs; Rust's MSVC target needs msvc-build-tools"
 
-# A running rust-script cannot replace itself, so it has no install command here.
+# A running rust-script cannot replace itself, so it has no install command here: the wrapper
+# installs it, and removes it once windoctor exits.
 [tools.rust-script]
 areas = ["core"]
 version = "0.35.0"
 probe = "rust-script --version"
+uninstall = "cargo uninstall rust-script"
+dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 hint = "tooling\\windoctor.ps1 installs this version before it starts windoctor"
 
 [tools.rust]
@@ -106,6 +132,7 @@ kind = "rustup"
 components = ["rustfmt", "clippy", "rust-src", "llvm-tools", "llvm-bitcode-linker"]
 targets = ["wasm32-unknown-unknown", "wasm32-wasip1"]
 install = "rustup toolchain install {version} --profile minimal --component {components} --target {targets}"
+uninstall = "rustup toolchain uninstall {version}"
 
 # The web build's toolchain: shared memory needs build-std, so rust-src.
 [tools.rust-nightly-wasm]
@@ -115,6 +142,7 @@ kind = "rustup"
 components = ["rust-src"]
 targets = ["wasm32-unknown-unknown"]
 install = "rustup toolchain install {version} --profile minimal --component {components} --target {targets}"
+uninstall = "rustup toolchain uninstall {version}"
 
 # The MSVC compiler and linker. The VC tools workload with its recommended parts also brings the
 # Windows SDK, CMake and Ninja.
@@ -124,6 +152,7 @@ version = "any"
 kind = "vswhere"
 requires = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
 install = "winget install --source winget --id Microsoft.VisualStudio.2022.BuildTools -e --override \"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\""
+uninstall = "winget uninstall --source winget --id Microsoft.VisualStudio.2022.BuildTools -e"
 hint = "an existing Visual Studio installation counts when it has the C++ build tools; without them, add Desktop development with C++ in the Visual Studio Installer (winget does not change an installed edition)"
 
 [tools.windows-sdk]
@@ -138,6 +167,8 @@ areas = ["explorer"]
 version = "any"
 probe = "cmake --version"
 install = "winget install --source winget --id Kitware.CMake -e"
+uninstall = "winget uninstall --source winget --id Kitware.CMake -e"
+dirs = ["%ProgramFiles%\\CMake\\bin"]
 hint = "Visual Studio ships one under Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin"
 
 [tools.ninja]
@@ -145,6 +176,9 @@ areas = ["explorer"]
 version = "any"
 probe = "ninja --version"
 install = "winget install --source winget --id Ninja-build.Ninja -e"
+uninstall = "winget uninstall --source winget --id Ninja-build.Ninja -e"
+# winget links a portable program into Links, or leaves it only in its package directory.
+dirs = ["%LOCALAPPDATA%\\Microsoft\\WinGet\\Links", "%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages\\Ninja-build.Ninja_*"]
 hint = "Visual Studio ships one under Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\Ninja"
 
 # bindgen loads libclang from LIBCLANG_PATH.
@@ -156,6 +190,7 @@ env = "LIBCLANG_PATH"
 file = "libclang.dll"
 default_dir = "C:\\Program Files\\LLVM\\bin"
 install = "winget install --source winget --id LLVM.LLVM -e"
+uninstall = "winget uninstall --source winget --id LLVM.LLVM -e"
 hint = "set LIBCLANG_PATH to the LLVM bin directory (C:\\Program Files\\LLVM\\bin by default)"
 
 # The shared build the Explorer's video crates link: FFMPEG_DIR names it, its bin is on PATH.
@@ -183,12 +218,16 @@ areas = ["explorer", "explorer-web"]
 version = "any"
 probe = "just --version"
 install = "cargo install just --locked"
+uninstall = "cargo uninstall just"
+dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 
 [tools.wasm-pack]
 areas = ["explorer-web"]
 version = "any"
 probe = "wasm-pack --version"
 install = "cargo install wasm-pack --locked"
+uninstall = "cargo uninstall wasm-pack"
+dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 
 # The version of the wasm-bindgen crate in the Explorer's Cargo.lock.
 [tools.wasm-bindgen]
@@ -196,6 +235,8 @@ areas = ["explorer-web"]
 version = "0.2.114"
 probe = "wasm-bindgen --version"
 install = "cargo install wasm-bindgen-cli --version {version} --locked"
+uninstall = "cargo uninstall wasm-bindgen-cli"
+dirs = ["%CARGO_HOME%\\bin", "%USERPROFILE%\\.cargo\\bin"]
 
 [tools.wasm-opt]
 areas = ["explorer-web"]
@@ -217,6 +258,7 @@ areas = ["explorer"]
 version = "139.0.40+g465474a+chromium-139.0.7258.139"
 kind = "cef"
 install = "python apps/bevy-explorer/install-cef.py \"{cef_dir}\""
+uninstall = "rmdir /s /q \"{cef_dir}\""
 hint = "set CEF_PATH to the CEF directory; `just setup-cef` in rendering/bevy-explorer/source also fetches it"
 
 [tools.chrome]
@@ -224,4 +266,5 @@ areas = ["explorer-web", "e2e"]
 version = "any"
 kind = "chrome"
 install = "winget install --source winget --id Google.Chrome -e"
+uninstall = "winget uninstall --source winget --id Google.Chrome -e"
 hint = "CHROME_PATH names another chrome.exe"

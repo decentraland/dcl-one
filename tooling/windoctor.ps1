@@ -54,7 +54,29 @@ public static string PipeName() {
     return ($name.StartsWith('msys-') -or $name.StartsWith('cygwin-')) -and $name.Contains('-pty')
 }
 
-function Install-Missing([string] $What, [string] $Command) {
+# What windoctor installed or changed, which `windoctor uninstall` undoes (windoctor.rs, Record).
+$recordPath = Join-Path $env:LOCALAPPDATA 'dcl-one\windoctor-changes.txt'
+
+# Installers save PATH for new processes only; this one takes the saved entries it lacks too.
+function Update-ProcessPath {
+    $entries = @($env:PATH -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    foreach ($scope in 'Machine', 'User') {
+        foreach ($entry in ([Environment]::GetEnvironmentVariable('Path', $scope) -split ';')) {
+            if ($entry -and $entries -notcontains $entry.TrimEnd('\')) {
+                $env:PATH = "$env:PATH;$entry"
+                $entries += $entry.TrimEnd('\')
+            }
+        }
+    }
+}
+
+function Add-Record([string] $Line) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $recordPath) | Out-Null
+    $text = if (Test-Path $recordPath) { '' } else { "# What windoctor installed or changed on this machine, oldest first; ``windoctor uninstall`` undoes it.`n" }
+    [IO.File]::AppendAllText($recordPath, "$text$Line`n", (New-Object Text.UTF8Encoding $false))
+}
+
+function Install-Missing([string] $Tool, [string] $What, [string] $Command) {
     Write-Host "windoctor needs $What, which is not installed.`n  Command: $Command"
     if (-not $assumeYes) {
         if (-not (Test-TerminalInput)) {
@@ -68,10 +90,16 @@ function Install-Missing([string] $What, [string] $Command) {
     }
     cmd /d /c $Command
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Add-Record "$Tool`tinstalled`t$(Get-ManifestString $Tool 'uninstall')"
+    Update-ProcessPath
 }
 
 $rustScriptVersion = Get-ManifestString 'rust-script' 'version'
 $installedRustScript = if (Get-Command rust-script -ErrorAction SilentlyContinue) { (rust-script --version) -split '\s+' | Select-Object -Last 1 }
+if ($installedRustScript -ne $rustScriptVersion -and $args.Count -gt 0 -and $args[0] -ceq 'uninstall') {
+    [Console]::Error.WriteLine("windoctor: uninstall runs on rust-script $rustScriptVersion, which is not installed; $recordPath lists what windoctor installed or changed")
+    exit 1
+}
 if ($installedRustScript -ne $rustScriptVersion) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $component = Get-ManifestString 'msvc-build-tools' 'requires'
@@ -80,13 +108,32 @@ if ($installedRustScript -ne $rustScriptVersion) {
             [Console]::Error.WriteLine('windoctor: Visual Studio is installed without the C++ build tools; add Desktop development with C++ in the Visual Studio Installer')
             exit 1
         }
-        Install-Missing 'the Visual Studio C++ Build Tools (Rust links with them)' (Get-ManifestString 'msvc-build-tools' 'install')
+        Install-Missing 'msvc-build-tools' 'the Visual Studio C++ Build Tools (Rust links with them)' (Get-ManifestString 'msvc-build-tools' 'install')
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        Install-Missing 'rustup' (Get-ManifestString 'rustup' 'install')
+        Install-Missing 'rustup' 'rustup' (Get-ManifestString 'rustup' 'install')
     }
-    Install-Missing "rust-script $rustScriptVersion" "cargo install rust-script --version $rustScriptVersion --locked"
+    Install-Missing 'rust-script' "rust-script $rustScriptVersion" "cargo install rust-script --version $rustScriptVersion --locked"
 }
 
 & rust-script "$PSScriptRoot\windoctor.rs" @args
-exit $LASTEXITCODE
+$exitCode = $LASTEXITCODE
+
+# `uninstall` leaves the removal of rust-script and rustup, which it runs on, to this point: it
+# confirmed them and wrote their commands here. One that fails goes back into the record.
+$pendingPath = [IO.Path]::ChangeExtension($recordPath, 'pending')
+if ($args.Count -gt 0 -and $args[0] -ceq 'uninstall' -and (Test-Path $pendingPath)) {
+    foreach ($line in Get-Content $pendingPath) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $tool, $kind, $command = $line -split "`t", 3
+        Write-Host "${tool}: $command"
+        cmd /d /c $command
+        if ($LASTEXITCODE) {
+            [Console]::Error.WriteLine("windoctor: removing $tool failed; it stays in $recordPath")
+            Add-Record $line
+            $exitCode = 1
+        }
+    }
+    Remove-Item $pendingPath
+}
+exit $exitCode
