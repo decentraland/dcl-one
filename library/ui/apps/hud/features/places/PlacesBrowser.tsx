@@ -77,6 +77,7 @@ export function PlacesBrowser({
   account,
   headExtra,
   columns,
+  onTravel,
   onPick
 }: {
   account?: string | null
@@ -84,6 +85,7 @@ export function PlacesBrowser({
   headExtra?: React.ReactNode
   /** The results grid's column count; unset, the page's five. */
   columns?: number
+  onTravel?: (place: DiscoverPlace) => boolean
   onPick: (place: DiscoverPlace) => void
 }): React.JSX.Element {
   const { places: list, loading, loadingMore, hasMore, loadMore, retry, error, signedOut, search, setSearch, category, setCategory, sort, setSort, section, setSection } = usePlaces(account)
@@ -196,7 +198,7 @@ export function PlacesBrowser({
         ) : (
           <div className={styles.grid} style={columns != null ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}>
             {mainList.map((place) => (
-              <PlaceCard key={place.id} place={place} onClick={() => onPick(place)} />
+              <PlaceCard key={place.id} place={place} onClick={() => onPick(place)} onTravel={onTravel} />
             ))}
           </div>
         )}

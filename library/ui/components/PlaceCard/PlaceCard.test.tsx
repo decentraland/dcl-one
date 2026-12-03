@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PlaceCard, type PlaceCardLinkProps } from './PlaceCard'
 
 const place = {
@@ -197,6 +197,89 @@ describe('PlaceCard', () => {
     it('follows JUMP IN without onJumpIn', () => {
       setup({ variant: 'live' })
       expect(fireEvent.click(screen.getByRole('link', { name: 'Jump in' }))).toBe(true)
+    })
+  })
+
+  describe('when the host opens and travels without links', () => {
+    let onSelect: ReturnType<typeof vi.fn<() => void>>
+    let onTravel: ReturnType<typeof vi.fn<() => void>>
+    let onShare: ReturnType<typeof vi.fn<() => void>>
+
+    beforeEach(() => {
+      onSelect = vi.fn()
+      onTravel = vi.fn()
+      onShare = vi.fn()
+      setup({
+        product: 'explorer',
+        href: undefined,
+        jumpHref: undefined,
+        openAction: onSelect,
+        jumpAction: onTravel,
+        jumpAccessibleLabel: 'Jump in to Genesis Plaza',
+        rating: 0,
+        friends: <span>Friends here</span>,
+        actions: <button onClick={onShare}>Share place</button>
+      })
+    })
+
+    it('should run the host actions independently', () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Genesis Plaza' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Jump in to Genesis Plaza' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Share place' }))
+      expect(onSelect).toHaveBeenCalledOnce()
+      expect(onTravel).toHaveBeenCalledOnce()
+      expect(onShare).toHaveBeenCalledOnce()
+    })
+
+    it('should show a known zero rating and the supplied friends', () => {
+      expect(screen.getByText('0%')).toBeVisible()
+      expect(screen.getByText('Friends here')).toBeVisible()
+    })
+  })
+
+  describe('when travel is blocked', () => {
+    let onTravel: ReturnType<typeof vi.fn<() => void>>
+
+    beforeEach(() => {
+      onTravel = vi.fn()
+      setup({ jumpHref: undefined, jumpAction: onTravel, jumpDisabled: true })
+    })
+
+    it('should keep the travel control disabled', () => {
+      const button = screen.getByRole('button', { name: 'Jump in' })
+      expect(button).toBeDisabled()
+      fireEvent.click(button)
+      expect(onTravel).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('when a place is invite-only', () => {
+    beforeEach(() => {
+      setup({ access: 'no-access', accessLabel: 'Invited only' })
+    })
+
+    it('should show the restriction and withhold the travel link', () => {
+      expect(screen.getByText('Invited only')).toBeVisible()
+      expect(screen.queryByRole('link', { name: 'Jump in' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('when the host provides a password action', () => {
+    let openPassword: ReturnType<typeof vi.fn<() => void>>
+
+    beforeEach(() => {
+      openPassword = vi.fn()
+      setup({
+        access: 'password',
+        accessLabel: 'Password protected',
+        accessAction: <button onClick={openPassword}>Enter password</button>
+      })
+    })
+
+    it('should call the password action without exposing direct travel', () => {
+      expect(screen.queryByRole('link', { name: 'Jump in' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Enter password' }))
+      expect(openPassword).toHaveBeenCalledOnce()
     })
   })
 

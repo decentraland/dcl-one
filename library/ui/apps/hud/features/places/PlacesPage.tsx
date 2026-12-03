@@ -50,7 +50,7 @@ export function PlacesPage({
   }
   const open = (place: DiscoverPlace): void => openPlaceDetail({ place, onJumpIn: jumpIn })
 
-  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} onPick={open} />
+  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} onPick={open} onTravel={jumpIn} />
 
   const p = profile.data
   return (
@@ -66,7 +66,7 @@ export function PlacesPage({
     >
       <div className={styles.page}>
         <MenuBackdrop />
-        <PlacesBrowser account={account} onPick={open} />
+        <PlacesBrowser account={account} onPick={open} onTravel={jumpIn} />
       </div>
     </MainMenuShell>
   )

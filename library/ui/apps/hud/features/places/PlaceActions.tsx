@@ -314,11 +314,15 @@ export function PlaceActionButtons({ actions, iconSize = 24, toggle, share }: { 
   )
 }
 
+export function canJumpToPlace(access: PlaceActions['access']): boolean {
+  return access === 'allowed' || access === 'invited' || access === 'failed'
+}
+
 /** JUMP IN where the place lets the player in (or the check failed), ENTER PASSWORD for a World
  *  that asks one, nothing while a World's access is checked or when it is invite-only. */
 export function PlaceJumpIn({ actions, className, iconSize = 24, onJumpIn }: { actions: PlaceActions; className: string; iconSize?: number; onJumpIn: () => void }): React.JSX.Element | null {
   const { access, place, signingIn } = actions
-  if (access === 'allowed' || access === 'invited' || access === 'failed') {
+  if (canJumpToPlace(access)) {
     return (
       <Button appearance="hud" size="bare" radius="md" variant="primary" className={className} aria-label={`Jump in to ${place.title}`} disabled={signingIn} onClick={onJumpIn}>
         JUMP IN
