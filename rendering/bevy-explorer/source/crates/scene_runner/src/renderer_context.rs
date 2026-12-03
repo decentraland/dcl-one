@@ -34,7 +34,18 @@ use crate::{
 // or if they are required for hierarchy parenting
 // TODO - consider Vec<Option<page>>
 // one slot per u16 id, so indexing with an id is always in bounds
-type LiveEntityTable = Box<[(u16, Option<Entity>); SceneEntityId::LIVE_TABLE_LEN]>;
+/// Indexed by scene entity id, grown on write; ids past its end are never-seen entities.
+type LiveEntityTable = Vec<(u16, Option<Entity>)>;
+const UNSEEN_ENTITY: (u16, Option<Entity>) = (0, None);
+
+/// The full table up front unless lazy tables are on (`DCL_HEADLESS_LAZY_ENTITY_TABLE`, default on).
+fn initial_live_table_len() -> usize {
+    if common::util::headless_switch("LAZY_ENTITY_TABLE") {
+        SceneEntityId::ROOT.id as usize + 1
+    } else {
+        SceneEntityId::LIVE_TABLE_LEN
+    }
+}
 
 // scene worker lifecycle. `Broken` consumes the thread handle, so marking a scene broken
 // structurally drops the renderer channel, which signals the scene host to terminate the
@@ -274,11 +285,7 @@ impl RendererSceneContext {
             death_row: Default::default(),
             outbound_born: Default::default(),
             outbound_died: Default::default(),
-            // through a Vec: the 1 MiB array is never built on the stack
-            live_entities: vec![(0, None); SceneEntityId::LIVE_TABLE_LEN]
-                .into_boxed_slice()
-                .try_into()
-                .unwrap(),
+            live_entities: vec![UNSEEN_ENTITY; initial_live_table_len()],
             unparented_entities: HashSet::new(),
             hierarchy_changed: false,
             last_sent: 0.0,
@@ -305,17 +312,23 @@ impl RendererSceneContext {
             crdt_bytes_per_second: None,
         };
 
-        new_context.live_entities[SceneEntityId::ROOT.id as usize] =
+        *new_context.entity_entry_mut(SceneEntityId::ROOT.id) =
             (SceneEntityId::ROOT.generation, Some(root));
         new_context
     }
 
     fn entity_entry(&self, id: u16) -> &(u16, Option<Entity>) {
-        &self.live_entities[id as usize]
+        self.live_entities
+            .get(id as usize)
+            .unwrap_or(&UNSEEN_ENTITY)
     }
 
     fn entity_entry_mut(&mut self, id: u16) -> &mut (u16, Option<Entity>) {
-        &mut self.live_entities[id as usize]
+        let id = id as usize;
+        if id >= self.live_entities.len() {
+            self.live_entities.resize(id + 1, UNSEEN_ENTITY);
+        }
+        &mut self.live_entities[id]
     }
 
     pub fn associate_bevy_entity(&mut self, scene_entity: SceneEntityId, bevy_entity: Entity) {

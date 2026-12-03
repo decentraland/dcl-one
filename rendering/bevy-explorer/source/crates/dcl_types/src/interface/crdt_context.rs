@@ -7,7 +7,8 @@ use crate::{SceneCensus, SceneId};
 use dcl_component::SceneEntityId;
 
 // one slot per u16 id, so indexing with an id is always in bounds
-type LiveTable = Box<[(u16, bool); SceneEntityId::LIVE_TABLE_LEN]>;
+/// Indexed by scene entity id, grown on write; ids past its end are never-seen entities.
+type LiveTable = Vec<(u16, bool)>;
 
 #[derive(Serialize, Deserialize)]
 pub struct CrdtContext {
@@ -32,11 +33,24 @@ pub struct CrdtContext {
 }
 
 fn default_live_entities() -> LiveTable {
-    // through a Vec: the 256 KiB array is never built on the stack
-    vec![(0, false); SceneEntityId::LIVE_TABLE_LEN]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap()
+    // the full table up front unless lazy tables are on (`DCL_HEADLESS_LAZY_ENTITY_TABLE`)
+    let lazy = std::env::var("DCL_HEADLESS_LAZY_ENTITY_TABLE").map_or(true, |v| v != "0");
+    vec![
+        (0, false);
+        if lazy {
+            0
+        } else {
+            SceneEntityId::LIVE_TABLE_LEN
+        }
+    ]
+}
+
+fn live_entry_mut(table: &mut LiveTable, id: u16) -> &mut (u16, bool) {
+    let id = id as usize;
+    if id >= table.len() {
+        table.resize(id + 1, (0, false));
+    }
+    &mut table[id]
 }
 
 fn default_last_new() -> u16 {
@@ -68,7 +82,7 @@ impl CrdtContext {
     }
 
     fn entity_entry(&self, id: u16) -> &(u16, bool) {
-        &self.live_entities[id as usize]
+        self.live_entities.get(id as usize).unwrap_or(&(0, false))
     }
 
     // queue an entity for creation if required
@@ -92,7 +106,8 @@ impl CrdtContext {
 
     pub fn take_census(&mut self) -> SceneCensus {
         for scene_entity in &self.nascent {
-            self.live_entities[scene_entity.id as usize] = (scene_entity.generation, true);
+            *live_entry_mut(&mut self.live_entities, scene_entity.id) =
+                (scene_entity.generation, true);
         }
 
         SceneCensus {
@@ -103,7 +118,7 @@ impl CrdtContext {
 
     pub fn kill(&mut self, scene_entity: SceneEntityId) {
         // update entity table and death row
-        match &mut self.live_entities[scene_entity.id as usize] {
+        match live_entry_mut(&mut self.live_entities, scene_entity.id) {
             (gen, live) if *gen <= scene_entity.generation => {
                 *gen = scene_entity.generation + 1;
 
@@ -175,5 +190,31 @@ impl CrdtContext {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod live_table_tests {
+    use super::*;
+
+    // the table grows to the highest id the scene uses and still answers for every id
+    #[test]
+    fn a_high_entity_id_is_born_killed_and_seen_dead() {
+        let mut context = CrdtContext::new(
+            crate::SceneId(bevy::prelude::Entity::PLACEHOLDER),
+            "h".into(),
+            "t".into(),
+            false,
+            false,
+            false,
+        );
+        let high = SceneEntityId::new(60_000, 0);
+        assert!(context.init(high));
+        context.take_census();
+        assert!(context.is_born(high));
+        assert!(!context.is_born(SceneEntityId::new(59_999, 0)));
+        context.kill(high);
+        assert!(context.is_dead(high));
+        assert!(!context.init(high));
     }
 }
