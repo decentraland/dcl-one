@@ -82,7 +82,9 @@ found ends the row `converted`. None an hour after the send queues the row for a
 three sends the row ends `failed` ("no result appeared after 3 sends") and counts in
 `abgen_conversion_failed_rows`, for an operator. A 404 or 403 means not yet. Any other answer, a
 transport error or an unreadable manifest is unknown: nothing is counted, the row is checked again
-later, and a window that passed without an answer sends nothing again. While 50 rows await a
+later, and a window that passed without an answer sends nothing again; a result still unreadable three
+hours after the send ends the row `failed`, so rows the CDN never answers cleanly cannot hold the
+awaiting slots. While 50 rows await a
 result no row is claimed, so a backlog reaches the function at the pace it converts, not as a
 queue of events that Lambda may drop. A verified row is kept while its entity is active and swept
 with the entity, as a `sent` row is.
@@ -115,7 +117,7 @@ credentials.
 - Verification depends on an external CDN, so the [design feasibility gate](../design-feasibility.md)
   applies. Outcome: a conversion that fails after Lambda's retries ends `failed` and is visible,
   not silent. Workload: tens of local publishes a day and a backlog sent at one a second, verified
-  at most five rows a tick (about one request a second) with at most 50 rows awaiting. Signal:
+  at most five rows a pass, two requests each, a pass every five seconds (about two requests a second) with at most 50 rows awaiting. Signal:
   the converter's own manifest per platform, an object the converter writes last, read
   with a size-capped `GET`; the keys are the converter's output, not a
   third party's contract. Availability: the results address is the function's own store; when it does

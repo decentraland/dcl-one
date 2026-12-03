@@ -787,13 +787,15 @@ CREATE TABLE credits.usage_index_cursor (
 --
 -- Status 'sent' means the function accepted the event (HTTP 202), not that
 -- the conversion ran: the job then reads the CDN for the entity's manifests.
--- `sent_at` is when the last send was accepted, `sends` counts the accepted
--- sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
+-- `sent_at` is when the last send was accepted, `queued_at` when the row was
+-- inserted or last queued for a resend (the age of an open row counts from it),
+-- `sends` counts the accepted sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
 -- A result found ends the row 'converted'; none by the end of a verification
 -- window queues the row for another send (`attempts` back to 0) until the
 -- sends are spent, then it ends 'failed'. A check that could not tell (a CDN
--- error) is not counted. Every state change is a conditional UPDATE: the
--- claim's `attempts` fences a send's outcome, `sends` fences a verification.
+-- error) is not counted until three hours after the send, when the row ends
+-- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
+-- and `sends` fence a send's outcome, `sends` fences a verification.
 --
 -- A 'sent', 'converted' or 'failed' row stays while its entity is active, so
 -- the reconcile, which inserts an entity only while it has no row, never
@@ -802,7 +804,7 @@ CREATE TABLE credits.usage_index_cursor (
 -- negated), never a `queued` or `sending` row. The sweep reads the table by a
 -- scan, which stays small: the node's active local scenes plus the open rows.
 -- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts
--- and sends 0. A claimed row whose entity the node would not serve (its id on
+-- and sends 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id on
 -- the content denylist, a world an operator blocked or one on the name deny
 -- list) is not sent: it ends 'skipped', its attempt uncounted and the reason
 -- in `last_error`, and the catch-up reconcile deletes it after an hour so the
@@ -815,6 +817,7 @@ CREATE TABLE ops.abgen_conversion (
     attempts integer NOT NULL DEFAULT 0,
     sends integer NOT NULL DEFAULT 0,
     sent_at timestamp without time zone,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     last_error text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),

@@ -38,7 +38,8 @@
 //! another send, with its attempts back to 0, until [`MAX_SENDS`] sends are
 //! spent; then the row ends `failed`. A check the CDN did not answer (an error
 //! or an unreadable manifest) counts for nothing: the row is checked again
-//! later, and a window that passed with no answer does not resend. No more
+//! later, and a window that passed with no answer does not resend; but a result
+//! unreadable [`VERIFY_GIVE_UP`] after the send ends the row `failed`. No more
 //! than [`MAX_AWAITING`] rows await a result at once, so a large backlog is
 //! sent at the pace the function converts it, not all into its event queue.
 //!
@@ -112,6 +113,10 @@ const VERIFY_INTERVAL: Duration = Duration::from_secs(300);
 /// How long after a send its result is waited for, Lambda's own two retries
 /// included, before the row is sent again.
 const VERIFY_WINDOW: Duration = Duration::from_secs(3600);
+/// How long after a send a result that cannot be read is waited for: past it the row ends
+/// `failed`, so rows the CDN never answers cleanly do not hold the awaiting slots for good.
+/// An outage shorter than this counts for nothing.
+const VERIFY_GIVE_UP: Duration = Duration::from_secs(3 * 3600);
 /// Rows one pass checks at most, each one or two CDN requests.
 const VERIFY_PASS_LIMIT: i64 = 5;
 /// The least time between two rows' checks, so the CDN sees no burst.
@@ -159,7 +164,7 @@ const OPEN: GaugeFamily<0> = GaugeFamily::new(
 );
 const OLDEST_OPEN_AGE: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_oldest_open_age_seconds",
-    "Age of the oldest queued or in-flight entity; reported by the process holding the job.",
+    "Age of the oldest queued or in-flight entity, from when it was queued or queued again for a resend; reported by the process holding the job.",
     Some(Unit::Seconds),
     &[],
 );
@@ -366,6 +371,9 @@ struct Claimed {
     entity_id: String,
     kind: String,
     attempts: i32,
+    /// The accepted sends when the row was claimed: with `attempts`, the claim's identity,
+    /// since a resend starts the attempts over.
+    sends: i32,
 }
 
 impl Worker {
@@ -540,22 +548,23 @@ impl Worker {
 
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
         let now = now();
-        let row: Option<(String, String, i32)> = sqlx::query_as(
+        let row: Option<(String, String, i32, i32)> = sqlx::query_as(
             "UPDATE ops.abgen_conversion \
              SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
              WHERE entity_id = (SELECT entity_id FROM ops.abgen_conversion \
                                 WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1 \
                                 ORDER BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
-             RETURNING entity_id, kind, attempts",
+             RETURNING entity_id, kind, attempts, sends",
         )
         .bind(now)
         .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|(entity_id, kind, attempts)| Claimed {
+        Ok(row.map(|(entity_id, kind, attempts, sends)| Claimed {
             entity_id,
             kind,
             attempts,
+            sends,
         }))
     }
 
@@ -572,7 +581,18 @@ impl Worker {
             return Ok(Some("the entity is on the content denylist".to_string()));
         }
         if row.kind != "world" {
-            return Ok(None);
+            // A resend can reach an entity that was overwritten or unpublished since its
+            // last send and that the sweep has not deleted: the queueing predicate again.
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM content.local_entities le \
+                 JOIN content.deployments d ON d.entity_id = le.entity_id \
+                 WHERE le.entity_id = $1 AND le.tombstoned_at IS NULL \
+                   AND d.deleter_deployment IS NULL AND d.entity_type = 'scene')",
+            )
+            .bind(&row.entity_id)
+            .fetch_one(&self.pool)
+            .await?;
+            return Ok((!active).then(|| "the entity is no longer active".to_string()));
         }
         let worlds: Vec<(String, bool)> = sqlx::query_as(
             "SELECT s.world_name, w.blocked_since IS NOT NULL \
@@ -604,12 +624,13 @@ impl Worker {
             "UPDATE ops.abgen_conversion \
              SET status = 'skipped', attempts = attempts - 1, next_attempt_at = $3, \
                  last_error = $4, updated_at = $3 \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $5",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
         .bind(now())
         .bind(capped(reason))
+        .bind(row.sends)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -659,7 +680,7 @@ impl Worker {
              SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6, \
                  sends = sends + CASE WHEN $3 = 'sent' THEN 1 ELSE 0 END, \
                  sent_at = CASE WHEN $3 = 'sent' THEN $6 ELSE sent_at END \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $7",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
@@ -667,6 +688,7 @@ impl Worker {
         .bind(next)
         .bind(error.map(capped))
         .bind(now)
+        .bind(row.sends)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -680,12 +702,13 @@ impl Worker {
             "UPDATE ops.abgen_conversion \
              SET status = 'queued', attempts = attempts - 1, next_attempt_at = $3, \
                  last_error = $4, updated_at = $3 \
-             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2",
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $5",
         )
         .bind(&row.entity_id)
         .bind(row.attempts)
         .bind(now())
         .bind(capped(reason))
+        .bind(row.sends)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -710,6 +733,7 @@ impl Worker {
     async fn verify_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
         let started = now();
         let due: Vec<(String, i32, NaiveDateTime)> = sqlx::query_as(
+            // `sent_at` is set with every `sent`; the fallback only keeps the read total.
             "SELECT entity_id, sends, COALESCE(sent_at, updated_at) FROM ops.abgen_conversion \
              WHERE status = 'sent' AND next_attempt_at <= $1 \
              ORDER BY next_attempt_at, entity_id LIMIT $2",
@@ -720,6 +744,7 @@ impl Worker {
         .await?;
         let recheck = started + chrono::Duration::from_std(VERIFY_INTERVAL).unwrap_or_default();
         let window = chrono::Duration::from_std(VERIFY_WINDOW).unwrap_or_default();
+        let give_up = chrono::Duration::from_std(VERIFY_GIVE_UP).unwrap_or_default();
         for (index, (entity_id, sends, sent_at)) in due.into_iter().enumerate() {
             if index > 0 {
                 tokio::select! {
@@ -730,8 +755,12 @@ impl Worker {
             if cancel.is_cancelled() {
                 break;
             }
-            let seen = self.cdn.seen(&entity_id).await;
+            let seen = tokio::select! {
+                _ = cancel.cancelled() => break,
+                seen = self.cdn.seen(&entity_id) => seen,
+            };
             let over = now() >= sent_at + window;
+            let given_up = now() >= sent_at + give_up;
             let (outcome, state, next, error) = match &seen {
                 Seen::Converted => ("converted", "converted", started, None),
                 Seen::Absent if over && sends >= MAX_SENDS => (
@@ -750,6 +779,18 @@ impl Worker {
                     )),
                 ),
                 Seen::Absent => ("waiting", "sent", recheck, None),
+                Seen::Unknown(reason) if given_up => {
+                    tracing::warn!(job = JOB, %entity_id, %reason, "the conversion's result could not be read");
+                    (
+                        "failed",
+                        "failed",
+                        started,
+                        Some(format!(
+                            "the result could not be read {} hours after send {sends}",
+                            VERIFY_GIVE_UP.as_secs() / 3600
+                        )),
+                    )
+                }
                 Seen::Unknown(reason) => {
                     tracing::warn!(job = JOB, %entity_id, %reason, "the conversion's result was not read");
                     ("unknown", "sent", recheck, None)
@@ -787,7 +828,8 @@ impl Worker {
         let written = sqlx::query(
             "UPDATE ops.abgen_conversion \
              SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6, \
-                 attempts = CASE WHEN $3 = 'queued' THEN 0 ELSE attempts END \
+                 attempts = CASE WHEN $3 = 'queued' THEN 0 ELSE attempts END, \
+                 queued_at = CASE WHEN $3 = 'queued' THEN $6 ELSE queued_at END \
              WHERE entity_id = $1 AND status = 'sent' AND sends = $2",
         )
         .bind(entity_id)
@@ -821,7 +863,7 @@ impl Worker {
 pub(crate) struct Counts {
     /// Rows `queued` or `sending`.
     pub open: i64,
-    /// Seconds since the oldest open row was queued; 0 with none.
+    /// Seconds since the oldest open row was queued, or queued again for a resend; 0 with none.
     pub oldest_open_age_seconds: i64,
     /// Rows `sent`, awaiting their result.
     pub awaiting: i64,
@@ -834,7 +876,7 @@ pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
     let (open, oldest, awaiting, failed): (i64, Option<i64>, i64, i64) = sqlx::query_as(
         "SELECT \
            (SELECT count(*) FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(created_at)))::bigint \
+           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint \
               FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
            (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
            (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed')",

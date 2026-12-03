@@ -5772,7 +5772,8 @@ this node's own scene publishes to the abgen function named by
 function answered 202: accepted, not converted), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
 `attempts` (claims of the current send), `sends` (accepted sends), `sent_at`
-(when the last send was accepted), `next_attempt_at` (the next claim, or for a
+(when the last send was accepted), `queued_at` (when the row was inserted or last
+queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
 `sent` row the next check), a capped `last_error` and the timestamps. The
 leased `abgen-conversion` job (`services/catalyst/src/abgen.rs`, one `serve`
 process) fills the queue, claims, sends and verifies; with the setting empty it
@@ -5807,9 +5808,10 @@ scenes plus the open rows. The claim reads `abgen_conversion_due_idx`, which hol
 the verification pass, the awaiting count and the send gate; the failed count
 reads `abgen_conversion_failed_idx`. Verification adds, for a row awaiting its
 result, one CDN request (two once the first platform's manifest is there) every
-five minutes for up to an hour a send: at most five rows a tick, 500 ms apart,
-and at most 50 rows await at once, so the CDN sees about one request a second
-at the most. The status route runs one statement of four counts over the three
+five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
+a pass each five-second tick and at most two requests for a row, so the CDN sees
+at most ten requests in a burst of about two seconds, about two a second over
+the pass, and at most 50 rows await at once. The status route runs one statement of four counts over the three
 partial indexes, at most once in ten seconds for all callers of a replica.
 
 Invariants:
@@ -5830,6 +5832,11 @@ Invariants:
 - Held entities are not sent. After a claim and before the invocation, the job
   checks the entity: its id on the content denylist (`storage::Denylist`,
   operator and remote lists, the instance the node's routes use); for a
+  `content` row, that its entity still passes the queueing predicate (an
+  untombstoned `local_entities` scene without a `deleter_deployment`), since a
+  resend can reach one overwritten or unpublished after the last sweep, which
+  ends `skipped` as "no longer active" and is deleted by the sweep after an
+  hour without being queued again, as the reconcile's predicate excludes it; for a
   `world` row, that a `worlds.world_scenes` row with `mirror_source IS NULL`
   hosts it and that at least one such world is neither operator-blocked
   (`worlds.worlds.blocked_since`, read by `name`) nor on the name deny list
@@ -5845,8 +5852,9 @@ Invariants:
   owner's quota and is resolved through the live name holder, which the job
   does not read.
 - A claim sets `sending`, counts the attempt and moves `next_attempt_at` to the
-  lease end (five minutes); a worker that died is retried then. `attempts`
-  fences a late finish: a stale finish writes nothing. A send is
+  lease end (five minutes); a worker that died is retried then. `attempts` and
+  `sends` together fence a late finish, skip or release (a resend starts the
+  attempts over, so `attempts` alone repeats): a stale write writes nothing. A send is
   bounded at about 20 s (a 5 s credentials read and a 15 s request) and the
   pacing wait is skipped on shutdown, so a send normally finishes before the
   process stops. Delivery is at least once: a process stopped mid-send, or a
@@ -5885,7 +5893,9 @@ Invariants:
     "no result appeared after 3 sends";
   - unknown: `sent`, checked again in five minutes, nothing counted, and the
     pass ends at the first unknown. A window that passed with only unknown
-    answers sends nothing again.
+    answers sends nothing again, but unknown three hours or more after
+    `sent_at` ends the row `failed` ("the result could not be read"), so rows
+    the CDN never answers cleanly do not hold the 50 awaiting slots.
   No claim is more than 50 rows ahead of the results: while 50 rows are `sent`,
   no `queued` row is claimed.
 - A refused configuration (no credentials, 401, 403, 404) is the node's, not
@@ -5895,10 +5905,10 @@ Invariants:
   gauges go on during a pause.
 - A `failed` row is not retried by itself. An operator requeues it with
   `UPDATE ops.abgen_conversion SET status = 'queued', attempts = 0, sends = 0,
-  next_attempt_at = timezone('UTC', now()) WHERE entity_id = $1`.
+  queued_at = timezone('UTC', now()), next_attempt_at = timezone('UTC', now()) WHERE entity_id = $1`.
 - `GET /abgen-conversion/status` answers `{"enabled", "open",
   "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`: counts of the
-  `queued`/`sending` rows, the age of the oldest of them, the `sent` rows and
+  `queued`/`sending` rows, the age of the oldest of them (from `queued_at`), the `sent` rows and
   the `failed` rows, and nothing else (no entity id, no `last_error`). It is
   unauthenticated, read-only and `Cache-Control: public, max-age=10`, answers
   on every `serve` replica from the table, not from the holder's gauges, and
@@ -5906,7 +5916,7 @@ Invariants:
   without a query. `skipped` and `converted` rows are in none of the counts.
 - The row carries no credential and no URL; the content address is derived at
   send time from `PUBLIC_URL` and the row's `kind`.
-- An existing database gains the table and its index from the object pass of
+- An existing database gains the table and its indexes from the object pass of
   `catalyst schema migrate`; no step exists.
 
 ## Stream state reconciliation
