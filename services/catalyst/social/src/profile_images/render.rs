@@ -105,8 +105,6 @@ pub struct RenderSettings {
     pub extra_args: Vec<String>,
     /// The time limit of a run of one avatar.
     pub timeout_seconds: u64,
-    /// The most renderer processes at once (`PROFILE_IMAGES_RENDER_MAX_CONCURRENT`).
-    pub max_concurrent: usize,
     /// The most avatars in one run (`PROFILE_IMAGES_RENDER_BATCH`).
     pub batch: usize,
     pub workdir_root: String,

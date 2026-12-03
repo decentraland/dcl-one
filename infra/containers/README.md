@@ -48,12 +48,17 @@ are external. Explorer images: pipeline.
   pictures the origin could serve and the warming of listed faces answer 503 too. A drawn picture does not
   age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` where a worker runs (0, the default, keeps every
   picture ever drawn). Several workers on
-  one database are safe; each runs up to `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` renderer processes.
+  one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
+  which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
+  `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`
+  is gone and is ignored where it is still set. Keep one worker up where `serve` has
+  `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
+  worker was seen for seven days.
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
-  On a stop signal the worker lets running renderers finish for 20 s and then gives their jobs back, so
-  allow it at least 30 s before it is killed: a killed worker's jobs wait for their leases, the renderer's
-  time limit plus a minute.
+  On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
+  allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
+  leases, the renderer's time limit plus a minute.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503

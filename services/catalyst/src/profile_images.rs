@@ -60,14 +60,13 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         settings.cache_max_bytes,
     );
     let worker_settings = WorkerSettings {
-        ceiling: render.max_concurrent,
         batch: render.batch,
         poll: WorkerSettings::POLL,
         max_attempts: WorkerSettings::MAX_ATTEMPTS,
         stop_grace: WorkerSettings::STOP_GRACE,
+        fault_pause: WorkerSettings::FAULT_PAUSE,
     };
     tracing::info!(
-        renderers = worker_settings.ceiling,
         batch = worker_settings.batch,
         renderer = %render.bin,
         "profile-images worker started"
@@ -128,11 +127,11 @@ mod tests {
             .unwrap();
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         dcl_metrics::counter!("profile_images_jobs_total", "outcome" => "done").increment(1);
-        dcl_metrics::gauge!("profile_images_renderers", "slot" => "shared").set(2.0);
+        dcl_metrics::gauge!("profile_images_renderers").set(1.0);
         let rendered = recorder.handle().render();
         for line in [
             "# HELP profile_images_jobs_total Profile image jobs the worker finished, by outcome.",
-            "profile_images_renderers{slot=\"shared\"} 2",
+            "profile_images_renderers 1",
         ] {
             assert!(rendered.contains(line), "missing {line}:\n{rendered}");
         }

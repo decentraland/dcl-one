@@ -1515,9 +1515,10 @@ The worker's statements:
   `claim` and moves `next_attempt_at` to the end of the lease (the run's time limit plus 60 s),
   so a job whose worker died is claimed again after it, and several workers never hold one job.
   What ends a claim (close, fail, give back) matches the token, so a worker past its lease
-  changes nothing of a job another has taken since. A slot takes a reader's job first, on its
-  own and never with others, then a job that retries alone, then shared work. A job is due by
-  the later of the worker's clock and the database's;
+  changes nothing of a job another has taken since. A worker holds one claim at a time: a
+  reader's job first, on its own and never with others, then a job that retries alone, then up
+  to a batch of the others. An idle worker makes these three claims at each look. A job is due
+  by the later of the worker's clock and the database's;
 - per claim, one read of `content.deployments` by `entity_id` (`entity_type`,
   `deleter_deployment`, the first avatar of `entity_metadata`) with the keys of the entity's
   `content.content_files`, and per entity a read of its stored pictures, rows and blobs;
@@ -1529,9 +1530,9 @@ The worker's statements:
   under the blob store's shared lock (`gc::store_for_row`);
 - a failure: one update of the run's jobs, which gives them back or counts the attempt and
   sets the retry time;
-- a stop: a worker that is asked to stop gives its runs 20 s to finish, ends the others and
-  gives their jobs back by the same update, one per run and all within 5 s, by primary key and
-  claim token: `queued`, the claim not counted, due at once. A restart or a deploy therefore waits for no
+- a stop: a worker that is asked to stop gives its run 20 s to finish, ends it otherwise and
+  gives its jobs back by the same update, within 5 s, by primary key and claim token:
+  `queued`, the claim not counted, due at once. A restart or a deploy therefore waits for no
   lease and uses up none of a job's attempts. Only a worker that is killed, or one whose
   give-back failed, leaves its jobs `rendering` until their leases end.
 

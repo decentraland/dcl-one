@@ -31,8 +31,8 @@
 //! exits 3 without pictures, see [`render`]) answers 503 with `Retry-After`, as
 //! every other failed render does. The worker retries that avatar alone after a minute, then two,
 //! and then ends its job `failed`; a reader reopens a failed job an hour later
-//! at the earliest, so a broken avatar does not hold a renderer slot against
-//! every other profile.
+//! at the earliest, so a broken avatar does not keep a renderer from every
+//! other profile.
 //!
 //! Deviation from the old `PROFILE_IMAGES_BACKEND=render|proxy|disabled`:
 //! the content path is always on, and every configured source is tried in
@@ -111,9 +111,6 @@ pub struct RawSettings {
     pub godot_extra_args: String,
     /// `PROFILE_IMAGES_RENDER_TIMEOUT_SECONDS` (120).
     pub render_timeout_seconds: u64,
-    /// `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` (0: a quarter of the cores,
-    /// between 2 and 4): the most renderer processes one worker runs at once.
-    pub render_max_concurrent: u64,
     /// `PROFILE_IMAGES_RENDER_BATCH` (8): the most avatars in one renderer run.
     /// Under software Vulkan 1 draws a backlog faster (the worker's decision
     /// record has the figures).
@@ -190,15 +187,6 @@ impl Settings {
     }
 }
 
-/// The most renderer processes at once when the setting leaves it to the
-/// host: a quarter of its cores, between 2 and 4. Each renderer sizes its own
-/// thread pools to every core, and four side by side is the most measured.
-/// Never one: with a single slot a reader waits behind a whole batch.
-fn default_render_ceiling() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    (cores / 4).clamp(2, 4)
-}
-
 impl RenderSettings {
     /// The renderer `catalyst profile-images` runs, from [`RawSettings`]: the
     /// named binary must be set, whatever `PROFILE_IMAGES_RENDER_ENABLED` says
@@ -270,10 +258,6 @@ impl RenderSettings {
                     DEFAULT_RENDER_TIMEOUT_SECONDS
                 } else {
                     raw.render_timeout_seconds
-                },
-                max_concurrent: match raw.render_max_concurrent {
-                    0 => default_render_ceiling(),
-                    n => crate::casts::to_usize(n),
                 },
                 batch: match raw.render_batch {
                     0 => DEFAULT_RENDER_BATCH,

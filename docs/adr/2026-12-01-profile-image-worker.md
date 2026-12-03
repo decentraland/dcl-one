@@ -48,14 +48,16 @@ event bus and no separate service for social events.
   profile is served while its pictures are stored or the origin has them, and is a 404
   after that, since anyone can name an old entity id. The two routes, their status codes and the URLs that profile
   `snapshots` name are unchanged.
-- **Renderer processes follow the backlog.** Avatars inside one renderer process are drawn
-  one after another, while separate processes run side by side. The worker starts a run
-  while a job is due and a slot is free, up to `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`, and
-  spreads the due jobs evenly over the free slots (at most `PROFILE_IMAGES_RENDER_BATCH`
-  avatars to a run). A run ends when its avatars are drawn, so an idle worker runs no
-  renderer. A reader's job always runs alone and first, on whichever slot is free, and with
-  a ceiling of two or more one slot takes nothing else. After readers a slot takes a job
-  that retries alone, then shared work.
+- **One renderer run to a worker; the workers are scaled from outside.** A worker starts a
+  run when a job is due and none is in progress, with at most `PROFILE_IMAGES_RENDER_BATCH`
+  avatars, and a run ends when its avatars are drawn, so an idle worker runs no renderer.
+  The worker does not scale itself: capacity is the number of worker pods on the database,
+  which the cluster's autoscaler (KEDA) is to set from the backlog. The claim's lease makes
+  any number of workers safe, a worker asked to stop gives its unfinished jobs back, and the
+  backlog shows in the job table and in the workers' gauges (`profile_images_jobs_open`,
+  `profile_images_jobs_oldest_due_seconds`). A run takes a reader's job first and alone,
+  then a job that retries alone, then a batch of the others: no capacity is held back for
+  readers, so a reader waits for the run in progress at most.
 - **Nothing is drawn twice.** The worker closes a job without a render when the profile was
   replaced and nobody waits for it, when its pictures are stored already, when it carries
   its own snapshot files, when it has no avatar, and when another entity was drawn with the
@@ -107,23 +109,34 @@ event bus and no separate service for social events.
 - The worker needs the node's blob store directory and a Vulkan device, hardware or
   software. Software Vulkan works and is slow: about 10,000 profiles a day on a 16-core host
   with one avatar to a run (`PROFILE_IMAGES_RENDER_BATCH=1`; with the default of eight under
-  half of that, and only with a raised run time limit), against about 230,000 on a laptop GPU
-  (see "Measured throughput"). The `apis` image does
+  half of that, and only with a raised run time limit), against about 190,000 with four workers
+  on a laptop GPU (see "Measured throughput"). The `apis` image does
   not carry `avatar_render`; packaging the renderer with the binary is separate work.
 - The worker loads no content denylist. It can draw a profile the store withholds; `serve`
   still refuses to serve it.
-- `PROFILE_IMAGES_RENDER_MAX_CONCURRENT=0`, the default, means a quarter of the host's
-  cores, between 2 and 4, so a readers' slot always exists. Nothing limits a renderer's
-  memory, so the ceiling is the bound; after a renderer that could not run or crashed, the
-  worker starts fewer for ten minutes, but not fewer than two where two are allowed. With a
-  configured ceiling of 1 a reader can wait behind a whole batch.
+- `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` is gone: a worker runs one renderer, so its memory
+  and threads are one renderer's, and more capacity is more workers. No autoscaler object
+  ships with this change; until one exists, the number of workers is what the deployment
+  fixes.
+- What scaling the workers has to allow for:
+  - a reader waits for the run in progress, up to a batch (about 11 s on a GPU, about 10 s
+    for one avatar under software Vulkan), and gets a 503 after 25 s, so where `serve`
+    queues readers' jobs at least one worker should stay up;
+  - deployments queue jobs only while a worker was seen in the last seven days, so a
+    database left without a worker for longer collects none;
+  - the gauges come from the workers, so with none running only the job table shows the
+    backlog;
+  - each worker takes a full batch, so workers do not split a small backlog between them;
+  - after a renderer that could not start, a worker claims nothing for a minute;
+  - every worker needs the node's blob store directory. How several worker pods share it
+    is not settled here.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both
   kinds, oldest first, and a picture it drops is drawn again when it is next asked for.
   That budget is unbounded by default, so a node that runs a worker should set it.
 - A reader can reopen a failed job only an hour after it failed, and twice as long after
-  each further failure, so profiles the renderer cannot draw cannot be used to keep its
-  slots busy.
+  each further failure, so profiles the renderer cannot draw cannot be used to keep the
+  renderers busy.
 - A request for the pictures of a replaced profile that are neither stored nor at the
   origin answers 404, where `serve` used to render them.
 - This is a second process of the `catalyst` binary, as `index` and `pulse` are, with one
@@ -135,6 +148,12 @@ event bus and no separate service for social events.
 Measured on 2026-12-02 with the hand-run benchmark `profile_images::worker::bench`: the worker with a
 release build of `avatar_render`, drawing the 32 newest profiles of the public catalyst. Every phase has
 a database and a blob store of its own, and all share one engine data directory.
+
+These figures were taken while one worker still ran several renderer processes itself, up to a ceiling,
+and split a backlog evenly between them. Read "ceiling" as that worker's limit: at a ceiling of two or
+more one process was kept for readers, so `ceiling - 1` runs drew the backlog. The runs side by side are
+what that many workers on one host run now, with one difference: each worker takes a full batch, so a
+backlog smaller than the workers' batches together is not split evenly.
 
 On a laptop with a GPU (NVIDIA RTX 5080 Laptop GPU, 16 cores and 32 threads, Windows), no compiler
 running:
@@ -153,8 +172,7 @@ running:
 | 9 | 8 | 11.4 s | 2.80 | 2.7× |
 
 - A run of eight avatars takes 7.5 s alone and 11.3 s beside three others, so this host gains little
-  past four renderer processes: 2.7 avatars a second, about 230,000 profiles a day. The default ceiling
-  stops at four processes, the readers' slot among them, for that reason.
+  past four renderer processes: 2.7 avatars a second, about 230,000 profiles a day.
 - Keeping the engine's data between runs takes a single profile from 4.2 s to 1.6 s.
 - With a stand-in renderer that answers at once, the worker and the stores close 200 jobs in 1.2 s
   (166 a second): the renderer is the limit, not the queue.
@@ -175,6 +193,24 @@ differ), so only its two columns, measured back to back, compare:
 - With a GPU a run of one avatar takes 3.0 s and a run of eight 11.0 s, 1.4 s an avatar. Batches draw a
   backlog up to twice as fast while renderer processes are few, and the two are level at eight
   processes. The default of eight to a run stays.
+
+Measured again on 2026-12-03 with the worker as it is now, one renderer run to a worker and several
+workers on one database, on the same laptop with no compiler running (32 profiles; one profile alone took
+4.8 s with empty engine data and 1.8 s with kept data):
+
+| Workers | At most 8 to a run | Avatars per second | One to a run | Avatars per second |
+| --- | --- | --- | --- | --- |
+| 1 | 31.3 s | 1.02 | 69.5 s | 0.46 |
+| 2 | 18.5 s | 1.73 | 45.6 s | 0.70 |
+| 4 | 14.6 s | 2.19 | 27.5 s | 1.16 |
+| 8 | 16.5 s | 1.94 | 20.5 s | 1.56 |
+
+- Two workers draw 1.7 times what one draws and four draw 2.1 times: 2.2 avatars a second, about
+  190,000 profiles a day. Eight drew no more, because 32 jobs fill only four runs of eight and the other
+  four workers found nothing to claim.
+- With one avatar to a run every worker has work, and eight workers reach 1.56 avatars a second: on a GPU
+  a batch of eight still draws more per process.
+- The worker and the stores alone, eight workers on one database, close 174 jobs a second.
 
 On a GitHub Actions Linux runner without a GPU (Intel Xeon Platinum 8573C, 16 cores, 62 GB; software
 Vulkan, llvmpipe), drawing the 12 newest profiles:

@@ -113,7 +113,7 @@ Periodic workers report completed runs by outcome, duration, active passes and t
 | Gatekeeper, presence, Archipelago connector and its cached diagnostics | `services/catalyst/comms/src/{gatekeeper,presence,archipelago}` | Serve |
 | Portal chain reads and supervised jobs | `services/catalyst/chain-index/src/portal`, `services/catalyst/jobs/src/instrumentation.rs` | The serve or index process executing the work |
 | Index cursor lag, publication, mirror progress and freshness | `services/catalyst/src/index/metrics.rs` | Index |
-| Profile image jobs, renderer runs and the renderer ceiling | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
+| Profile image jobs and renderer runs | `services/catalyst/social/src/profile_images/worker.rs` | Profile-images |
 | Pulse handshakes, simulation and clustering | `services/catalyst/comms/src/pulse/metrics.rs` | Pulse |
 | Message delivery, latency, batch failures and connectivity | `services/catalyst/message-router/src/metrics.rs` | Message router |
 

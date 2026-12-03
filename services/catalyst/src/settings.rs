@@ -27,7 +27,6 @@ pub(crate) fn profile_images_raw(
         godot_display: config.social.profile_images_godot_display.clone(),
         godot_extra_args: config.social.profile_images_godot_extra_args.clone(),
         render_timeout_seconds: config.social.profile_images_render_timeout_seconds,
-        render_max_concurrent: config.social.profile_images_render_max_concurrent,
         render_batch: config.social.profile_images_render_batch,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url,

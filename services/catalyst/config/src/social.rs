@@ -970,17 +970,8 @@ pub struct SocialConfig {
     )]
     pub profile_images_render_timeout_seconds: u64,
 
-    /// The most renderer processes one `catalyst profile-images` worker runs
-    /// at once; their number follows the job backlog up to it. 0 = a quarter
-    /// of the host's cores, between 2 and 4.
-    #[arg(
-        long,
-        env = "PROFILE_IMAGES_RENDER_MAX_CONCURRENT",
-        default_value_t = 0
-    )]
-    pub profile_images_render_max_concurrent: u64,
-
-    /// The most avatars one renderer run draws.
+    /// The most avatars one renderer run draws. A `catalyst profile-images`
+    /// worker runs one renderer at a time; more capacity is more workers.
     #[arg(long, env = "PROFILE_IMAGES_RENDER_BATCH", default_value_t = 8)]
     pub profile_images_render_batch: u64,
 

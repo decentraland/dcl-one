@@ -174,22 +174,6 @@ pub async fn claim(
     .await
 }
 
-/// How many deployment and backfill jobs that may share a run are due,
-/// counted up to `limit`.
-pub async fn due_shared(pool: &PgPool, now: NaiveDateTime, limit: i64) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT 1 FROM social.profile_image_jobs \
-         WHERE status IN ('queued', 'rendering') \
-           AND next_attempt_at <= GREATEST($1, timezone('UTC', now())) \
-           AND NOT alone AND priority > 0 \
-         LIMIT $2) due",
-    )
-    .bind(now)
-    .bind(limit)
-    .fetch_one(pool)
-    .await
-}
-
 /// Closes the job a worker holds under `claim`, on the connection that
 /// stored its pictures. A job that closes has not failed: its count of
 /// failures starts again. `false`: the claim no longer holds the job (its
@@ -638,7 +622,6 @@ mod tests {
 
         let t = now();
         let lease = Duration::from_secs(60);
-        assert_eq!(due_shared(&pool, t, 10).await.unwrap(), 2);
         // The newest profile first; the reader's job is left for a run of its own.
         let first = claim(&pool, t, lease, Take::Shared, 1).await.unwrap();
         assert_eq!(first[0].entity_id, new);

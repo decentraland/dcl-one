@@ -1,16 +1,16 @@
 //! `catalyst profile-images`: draws the pictures the profile image jobs ask
 //! for ([`super::jobs`]) and stores them where `/profile-images` reads them.
 //!
-//! One loop claims jobs and starts renderer runs, and the number of renderer
-//! processes follows the backlog: a run starts while a job is due and a slot
-//! is free, and ends when its avatars are drawn, so an idle worker runs no
-//! renderer. `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` is the ceiling. Avatars in
-//! one renderer process are drawn one after another while processes run side
-//! by side, so the due jobs are spread evenly over the free slots, at most
-//! `PROFILE_IMAGES_RENDER_BATCH` to a run. A reader's job always runs alone
-//! and before anything else, on whichever slot is free, and with a ceiling of
-//! two or more one slot takes nothing but readers' jobs, so a reader never
-//! waits behind a batch.
+//! One loop claims jobs and runs the renderer, one run at a time: a run
+//! starts when a job is due and none is in progress, and ends when its
+//! avatars are drawn, so an idle worker runs no renderer. A run takes a
+//! reader's job first and alone, then a job that retries alone, then up to
+//! `PROFILE_IMAGES_RENDER_BATCH` of the others, so a reader waits for the run
+//! in progress at most, never behind the backlog.
+//!
+//! The worker does not scale itself. Capacity is the number of workers on
+//! the database, which whatever deploys them sets from the backlog
+//! ([`FAMILIES`]: the open jobs and the age of the oldest due one).
 //!
 //! Before a job reaches the renderer the worker looks at its entity
 //! ([`Worker::judge`]): a replaced profile, pictures already stored, a
@@ -38,12 +38,11 @@ use std::time::{Duration, Instant};
 
 use dcl_metrics::{Descriptor, Unit};
 use futures::FutureExt;
-use futures::stream::{FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
-use tokio::task::{Id, JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::cache::{ImageCache, ImageKind, ImageSource};
@@ -58,13 +57,11 @@ pub const RENDER_VERSION: u32 = 2;
 
 /// A lease outlasts its run's time limit by this much.
 const LEASE_MARGIN: Duration = Duration::from_secs(60);
-/// How long giving the stopped runs' jobs back may take, all runs together,
-/// before the leases are left to do it.
+/// How long giving the stopped run's jobs back may take before the lease is
+/// left to do it.
 const GIVE_BACK_LIMIT: Duration = Duration::from_secs(5);
 /// What a job given back by a stopping worker carries as its last error.
 const STOPPED: &str = "the worker stopped during the run";
-/// How long the ceiling stays lowered after a renderer could not run.
-const LOWERED_FOR: Duration = Duration::from_secs(600);
 /// Jobs of a renderer that could not start, or of a batch whose deployments
 /// could not be read, are due again after this long.
 const FAULT_DELAY: Duration = Duration::from_secs(60);
@@ -74,13 +71,7 @@ const SEEN_EVERY: Duration = Duration::from_secs(600);
 pub const FAMILIES: &[Descriptor] = &[
     Descriptor::gauge(
         "profile_images_renderers",
-        "Renderer runs in progress by slot.",
-        None,
-        &["slot"],
-    ),
-    Descriptor::gauge(
-        "profile_images_render_ceiling",
-        "The most renderer runs the worker starts at once right now.",
+        "Renderer runs in progress: 0 or 1 for one worker.",
         None,
         &[],
     ),
@@ -119,8 +110,6 @@ pub const FAMILIES: &[Descriptor] = &[
 
 #[derive(Debug, Clone)]
 pub struct WorkerSettings {
-    /// The most renderer runs at once.
-    pub ceiling: usize,
     /// The most avatars in one run.
     pub batch: usize,
     /// How long the worker waits for a message before it looks anyway: what
@@ -128,8 +117,11 @@ pub struct WorkerSettings {
     pub poll: Duration,
     /// Claims of a job alone before it ends `failed`.
     pub max_attempts: i32,
-    /// How long running renderers get to finish when the worker stops.
+    /// How long the run in progress gets to finish when the worker stops.
     pub stop_grace: Duration,
+    /// How long the worker claims nothing after a renderer that could not
+    /// start: the trouble is the host's, and the next jobs would meet it too.
+    pub fault_pause: Duration,
 }
 
 impl WorkerSettings {
@@ -138,64 +130,7 @@ impl WorkerSettings {
     /// Shorter than the 30 s a host commonly allows a stopping process, so
     /// the jobs of runs that did not finish are still given back.
     pub const STOP_GRACE: Duration = Duration::from_secs(20);
-}
-
-/// What a run's slot takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
-    /// One reader's job, alone.
-    Reader,
-    /// A batch of any jobs.
-    Shared,
-}
-
-impl Slot {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Reader => "reader",
-            Self::Shared => "shared",
-        }
-    }
-}
-
-/// The ceiling in effect: the configured one, or fewer for a while after a
-/// renderer could not run, so a host out of memory is not asked for more.
-#[derive(Debug)]
-struct Ceiling {
-    configured: usize,
-    lowered: Option<(usize, Instant)>,
-}
-
-impl Ceiling {
-    fn new(configured: usize) -> Self {
-        Self {
-            configured: configured.max(1),
-            lowered: None,
-        }
-    }
-
-    fn now(&mut self) -> usize {
-        match self.lowered {
-            Some((limit, until)) if Instant::now() < until => limit,
-            _ => {
-                self.lowered = None;
-                self.configured
-            }
-        }
-    }
-
-    /// A renderer could not run while `still_running` others were up. A
-    /// second fault while lowered can lower further but does not extend the
-    /// time, so an avatar that keeps crashing the renderer cannot hold the
-    /// ceiling down.
-    fn lower(&mut self, still_running: usize) {
-        // Not below two where two are allowed: the readers' slot stays.
-        let limit = still_running.clamp(self.configured.min(2), self.configured);
-        self.lowered = Some(match self.lowered {
-            Some((current, until)) if Instant::now() < until => (current.min(limit), until),
-            _ => (limit, Instant::now() + LOWERED_FOR),
-        });
-    }
+    pub const FAULT_PAUSE: Duration = Duration::from_secs(60);
 }
 
 /// What the deployment and the stores say about a claimed entity.
@@ -225,9 +160,9 @@ pub struct Worker {
     cache: ImageCache,
     renderer: Arc<dyn Draw>,
     settings: WorkerSettings,
-    /// The jobs of each run in progress, by claim token: what a stopping
+    /// The claim token and the jobs of the run in progress: what a stopping
     /// worker gives back.
-    holding: Mutex<HashMap<uuid::Uuid, Vec<String>>>,
+    holding: Mutex<Option<(uuid::Uuid, Vec<String>)>>,
 }
 
 impl Worker {
@@ -244,24 +179,23 @@ impl Worker {
             cache,
             renderer,
             settings: WorkerSettings {
-                ceiling: settings.ceiling.max(1),
                 batch: settings.batch.max(1),
                 ..settings
             },
-            holding: Mutex::new(HashMap::new()),
+            holding: Mutex::new(None),
         }
     }
 
-    /// Draws until `cancel` fires, then gives running renderers the
-    /// settings' `stop_grace` to finish, ends those that did not and gives
-    /// their jobs back uncounted.
+    /// Draws until `cancel` fires, then gives the run in progress the
+    /// settings' `stop_grace` to finish, ends it if it did not and gives its
+    /// jobs back uncounted.
     pub async fn run(self: Arc<Self>, cancel: CancellationToken) {
         let mut listener: Option<PgListener> = None;
-        let mut runs: JoinSet<bool> = JoinSet::new();
-        let mut slots: HashMap<Id, Slot> = HashMap::new();
-        let mut ceiling = Ceiling::new(self.settings.ceiling);
+        // The run in progress: never more than one.
+        let mut runs: JoinSet<Option<Fault>> = JoinSet::new();
         let mut reported: Option<Instant> = None;
         let mut seen: Option<Instant> = None;
+        let mut paused: Option<Instant> = None;
         loop {
             if listener.is_none() {
                 listener = self.listen().await;
@@ -280,31 +214,36 @@ impl Worker {
             if cancel.is_cancelled() {
                 break;
             }
-            let limit = ceiling.now();
-            if let Err(e) = self.fill(&mut runs, &mut slots, limit).await {
+            if paused.is_some_and(|until| Instant::now() >= until) {
+                paused = None;
+            }
+            if paused.is_none()
+                && let Err(e) = self.fill(&mut runs).await
+            {
                 tracing::warn!(error = %e, "claiming profile image jobs failed");
             }
-            self.report(&slots, limit, &mut reported).await;
+            self.report(runs.len(), &mut reported).await;
+            let wait = paused.map_or(self.settings.poll, |until| {
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(self.settings.poll)
+            });
             tokio::select! {
                 // The stop first: a run that ended at the same moment must
                 // not send the loop round to claim again.
                 biased;
                 () = cancel.cancelled() => break,
-                Some(ended) = runs.join_next_with_id(), if !runs.is_empty() => {
-                    let (id, fault) = match ended {
-                        Ok((id, fault)) => (id, fault),
-                        Err(e) => {
-                            tracing::error!(error = %e, "a profile image run panicked");
-                            (e.id(), false)
+                Some(ended) = runs.join_next(), if !runs.is_empty() => {
+                    match ended {
+                        Ok(Some(Fault::NotStarted)) => {
+                            paused = Some(Instant::now() + self.settings.fault_pause);
+                            tracing::warn!(
+                                pause_seconds = self.settings.fault_pause.as_secs(),
+                                "the avatar renderer could not start; no job is claimed for a while"
+                            );
                         }
-                    };
-                    slots.remove(&id);
-                    if fault {
-                        ceiling.lower(slots.len());
-                        tracing::warn!(
-                            ceiling = ceiling.now(),
-                            "the avatar renderer could not run or crashed; fewer are started for a while"
-                        );
+                        Ok(_) => {}
+                        Err(e) => tracing::error!(error = %e, "a profile image run panicked"),
                     }
                 }
                 message = next_message(&mut listener) => {
@@ -313,7 +252,7 @@ impl Worker {
                         listener = None;
                     }
                 }
-                () = tokio::time::sleep(self.settings.poll) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
         let finished = tokio::time::timeout(self.settings.stop_grace, async {
@@ -321,68 +260,51 @@ impl Worker {
         })
         .await;
         if finished.is_err() {
-            let stopped = runs.len();
-            // Ends each run and, with it, its renderer: after this nothing
-            // of this worker touches the jobs.
+            // Ends the run and, with it, its renderer: after this nothing of
+            // this worker touches the jobs.
             runs.shutdown().await;
             let jobs = self.give_back_held().await;
             tracing::warn!(
-                runs = stopped,
                 jobs,
-                "renderer runs were stopped with the worker; their jobs are queued again, uncounted"
+                "the renderer run was stopped with the worker; its jobs are queued again, uncounted"
             );
         }
     }
 
-    /// Gives back, uncounted and due at once, the jobs of the runs a stopping
-    /// worker ended: the next worker neither waits for their leases nor finds
-    /// a claim counted that had no outcome. A job such a run had already
+    /// Gives back, uncounted and due at once, the jobs of the run a stopping
+    /// worker ended: the next worker neither waits for their lease nor finds
+    /// a claim counted that had no outcome. A job the run had already
     /// closed, or that another worker took, is not under its claim any more
-    /// and stays as it is. The runs go back side by side within
-    /// [`GIVE_BACK_LIMIT`] in all, so the stop takes the grace and that
-    /// limit at most. Answers how many jobs went back; one that could not
-    /// returns when its lease ends.
+    /// and stays as it is. Answers how many jobs went back; one that could
+    /// not, or a give-back that outlasts [`GIVE_BACK_LIMIT`], returns when
+    /// its lease ends.
     async fn give_back_held(&self) -> u64 {
-        let held: Vec<(uuid::Uuid, Vec<String>)> = self.holding.lock().drain().collect();
-        let now = jobs::now();
-        let mut backs: FuturesUnordered<_> = held
-            .iter()
-            .map(|(claim, entities)| async move {
-                let back = jobs::put_back(
-                    &self.pool,
-                    entities,
-                    *claim,
-                    false,
-                    Duration::ZERO,
-                    STOPPED,
-                    now,
+        let Some((claim, entities)) = self.holding.lock().take() else {
+            return 0;
+        };
+        let back = jobs::put_back(
+            &self.pool,
+            &entities,
+            claim,
+            false,
+            Duration::ZERO,
+            STOPPED,
+            jobs::now(),
+        );
+        match tokio::time::timeout(GIVE_BACK_LIMIT, back).await {
+            Ok(Ok(jobs)) => jobs,
+            Ok(Err(e)) => {
+                tracing::warn!(jobs = entities.len(), error = %e, "giving the stopped run's profile image jobs back failed; they return when their lease ends");
+                0
+            }
+            Err(_) => {
+                tracing::warn!(
+                    jobs = entities.len(),
+                    "giving the stopped run's profile image jobs back took too long; those not given back return when their lease ends"
                 );
-                (entities.len(), back.await)
-            })
-            .collect();
-        let limit = tokio::time::sleep(GIVE_BACK_LIMIT);
-        tokio::pin!(limit);
-        let mut given = 0;
-        loop {
-            tokio::select! {
-                biased;
-                back = backs.next() => match back {
-                    None => break,
-                    Some((_, Ok(jobs))) => given += jobs,
-                    Some((jobs, Err(e))) => {
-                        tracing::warn!(jobs, error = %e, "giving a stopped run's profile image jobs back failed; they return when their lease ends");
-                    }
-                },
-                () = &mut limit => {
-                    tracing::warn!(
-                        runs = backs.len(),
-                        "giving the stopped runs' profile image jobs back took too long; those not given back yet return when their leases end"
-                    );
-                    break;
-                }
+                0
             }
         }
-        given
     }
 
     /// A session subscribed to the jobs channel, or `None`: the worker then
@@ -401,52 +323,24 @@ impl Worker {
         Some(listener)
     }
 
-    /// Starts runs while a job is due and a slot is free.
-    async fn fill(
-        self: &Arc<Self>,
-        runs: &mut JoinSet<bool>,
-        slots: &mut HashMap<Id, Slot>,
-        limit: usize,
-    ) -> Result<(), sqlx::Error> {
-        let readers = slots.values().filter(|s| **s == Slot::Reader).count();
-        if readers == 0 && slots.len() < limit {
-            let reader = self.claim(Take::Reader, 1).await?;
-            if !reader.is_empty() {
-                self.start(runs, slots, Slot::Reader, reader);
-            }
-        }
-        // With one slot in all it takes whatever is due; with more, one is
-        // the readers' whether or not a reader is waiting. The others take a
-        // waiting reader first too, alone: a shared claim holds none.
-        let shared_limit = if limit >= 2 { limit - 1 } else { 1 };
-        let shared = slots.values().filter(|s| **s == Slot::Shared).count();
-        let free = shared_limit
-            .saturating_sub(shared)
-            .min(limit.saturating_sub(slots.len()));
-        if free == 0 {
+    /// Starts a run when none is in progress and a job is due: a reader's
+    /// job first and alone, then a job that retries alone (it has waited
+    /// once already, and behind a long backfill it would wait until
+    /// retention drops it), then up to a batch of the others.
+    async fn fill(self: &Arc<Self>, runs: &mut JoinSet<Option<Fault>>) -> Result<(), sqlx::Error> {
+        if !runs.is_empty() {
             return Ok(());
         }
-        let batch = self.settings.batch;
-        let wanted = i64::try_from(free.saturating_mul(batch)).unwrap_or(i64::MAX);
-        let due = jobs::due_shared(&self.pool, jobs::now(), wanted).await?;
-        let per_run = usize::try_from(due)
-            .unwrap_or(0)
-            .div_ceil(free)
-            .clamp(1, batch);
-        for _ in 0..free {
-            // A retry before new work: it has waited once already, and
-            // behind a long backfill it would wait until retention drops it.
-            let mut claimed = self.claim(Take::Reader, 1).await?;
-            if claimed.is_empty() {
-                claimed = self.claim(Take::Alone, 1).await?;
-            }
-            if claimed.is_empty() {
-                claimed = self.claim(Take::Shared, per_run).await?;
-            }
-            if claimed.is_empty() {
-                break;
-            }
-            self.start(runs, slots, Slot::Shared, claimed);
+        let mut claimed = self.claim(Take::Reader, 1).await?;
+        if claimed.is_empty() {
+            claimed = self.claim(Take::Alone, 1).await?;
+        }
+        if claimed.is_empty() {
+            claimed = self.claim(Take::Shared, self.settings.batch).await?;
+        }
+        if !claimed.is_empty() {
+            let worker = self.clone();
+            runs.spawn(async move { worker.run_batch(claimed).await });
         }
         Ok(())
     }
@@ -463,34 +357,20 @@ impl Worker {
         .await
     }
 
-    fn start(
-        self: &Arc<Self>,
-        runs: &mut JoinSet<bool>,
-        slots: &mut HashMap<Id, Slot>,
-        slot: Slot,
-        claimed: Vec<Claimed>,
-    ) {
-        let worker = self.clone();
-        let handle = runs.spawn(async move { worker.run_batch(claimed).await });
-        slots.insert(handle.id(), slot);
-    }
-
-    /// Works one claim off; answers whether the renderer could not run.
+    /// Works one claim off; answers how the renderer failed, if it did.
     /// While it does, the claim's jobs are noted as held; a run that is ended
     /// from outside leaves the note for [`Worker::give_back_held`]. A run
     /// that panics takes its note with it: its claim stays counted and its
     /// jobs wait for their lease, so a job that panics its run every time
     /// ends `failed` and is not given back for ever.
-    async fn run_batch(&self, claimed: Vec<Claimed>) -> bool {
-        let Some(claim) = claimed.first().map(|job| job.claim) else {
-            return false;
-        };
+    async fn run_batch(&self, claimed: Vec<Claimed>) -> Option<Fault> {
+        let claim = claimed.first().map(|job| job.claim)?;
         let ids: Vec<String> = claimed.iter().map(|c| c.entity_id.clone()).collect();
-        self.holding.lock().insert(claim, ids.clone());
+        *self.holding.lock() = Some((claim, ids.clone()));
         let outcome = AssertUnwindSafe(self.work_off(claimed, claim, ids))
             .catch_unwind()
             .await;
-        self.holding.lock().remove(&claim);
+        *self.holding.lock() = None;
         match outcome {
             Ok(fault) => fault,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -499,7 +379,12 @@ impl Worker {
 
     /// Every job of the claim ends closed, given back or failed here, each on
     /// its own: what goes wrong for one does not hold the others.
-    async fn work_off(&self, claimed: Vec<Claimed>, claim: uuid::Uuid, ids: Vec<String>) -> bool {
+    async fn work_off(
+        &self,
+        claimed: Vec<Claimed>,
+        claim: uuid::Uuid,
+        ids: Vec<String>,
+    ) -> Option<Fault> {
         let seen = match self.look(&ids).await {
             Ok(seen) => seen,
             Err(e) => {
@@ -507,7 +392,7 @@ impl Worker {
                 let error = format!("reading the deployments failed: {e}");
                 self.give_back(&ids, claim, false, FAULT_DELAY, &error)
                     .await;
-                return false;
+                return None;
             }
         };
         let mut entries = Vec::new();
@@ -553,7 +438,7 @@ impl Worker {
             }
         }
         if entries.is_empty() {
-            return false;
+            return None;
         }
 
         let shared = entries.len() > 1;
@@ -619,7 +504,7 @@ impl Worker {
                 }
             }
         }
-        run.fault.is_some()
+        run.fault
     }
 
     async fn close(&self, entity: &str, claim: uuid::Uuid, closed: Closed) -> anyhow::Result<()> {
@@ -779,21 +664,10 @@ impl Worker {
         Ok(())
     }
 
-    /// The gauges: slots on every pass, the backlog once per poll interval
-    /// (it counts the open jobs).
-    async fn report(
-        &self,
-        slots: &HashMap<Id, Slot>,
-        limit: usize,
-        reported: &mut Option<Instant>,
-    ) {
-        for slot in [Slot::Reader, Slot::Shared] {
-            let running = slots.values().filter(|s| **s == slot).count();
-            dcl_metrics::gauge!("profile_images_renderers", "slot" => slot.label())
-                .set(crate::casts::approx_len_f64(running));
-        }
-        dcl_metrics::gauge!("profile_images_render_ceiling")
-            .set(crate::casts::approx_len_f64(limit));
+    /// The gauges: the run in progress on every pass, the backlog once per
+    /// poll interval (it counts the open jobs).
+    async fn report(&self, running: usize, reported: &mut Option<Instant>) {
+        dcl_metrics::gauge!("profile_images_renderers").set(crate::casts::approx_len_f64(running));
         if reported.is_some_and(|at| at.elapsed() < self.settings.poll) {
             return;
         }

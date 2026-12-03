@@ -603,7 +603,6 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
     assert_eq!(r.work_root, None);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.batch, 8);
-    assert!((1..=4).contains(&r.max_concurrent), "{}", r.max_concurrent);
     let err = RenderSettings::parse(&RawSettings {
         renderer: "unknown".into(),
         ..Default::default()
@@ -636,7 +635,6 @@ fn the_godot_renderer_needs_a_binary_and_refuses_headless() {
         godot_bin: "/opt/godot/bin/decentraland.godot.client.x86_64".into(),
         godot_extra_args: "--a  --b".into(),
         cache_dir: "/tmp/pi".into(),
-        render_max_concurrent: 6,
         render_batch: 3,
         content_public_url: "https://peer.example.org/content/".into(),
         ..Default::default()
@@ -647,7 +645,7 @@ fn the_godot_renderer_needs_a_binary_and_refuses_headless() {
     assert_eq!(r.extra_args, vec!["--a", "--b"]);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.timeout_seconds, 120);
-    assert_eq!((r.max_concurrent, r.batch), (6, 3));
+    assert_eq!(r.batch, 3);
     let s = Settings::parse(raw).unwrap();
     assert_eq!(s.content_public_url, "https://peer.example.org/content");
 }
@@ -749,11 +747,11 @@ async fn a_live_render_produces_both_images_and_caches_them() {
             settings.content_public_url.clone(),
         )),
         WorkerSettings {
-            ceiling: render.max_concurrent,
             batch: render.batch,
             poll: WorkerSettings::POLL,
             max_attempts: WorkerSettings::MAX_ATTEMPTS,
             stop_grace: WorkerSettings::STOP_GRACE,
+            fault_pause: WorkerSettings::FAULT_PAUSE,
         },
     ));
     let cancel = CancellationToken::new();
@@ -1138,7 +1136,7 @@ async fn job_of(pool: &PgPool, entity: &str) -> Option<(String, i16)> {
 
 #[tokio::test]
 async fn a_reader_is_answered_with_the_picture_the_worker_draws_for_it() {
-    let Some(f) = drawing::fixture(Stub::default(), 2, 8).await else {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
     };
     let scratch = Scratch::default();
@@ -1185,7 +1183,7 @@ async fn a_reader_is_answered_with_the_picture_the_worker_draws_for_it() {
 
 #[tokio::test]
 async fn without_a_running_worker_a_reader_gets_a_503_and_the_job_waits() {
-    let Some(f) = drawing::fixture(Stub::default(), 2, 8).await else {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
     };
     let scratch = Scratch::default();
@@ -1228,7 +1226,7 @@ async fn without_a_running_worker_a_reader_gets_a_503_and_the_job_waits() {
 
 #[tokio::test]
 async fn a_profile_with_nothing_to_draw_is_a_404_and_a_refused_avatar_a_503() {
-    let Some(f) = drawing::fixture(Stub::default(), 2, 8).await else {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
     };
     let scratch = Scratch::default();
@@ -1259,7 +1257,7 @@ async fn a_profile_with_nothing_to_draw_is_a_404_and_a_refused_avatar_a_503() {
 
 #[tokio::test]
 async fn a_replaced_profile_is_no_image_for_a_reader_and_queues_nothing() {
-    let Some(f) = drawing::fixture(Stub::default(), 2, 8).await else {
+    let Some(f) = drawing::fixture(Stub::default(), 8).await else {
         return;
     };
     let scratch = Scratch::default();

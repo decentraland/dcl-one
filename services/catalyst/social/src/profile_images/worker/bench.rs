@@ -1,6 +1,7 @@
 //! A hand-run benchmark of the worker with a real renderer: how long one
 //! profile takes from its deployment row to its stored pictures, and how fast
-//! a backlog drains at each ceiling of renderer processes. It needs a
+//! a backlog drains with each number of workers on one database, as so many
+//! worker pods would drain it. It needs a
 //! renderer, a Vulkan device and the network, so it runs only when asked:
 //!
 //! ```sh
@@ -13,9 +14,10 @@
 //! (comma-separated); without it the newest `PROFILE_IMAGES_BENCH_PROFILES`
 //! (12) of the catalyst at `PROFILE_IMAGES_LIVE_CONTENT_URL` are taken and
 //! their ids printed, so a run elsewhere can draw the same ones.
-//! `PROFILE_IMAGES_BENCH_CEILINGS` (`1,3,5`) lists the ceilings to compare,
+//! `PROFILE_IMAGES_BENCH_WORKERS` (`1,2,4`) lists the numbers of workers to
+//! compare, each running one renderer at a time,
 //! `PROFILE_IMAGES_BENCH_BATCHES` (`8`) lists the most avatars in a run, each
-//! compared at every ceiling, and
+//! compared with every number of workers, and
 //! `PROFILE_IMAGES_BENCH_REPORT` names a file the Markdown report is appended
 //! to. Every phase has a database and a blob store of its own; all share one
 //! engine data directory, empty when the first phase starts.
@@ -36,7 +38,7 @@ use crate::profile_images::{RawSettings, Settings};
 /// One renderer run: avatars asked, avatars drawn, seconds.
 type RunTime = (usize, usize, f64);
 
-/// One phase to run: its name, its profiles, its ceiling, the most avatars
+/// One phase to run: its name, its profiles, its workers, the most avatars
 /// to a run and what draws.
 type Step<'a> = (String, &'a [(String, Value)], usize, usize, Arc<dyn Draw>);
 
@@ -67,7 +69,7 @@ impl Draw for Timed {
 struct Phase {
     name: String,
     profiles: usize,
-    ceiling: usize,
+    workers: usize,
     wall: f64,
     /// Jobs by the status they ended the phase with.
     ended: BTreeMap<String, i64>,
@@ -80,16 +82,19 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Drains `profiles` through a worker with `ceiling` renderer slots and
-/// reports how it went. Ends when no job is being drawn or due.
+/// Drains `profiles` through `workers` workers on one database, each running
+/// one renderer at a time, and reports how it went. Ends when no job is being
+/// drawn or due.
 async fn phase(
     name: &str,
     profiles: &[(String, Value)],
-    ceiling: usize,
+    workers: usize,
     batch: usize,
     renderer: Arc<dyn Draw>,
 ) -> Option<Phase> {
-    let pool = crate::db::scratch::isolated_pool(8).await?;
+    // Each worker holds a subscription and uses a connection or two.
+    let connections = u32::try_from(workers * 3 + 4).unwrap_or(u32::MAX);
+    let pool = crate::db::scratch::isolated_pool(connections).await?;
     let dir =
         std::env::temp_dir().join(format!("cpi-bench-store-{}", uuid::Uuid::new_v4().simple()));
     let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
@@ -115,22 +120,26 @@ async fn phase(
         runs: Mutex::new(Vec::new()),
     });
     let limit = timed.time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX);
-    let worker = Arc::new(Worker::new(
-        pool.clone(),
-        storage.clone(),
-        ImageCache::new(pool.clone(), storage, 0, None),
-        timed.clone(),
-        WorkerSettings {
-            ceiling,
-            batch,
-            poll: Duration::from_secs(1),
-            max_attempts: WorkerSettings::MAX_ATTEMPTS,
-            stop_grace: WorkerSettings::STOP_GRACE,
-        },
-    ));
     let cancel = CancellationToken::new();
     let (began, started) = (jobs::now(), Instant::now());
-    let running = tokio::spawn(worker.run(cancel.clone()));
+    let running: Vec<_> = (0..workers.max(1))
+        .map(|_| {
+            let worker = Arc::new(Worker::new(
+                pool.clone(),
+                storage.clone(),
+                ImageCache::new(pool.clone(), storage.clone(), 0, None),
+                timed.clone(),
+                WorkerSettings {
+                    batch,
+                    poll: Duration::from_secs(1),
+                    max_attempts: WorkerSettings::MAX_ATTEMPTS,
+                    stop_grace: WorkerSettings::STOP_GRACE,
+                    fault_pause: WorkerSettings::FAULT_PAUSE,
+                },
+            ));
+            tokio::spawn(worker.run(cancel.clone()))
+        })
+        .collect();
     loop {
         let busy: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM social.profile_image_jobs WHERE status = 'rendering' \
@@ -147,7 +156,9 @@ async fn phase(
     }
     let wall = started.elapsed().as_secs_f64();
     cancel.cancel();
-    running.await.unwrap();
+    for worker in running {
+        worker.await.unwrap();
+    }
 
     let ended: Vec<(String, i64)> =
         sqlx::query_as("SELECT status, count(*) FROM social.profile_image_jobs GROUP BY status")
@@ -168,7 +179,7 @@ async fn phase(
     Some(Phase {
         name: name.to_string(),
         profiles: profiles.len(),
-        ceiling,
+        workers,
         wall,
         ended: ended.into_iter().collect(),
         drawn_after,
@@ -202,7 +213,7 @@ fn row(phase: &Phase) -> String {
         "| {} | {} | {} | {:.1} | {:.2} | {}{} | {:.1} / {:.1} | {} ({}) | {:.1} |",
         phase.name,
         phase.profiles,
-        phase.ceiling,
+        phase.workers,
         phase.wall,
         drawn as f64 / phase.wall.max(0.001),
         drawn,
@@ -294,7 +305,7 @@ async fn profiles(content_url: &str) -> Vec<(String, Value)> {
     clippy::print_stderr,
     reason = "the benchmark prints its report"
 )]
-async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
+async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
     if variable("CATALYST_PROFILE_IMAGES_BENCH").as_deref() != Some("1") {
         eprintln!("skipping: CATALYST_PROFILE_IMAGES_BENCH=1 not set");
         return;
@@ -325,10 +336,11 @@ async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
         .filter(|n| *n > 0)
         .collect();
     let batch = batches.first().copied().unwrap_or(8);
-    let ceilings: Vec<usize> = variable("PROFILE_IMAGES_BENCH_CEILINGS")
-        .unwrap_or_else(|| "1,3,5".to_string())
+    let workers: Vec<usize> = variable("PROFILE_IMAGES_BENCH_WORKERS")
+        .unwrap_or_else(|| "1,2,4".to_string())
         .split(',')
         .filter_map(|n| n.trim().parse().ok())
+        .filter(|n| *n > 0)
         .collect();
 
     let drawn = profiles(&content_url).await;
@@ -352,7 +364,7 @@ async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
 
     let mut phases = Vec::new();
     let one = &drawn[..1];
-    let most = ceilings.iter().copied().max().unwrap_or(1);
+    let most = workers.iter().copied().max().unwrap_or(1);
     let mut plan: Vec<Step<'_>> = vec![
         (
             "One profile, empty engine data".into(),
@@ -376,15 +388,15 @@ async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
             renderer.clone(),
         ),
     ];
-    // Every batch size at every ceiling, over the same profiles and kept
-    // engine data: where an avatar costs more in a batch than alone, small
-    // runs draw a backlog faster.
+    // Every batch size with every number of workers, over the same profiles
+    // and kept engine data: where an avatar costs more in a batch than alone,
+    // small runs draw a backlog faster.
     for batch in &batches {
-        for ceiling in &ceilings {
+        for count in &workers {
             plan.push((
                 format!("Backlog, at most {batch} to a run"),
                 &drawn,
-                *ceiling,
+                *count,
                 *batch,
                 renderer.clone(),
             ));
@@ -406,8 +418,8 @@ async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
         batch,
         Arc::new(Stub::default()),
     ));
-    for (name, profiles, ceiling, batch, renderer) in plan {
-        let Some(done) = phase(&name, profiles, ceiling, batch, renderer).await else {
+    for (name, profiles, count, batch, renderer) in plan {
+        let Some(done) = phase(&name, profiles, count, batch, renderer).await else {
             eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
             return;
         };
@@ -422,15 +434,15 @@ async fn a_backlog_of_real_profiles_is_drawn_at_each_ceiling() {
     let _ = writeln!(
         report,
         "Renderer `{renderer_name}`, {} on {} with {cores} cores; {} profiles; at most {batch} avatars to a run \
-         unless a phase says otherwise. A ceiling of two or more keeps one slot for readers, so \
-         `ceiling - 1` runs draw the backlog.\n",
+         unless a phase says otherwise. Each worker runs one renderer at a time and takes a full \
+         run's worth of jobs, so workers do not split a small backlog evenly.\n",
         std::env::consts::OS,
         std::env::consts::ARCH,
         drawn.len(),
     );
     let _ = writeln!(
         report,
-        "| Phase | Profiles | Ceiling | Wall s | Avatars/s | Drawn | Pictures after s, median / last | Runs (avatars in each) | Mean run s |"
+        "| Phase | Profiles | Workers | Wall s | Avatars/s | Drawn | Pictures after s, median / last | Runs (avatars in each) | Mean run s |"
     );
     let _ = writeln!(
         report,
