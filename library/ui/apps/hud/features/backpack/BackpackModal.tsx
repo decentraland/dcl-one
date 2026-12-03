@@ -3,7 +3,7 @@
 // you return to.
 
 import { useLayoutEffect, useRef, useState } from 'react'
-import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
+import { getHudScale, notifyHudScaleSubscribers, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { Close, HeaderButton } from '../../design'
 import { useSession } from '../session/SessionContext'
 import { holeClip } from '@explorer-core/lib/holeClip'
@@ -18,25 +18,42 @@ const WIDE = { width: 1740, height: 910 }
 /**
  * The wide frame's own scale where the viewport can't hold it at the HUD's (a window under the scale's floor, 480px wide),
  * else null: the whole frame shrinks to fit, laid out as ever, so its header and pages stay whole and on screen.
+ *
+ * What measures the scaled layout (the engine's viewports, the Shop's stage) hears of a change of the HUD's scale and of
+ * its own box, neither of which a change of the frame's own scale, or of its place, makes. So it is woken here, once
+ * that change is in the DOM: after a new scale commits, and on any resize that moves the frame without changing it.
  */
 function useFitScale(on: boolean): number | null {
   const [fit, setFit] = useState<number | null>(null)
+  const current = useRef<number | null>(null)
   useLayoutEffect(() => {
     if (!on) return
-    const measure = (): void => {
+    const measure = (fromScale: boolean): void => {
       const hud = getHudScale() || 1
       const next = Math.min(hud, window.innerWidth / WIDE.width, window.innerHeight / WIDE.height)
-      setFit(next < hud ? next : null)
+      const scale = next < hud ? next : null
+      if (scale !== current.current) {
+        current.current = scale
+        setFit(scale)
+      } else if (!fromScale) {
+        // The same scale, the frame moved: the viewport is already resized, so it can be measured now.
+        notifyHudScaleSubscribers()
+      }
     }
-    measure()
+    measure(false)
     // At the scale's floor a narrower window doesn't change the scale, so the frame reads the viewport itself.
-    window.addEventListener('resize', measure)
-    const unsubscribe = subscribeHudScale(measure)
+    const onResize = (): void => measure(false)
+    window.addEventListener('resize', onResize)
+    const unsubscribe = subscribeHudScale(() => measure(true))
     return () => {
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', onResize)
       unsubscribe()
     }
   }, [on])
+  // A new scale in the DOM: everything that measures the scaled layout reads it again.
+  useLayoutEffect(() => {
+    if (on) notifyHudScaleSubscribers()
+  }, [on, fit])
   return fit
 }
 

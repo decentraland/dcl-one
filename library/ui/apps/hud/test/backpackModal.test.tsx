@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { BackpackModal } from '../features/backpack/BackpackModal'
 import { SessionProvider } from '../features/session/SessionContext'
 import { fakeSession } from './harness'
+import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 
 afterEach(cleanup)
 
@@ -88,6 +89,41 @@ describe('the lobby modal', () => {
       })
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
     } finally {
+      window_(was.width, was.height)
+    }
+  })
+
+  it('wakes what measures the scaled layout once the frame’s own scale is in place, and when the frame only moves', () => {
+    const was = { width: window.innerWidth, height: window.innerHeight }
+    const window_ = (width: number, height: number): void => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+      window.dispatchEvent(new Event('resize'))
+    }
+    // Each wake records the frame's scale as a measurer would find it then.
+    const seen: string[] = []
+    const stop = subscribeHudScale(() => seen.push(screen.queryByRole('dialog', { name: 'Shop' })?.style.getPropertyValue('--frame-scale') ?? 'none'))
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 870 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 2000 })
+      render(
+        <SessionProvider value={session}>
+          <BackpackModal label="Shop" size="wide" onClose={() => undefined}>
+            <span />
+          </BackpackModal>
+        </SessionProvider>
+      )
+      expect(seen.at(-1)).toBe('0.5')
+      // Across to a smaller scale: woken with the new one in place.
+      act(() => window_(435, 2000))
+      expect(seen.at(-1)).toBe('0.25')
+      // The same scale, the frame moved (a shorter window): woken again.
+      const before = seen.length
+      act(() => window_(435, 1500))
+      expect(seen.length).toBeGreaterThan(before)
+      expect(seen.at(-1)).toBe('0.25')
+    } finally {
+      stop()
       window_(was.width, was.height)
     }
   })
