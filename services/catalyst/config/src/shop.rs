@@ -244,8 +244,9 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
-    /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
+    /// Walk the Committee contracts' MemberSet logs into `shop.committee_event` on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
+    /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
     #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 
@@ -316,11 +317,12 @@ pub struct MarketplaceConfig {
 
     /// The chains the NFT and trade-events walks read. A catalogue node serves
     /// Ethereum and Polygon mainnet (1/137) or Sepolia and Amoy (11155111/80002).
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-    pub marketplace_index_chain_id_ethereum: i64,
+    /// Unset: the pair `ETH_NETWORK` names.
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+    pub marketplace_index_chain_id_ethereum: Option<i64>,
 
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-    pub marketplace_index_chain_id_matic: i64,
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+    pub marketplace_index_chain_id_matic: Option<i64>,
 
     /// `rpc` (default), `shadow` or `portal`. In shadow, each window the RPC
     /// walk accepts is also read from the portal (`CHAIN_LOGS_PORTAL_URL`) in
@@ -965,7 +967,7 @@ mod tests {
                 c.marketplace.marketplace_index_chain_id_ethereum,
                 c.marketplace.marketplace_index_chain_id_matic
             ),
-            (1, 137)
+            (None, None)
         );
         assert_eq!(
             (

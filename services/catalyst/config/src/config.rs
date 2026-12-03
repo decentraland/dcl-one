@@ -169,6 +169,24 @@ impl Config {
         }
     }
 
+    /// The chains the indexes walk, Ethereum then Polygon: the explicit
+    /// `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC`, each falling back to the pair
+    /// `ETH_NETWORK` names (mainnet's for a network it does not name).
+    pub fn index_chain_ids(&self) -> (i64, i64) {
+        let (ethereum, matic) = ChainPair::from_eth_network(&self.node.eth_network)
+            .unwrap_or(ChainPair::Mainnet)
+            .chain_ids();
+        (
+            self.marketplace
+                .marketplace_index_chain_id_ethereum
+                .unwrap_or(ethereum),
+            self.marketplace
+                .marketplace_index_chain_id_matic
+                .unwrap_or(matic),
+        )
+    }
+
     /// A mirror's `TRADE_RPC_URLS` is this node's own two endpoints,
     /// `1=<ETH_RPC_URL>,137=<RPC_ENDPOINT_POLYGON>`, derived once the secret
     /// files are read so an endpoint held in `RPC_ENDPOINT_POLYGON_FILE` still

@@ -1415,8 +1415,8 @@ pub fn within_publish_lag(net: ChainNet, head: u64, indexed: u64) -> bool {
 pub trait ChainIndex: Send + Sync {
     fn indexer(&self) -> &'static str;
     fn net(&self) -> ChainNet;
-    /// The chain the index reads on `net`: mainnet for every index but
-    /// `trade_events`, which may read a testnet.
+    /// The chain the index reads on `net`: `net`'s mainnet chain, unless the
+    /// index is configured per chain and overrides it.
     fn chain_id(&self) -> i64 {
         self.net().chain_id()
     }

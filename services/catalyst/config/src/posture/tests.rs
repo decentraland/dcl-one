@@ -1305,14 +1305,7 @@ fn ethereum_network_aliases_derive_the_rpc_defaults_for_their_catalogue_pair() {
             Some(l2.as_str()),
             "{alias}"
         );
-        assert_eq!(
-            (
-                config.marketplace.marketplace_index_chain_id_ethereum,
-                config.marketplace.marketplace_index_chain_id_matic
-            ),
-            expected_ids,
-            "{alias}"
-        );
+        assert_eq!(config.index_chain_ids(), expected_ids, "{alias}");
         assert!(walks_catalogue(&config), "{alias}");
         assert_eq!(
             config.marketplace.trade_rpc_urls,

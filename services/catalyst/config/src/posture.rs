@@ -883,9 +883,8 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
         return None;
     }
     let market = &config.marketplace;
-    let projects = market.marketplace_collections_index_enabled
-        && market.marketplace_index_chain_id_ethereum == 1
-        && market.marketplace_index_chain_id_matic == 137;
+    let projects =
+        market.marketplace_collections_index_enabled && config.index_chain_ids() == (1, 137);
     let bounded = |network: CollectionsNetwork| {
         if network.names == ETH_COLLECTIONS.names {
             market.marketplace_index_start_block_ethereum.is_some()
@@ -1032,11 +1031,8 @@ pub fn check(config: &Config, env: &Lookup) -> anyhow::Result<()> {
 fn walks_catalogue(config: &Config) -> bool {
     let market = &config.marketplace;
     market.marketplace_nft_index_enabled
-        && ChainPair::from_eth_network(&config.node.eth_network).map(|pair| pair.chain_ids())
-            == Some((
-                market.marketplace_index_chain_id_ethereum,
-                market.marketplace_index_chain_id_matic,
-            ))
+        && ChainPair::from_eth_network(&config.node.eth_network).map(ChainPair::chain_ids)
+            == Some(config.index_chain_ids())
 }
 
 /// A DCL NAME world's owner is its NAME's holder. A node that walks the nft
@@ -1124,8 +1120,7 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
     let market = &config.marketplace;
     let projects = market.marketplace_collections_index_enabled
         && ChainPair::from_eth_network(&config.node.eth_network) == Some(ChainPair::Mainnet)
-        && market.marketplace_index_chain_id_ethereum == 1
-        && market.marketplace_index_chain_id_matic == 137;
+        && config.index_chain_ids() == (1, 137);
     let upstreams = &config.market_upstreams;
     for (key, url, network, bounded) in [
         (
@@ -1189,7 +1184,7 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
     let from_file = env("TRADE_RPC_URLS_FILE").is_some_and(|v| !v.trim().is_empty());
     if let Some(raw) = config.marketplace.trade_rpc_urls.as_deref()
         && !from_file
-        && config.marketplace.marketplace_index_chain_id_matic == 137
+        && config.index_chain_ids().1 == 137
         && !names_chain(raw, 137)
     {
         anyhow::bail!(
@@ -1216,7 +1211,7 @@ fn refuse_unwalkable_polygon(config: &Config) -> anyhow::Result<()> {
         return Ok(());
     }
     let raw = config.marketplace.trade_rpc_urls.as_deref().unwrap_or("");
-    if config.marketplace.marketplace_index_chain_id_matic == 80002 {
+    if config.index_chain_ids().1 == 80002 {
         anyhow::ensure!(
             names_chain(raw, 80002)
                 || Config::non_empty(&config.economy.rpc_endpoint_polygon).is_some(),
