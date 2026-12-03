@@ -858,6 +858,56 @@ describe('a cart paid with Credits and MANA together', () => {
     })
   })
 
+  describe('a tab whose copy of the operation is from before it was bought', () => {
+    it('says the bought part from its receipt on a refused confirmation, in its status and list, and in its answer, its record gone too', async () => {
+      const w = world()
+      const claim = sharedClaims()
+      const locks = createFakeLocks()
+      // B never gets A's operation lock: its copy stays the one it read during A's review.
+      const stale: ShellShopServices['claim'] = (id, wait) => (wait ? new Promise(() => {}) : claim(id, false))
+      const a = page(w, { creditsCents: 300, services: { claim, locks: () => locks } })
+      const b = page(w, { creditsCents: 300, services: { claim: stale, locks: () => locks } })
+      const hud = (said: unknown) => parseOperationEvent({ type: SHOP_EVENT, ...(said as Record<string, unknown>) })
+      await a.open([BOTH_A, BOTH_B])
+      const ma = await a.until('method')
+      const op = (a.events[0] as ShopItemOperation).operation
+      await b.open([BOTH_A, BOTH_B])
+      const mb = await b.until('method')
+      expect((await b.shell.request('shop.status', { operation: op })) as ShopItemOperation).toMatchObject({ state: 'reviewing', cart: true })
+      ma.handlers.onPay?.('credits')
+      await a.until('success')
+      // B confirms its review: refused, with nothing more sent, and A's part is said again from its receipt.
+      const heard = b.events.length
+      mb.handlers.onPay?.('credits')
+      await b.until('failed')
+      expect(relayedTo(w)).toEqual([MANAGER])
+      const replayed = b.events.slice(heard).filter((e) => (e as ShopItemOperation).operation === op)
+      expect(replayed.length).toBeGreaterThan(0)
+      for (const e of replayed) {
+        expect(hud(e)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: op } })
+        expect((e as ShopItemOperation).cart).toBeUndefined()
+      }
+      const byId = async () => (await b.shell.request('shop.status', { operation: op })) as ShopItemOperation
+      const inList = async () => ((await b.shell.request('shop.status', undefined)) as ShopItemOperation[]).find((o) => o.operation === op)
+      for (const said of [await byId(), await inList()]) {
+        expect(hud(said)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: op } })
+        expect(said?.cart).toBeUndefined()
+      }
+      // The part's own record gone: the same, from the receipt.
+      for (let i = 0; i < w.storage.length; i++) {
+        const key = w.storage.key(i)!
+        if (key.includes(':record:cart-op-v1:') && key.endsWith(op)) w.storage.removeItem(key)
+      }
+      expect(await byId()).toMatchObject({ state: 'succeeded', cartReceipt: { operation: op } })
+      expect(await inList()).toMatchObject({ state: 'succeeded', cartReceipt: { operation: op } })
+      // The cart's answer: kept, and said back acknowledged, never as a cart purchase.
+      const answered = (await b.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: op })) as ShopItemOperation
+      expect(hud(answered)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: op, acked: true } })
+      expect(answered.cart).toBeUndefined()
+      expect(relayedTo(w)).toEqual([MANAGER])
+    })
+  })
+
   describe('a kept receipt over a stale part record', () => {
     it('says the part bought by its receipt, by id, in the list, in the events and in what recovery stores', async () => {
       const w = world()

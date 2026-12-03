@@ -249,7 +249,10 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
       // a taken-out id or a transfer it can't read
       { v: 2, lines: [line], applied: ["not an id"] },
       { v: 2, lines: [line], applied: [], adopted: [{ id: "0f3a9c2e-0002", taken: [{ units: 1 }] }] },
-      { v: 2, lines: [line], applied: [], stamp: "not a stamp" }
+      { v: 2, lines: [line], applied: [], stamp: "not a stamp" },
+      // more taken-out ids, or transfers taken, than a page keeps: reading it to pay never drops the oldest
+      { v: 2, lines: [line], applied: Array.from({ length: 101 }, (_, i) => `0f3a9c2e-${String(i).padStart(4, "0")}`) },
+      { v: 2, lines: [line], applied: [], adopted: Array.from({ length: 21 }, (_, i) => ({ id: `0f3a9c2e-${String(i).padStart(4, "0")}`, taken: [{ contract: CONTRACT, itemId: "1", units: 1 }] })) }
     ];
     for (const record of broken) {
       const storage = memory();
