@@ -108,7 +108,8 @@ fn str_array(v: Option<&Value>) -> Vec<String> {
 }
 
 /// Creator categories follow the upstream active catalogue: at most three,
-/// deduplicated in tag order. Editorial categories are operator authority.
+/// deduplicated in tag order. Editorial categories are operator authority, and
+/// `poi` comes from the points-of-interest list ([`super::poi`]).
 fn creator_categories(tags: &[String]) -> Vec<String> {
     let mut categories = Vec::new();
     for tag in tags {
@@ -245,7 +246,8 @@ pub const SELECT_SCENES: &str = r#"
 /// preservation object: the pass rebuilds `raw` wholesale from the deployment,
 /// so a key it does not carry forward is erased by the next pass. The
 /// moderation overlay (`place_moderation`) decides `disabled`, `highlighted`
-/// and `content_rating` of a new row; an existing row keeps its own. A row the
+/// and `content_rating` of a new row; an existing row keeps its own, and its
+/// `poi` and `featured` categories ([`super::poi`] keeps `poi`). A row the
 /// places mirror wrote is left to the mirror.
 const UPSERT: &str = r#"
     INSERT INTO explore.place
@@ -607,6 +609,20 @@ fn apply_scene_file(place: &mut DerivedPlace, scene: &Value, metadata: &Value) {
     );
 }
 
+/// One full pass as the job runs it: the derive pass, then the
+/// points-of-interest list applied ([`super::poi::sync`]), since a newly
+/// derived row carries no `poi` until then. The sync's outcome is returned
+/// beside the pass: its failure leaves the pass's result standing.
+async fn run_full_pass(
+    pool: &PgPool,
+    scope: DeriveScope,
+    content_public_url: &str,
+    storage: Option<&crate::storage::Storage>,
+) -> Result<(PassSummary, Result<super::poi::SyncSummary>)> {
+    let pass = run_once_with_storage(pool, scope, content_public_url, storage).await?;
+    Ok((pass, super::poi::sync(pool).await))
+}
+
 async fn run_once_with_storage(
     pool: &PgPool,
     scope: DeriveScope,
@@ -752,7 +768,7 @@ fn positions_of(p: &DerivedPlace) -> Vec<String> {
 
 /// One transaction per page: a multi-row upsert, one overlap query for the fresh rows,
 /// and one batched curation update. Later duplicates of an id win, as they did row by row.
-async fn upsert_page(pool: &PgPool, page: Vec<DerivedPlace>) -> Result<()> {
+pub(super) async fn upsert_page(pool: &PgPool, page: Vec<DerivedPlace>) -> Result<()> {
     let mut slot_of: HashMap<&str, usize> = HashMap::new();
     let mut order: Vec<usize> = Vec::with_capacity(page.len());
     for (i, p) in page.iter().enumerate() {
@@ -925,10 +941,18 @@ pub fn spawn_job(
                     biased;
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     _ = &mut next_full => {
-                        let wait = match run_once_with_storage(&pool, scope, &url, storage.as_deref()).await {
-                            Ok(out) => {
+                        let wait = match run_full_pass(&pool, scope, &url, storage.as_deref()).await {
+                            Ok((out, poi)) => {
                                 failures = 0;
-                                ctx.progress(format!("{} places derived, {} pruned", out.derived, out.pruned));
+                                let poi = match poi {
+                                    Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
+                                    Err(error) => {
+                                        tracing::warn!(%error, "poi category sync after the place derive failed");
+                                        ctx.error(format!("poi category sync: {error}"));
+                                        String::new()
+                                    }
+                                };
+                                ctx.progress(format!("{} places derived, {} pruned{poi}", out.derived, out.pruned));
                                 full_pass.interval
                             }
                             Err(error) => {
@@ -1030,6 +1054,146 @@ mod tests {
         apply_scene_file(&mut place, &json!({}), &metadata);
         assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
         assert_eq!(place.raw["sdk"], "6");
+        assert_eq!(place.raw["metadata_creator"], Value::Null);
+        // A scene.json without a creator falls back to the entity metadata's.
+        metadata["v"]["creator"] = json!("0xMETA");
+        apply_scene_file(&mut place, &json!({ "creator": "" }), &metadata);
+        assert_eq!(place.raw["metadata_creator"], "0xMETA");
+        assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+    }
+
+    #[tokio::test]
+    async fn creator_filters_match_the_deployer_or_the_scene_json_creator() {
+        use axum::body::{Body, to_bytes};
+        use tower::ServiceExt;
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let deployer = "0x00000000000000000000000000000000000d0001";
+        let author = "0x00000000000000000000000000000000000C0001";
+        // A mirrored place whose legacy owner and creator differ: the mirror
+        // stores the owner in the column (mirror.rs `MirrorRow`).
+        let owner = "0x00000000000000000000000000000000000b0001";
+        let legacy_creator = "0x00000000000000000000000000000000000B0002";
+        let stranger = "0x00000000000000000000000000000000000e0001";
+        let mut meta = wrapped();
+        meta["v"]["scene"]["base"] = json!("-149,77");
+        meta["v"]["scene"]["parcels"] = json!(["-149,77"]);
+        let mut derived = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
+        apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
+        let derived_id = derived.id.clone();
+        upsert_page(&pool, vec![derived]).await.unwrap();
+        // A mirrored row carries no `metadata_creator`; its column (the owner)
+        // and its document's `creator_address` match.
+        let mirrored_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO explore.place (id, base_position, title, creator_address, raw) \
+             VALUES ($1, '-149,78', 'Mirrored', $2, $3)",
+        )
+        .bind(&mirrored_id)
+        .bind(owner)
+        .bind(json!({
+            "owner": owner,
+            "creator_address": legacy_creator,
+            "positions": ["-149,78"],
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            None,
+        ));
+        let listed = |path: &'static str, creator: String| {
+            let state = state.clone();
+            async move {
+                let sep = if path.contains('?') { '&' } else { '?' };
+                let uri = format!("{path}{sep}creator_address={creator}");
+                let response = crate::router(state)
+                    .oneshot(axum::http::Request::get(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), axum::http::StatusCode::OK, "{uri}");
+                let body: Value = serde_json::from_slice(
+                    &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+                )
+                .unwrap();
+                let rows = match &body["data"] {
+                    Value::Array(rows) => rows.clone(),
+                    Value::Object(rows) => rows.values().cloned().collect(),
+                    other => panic!("{uri}: {other}"),
+                };
+                // Each row with the `creator_address` it serves (where a tip
+                // goes), which the filter never widens.
+                let mut ids: Vec<(String, String)> = rows
+                    .iter()
+                    .map(|r| {
+                        (
+                            r["id"].as_str().unwrap_or_default().to_string(),
+                            r["creator_address"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
+                    })
+                    .collect();
+                ids.sort();
+                ids
+            }
+        };
+        for path in ["/api/places", "/api/map/places", "/api/destinations"] {
+            for creator in [
+                deployer.to_uppercase().replace("0X", "0x"),
+                author.to_string(),
+                author.to_lowercase(),
+            ] {
+                assert_eq!(
+                    listed(path, creator.clone()).await,
+                    vec![(derived_id.clone(), deployer.to_string())],
+                    "{path} {creator}"
+                );
+            }
+            for creator in [
+                owner.to_string(),
+                owner.to_uppercase().replace("0X", "0x"),
+                legacy_creator.to_string(),
+                legacy_creator.to_lowercase(),
+            ] {
+                assert_eq!(
+                    listed(path, creator.clone()).await,
+                    vec![(mirrored_id.clone(), owner.to_string())],
+                    "{path} {creator}"
+                );
+            }
+            assert!(
+                listed(path, stranger.to_string()).await.is_empty(),
+                "{path}"
+            );
+        }
+        // `only_served_creator` answers a wallet only the rows that serve it
+        // as `creator_address`: not the creator a scene.json names, nor a
+        // mirrored document's own creator.
+        let served = "/api/places?only_served_creator=true";
+        assert_eq!(
+            listed(served, deployer.to_uppercase().replace("0X", "0x")).await,
+            vec![(derived_id.clone(), deployer.to_string())]
+        );
+        assert_eq!(
+            listed(served, owner.to_string()).await,
+            vec![(mirrored_id.clone(), owner.to_string())]
+        );
+        for creator in [author, legacy_creator, stranger] {
+            assert!(
+                listed(served, creator.to_string()).await.is_empty(),
+                "{creator}"
+            );
+        }
+        // Any other value of the flag leaves the filter as it is.
+        assert_eq!(
+            listed("/api/places?only_served_creator=1", author.to_string()).await,
+            vec![(derived_id, deployer.to_string())]
+        );
     }
 
     #[tokio::test]
@@ -1078,6 +1242,66 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(unchanged, categories);
+    }
+
+    #[tokio::test]
+    async fn an_operators_highlight_image_survives_rederivation() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut meta = wrapped();
+        let base = format!(
+            "{},{}",
+            u16::from_str_radix(&token[..4], 16).unwrap(),
+            u16::from_str_radix(&token[4..8], 16).unwrap()
+        );
+        meta["v"]["scene"]["base"] = json!(base);
+        meta["v"]["scene"]["parcels"] = json!([base]);
+        let derived = || derive("0xauthor", &[], None, &meta, None, "/content", true).unwrap();
+        let id = derived().id.clone();
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        let image = |pool: PgPool, id: String| async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT raw->>'highlighted_image' FROM explore.place WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let decide = |value: Option<&'static str>| {
+            let (pool, id) = (pool.clone(), id.clone());
+            async move {
+                super::super::moderation::apply_with(
+                    &pool,
+                    super::super::moderation::Target::Place(&id),
+                    &super::super::moderation::Decision::Highlighted(true),
+                    "0xoperator",
+                    super::super::moderation::Context {
+                        highlighted_image: Some(value),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        assert!(decide(Some("/images/places/banner.jpg")).await.written);
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        assert_eq!(
+            image(pool.clone(), id.clone()).await.as_deref(),
+            Some("/images/places/banner.jpg"),
+            "a pass rebuilds raw and keeps the operator's image"
+        );
+        decide(None).await;
+        upsert_page(&pool, vec![derived()]).await.unwrap();
+        assert_eq!(
+            image(pool.clone(), id.clone()).await,
+            None,
+            "a clear holds too"
+        );
     }
 
     #[test]
@@ -1347,6 +1571,80 @@ mod tests {
             2
         );
         tokio::fs::remove_dir_all(root).await.unwrap();
+        db.drop().await;
+    }
+
+    /// A full pass gives a newly derived scene on a listed parcel `poi`, and
+    /// a failing sync still reports the pass and keeps its rows.
+    #[tokio::test]
+    async fn a_full_pass_applies_the_poi_list_and_survives_its_failure() {
+        // Its own database (`catalyst_test_lib_<pid>_derive_poi_*`): a test that
+        // panics or is killed before the drop below leaves it to the next
+        // test process's sweep.
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poi",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let categories = |base: &str| {
+            let (pool, id) = (pool.clone(), super::super::parcel_place_id(base));
+            async move {
+                sqlx::query_scalar::<_, Vec<String>>(
+                    "SELECT categories FROM explore.place WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        scene(&pool, "bafypoilisted", "70,70", &["70,70", "70,71"], None).await;
+        scene(&pool, "bafypoiother", "72,72", &["72,72"], None).await;
+        crate::api::lists::replace(&pool, crate::api::lists::POIS, &["70,71".to_string()])
+            .await
+            .unwrap();
+
+        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None)
+            .await
+            .unwrap();
+        assert_eq!(pass.derived, 2);
+        assert_eq!(
+            poi.unwrap(),
+            super::super::poi::SyncSummary {
+                added: 1,
+                removed: 0
+            }
+        );
+        assert_eq!(categories("70,70").await, ["poi"]);
+        assert!(categories("72,72").await.is_empty());
+
+        // The sync cannot read the list: the pass still succeeds and derives
+        // the new scene, whose listed parcel gets no `poi`; the failure comes
+        // back beside it.
+        scene(&pool, "bafypoilate", "74,74", &["74,74"], None).await;
+        crate::api::lists::replace(
+            &pool,
+            crate::api::lists::POIS,
+            &["70,71".to_string(), "74,74".to_string()],
+        )
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE explore_api.lists_local")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None)
+            .await
+            .unwrap();
+        assert_eq!(pass.derived, 3);
+        assert!(poi.is_err());
+        assert!(categories("74,74").await.is_empty());
+        assert_eq!(categories("70,70").await, ["poi"]);
         db.drop().await;
     }
 
