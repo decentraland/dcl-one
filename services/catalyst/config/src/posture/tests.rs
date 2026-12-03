@@ -274,7 +274,7 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
         "MATIC_COLLECTIONS_SUBGRAPH_URL",
     ] {
         assert!(
-            default.contains(&format!("{key} ({BUILDER_READS_COLLECTIONS})")),
+            default.contains(&format!("{key} ({CATALOGUE_FALLBACK_READS})")),
             "{default}"
         );
     }
@@ -292,7 +292,7 @@ fn the_startup_line_names_each_subgraph_fallback_and_why() {
     );
     assert!(
         handed.contains(&format!(
-            "MATIC_COLLECTIONS_SUBGRAPH_URL ({BUILDER_READS_COLLECTIONS})"
+            "MATIC_COLLECTIONS_SUBGRAPH_URL ({CATALOGUE_FALLBACK_READS})"
         )),
         "{handed}"
     );
