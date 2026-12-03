@@ -764,15 +764,21 @@ async fn claim_state(pool: &PgPool, id: i64) -> (String, Option<String>, chrono:
         .unwrap()
 }
 
-/// The claim time alone fences a slow claimant out of a stale re-arm the
-/// reconciler took over. Between the takeover and the new claimant's record
-/// the row is still `pending` with no `tx_hash`, as the slow claimant left
-/// it; only `updated_at`, rewritten by the takeover, tells them apart. The
-/// slow claimant, resuming with its old stamp, fails its record, broadcasts
-/// nothing and leaves the row as the new claimant holds it, which then
-/// sends once. For a keyed and a keyless reclaim alike.
+/// A slow claimant cannot record into a stale re-arm the reconciler took
+/// over. Between the takeover and the new claimant's record the row is
+/// still `pending` with no `tx_hash`, as the slow claimant left it; only
+/// `updated_at`, rewritten by the takeover, tells them apart. The slow
+/// claimant, resuming with its old stamp, fails its record, broadcasts
+/// nothing and leaves the row as the new claimant holds it, which then sends
+/// once.
+///
+/// `send_recorded`, `record` and `mark_error` never read the idempotency key,
+/// so the keyed and keyless rows run the same fence. The keyless row covers
+/// another replica that read it before the keyless sweep: in a normal pass
+/// `fail_stale_keyless_escrow_actions` runs first and marks a stale keyless
+/// `pending` row `error`, so it is re-armed from `error`, not taken over.
 #[tokio::test]
-async fn the_claim_time_alone_fences_a_slow_claimant_out_of_a_taken_over_rearm() {
+async fn a_slow_claimant_cannot_record_into_a_rearm_the_reconciler_took_over() {
     let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_takeover_fence").await else {
         return;
     };
