@@ -1663,6 +1663,45 @@ describe('a purchase of several items (the cart)', () => {
       expect(after[0]!.filter((k) => k.endsWith(operation))).toEqual([`dcl-inworld-shop:record:v1:${BUYER}:${operation}`])
     })
 
+    it('lets a smart wallet pay a whole cart in Credits, each part followed as any Credits purchase under the cart’s own prefix', async () => {
+      const storage = memoryStorage()
+      const after: string[][] = []
+      const unkept: boolean[] = []
+      const own = (call: string) => ({ to: BOOK.buyer, input: '0xdeadbeef' as Hex, call })
+      const t = setup({
+        storage,
+        items: ITEMS,
+        offers: mixed,
+        resolvers: trades,
+        evidence: () =>
+          ({
+            transaction: async (_c: number, hash: string) => (hash === hashOf('accept') ? own('accept') : hash === hashOf('storeBuy') ? own('storeBuy') : null),
+            receipt: async (_c: number, hash: string) => ({ transactionHash: hash, status: 'success', blockNumber: 1n })
+          }) as never,
+        run: async (deps, group) => {
+          const call = group.key.call.kind
+          deps.onCreditsCall?.(builtFor(call))
+          // A whole-Credits cart goes with a smart wallet (a mixed one doesn't): its unkept call is followed as any Credits purchase.
+          unkept.push(deps.onCreditsUnkept?.() === true)
+          after.push(keysIn(storage).filter((k) => k.includes(':record:')))
+          return { status: 'confirmed', txHash: hashOf(call) }
+        }
+      })
+      await t.checkout('7', '8')
+      ;(await t.until('confirm')).handlers.onConfirm?.()
+      await t.until('success')
+      expect(t.run).toHaveBeenCalledTimes(2)
+      expect(unkept).toEqual([true, true])
+      const [plan] = createLedger(() => storage).plans(BUYER)
+      expect(plan.parts).toHaveLength(2)
+      for (const [i, part] of plan.parts.entries()) {
+        const own = after[i]!.filter((k) => k.endsWith(part.opId))
+        expect(own).toEqual([`dcl-inworld-shop:record:cart-op-v1:${BUYER}:${part.opId}`])
+      }
+      // Nothing of the cart anywhere an older build reads, nor under the kept records.
+      expect(keysIn(storage).filter((k) => plan.parts.some((part) => k.endsWith(part.opId)) && (OLDER.some((prefix) => k.startsWith(prefix)) || k.includes(':record:kept-v1:')))).toEqual([])
+    })
+
     it('moves the group’s record out of an older build’s reach once its call is kept, before anything is signed', async () => {
       const storage = memoryStorage()
       const seen: { before: string[]; after: string[] }[] = []

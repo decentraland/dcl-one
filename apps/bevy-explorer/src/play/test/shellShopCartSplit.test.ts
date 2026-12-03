@@ -605,6 +605,55 @@ describe('a cart paid with Credits and MANA together', () => {
       expect(authorizations(w)).toHaveLength(1)
     })
 
+    it.each(['credits', 'mana'] as const)('holds an overlapping confirmation after a whole-%s cart checkout the cart still owes, with its runner gone and the rollout off', async (paid) => {
+      const w = world()
+      const runner = page(w, { creditsCents: 300 })
+      await runner.open([BOTH_A, BOTH_B])
+      ;(await runner.until('method')).handlers.onPay?.(paid)
+      await runner.until('success')
+      const relayed = w.relay.posts.length
+      const asked = authorizations(w).length
+      w.rollout.cartSplit = false
+      w.clock.now += 1000
+      for (const method of ['mana', 'credits'] as const) {
+        const other = page(w, { creditsCents: 5000 })
+        await other.open([BOTH_A])
+        const m = await other.until('method')
+        m.handlers.onPay?.(method)
+        expect((await other.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart still has to take out') })
+      }
+      expect(w.relay.posts).toHaveLength(relayed)
+      expect(authorizations(w)).toHaveLength(asked)
+    })
+
+    it('holds an overlapping confirmation while a whole-Credits cart checkout’s group is handed off and unknown, with its runner gone and the rollout off', async () => {
+      const w = world()
+      // The relay answers a hash whose transaction is another call: the group's outcome isn't known.
+      w.onChain.foreignHash = true
+      const runner = page(w, { creditsCents: 300 })
+      await runner.open([BOTH_A, BOTH_B])
+      ;(await runner.until('method')).handlers.onPay?.('credits')
+      await vi.waitFor(() => expect(runner.shown.at(-1)?.view.step).toMatch(/pending|failed/), { timeout: 5000 })
+      const relayed = w.relay.posts.length
+      const asked = authorizations(w).length
+      w.rollout.cartSplit = false
+      w.clock.now += 1000
+      for (const method of ['mana', 'credits'] as const) {
+        const other = page(w, { creditsCents: 5000 })
+        await other.open([BOTH_A])
+        // The item's purchase is still running: the dialog shows it, or a way to pay that is then refused.
+        await vi.waitFor(() => expect(other.shown.at(-1)?.view.step).toMatch(/pending|failed|method/), { timeout: 3000 })
+        const shown = other.shown.at(-1)!
+        if (shown.view.step === 'method') {
+          shown.handlers.onPay?.(method)
+          await other.until('failed')
+        }
+        expect(other.shown.some((x) => x.view.step === 'success')).toBe(false)
+      }
+      expect(w.relay.posts).toHaveLength(relayed)
+      expect(authorizations(w)).toHaveLength(asked)
+    })
+
     it('starts nothing when the rollout was turned off after the terms were shown', async () => {
       const w = world()
       const p = page(w, { creditsCents: 120 })
