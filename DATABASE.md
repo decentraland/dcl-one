@@ -1613,6 +1613,13 @@ most 10 s for its locks. A second run notes the tables are gone. An old
 an old build's `catalyst schema migrate` re-creates them empty, and the
 release drops them again. Do not reset a database.
 
+A node rolled back to a build that still has the replay starts it again at
+that build's 1200 s default. Keep `SYNC_ITEM_REPLAY_INTERVAL_SECS=0` set
+through the transition: this build ignores it. Deployments a replay pass left
+in `content.failed_deployments` have no column that tells them from other
+flush failures. They drain through the normal retry schedule, and the release
+does not touch them.
+
 ## Builder chain state workload
 
 The builder derives a collection's chain state on read and never stores it
