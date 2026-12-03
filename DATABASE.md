@@ -3571,7 +3571,43 @@ unmapped bans do not require it, and Genesis bans have their own release ("Scene
 new stable ban keys. A binary-only rollback is not supported after rekeying;
 restore the matching pre-migration database backup. Do not reset a database.
 
+Scene-host connections retain the access revision read before and after their
+admission policy check. A changing revision refuses that attempt; shared-secret
+verification is never retried under a second charge. Recovery carries a prior
+secret grant only while its revision still matches. An edit to a title or another
+unrelated setting leaves that revision unchanged. `worlds_host_access_change`
+advances the Social-owned retained revision, cutoff and retry schedule when an
+existing world's access type, secret hash or NFT changes; supported SQL, mirror
+and import writers take the same trigger. The host reads only `world_name` and
+`revision`, never claims or removes Comms' retry work. A completed infinity
+schedule still supplies its revision.
+
+Every active host runs `scene-host-authority`, including fleet-disabled replicas
+and `SCENE_HOST_SWEEP_INTERVAL_SECS=0`. A pass snapshots local clients and checks
+at most 64, with eight concurrent decisions and a two-second budget per decision.
+It advances a stable room/connection cursor even after a failure. The normal wake
+is one second; hints coalesce into one permit, and passes are spaced by at least
+250 ms after completion. Each World decision adds two indexed revision reads to
+its existing policy reads. The host keeps existing clients when authority is
+unknown and removes a denied client only by its exact local connection ID.
+Complete-pass latency grows with connected clients and authority latency; the
+wake interval is not a propagation guarantee. Source snapshots use O(clients)
+memory and O(clients log clients) sorting. Pending targeted hints and their
+cursors use O(currently hosted worlds) memory; nonexistent world names are not
+retained. At most 32 clients per pass come from hinted worlds, while the global
+cursor visits at least 32 positions and overlapping selections are checked once.
+Repeated hints preserve progress through each world's clients. Production cost
+is not yet measured. The optional scene sweep retains reload and idle-unload work.
+
 ### World admission SQL and completed access checks
+
+`worlds.scene_host_access_revision` reads the retained revision with a
+function-local 500 ms lock timeout, restoring the caller's setting. A one-second
+client deadline includes pool acquisition; the pool's statement timeout remains
+the server execution bound. Missing functions and failed reads are unavailable,
+never an empty revision. Migration `0102_fleet_host_authority` installs the
+functions; the canonical object pass installs their additive trigger without
+changing existing world or retry rows.
 
 World admission stamps and shared-secret refunds each use one versioned SQL
 function. The function names include their signature, settings and body hash.
@@ -8303,10 +8339,10 @@ room was deployed again or removed, or when its minter lost the place. The
 gatekeeper checks a key on each use and in its key job
 (`comms-streaming-key-recheck`: 20 keys each 600 s in place order, so every
 key in `ceil(keys / 20) * 10` minutes; its cursor moves with each key and
-lives in the process, and the expiry of keys is a job of its own). Its listener
-(`gatekeeper::streaming::cast::listen`, the leased job
-`comms-streaming-key-listener`, so one `serve` process) runs that check at once
-for the place a write names, on two channels:
+lives in the process, and the expiry of keys is a job of its own). Root
+`serve_authority` subscribes on every configured serve and queues hints for the
+leased `comms-streaming-key-listener` worker. It also wakes the local scene host.
+The subscription performs no external effects. The two channels are:
 
 - `new_deployment`, payload `<entity type>:<entity id>`: each
   `content.deployments` insert and `content.unpublish_scene_*`. The listener
@@ -8316,12 +8352,14 @@ for the place a write names, on two channels:
   on a local scene inserted in or deleted from `worlds.world_scenes`, an owner
   change in `worlds.worlds`, a `worlds.world_permissions` delete and a
   `worlds.world_permission_parcels` insert (a grant narrowed to parcels no
-  longer holds the world's key). The listener checks the keys of the world's
-  scene rooms.
+  longer holds the world's key). `worlds.queue_host_access_change` also emits
+  this hint when access type, secret hash or NFT changes. The leased worker
+  checks the keys of the world's scene rooms.
 
 Workload: a synced node sends hundreds to a few thousand scene messages a day,
-thousands in a burst during a first sync; world writes are tens a day and the
-world mirror sends none. One message is one read of the active keys of its
+thousands in a burst during a first sync; world access changes, including
+mirror writes, also produce hints. These are workload estimates, not measured
+production rates. One message is one read of the active keys of its
 place (`split_part(room_id, ':', 3)` or `starts_with(room_id, ...)` over the
 active rows, hundreds at most) and one authority decision for each key found,
 usually none. The check of every key at a subscription is one authority
@@ -8330,18 +8368,26 @@ read, each bounded by its own timeout.
 
 Invariants:
 
-- `LISTEN` belongs to a session: the listener holds one connection of the
-  serve pool.
+- `LISTEN` belongs to a session: each configured serve holds one connection
+  of its shared pool. With a single-slot pool, the subscriber stays off and
+  mandatory host recovery plus the existing key job supply recovery.
 - A payload names a public place: no address, no secret. Every role may
   `LISTEN` and `NOTIFY`; a payload only selects keys for the check, which reads
   the authority again. The world payload is cut at 1000 characters, so
   `pg_notify` (8000 bytes) never fails the write.
 - PostgreSQL keeps no message for a session that is away: each subscription
-  starts with a check of every active key, and the key job stays.
-- The payloads that wait are a set: the messages for one place that arrive
-  during a check are one more check, not one for each message.
-- Two listeners during a lease change are safe: a revocation is one
-  conditional update of the key row.
+  queues a complete recheck, as does acquiring the worker lease. The key job
+  stays for lost hints; host recovery is independent of this lease.
+- Waiting Comms payloads form a set capped at 1,024 keys. Overflow collapses
+  to one complete recheck. A host retains one wake permit and coalesced cursors
+  only for currently hosted worlds. Recognized world hints retain their world
+  name and prioritize at most half of each 64-client pass; at least half of the
+  rotating global population's positions are still visited. Repeated hints keep
+  their cursor, and failures advance it, so they cannot continually restart a
+  world's first clients. Payloads longer than 4,096 bytes or without the existing
+  scene/world prefix are ignored.
+- All replicas receive hints, but destructive key effects retain their fleet
+  lease and LiveKit configuration gate.
 - An existing database gains the function and its triggers from the object
   pass of `catalyst schema migrate`; no step exists.
 
@@ -9820,6 +9866,176 @@ committed admissions requires both routes and callers closed, drained old writer
 a synchronized clock and at least 61 seconds after the last old admission before
 reopening. Retained future floors and expiry boundaries still apply.
 See the [replay authority decision](docs/adr/2026-12-01-internal-request-replay-authority.md).
+
+## Room presenter authority and projection workload
+
+Comms owns `social.room_metadata_projection` and `social.room_presenters`.
+The workload is one indexed membership read for each recognized Cast command,
+an ordered presenter list for one room incarnation, a serialized edit to one
+identity or a bounded streamer set, and periodic complete projection/readback.
+`room_presenters` keeps original identity spelling, insertion order, enabled
+state, manual edit revision, the manual event/admitted-SID/provider-observed-SID suppression facts and the
+participant SID observed for a webhook grant. Its primary key identifies the
+room, SID and identity; the partial expression index serves case-insensitive
+command membership for enabled facts. SQL tombstones retain manual demotion
+against delayed effects. Only successful eligible promotions create grants;
+ordinary visitor/admin lookups create no disabled pending row.
+
+The per-room projection row holds the current observed SID, desired and applied
+revisions, retry time, verification time and a UUID claim with expiry. The due
+index orders work by retry time and room name. A successor authenticated by its
+room SID and exact ACTIVE participant observation deletes old presenter facts
+only after rechecking the captured projection SID/revision and shared webhook
+session under the room lock. Generic stored inventory can only initialize once
+or observe the same SID; missing or changed inventory never deletes grants.
+An explicit operation that already creates a room can also obtain the live SID
+from an unconditional `CreateRoom` response. It captures the projection SID and
+revision plus the webhook room lifecycle before that request and compares them
+under the shared room lock afterward. The response must name the requested room
+and a valid SID. A proved different SID clears physical presenter grants and old
+projection claims, advances the revision and preserves logical lobby moderation.
+It never imports a successor's presenter array. A same-SID response preserves
+existing grants. Inventory-only recovery does not create absent rooms or acquire
+this proof. The room row retains the initial adoption boundary, so an old copied
+metadata array cannot initialize a successor.
+A verified no-session `room_started` hint reads this projection under the common
+room lock. An explicit different SID makes only that metadata effect not
+applicable; it completes without provider I/O, authority writes or a local success
+cache entry. It makes no SID age claim. SQL uncertainty and same-SID provider
+failures remain pending, as do participant effects without their required proof.
+Ordinary completed-event retention and compaction release the hint's budget.
+Historical room names remain represented; this is O(distinct adopted room names)
+plus the current incarnation's grants and manual-edit tombstones, not a claim
+that storage is bounded by currently connected rooms alone.
+
+Edits and webhook checks use short READ COMMITTED transactions, a room advisory
+lock shared with authenticated webhook admission, local two-second statement
+and one-second lock deadlines, and a three-second acquisition bound. No SQL
+transaction spans provider I/O. A projection has a twenty-second outer deadline
+and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
+cancel an already executing LiveKit request. Conditional acknowledgement cannot
+clear a newer edit; every apparently successful room remains due for readback.
+
+Each serve drains up to sixteen due rooms every five seconds after work, with
+at most four projections concurrently. A separate job checks the rotating
+inventory every sixty seconds after its own work, so inventory I/O cannot block
+the due callback. Each job admits at most four projections concurrently; the
+two independent jobs can overlap, for at most eight across these jobs per serve.
+Both run independently of fleet leases. Complete inventory
+absence can park the unchanged projection and logical-header schedules at
+infinity; exact captured-row comparisons prevent parking a concurrent edit.
+Parking retains SID, grants, initialization and moderation facts. Errors remain
+retryable. Inventory rediscovery and explicit edits wake work again.
+
+A room-name inventory still materializes and sorts all R provider room names:
+O(R) temporary memory and O(R log R) local CPU. Full-pass age includes these reads
+and actual projection duration; it is not five or sixty seconds. At P replicas
+observation load scales with P, while SQL claims coalesce projection attempts. Matching fields require no provider
+write. Current moderation fields are resolved before empty adoption and refreshed
+after claiming, since a claim wait may span a role edit. Demotion and successor
+proof add one capability-gated roster read within two seconds, proportional to
+room population under the shared transport response/record bounds. Successors
+require ACTIVE; demotion also retains a current JOINED SID solely for suppression.
+They hold
+no SQL checkout during that read; the successor rechecks projection and session
+facts in the subsequent transaction. The implementation uses the existing serve pool and no dedicated
+connection. Production pass-age and query-cost measurements remain required.
+
+Presenter additions validate `social.scene_stream_access` (`id`, `room_id`,
+`active`, `created_at`, `expiration_time`) in their own SQL transaction. Tagged
+publishers require their exact active, unexpired credential and room; untagged
+legacy publishers require an active, unexpired room credential. After the room
+advisory lock, matching credential rows are locked `FOR SHARE` in UUID order and
+held through the presenter write. This conflicts with deactivation's active-field
+update; deactivation commits before its cleanup acquires the room lock. Initial
+adoption filters invalid publisher seeds without reordering unrelated presenters.
+The same boundary protects manual, token and deferred webhook additions.
+
+Credential cleanup reads the current projection SID and enabled identities under
+the shared room lock, removes grants for its exact credential ID and legacy
+untagged publishers, and advances the projection revision in that transaction.
+It preserves unrelated grants and manual demotion tombstones. This SQL work does
+not depend on stored room inventory or physical eviction succeeding. A missing
+initial scope remains an explicit legacy adoption obligation; an unconfigured
+worker retains physical cleanup after closing known SQL authority. Derived
+projection failure retains its own durable work without delaying completion of
+otherwise successful safety cleanup.
+
+Presenter edits, streamer mint/join/leave, credential cleanup, admin admission
+promotion and moderation refresh all use the complete projector. Bans/admins
+remain in their existing relations and policy interfaces; no authoritative JSON
+metadata table is introduced. The projector reads `social.livekit_webhook_sessions`
+(`identity_key`, `participant_sid`, `event_id`) under the shared admission lock to
+retain the manual-edit boundary. Cast's final command check binds the SQL lookup
+to cast-bot's observed room SID, with no projected-metadata fallback. Only a
+successfully parsed supported command reaches that SQL check; unknown and
+malformed packets have no authority query or scene-ID effect. No positive
+permission cache postpones demotion. Optional admin promotion captures its edit
+fence before deferred authority lookup, within a 250 ms inline budget; a failed
+capture skips that best-effort promotion rather than waiting through the
+five-second background lookup budget. The provider is never awaited under the
+SQL room lock.
+
+The new relations are additive schema objects and are not imported from an
+external source. Coordinated writer drain precedes first adoption; see
+[room presenter authority](docs/adr/2026-12-01-room-presenter-authority.md).
+
+
+## World lobby moderation projection workload
+
+Comms owns `social.world_lobby_metadata` and `social.world_lobby_members`.
+An authorized World scene admin or ban operation targets its scene and the
+logical World lobby. The lobby records the last accepted add/remove for each
+field and address, independently of membership in other scenes. These are
+metadata delivery facts: admission and administration still read the canonical
+scene relations and policy interfaces. No SQL importer writes these relations.
+
+The header primary key is the canonical lobby room name. It retains one initial
+seed boundary, desired/applied revisions, retry time and a monotonic World
+removal cutoff. The membership primary key is `(room_name, field, address)`;
+`field` permits only `sceneAdmins` and `bannedAddresses`. Its FK shares the
+header's lifecycle. `explicit_at` distinguishes authorized operations from
+initial provider seeds. The primary-key prefix serves a complete lobby read;
+the header's `(next_attempt_at, room_name)` index serves due recovery. Neither
+relation references a physical room SID or a canonical scene row: the logical
+projection survives room recreation and canonical row deletion.
+
+A producer resolves its lobby from verified World context even on a replica
+without LiveKit configured. Its bounded transaction takes the common room
+advisory lock, registers the header, samples the database clock, writes the
+canonical scene row, membership and dirty revisions, and commits before any
+provider work. Notifications and ban kick intents retain their transaction.
+Accepted repeated ban/unban operations record the requested value even when
+canonical membership did not change. A rejected admin request records nothing.
+Before bootstrap, positive and negative operations override a delayed seed.
+After bootstrap, removal deletes the membership instead of retaining history.
+
+Only a registered lobby may seed. A successful existing-room observation supplies
+both arrays once, under the projector's current-SID guard. Missing rooms, malformed
+arrays and failed observations remain pending. Under the room lock, seeds insert
+only absent keys, initialization becomes durable, and negative facts are deleted.
+Later reads reconstruct both complete arrays from SQL. The existing physical
+projection owns its claim and presenter SID; authenticated exact ACTIVE successor
+proof preserves logical moderation while discarding predecessor presenter grants.
+
+World removal acquires the lobby lock before canonical bans, admins and stream
+credentials. It seals initialization, raises the cutoff, removes seeded and
+pre-cutoff facts, preserves explicit later edits, and records repair in the same
+transaction as cleanup. Its lobby lock wait is at most one second, or an existing
+shorter lock timeout. Removal retry and re-add cannot import old provider arrays.
+The event-row lock may precede the lobby lock; producers never acquire that event
+row. Bootstrap, mutation, claims and acknowledgements share the room lock.
+No transaction holds a checkout across provider I/O.
+
+Recovery uses the existing worker. Each ordered due source contributes at most
+sixteen candidates; deduplication selects at most sixteen rooms total with four
+concurrent projections. Missing physical rooms advance their logical retry time.
+Apparently completed scopes remain subject to readback. Storage is proportional
+to distinct touched/removed lobbies plus current enabled memberships and distinct
+explicit addresses awaiting initial bootstrap. Negative obligations can grow
+during a provider outage; no fixed total-storage or propagation-time bound is
+claimed. Successful add/remove churn retains no per-address history. Production
+query cost and complete-pass age remain unmeasured.
 
 ## Replica display projections and blob authority
 

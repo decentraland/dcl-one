@@ -728,6 +728,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                     },
                     &crate::Address::parse(address).unwrap(),
                     &crate::Address::parse(owner).unwrap(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -812,7 +813,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         assert_eq!(
             state
                 .moderation
-                .remove_admin(granted, &crate::Address::parse(admin).unwrap())
+                .remove_admin(granted, &crate::Address::parse(admin).unwrap(), None)
                 .await
                 .unwrap(),
             1
@@ -854,12 +855,21 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         }
         assert_eq!(
             api.metadata(&room),
-            serde_json::json!({"sceneAdmins":admins,"bannedAddresses":[current_ban],"presenters":["new-kept"],"other":43})
+            serde_json::json!({"sceneAdmins":admins,"bannedAddresses":[current_ban],"presenters":[],"other":43})
         );
         let last_good = api.metadata(&room);
-        api.put(&room, "RM_retry", &last_good.to_string());
+        let mut stale = last_good.clone();
+        stale["bannedAddresses"] = serde_json::json!([]);
+        api.put(&room, "RM_retry", &stale.to_string());
         api.failure.store(1, Ordering::SeqCst);
-        let retry = event(&format!("retry{key}"), "room_started", &room, "RM_retry");
+        // A room successor needs a live authenticated participant binding; a
+        // room-start inventory hint cannot replace existing SQL authority.
+        let retry = event(
+            &format!("retry{key}"),
+            "participant_joined",
+            &room,
+            "RM_retry",
+        );
         assert_eq!(
             deliver(state.clone(), &retry, "secret")
                 .await
@@ -867,7 +877,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 .map(|e| e.code),
             Some(503)
         );
-        assert_eq!(api.metadata(&room), last_good);
+        assert_eq!(api.metadata(&room), stale);
         api.failure.store(0, Ordering::SeqCst);
         retry_due(&state, retry["id"].as_str().unwrap()).await;
         deliver(state.clone(), &retry, "secret").await.unwrap();
@@ -876,13 +886,14 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
             // Model expiry of the previous successful document cache.
             Arc::get_mut(&mut state).unwrap().caches =
                 super::super::admission::scene::SceneCaches::default();
-            api.put(&room, "RM_lease_retry", &last_good.to_string());
+            state.webhooks.state.lock().metadata.values.clear();
+            api.put(&room, "RM_retry", &last_good.to_string());
             api.lease_failure.store(1, Ordering::SeqCst);
             let lease_retry = event(
                 &format!("lease-retry{key}"),
                 "room_started",
                 &room,
-                "RM_lease_retry",
+                "RM_retry",
             );
             let before = api.requests.lock().len();
             assert_eq!(
@@ -902,9 +913,9 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 before,
                 "lease failure must precede SFU writes"
             );
-            assert_ne!(
-                state.webhooks.state.lock().metadata.get(&room).unwrap().0,
-                "RM_lease_retry"
+            assert!(
+                state.webhooks.state.lock().metadata.get(&room).is_none(),
+                "failed authority read must not install a success cooldown"
             );
             api.lease_failure.store(0, Ordering::SeqCst);
             retry_due(&state, lease_retry["id"].as_str().unwrap()).await;
@@ -914,7 +925,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
             assert_eq!(api.metadata(&room), last_good);
             assert_eq!(
                 state.webhooks.state.lock().metadata.get(&room).unwrap().0,
-                "RM_lease_retry"
+                "RM_retry"
             );
         }
         assert!(
@@ -928,5 +939,166 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
             "205 other rooms cannot introduce a periodic/global scan into event initialization"
         );
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn initial_metadata_unrelated_start_completes_without_provider_or_cache_and_releases_budget()
+{
+    let Some((mut state, scenes)) = resolving_state().await else {
+        return;
+    };
+    let (api, url, server) = room_api().await;
+    let room = "scene:main:OriginalSceneHash";
+    Arc::get_mut(&mut state).unwrap().livekit.api_url = url.clone();
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .settings
+        .livekit_live_participants_api_url = Some(url);
+    api.put(
+        room,
+        "RM_current",
+        r#"{"presenters":["provider-stale"],"other":"kept"}"#,
+    );
+    sqlx::query(
+        "INSERT INTO social.room_metadata_projection(room_name,room_sid) VALUES($1,'RM_current')",
+    )
+    .bind(room)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO social.room_presenters(room_name,room_sid,identity,enabled) VALUES($1,'RM_current','sql-kept',true)")
+        .bind(room).execute(&state.pool).await.unwrap();
+    let delayed = event("unrelated-start", "room_started", room, "RM_other");
+    assert_eq!(
+        deliver(state.clone(), &delayed, "secret")
+            .await
+            .unwrap()
+            .status(),
+        axum::http::StatusCode::OK
+    );
+    assert!(api.requests.lock().is_empty());
+    assert!(scenes.calls.lock().is_empty());
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+    let completed:(bool,bool,bool,bool,i64)=sqlx::query_as("SELECT e.completed,e.claim IS NULL,e.claimed_until IS NULL,f.completed,f.attempts FROM social.livekit_webhook_events e JOIN social.livekit_webhook_effects f USING(event_id) WHERE event_id='unrelated-start' AND effect='metadata'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(completed, (true, true, true, true, 1));
+    assert_eq!(
+        deliver(state.clone(), &delayed, "secret")
+            .await
+            .unwrap()
+            .status(),
+        axum::http::StatusCode::OK
+    );
+    let attempts:i64=sqlx::query_scalar("SELECT attempts FROM social.livekit_webhook_effects WHERE event_id='unrelated-start' AND effect='metadata'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(attempts, 1);
+    assert!(api.requests.lock().is_empty());
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(before.0, 1);
+    assert!(before.1 > 0);
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retain_until=0 WHERE event_id='unrelated-start'",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    durable::compact(&state.pool).await.unwrap();
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(after, (0, 0));
+    assert_eq!(
+        api.metadata(room),
+        serde_json::json!({"presenters":["provider-stale"],"other":"kept"})
+    );
+    assert!(
+        crate::gatekeeper::room_metadata::is_presenter(&state.pool, room, "RM_current", "sql-kept")
+            .await
+            .unwrap()
+    );
+
+    // Matching hints retain ordinary provider failure and do not install success.
+    api.failure.store(1, Ordering::SeqCst);
+    assert!(
+        deliver(
+            state.clone(),
+            &event("matching-start", "room_started", room, "RM_current"),
+            "secret"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        api.requests
+            .lock()
+            .iter()
+            .any(|(method, _)| method == "UpdateRoomMetadata")
+    );
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+    let matching:(bool,bool)=sqlx::query_as("SELECT completed,claim IS NULL FROM social.livekit_webhook_events WHERE event_id='matching-start'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(matching, (false, true));
+    let mut legacy = event("missing-sid-start", "room_started", room, "RM_current");
+    legacy["room"].as_object_mut().unwrap().remove("sid");
+    assert!(deliver(state.clone(), &legacy, "secret").await.is_err());
+    let legacy_pending: bool = sqlx::query_scalar("SELECT NOT completed FROM social.livekit_webhook_events WHERE event_id='missing-sid-start'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert!(legacy_pending);
+
+    // Participant effects still need the exact ACTIVE participant proof.
+    api.requests.lock().clear();
+    let joined = event("other-participant", "participant_joined", room, "RM_other");
+    assert!(deliver(state.clone(), &joined, "secret").await.is_err());
+    assert!(
+        api.requests
+            .lock()
+            .iter()
+            .any(|(method, _)| method == "ListParticipants")
+    );
+    let participant: bool = sqlx::query_scalar(
+        "SELECT completed FROM social.livekit_webhook_events WHERE event_id='other-participant'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(!participant);
+    assert!(
+        crate::gatekeeper::room_metadata::is_presenter(&state.pool, room, "RM_current", "sql-kept")
+            .await
+            .unwrap()
+    );
+    assert!(state.webhooks.state.lock().metadata.values.is_empty());
+
+    // An unreadable projection is unknown, never an inapplicable hint.
+    api.requests.lock().clear();
+    let mut held = state.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE social.room_metadata_projection IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    assert!(
+        deliver(
+            state.clone(),
+            &event("unknown-start", "room_started", room, "RM_unknown"),
+            "secret"
+        )
+        .await
+        .is_err()
+    );
+    held.rollback().await.unwrap();
+    let unknown:(bool,bool)=sqlx::query_as("SELECT completed,claim IS NULL FROM social.livekit_webhook_events WHERE event_id='unknown-start'")
+        .fetch_one(&state.pool).await.unwrap();
+    assert_eq!(unknown, (false, true));
+    assert!(api.requests.lock().is_empty());
     server.abort();
 }
