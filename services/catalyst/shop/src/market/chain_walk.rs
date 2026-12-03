@@ -241,8 +241,8 @@ pub struct IndexSettings {
     pub neighbours_interval: Duration,
     /// `MARKETPLACE_COUPON_REFRESH_INTERVAL_SECS` (300): between two coupon state reads.
     pub coupon_refresh_interval: Duration,
-    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (1, 137): the chain the
-    /// NFT and trade-event walks of each network read. A catalogue database holds
+    /// `MARKETPLACE_INDEX_CHAIN_ID_{ETHEREUM,MATIC}` (the pair `ETH_NETWORK`
+    /// names): the chain each network's walks read. A catalogue database holds
     /// the mainnet pair or the Sepolia/Amoy pair.
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,

@@ -336,6 +336,7 @@ mod tests {
                     "sales",
                     "trade_events",
                     "committee",
+                    "collections",
                     "third_party_registry",
                 ],
             };

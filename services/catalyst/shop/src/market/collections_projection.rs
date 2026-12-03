@@ -791,7 +791,8 @@ mod tests {
         logs.iter()
             .filter_map(|l| {
                 let block = chain_walk::log_position(l).0;
-                collections_index::decode_log(l, 1_600_000_000 + block).unwrap()
+                collections_index::decode_log(collections_index::POLYGON, l, 1_600_000_000 + block)
+                    .unwrap()
             })
             .collect()
     }
@@ -850,7 +851,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(collections_index::POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &IndexSettings::default()).await;
         Some((pool, owner))
     }
@@ -1201,7 +1202,7 @@ mod tests {
     }
 
     async fn rewind_to(pool: &PgPool, to: i64) {
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(collections_index::POLYGON, true);
         let mut tx = pool.begin().await.unwrap();
         crate::market::chain_walk::ChainIndex::rewind(&ix, &mut tx, to)
             .await

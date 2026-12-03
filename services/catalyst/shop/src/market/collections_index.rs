@@ -6,7 +6,8 @@
 //! rewind. It is the native source `shop.collections` and `shop.items` are
 //! to be folded from, in place of the collections subgraph; until that
 //! projection exists the index only keeps the log, and its publication
-//! (`folded_block`) says the log is complete to that block.
+//! (`folded_block`) says the log is complete to that block. The walk runs on
+//! the node's Polygon chain, mainnet ([`POLYGON`]) or Amoy ([`AMOY`]).
 //!
 //! A window's address filter is fixed before its logs are read. A
 //! collection created inside a window emits its `initialize` events right
@@ -44,7 +45,7 @@ use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGrou
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
 
-/// The collection factories on Polygon (`CollectionFactory` and
+/// The collection factories on Polygon mainnet (`CollectionFactory` and
 /// `CollectionFactoryV3` under `matic` in `evm/addresses.json`) with the
 /// block the pinned collections subgraph starts each from
 /// (`decentraland/collections-graph` `config/matic.json` at ab6c586).
@@ -53,8 +54,47 @@ pub const FACTORIES: [(&str, u64); 2] = [
     ("0x3195e88ae10704b359764cb38e429d24f1c2f781", 28_121_692),
 ];
 
-/// The first factory's start: a full history begins here.
+/// The first mainnet factory's start: a full history begins here.
 pub const START_BLOCK: u64 = FACTORIES[0].1;
+
+/// One Polygon chain's collection factories, in deployment order, each with
+/// the block a full history of it starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Factories {
+    chain: i64,
+    contracts: &'static [(&'static str, u64)],
+}
+
+/// Polygon mainnet's [`FACTORIES`].
+pub const POLYGON: Factories = Factories {
+    chain: 137,
+    contracts: &FACTORIES,
+};
+
+/// Amoy's single `CollectionFactoryV3` (`amoy` in `evm/addresses.json`),
+/// from the same subgraph's `config/amoy.json` `address_factory_v3` and
+/// `startBlock_factory_v3` (`decentraland/collections-graph` at ab6c586).
+pub const AMOY: Factories = Factories {
+    chain: 80_002,
+    contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+};
+
+impl Factories {
+    /// The factories of the Polygon chain `chain_id`, or `None` for a chain
+    /// that deploys none.
+    pub fn for_chain(chain_id: i64) -> Option<Self> {
+        [POLYGON, AMOY].into_iter().find(|f| f.chain == chain_id)
+    }
+
+    /// The first factory's start: a full history begins here.
+    pub fn start_block(self) -> u64 {
+        self.contracts[0].1
+    }
+
+    fn deployed(self, emitter: &str) -> bool {
+        self.contracts.iter().any(|(f, _)| *f == emitter)
+    }
+}
 
 /// List indexes one refresh reads at most: a size an endpoint misreports
 /// costs a bounded read, and a fresh node fills its lists over several
@@ -222,7 +262,11 @@ pub(super) fn text(s: String) -> String {
 /// One log as a row: `Ok(None)` for a topic the index does not walk, an
 /// error for a log of a walked topic that does not decode (the factories'
 /// collections share one ABI, so it is not data to skip).
-pub fn decode_log(log: &RpcLog, block_time: i64) -> anyhow::Result<Option<CollectionEvent>> {
+pub fn decode_log(
+    factories: Factories,
+    log: &RpcLog,
+    block_time: i64,
+) -> anyhow::Result<Option<CollectionEvent>> {
     let (block, index) = chain_walk::log_position(log);
     ensure!(
         block >= 0 && block != i64::MAX && (0..=i64::from(i32::MAX)).contains(&index),
@@ -256,7 +300,7 @@ pub fn decode_log(log: &RpcLog, block_time: i64) -> anyhow::Result<Option<Collec
     let event = match topic0 {
         Factory::ProxyCreated::SIGNATURE_HASH => {
             ensure!(
-                FACTORIES.iter().any(|(f, _)| *f == emitter),
+                factories.deployed(&emitter),
                 "ProxyCreated at block {block} log {index} from {emitter}, not a collection factory"
             );
             let e = Factory::ProxyCreated::decode_raw_log(topics, &data)
@@ -496,8 +540,8 @@ pub type Known = (String, Option<String>);
 /// The Polygon walk. `addresses` keeps, per pass, the hinted and walked
 /// collections; `filter` the collections the current window's groups took,
 /// for its `write` to check.
-#[derive(Default)]
 pub struct CollectionsIndex {
+    factories: Factories,
     addresses: Mutex<Option<Vec<Known>>>,
     filter: Mutex<HashSet<String>>,
     /// Whether its publication projects the log into `shop.collections`
@@ -517,17 +561,27 @@ struct CreationReads {
     timeout: std::time::Duration,
 }
 
+impl Default for CollectionsIndex {
+    fn default() -> Self {
+        Self::on(POLYGON, false)
+    }
+}
+
 impl CollectionsIndex {
-    /// The walk keeping the log alone.
+    /// The mainnet walk keeping the log alone.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The walk, projecting the log into the catalogue when `project`.
-    pub fn projecting(project: bool) -> Self {
+    /// The walk over `factories`' chain, projecting the log into the
+    /// catalogue when `project`.
+    pub fn on(factories: Factories, project: bool) -> Self {
         Self {
+            factories,
+            addresses: Mutex::default(),
+            filter: Mutex::default(),
             project,
-            ..Self::default()
+            reads: None,
         }
     }
 
@@ -580,8 +634,13 @@ impl CollectionsIndex {
 /// The groups of window `[_, to]` over `known` (address, factory): each
 /// factory deployed by `to` with `ProxyCreated`, and every collection of
 /// those factories (and every walked one) with the collection topics.
-pub fn groups_for(to: u64, known: &[Known]) -> (Vec<LogGroup>, HashSet<String>) {
-    let live: Vec<&str> = FACTORIES
+pub fn groups_for(
+    factories: Factories,
+    to: u64,
+    known: &[Known],
+) -> (Vec<LogGroup>, HashSet<String>) {
+    let live: Vec<&str> = factories
+        .contracts
         .iter()
         .filter(|(_, from)| *from <= to)
         .map(|(f, _)| *f)
@@ -621,8 +680,12 @@ impl ChainIndex for CollectionsIndex {
         ChainNet::Matic
     }
 
+    fn chain_id(&self) -> i64 {
+        self.factories.chain
+    }
+
     fn start_block(&self) -> u64 {
-        START_BLOCK
+        self.factories.start_block()
     }
 
     fn abandon(&self) {
@@ -661,7 +724,7 @@ impl ChainIndex for CollectionsIndex {
         _anchor: (u64, i64),
     ) -> anyhow::Result<Vec<LogGroup>> {
         let known = self.load(pool).await?;
-        let (groups, filter) = groups_for(to, &known);
+        let (groups, filter) = groups_for(self.factories, to, &known);
         *self.filter.lock() = filter;
         Ok(groups)
     }
@@ -679,7 +742,7 @@ impl ChainIndex for CollectionsIndex {
                 .get(&block)
                 .copied()
                 .with_context(|| format!("collections: no block time for block {block}"))?;
-            if let Some(row) = decode_log(log, time)? {
+            if let Some(row) = decode_log(self.factories, log, time)? {
                 rows.push(row);
             }
         }
@@ -976,6 +1039,7 @@ fn refusals(answers: &[Answer]) -> Option<(usize, i64)> {
 /// answers. An index without an answer (none, a refusal, or not an address)
 /// fails the refresh, so no attempt walks on a list it could not read whole.
 pub async fn refresh_hints(
+    factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
     finalized: &BlockHeader,
@@ -986,7 +1050,8 @@ pub async fn refresh_hints(
     let final_hash = finalized.hash.clone();
     let at_final = at_block(&finalized.hash);
     let latest = json!("latest");
-    let size_calls: Vec<(String, Vec<u8>)> = FACTORIES
+    let size_calls: Vec<(String, Vec<u8>)> = factories
+        .contracts
         .iter()
         .map(|(f, _)| (f.to_string(), Factory::collectionsSizeCall {}.abi_encode()))
         .collect();
@@ -1006,8 +1071,11 @@ pub async fn refresh_hints(
     let final_sizes = eth_calls(rpc, &size_calls, &at_final).await?;
     let latest_sizes = eth_calls(rpc, &size_calls, &latest).await?;
     let mut lists = Vec::new();
-    for (((factory, _), final_size), latest_size) in
-        FACTORIES.iter().zip(final_sizes).zip(latest_sizes)
+    for (((factory, _), final_size), latest_size) in factories
+        .contracts
+        .iter()
+        .zip(final_sizes)
+        .zip(latest_sizes)
     {
         lists.push((
             *factory,
@@ -1594,7 +1662,8 @@ pub async fn revalidate_reads(
     Ok(undone)
 }
 
-/// The gate before each attempt: the endpoint must serve Polygon (what it
+/// The gate before each attempt: the endpoint must serve `factories`' chain
+/// (what it
 /// reads is kept until a rewind or rebuild past it, or until the chain leaves
 /// the branch it was read on: [`revalidate_reads`], which runs first and
 /// fails the attempt if it cannot check); then the factories' lists at
@@ -1610,12 +1679,12 @@ pub async fn revalidate_reads(
 /// waits for the next interval; provisional indexes past them never hold
 /// it back (a window that walks a collection the filter lacks still fails).
 pub async fn gate(
+    factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
     graph: Option<super::curation_attestation::Graph<'_>>,
 ) -> anyhow::Result<Option<String>> {
-    let net = ChainNet::Matic;
-    super::ensure_chain(&chain_walk::RpcSource::new(*rpc), net.chain_id())
+    super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
     let finalized = rpc
@@ -1631,7 +1700,7 @@ pub async fn gate(
             "collections matic: reads of a branch the chain left are read again"
         );
     }
-    let hinted = refresh_hints(pool, rpc, &finalized)
+    let hinted = refresh_hints(factories, pool, rpc, &finalized)
         .await
         .context("collections matic: reading the factory lists")?;
     if hinted.added > 0 {
@@ -1730,6 +1799,16 @@ const TXS_PER_CHUNK: usize = 10;
 /// The share of a gate attempt the resolution's reads may take: the walk is
 /// never held longer for them.
 const CURATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A kept curation transaction's log as a row. Its topic is a curation
+/// kind's ([`tx_kind_topic`]), never a factory's `ProxyCreated`, so the
+/// chain's factories do not enter the decoding.
+pub(super) fn decode_curation_log(
+    log: &RpcLog,
+    block_time: i64,
+) -> anyhow::Result<Option<CollectionEvent>> {
+    decode_log(POLYGON, log, block_time)
+}
 
 /// The topic of each kind whose transaction is kept ([`curations::TX_KINDS`]).
 pub(super) fn tx_kind_topic(kind: &str) -> Option<String> {
@@ -3339,7 +3418,11 @@ mod tests {
     #[test]
     fn real_polygon_logs_decode_to_rows() {
         let logs = fixture();
-        let row = |block, index| decode_log(at(&logs, block, index), 7).unwrap().unwrap();
+        let row = |block, index| {
+            decode_log(POLYGON, at(&logs, block, index), 7)
+                .unwrap()
+                .unwrap()
+        };
         let created = row(97_707_994, 30);
         assert_eq!(
             (
@@ -3446,11 +3529,14 @@ mod tests {
         );
         // Transfer (the nft index's), BaseURI and the meta-transaction log.
         for (block, index) in [(97_751_770, 84), (97_707_994, 32), (97_751_770, 83)] {
-            assert_eq!(decode_log(at(&logs, block, index), 7).unwrap(), None);
+            assert_eq!(
+                decode_log(POLYGON, at(&logs, block, index), 7).unwrap(),
+                None
+            );
         }
         let rows = logs
             .iter()
-            .filter_map(|l| decode_log(l, 7).unwrap())
+            .filter_map(|l| decode_log(POLYGON, l, 7).unwrap())
             .count();
         assert_eq!(rows, 19);
     }
@@ -3461,7 +3547,7 @@ mod tests {
         let c = Address::repeat_byte(0xc1);
         let who = Address::repeat_byte(0xab);
         let decode = |data: LogData| {
-            decode_log(&rpc_log(&address(c), data, 9, 2), 1)
+            decode_log(POLYGON, &rpc_log(&address(c), data, 9, 2), 1)
                 .unwrap()
                 .unwrap()
         };
@@ -3570,6 +3656,7 @@ mod tests {
             contentHash: String::new(),
         };
         let added = decode_log(
+            POLYGON,
             &rpc_log(
                 &c,
                 Collection::AddItem {
@@ -3600,7 +3687,7 @@ mod tests {
         // The metadata's three bytes are the last word's first three.
         let at = bad_utf8.data.len() - 64;
         bad_utf8.data.replace_range(at..at + 2, "ff");
-        let rescue = decode_log(&bad_utf8, 1).unwrap().unwrap();
+        let rescue = decode_log(POLYGON, &bad_utf8, 1).unwrap().unwrap();
         assert_eq!(rescue.metadata.as_deref(), Some("\u{fffd}yz"));
 
         let foreign = rpc_log(
@@ -3614,7 +3701,7 @@ mod tests {
             2,
         );
         assert!(
-            decode_log(&foreign, 1)
+            decode_log(POLYGON, &foreign, 1)
                 .unwrap_err()
                 .to_string()
                 .contains("not a collection factory")
@@ -3630,7 +3717,7 @@ mod tests {
             3,
         );
         short.data.truncate(66);
-        assert!(decode_log(&short, 1).is_err());
+        assert!(decode_log(POLYGON, &short, 1).is_err());
     }
 
     #[test]
@@ -3649,7 +3736,7 @@ mod tests {
                 None,
             ),
         ];
-        let (groups, filter) = groups_for(FACTORIES[1].1 - 1, &known);
+        let (groups, filter) = groups_for(POLYGON, FACTORIES[1].1 - 1, &known);
         assert_eq!(groups[0].addresses, vec![FACTORIES[0].0.to_string()]);
         assert_eq!(
             groups[1].addresses,
@@ -3659,7 +3746,7 @@ mod tests {
             ]
         );
         assert_eq!(filter.len(), 2);
-        let (groups, filter) = groups_for(FACTORIES[1].1, &known);
+        let (groups, filter) = groups_for(POLYGON, FACTORIES[1].1, &known);
         assert_eq!(groups[0].addresses.len(), 2);
         assert_eq!(groups[1].addresses.len(), 3);
         assert!(filter.contains("0x00000000000000000000000000000000000000a3"));
@@ -3667,7 +3754,7 @@ mod tests {
             groups[1].topics[0].as_array().unwrap().len(),
             COLLECTION_TOPICS.len()
         );
-        let (groups, _) = groups_for(FACTORIES[0].1, &[]);
+        let (groups, _) = groups_for(POLYGON, FACTORIES[0].1, &[]);
         assert_eq!(groups.len(), 1, "no collection yet, no empty group");
     }
 
@@ -3885,6 +3972,77 @@ mod tests {
         assert_eq!(
             left, 11,
             "the older collection's two rows and the nine of the creation up to its approval"
+        );
+    }
+
+    /// The Amoy walk reads Amoy's own factory, from the block its history
+    /// starts at, and binds its cursor to Amoy's chain: a full history on
+    /// 80002. The mainnet walk refuses that factory's creations.
+    #[tokio::test]
+    async fn the_amoy_walk_binds_a_full_history_to_amoys_chain() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let factory = AMOY.contracts[0].0;
+        let from = AMOY.start_block();
+        let created = "0x00000000000000000000000000000000000000c1";
+        sqlx::query("INSERT INTO shop.collection_hint (network, factory, idx, address, finalized) VALUES ('matic', $1, 0, $2, true)")
+            .bind(factory)
+            .bind(created)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let proxy = rpc_log(
+            factory,
+            Factory::ProxyCreated {
+                _address: created.parse().unwrap(),
+                _salt: B256::ZERO,
+            }
+            .encode_log_data(),
+            from + 10,
+            0,
+        );
+        let chain = Chain {
+            logs: vec![
+                proxy.clone(),
+                rpc_log(
+                    created,
+                    Collection::SetApproved {
+                        _previousValue: false,
+                        _newValue: true,
+                    }
+                    .encode_log_data(),
+                    from + 11,
+                    0,
+                ),
+            ],
+            finalized: from + 20,
+        };
+        let settings = chain_walk::IndexSettings {
+            collections_enabled: true,
+            requests_per_pass: 1_000,
+            ..Default::default()
+        };
+        let ix = CollectionsIndex::on(AMOY, true);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        let cursor = chain_walk::cursor(&pool, INDEXER_COLLECTIONS, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (cursor.chain_id, cursor.full_history, cursor.start_block),
+            (Some(AMOY.chain), true, from as i64)
+        );
+        assert_eq!(
+            kinds(&pool).await,
+            [("proxy_created", 1), ("set_approved", 1)].map(|(k, n)| (k.to_string(), n))
+        );
+        assert!(
+            decode_log(POLYGON, &proxy, 1).is_err(),
+            "the mainnet walk takes no creation from Amoy's factory"
         );
     }
 
@@ -4135,7 +4293,7 @@ mod tests {
         )
         .await;
         let http = crate::http::Outbound::for_tests();
-        let refreshed = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+        let refreshed = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
             .await
             .unwrap();
         assert_eq!((refreshed.added, refreshed.remaining), (1, 0));
@@ -4290,7 +4448,7 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         let before = reads_token(&pool, ChainNet::Matic).await.unwrap();
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_ne!(
             reads_token(&pool, ChainNet::Matic).await.unwrap(),
             before,
@@ -4396,7 +4554,9 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         assert_eq!(
-            gate(&pool, &Rpc::at(&http, &url), None).await.unwrap(),
+            gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+                .await
+                .unwrap(),
             None
         );
         let hints: Vec<(String, Option<i64>, Option<String>)> = sqlx::query_as(
@@ -4423,7 +4583,7 @@ mod tests {
         hint_read(&pool, 0, OLDER, 97_000_000, &below).await;
         hint_read(&pool, 1, CREATED, 97_000_000, &below).await;
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         let pass = |finalized| {
             let chain = Chain {
@@ -4479,7 +4639,7 @@ mod tests {
             .await
             .unwrap()
         };
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(seeds().await, vec![], "nothing walked to read yet");
         let summaries: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_status")
             .fetch_one(&pool)
@@ -4496,7 +4656,7 @@ mod tests {
             None,
             "walked, waiting for its creation read"
         );
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(
             seeds().await,
             vec![(
@@ -4585,7 +4745,7 @@ mod tests {
         let below = header(97_000_000).hash;
         hint_read(&pool, 0, OLDER, 97_000_000, &below).await;
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         let first = Chain {
             logs: fixture(),
@@ -4772,7 +4932,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         assert_eq!(
@@ -4853,7 +5013,7 @@ mod tests {
         let url = fake_rpc(answers.clone(), Batches::Upto(100), Arc::default()).await;
         let http = crate::http::Outbound::for_tests();
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true).reading(http.clone(), url);
+        let ix = CollectionsIndex::on(POLYGON, true).reading(http.clone(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let standing_key = priced_read(&pool)
@@ -4881,7 +5041,7 @@ mod tests {
             "the standing publication serves"
         );
 
-        let silent = CollectionsIndex::projecting(true)
+        let silent = CollectionsIndex::on(POLYGON, true)
             .reading(http.clone(), silent_rpc().await)
             .reading_within(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();
@@ -5161,7 +5321,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let watched = "0x00000000000000000000000000000000000000e1";
@@ -5272,7 +5432,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let before = standing(&pool).await;
@@ -5672,7 +5832,9 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         assert_eq!(
-            gate(&pool, &Rpc::at(&http, &url), None).await.unwrap(),
+            gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+                .await
+                .unwrap(),
             None
         );
         let finals: Vec<(i32, String)> = sqlx::query_as(
@@ -5759,7 +5921,7 @@ mod tests {
         ];
         for attempt in 0..2 {
             assert_eq!(
-                gate(&pool, &rpc, None).await.unwrap(),
+                gate(POLYGON, &pool, &rpc, None).await.unwrap(),
                 None,
                 "attempt {attempt}"
             );
@@ -6014,7 +6176,7 @@ mod tests {
             .unwrap()
         };
         // v2's index 1 does not answer: the attempt fails, the read hints stay.
-        let err = gate(&pool, &rpc, None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &rpc, None).await.unwrap_err();
         assert!(format!("{err:#}").contains(&format!("{v2}[1]")), "{err:#}");
         let seeded: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_seed")
             .fetch_one(&pool)
@@ -6025,7 +6187,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert(call_key(v2, nth(1), "0x64"), addr(c));
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(
             hints().await,
             vec![
@@ -6055,7 +6217,7 @@ mod tests {
             .unwrap()
             .insert(call_key(v3, nth(1), "latest"), addr(d));
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6071,7 +6233,7 @@ mod tests {
             .unwrap()
             .insert(call_key(v3, nth(1), "0x64"), addr(d));
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6094,7 +6256,7 @@ mod tests {
         // Every list final up to the finalized block: only the four sizes.
         let before = seen.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6135,7 +6297,7 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let err = gate(&pool, &rpc, None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &rpc, None).await.unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("{v2}[450]")),
             "{err:#}"
@@ -6150,19 +6312,19 @@ mod tests {
             addr(&format!("0x{:040x}", 0x1000 + 450)),
         );
         assert_eq!(
-            gate(&pool, &rpc, None).await.unwrap(),
+            gate(POLYGON, &pool, &rpc, None).await.unwrap(),
             None,
             "201 left: one attempt"
         );
         assert_eq!(count().await, total as i64);
 
         let fresh = crate::db::scratch::isolated_pool(2).await.unwrap();
-        let waiting = gate(&fresh, &rpc, None).await.unwrap();
+        let waiting = gate(POLYGON, &fresh, &rpc, None).await.unwrap();
         assert_eq!(
             waiting.as_deref(),
             Some("collections matic: 200 factory list indexes still to read")
         );
-        assert_eq!(gate(&fresh, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &fresh, &rpc, None).await.unwrap(), None);
     }
 
     /// A size no list reaches fails the refresh at once, before any index
@@ -6192,7 +6354,7 @@ mod tests {
             .await;
             let http = crate::http::Outbound::for_tests();
             let started = std::time::Instant::now();
-            let err = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+            let err = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
                 .await
                 .unwrap_err();
             assert!(started.elapsed() < std::time::Duration::from_secs(2));
@@ -6248,20 +6410,24 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let first = refresh_hints(&pool, &rpc, &final_at(100)).await.unwrap();
+        let first = refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap();
         assert_eq!(
             (first.remaining, first.provisional_unread),
             (200, tail as usize),
             "v2's 600 and 400 of v3's: every final read before a provisional one"
         );
-        let second = refresh_hints(&pool, &rpc, &final_at(100)).await.unwrap();
+        let second = refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap();
         assert_eq!(
             (second.remaining, second.provisional_unread),
             (0, tail as usize - 800)
         );
         for _ in 0..2 {
             assert_eq!(
-                gate(&pool, &rpc, None).await.unwrap(),
+                gate(POLYGON, &pool, &rpc, None).await.unwrap(),
                 None,
                 "the final lists are whole"
             );
@@ -6311,7 +6477,7 @@ mod tests {
         )
         .await;
         let http = crate::http::Outbound::for_tests();
-        let refreshed = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+        let refreshed = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
             .await
             .unwrap();
         assert_eq!((refreshed.added, refreshed.remaining), (1, 0));
@@ -6402,7 +6568,9 @@ mod tests {
         });
         let http = crate::http::Outbound::for_tests();
         let url = format!("http://{addr}");
-        let err = gate(&pool, &Rpc::at(&http, &url), None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("chain"), "{err:#}");
         let hints: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_hint")
             .fetch_one(&pool)
@@ -6434,7 +6602,7 @@ mod tests {
             .filter_map(|log| {
                 let block = chain_walk::log_position(log).0;
                 let time = times[block.to_string()].as_i64().unwrap_or(block);
-                decode_log(log, time).unwrap()
+                decode_log(POLYGON, log, time).unwrap()
             })
             .collect()
     }

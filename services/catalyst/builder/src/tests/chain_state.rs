@@ -980,6 +980,33 @@ async fn the_collections_index_serves_the_catalogue_with_no_mirror_pass() {
     tx.rollback().await.unwrap();
 }
 
+/// A Sepolia node's builder reads the Polygon catalogue from the index
+/// bound to Amoy, as a mainnet node reads one bound to Polygon: the chain
+/// it asks for is its own ([`crate::network`]), never mainnet's.
+#[tokio::test]
+async fn the_collections_index_serves_an_amoy_builder() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    no_mirror_state(&mut tx).await;
+    let amoy = crate::network::AMOY.chain_id;
+    index_owns(&mut tx, amoy, 100, 0).await;
+    let held = random_address();
+    copy_row(&mut tx, "matic", &held, true, &[]).await;
+    let view = chain_state::for_decision(&mut tx, &crate::chain_state::Clock::default(), amoy)
+        .await
+        .unwrap();
+    assert!(
+        chain_state::collection(&mut tx, &view, &held)
+            .await
+            .unwrap()
+            .is_some_and(|facts| facts.is_approved),
+        "the Amoy publication serves the catalogue"
+    );
+    tx.rollback().await.unwrap();
+}
+
 /// What the index owes before the builder answers from it, and that a fresh
 /// mirror pass never stands in for it once the index owns the network.
 #[tokio::test]

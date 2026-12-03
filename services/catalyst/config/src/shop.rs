@@ -254,9 +254,11 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_third_party_registry_index_enabled: bool,
 
-    /// Walk the Polygon collection factories and their collections' events, and on Ethereum
-    /// mainnet the collections-v1 contracts', into `shop.collection_event`, over each network's
-    /// `TRADE_RPC_URLS` entry (Ethereum's falls back to `ETH_RPC_URL`).
+    /// Walk the collection factories and their collections' events on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, and on Ethereum mainnet the collections-v1
+    /// contracts', into `shop.collection_event`. Polygon reads that chain's `TRADE_RPC_URLS`
+    /// entry, else `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs; Ethereum
+    /// reads its own `TRADE_RPC_URLS` entry, else `ETH_RPC_URL`.
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_collections_index_enabled: bool,
 

@@ -129,8 +129,8 @@ use sqlx::{PgConnection, PgPool, Row};
 
 use super::chain_walk::ChainNet;
 use super::collections_index::{
-    CollectionEvent, READS_LOCK, Reply, curation_envelopes, decode_log, hex_field, is_tx_hash,
-    reads_token, tx_kind_topic,
+    CollectionEvent, READS_LOCK, Reply, curation_envelopes, decode_curation_log, hex_field,
+    is_tx_hash, reads_token, tx_kind_topic,
 };
 use crate::chain_index::ChainIndex;
 use crate::chain_index::curations::{self, Candidate, Committee};
@@ -1785,7 +1785,7 @@ fn log_of_candidate<'l>(
     }
     let decoded: Option<CollectionEvent> = serde_json::from_value::<RpcLog>(log.clone())
         .ok()
-        .and_then(|l| decode_log(&l, c.block_time).ok().flatten());
+        .and_then(|l| decode_curation_log(&l, c.block_time).ok().flatten());
     match decoded {
         None => differs.push("a payload that decodes to no collection event".into()),
         Some(d) => {
