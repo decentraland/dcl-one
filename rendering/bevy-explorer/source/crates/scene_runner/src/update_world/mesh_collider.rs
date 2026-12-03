@@ -293,6 +293,32 @@ pub struct SceneColliderData {
     disabled: HashSet<ColliderHandle>,
     bounds: ColliderBounds,
     volume: SceneVolume,
+    scaled_shapes: ScaledShapes,
+}
+
+/// Rescaled shapes by base shape and exact scale, held weakly: instances of one mesh at one
+/// scale share a single copy (`DCL_HEADLESS_SHARE_SCALED_COLLIDERS=0` turns it off).
+#[derive(Default)]
+struct ScaledShapes(HashMap<(usize, [u32; 3]), std::sync::Weak<dyn parry::shape::Shape>>);
+
+fn scaled_shape(cache: &mut ScaledShapes, base: &SharedShape, scale: Vec3) -> SharedShape {
+    static SHARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*SHARE.get_or_init(|| common::util::headless_switch("SHARE_SCALED_COLLIDERS")) {
+        return base.scale_ext(scale);
+    }
+    let key = (
+        std::sync::Arc::as_ptr(&base.0) as *const () as usize,
+        scale.to_array().map(f32::to_bits),
+    );
+    if let Some(shape) = cache.0.get(&key).and_then(std::sync::Weak::upgrade) {
+        return SharedShape(shape);
+    }
+    if cache.0.len() > 256 {
+        cache.0.retain(|_, shape| shape.strong_count() > 0);
+    }
+    let shape = base.scale_ext(scale);
+    cache.0.insert(key, std::sync::Arc::downgrade(&shape.0));
+    shape
 }
 
 /// Collider changes the bvh has not taken in yet, and the stamp of the last change on each
@@ -604,7 +630,11 @@ impl SceneColliderData {
                             large_enough = scaled_max >= COLLIDER_DISABLE_SIZE;
                             new_scale = req_scale;
                             // colliders don't have a scale, we have to modify the shape directly when scale changes (significantly)
-                            collider.set_shape(base_collider.shape().scale_ext(req_scale));
+                            collider.set_shape(scaled_shape(
+                                &mut self.scaled_shapes,
+                                base_collider.shared_shape(),
+                                req_scale,
+                            ));
                         }
                     }
 
@@ -2447,5 +2477,34 @@ mod tests {
                 assert!((h - y).abs() < 1e-3, "x {x}: {h} vs the floor {y}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scaled_shape_tests {
+    use super::*;
+
+    // instances of one shape at one scale share a copy; another scale gets its own
+    #[test]
+    fn one_scale_of_one_shape_is_built_once() {
+        let mut cache = ScaledShapes::default();
+        let base = SharedShape::cuboid(1.0, 1.0, 1.0);
+        let a = scaled_shape(&mut cache, &base, Vec3::splat(2.0));
+        let b = scaled_shape(&mut cache, &base, Vec3::splat(2.0));
+        let c = scaled_shape(&mut cache, &base, Vec3::splat(3.0));
+        assert!(std::sync::Arc::ptr_eq(&a.0, &b.0));
+        assert!(!std::sync::Arc::ptr_eq(&a.0, &c.0));
+        assert_eq!(a.as_cuboid().unwrap().half_extents.x, 2.0);
+    }
+
+    // a copy no collider holds is not kept alive by the cache
+    #[test]
+    fn a_dropped_scaled_shape_is_not_kept() {
+        let mut cache = ScaledShapes::default();
+        let base = SharedShape::cuboid(1.0, 1.0, 1.0);
+        drop(scaled_shape(&mut cache, &base, Vec3::splat(2.0)));
+        assert!(cache.0.values().all(|shape| shape.upgrade().is_none()));
+        let again = scaled_shape(&mut cache, &base, Vec3::splat(2.0));
+        assert_eq!(again.as_cuboid().unwrap().half_extents.x, 2.0);
     }
 }
