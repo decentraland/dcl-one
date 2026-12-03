@@ -882,29 +882,100 @@ exit 3"#
     assert_eq!(status.code(), Some(0));
 }
 
+/// A supervisor restarted while the previous engine is still exiting finds that engine's ends
+/// of the FIFOs open. It is not a new run: the next engine mints with the kubelet's count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_engine_still_exiting_is_not_counted_by_a_restarted_supervisor() {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let pod = start(Options::default()).await;
+    let mut engine = pod.engine().await;
+    let first = add_scene(&pod, &mut engine, None).await;
+    assert_eq!(first["creditsAssignment"], format!("{EXECUTION}:0"));
+    // the engine process's own ends, open until it has exited
+    let paths = Paths::in_dir(&pod.dir);
+    let nonblock = nix::fcntl::OFlag::O_NONBLOCK.bits();
+    let held_in = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblock)
+        .open(&paths.ctl_in)
+        .unwrap();
+    let held_out = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(nonblock)
+        .open(&paths.ctl_out)
+        .unwrap();
+    // a writer on our stdin: a read finds nothing yet instead of EOF
+    let supervised = || {
+        let mut buf = [0u8; 64];
+        matches!((&held_in).read(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    };
+    let stdin_ended = || matches!((&held_in).read(&mut [0u8; 64]), Ok(0));
+    assert!(supervised());
+
+    let dir = pod.dir.clone();
+    assert_eq!(pod.stop().await.0, exit::TERMINATED);
+    tokio::task::block_in_place(|| engine.stdin_closed());
+    drop(engine);
+    // the first supervisor's bridge outlives it in this process, unlike in a pod; a control
+    // line it cannot deliver ends it, and with it the last reader of our stdout
+    eventually("the first supervisor's bridge to end", || {
+        (&held_out)
+            .write_all(b"@bevy-ctl {\"type\":\"stdin-closed\"}\n")
+            .is_err()
+    })
+    .await;
+    assert!(stdin_ended());
+
+    let pod = start(Options {
+        dir: Some(dir),
+        ..Default::default()
+    })
+    .await;
+    eventually("the restarted supervisor to open both FIFOs", || {
+        (&held_out).write_all(b"[headless] closing\n").is_ok() && supervised()
+    })
+    .await;
+    // the engine exits; the supervisor then closes that incarnation's stdin
+    drop(held_out);
+    eventually("the exiting engine's incarnation to end", stdin_ended).await;
+    drop(held_in);
+
+    let mut engine = pod.engine().await;
+    let second = add_scene(&pod, &mut engine, None).await;
+    assert_eq!(second["creditsAssignment"], format!("{EXECUTION}:1"));
+    assert_eq!(pod.calls()[0].1["engineStart"], 1);
+    assert_eq!(
+        std::fs::read_to_string(pod.dir.join("engine-starts"))
+            .unwrap()
+            .trim(),
+        "2"
+    );
+    assert_eq!(pod.stop().await.0, exit::TERMINATED);
+}
+
 /// The pod status can lag the kubelet: `stale-engine` is retried with the count read again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stale_engine_is_retried_with_the_count_read_again() {
-    let respond: Responder = Arc::new(|request, n| {
+    let dir = std::env::temp_dir().join(format!("ssv-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    std::fs::create_dir_all(&dir).unwrap();
+    let counter = dir.join("engine-starts");
+    let respond: Responder = Arc::new(move |request, n| {
         if request["engineStart"] == 2 {
             grant_all(request, n)
         } else {
+            // the counter moves on after this run was counted as 0
+            std::fs::write(&counter, "3\n").unwrap();
             error(StatusCode::CONFLICT, "stale-engine")
         }
     });
     let pod = start(Options {
         respond,
+        dir: Some(dir),
         ..Default::default()
     })
     .await;
     let mut engine = pod.engine().await;
-    // the counter moves on after this incarnation claimed index 0
-    let counter = pod.dir.join("engine-starts");
-    eventually("the claim", || {
-        std::fs::read_to_string(&counter).is_ok_and(|c| c.trim() == "1")
-    })
-    .await;
-    std::fs::write(&counter, "3\n").unwrap();
     let add = add_scene(&pod, &mut engine, None).await;
     assert_eq!(add["type"], "add-scene");
     let starts: Vec<Value> = pod

@@ -6,7 +6,7 @@
 //! is honoured like `429`'s), any other 4xx and a `200` that breaks the response contract are fatal. Credentials are never logged.
 //! `409 stale-engine` is retried up to 5 times, 5 s apart, re-reading the count each time,
 //! because the pod status can lag the kubelet after an engine restart. When the refusal names
-//! `expectedEngineStart` above the local count (an engine run that never opened the FIFOs),
+//! `expectedEngineStart` above the local count (an engine run that never said `starting`),
 //! that count is adopted, persisted and retried at once; a lower one is never adopted.
 
 use std::path::PathBuf;
@@ -201,7 +201,7 @@ impl MintClient {
                     metrics::mint_response(purpose, "stale_engine");
                     stale_retries += 1;
                     // a count the controller is ahead of was missed (an engine run that never
-                    // opened the FIFOs): adopt it and retry at once; otherwise the pod status lags
+                    // said `starting`): adopt it and retry at once; otherwise the pod status lags
                     if expected.is_some_and(|n| engine_start.adopt(n)) {
                         tracing::warn!(?expected, "adopted the controller's engine start count");
                     } else {

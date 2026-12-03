@@ -371,8 +371,16 @@ fn push_notice(state: &mut State, body: &str) {
 }
 
 impl TelemetrySink for Telemetry {
-    fn new_incarnation(&self, engine_start: u64) {
+    fn new_incarnation(&self) {
         let mut state = self.state();
+        state.order = stats::Ordering::default();
+        state.last_snapshot = None;
+        state.engine_start = None;
+    }
+
+    fn engine_started(&self, engine_start: u64) {
+        let mut state = self.state();
+        // an engine that was still exiting may have reported on these pipes first
         state.order = stats::Ordering::default();
         state.last_snapshot = None;
         state.engine_start = Some(engine_start);
@@ -567,7 +575,7 @@ mod tests {
         }
         assert_eq!(telemetry.state().pending_snapshots, 1);
         // a new engine run starts its own cadence
-        telemetry.new_incarnation(1);
+        telemetry.engine_started(1);
         telemetry.scene_stats(&snapshot(1));
         assert_eq!(telemetry.state().pending_snapshots, 2);
     }

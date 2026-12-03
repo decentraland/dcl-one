@@ -19,8 +19,12 @@
 //! controller's `expectedEngineStart` repairs the count it leaves behind. A command queued
 //! after EOF is never written, and the bridge waits between runs.
 //!
-//! A counter file that lives as long as the pod ([`Starts`]) counts the incarnations seen, so a
-//! restarted supervisor still sends the engine container's restart count as `engineStart`.
+//! A counter file that lives as long as the pod ([`Starts`]) counts the engine runs, so a
+//! restarted supervisor still sends the engine container's restart count as `engineStart`. A
+//! run is counted on its first `starting`, not when the FIFOs open: an engine still exiting
+//! when the supervisor restarts holds its ends open but never starts again, and counting it
+//! would leave the count ahead of the kubelet's for good. A run that ends before `starting`
+//! is not counted either; the controller's `expectedEngineStart` brings the count forward.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -97,7 +101,7 @@ impl Paths {
     }
 }
 
-/// The persisted count of engine incarnations.
+/// The persisted count of engine runs.
 #[derive(Clone, Debug)]
 pub struct Starts(PathBuf);
 
@@ -113,7 +117,7 @@ impl Starts {
             .unwrap_or(0)
     }
 
-    /// The new incarnation's index (0 for the first), recorded before it is used.
+    /// The new run's index (0 for the first), recorded before it is used.
     pub fn claim(&self) -> std::io::Result<u64> {
         let index = self.read();
         let next = index
@@ -155,8 +159,10 @@ impl Starts {
 
 /// Where scene telemetry lines go. Called on the bridge thread; must not block.
 pub trait TelemetrySink: Send + Sync {
-    /// A new engine run, with its `engineStart`.
-    fn new_incarnation(&self, engine_start: u64);
+    /// The FIFOs opened: what follows is not the previous run's.
+    fn new_incarnation(&self);
+    /// The run said `starting` and was counted as `engine_start`.
+    fn engine_started(&self, engine_start: u64);
     fn scene_log(&self, raw: &str);
     fn scene_stats(&self, raw: &str);
 }
@@ -164,8 +170,12 @@ pub trait TelemetrySink: Send + Sync {
 pub enum BridgeEvent {
     Connected {
         incarnation: u64,
-        engine_start: u64,
         commands: Commands,
+    },
+    /// The run's `engineStart`, sent before its `starting`.
+    Started {
+        incarnation: u64,
+        engine_start: u64,
     },
     Control {
         incarnation: u64,
@@ -251,15 +261,8 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
             }
         };
         incarnation += 1;
-        let engine_start = match starts.claim() {
-            Ok(index) => index,
-            Err(e) => {
-                tracing::error!(error = %e, "recording the engine start; using the last known count");
-                starts.read()
-            }
-        };
         metrics::engine_connected();
-        sink.new_incarnation(engine_start);
+        sink.new_incarnation();
         let ended = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::sync_channel(COMMAND_QUEUE);
         let writer = {
@@ -270,13 +273,17 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
         };
         let connected = BridgeEvent::Connected {
             incarnation,
-            engine_start,
             commands: Commands(tx),
         };
         if events.blocking_send(connected).is_err() {
             return;
         }
-        let alive = read_lines(stdout, |line| route(line, incarnation, sink, events));
+        let mut run = Incarnation {
+            index: incarnation,
+            starts: &starts,
+            counted: false,
+        };
+        let alive = read_lines(stdout, |line| route(line, &mut run, sink, events));
         // drop our end of ctl.in before the next run can open it, so its buffer goes too
         ended.store(true, Ordering::Release);
         if let Ok(writer) = writer {
@@ -446,17 +453,54 @@ pub fn read_lines(stdout: impl Read, mut on_line: impl FnMut(&str) -> bool) -> b
     }
 }
 
+/// One open of the FIFOs, and whether its engine run was counted yet.
+struct Incarnation<'a> {
+    index: u64,
+    starts: &'a Starts,
+    counted: bool,
+}
+
+impl Incarnation<'_> {
+    /// Counts the run on its first `starting`; its `engineStart` then.
+    fn count(&mut self, event: &Event) -> Option<u64> {
+        if self.counted || !matches!(event, Event::Starting { .. }) {
+            return None;
+        }
+        self.counted = true;
+        Some(match self.starts.claim() {
+            Ok(index) => index,
+            Err(e) => {
+                tracing::error!(error = %e, "recording the engine start; using the last known count");
+                self.starts.read()
+            }
+        })
+    }
+}
+
 fn route(
     line: &str,
-    incarnation: u64,
+    run: &mut Incarnation<'_>,
     sink: &dyn TelemetrySink,
     events: &mpsc::Sender<BridgeEvent>,
 ) -> bool {
+    let incarnation = run.index;
     match protocol::classify(line) {
         Line::Control(raw) => match Event::parse(raw) {
-            Some(event) => events
-                .blocking_send(BridgeEvent::Control { incarnation, event })
-                .is_ok(),
+            Some(event) => {
+                if let Some(engine_start) = run.count(&event) {
+                    sink.engine_started(engine_start);
+                    let started = BridgeEvent::Started {
+                        incarnation,
+                        engine_start,
+                    };
+                    if events.blocking_send(started).is_err() {
+                        return false;
+                    }
+                }
+                events
+                    .blocking_send(BridgeEvent::Control { incarnation, event })
+                    .is_ok()
+            }
             None => {
                 static GATE: protocol::LogGate = protocol::LogGate::new("unparsable");
                 metrics::engine_line_dropped("unparsable");
@@ -514,6 +558,75 @@ mod tests {
         assert!(again.adopt(5).unwrap());
         assert_eq!(again.current(), 5);
         assert_eq!(again.claim().unwrap(), 6);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[derive(Default)]
+    struct Counted(std::sync::Mutex<Vec<u64>>);
+
+    impl TelemetrySink for Counted {
+        fn new_incarnation(&self) {}
+
+        fn engine_started(&self, engine_start: u64) {
+            self.0.lock().unwrap().push(engine_start);
+        }
+
+        fn scene_log(&self, _: &str) {}
+
+        fn scene_stats(&self, _: &str) {}
+    }
+
+    #[test]
+    fn a_run_is_counted_on_its_first_starting() {
+        let dir = std::env::temp_dir().join(format!("ssv-count-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let starts = Starts::new(dir.join("engine-starts"));
+        assert_eq!(starts.claim().unwrap(), 0);
+        let sink = Counted::default();
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut run = Incarnation {
+            index: 7,
+            starts: &starts,
+            counted: false,
+        };
+        // an engine still exiting reports, but never starts
+        assert!(route(
+            r#"@bevy-ctl {"type":"stdin-closed"}"#,
+            &mut run,
+            &sink,
+            &tx
+        ));
+        assert_eq!(starts.current(), 0);
+        for _ in 0..2 {
+            assert!(route(
+                r#"@bevy-ctl {"type":"starting"}"#,
+                &mut run,
+                &sink,
+                &tx
+            ));
+        }
+        assert_eq!(starts.current(), 1);
+        assert_eq!(*sink.0.lock().unwrap(), [1]);
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            seen.push(match event {
+                BridgeEvent::Started {
+                    incarnation,
+                    engine_start,
+                } => format!("started {incarnation} {engine_start}"),
+                BridgeEvent::Control { event, .. } => format!("{event:?}"),
+                _ => "other".to_owned(),
+            });
+        }
+        assert_eq!(
+            seen,
+            [
+                r#"Other { kind: "stdin-closed" }"#,
+                "started 7 1",
+                "Starting { address: None }",
+                "Starting { address: None }",
+            ]
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

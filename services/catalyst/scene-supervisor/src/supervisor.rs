@@ -85,6 +85,7 @@ struct Renewal {
 
 struct Session {
     incarnation: u64,
+    /// From `Started`, which the bridge sends before the run's `starting`.
     engine_start: u64,
     commands: Commands,
     address: Option<String>,
@@ -228,16 +229,15 @@ impl Supervisor {
         match event {
             BridgeEvent::Connected {
                 incarnation,
-                engine_start,
                 commands,
             } => {
-                tracing::info!(incarnation, engine_start, "engine connected");
+                tracing::info!(incarnation, "engine connected");
                 if let Some(old) = session.as_mut() {
                     old.abort_all();
                 }
                 *session = Some(Session {
                     incarnation,
-                    engine_start,
+                    engine_start: 0,
                     commands,
                     address: None,
                     started: false,
@@ -255,6 +255,16 @@ impl Supervisor {
                     pending_add: None,
                     add_due: None,
                 });
+                Step::Continue
+            }
+            BridgeEvent::Started {
+                incarnation,
+                engine_start,
+            } => {
+                if let Some(s) = session.as_mut().filter(|s| s.incarnation == incarnation) {
+                    tracing::info!(incarnation, engine_start, "engine starting");
+                    s.engine_start = engine_start;
+                }
                 Step::Continue
             }
             BridgeEvent::Disconnected { incarnation } => {
@@ -743,8 +753,14 @@ mod tests {
         events_tx
             .send(BridgeEvent::Connected {
                 incarnation: 1,
-                engine_start: 0,
                 commands: Commands::new(tx),
+            })
+            .await
+            .unwrap();
+        events_tx
+            .send(BridgeEvent::Started {
+                incarnation: 1,
+                engine_start: 0,
             })
             .await
             .unwrap();
