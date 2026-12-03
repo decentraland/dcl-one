@@ -29,7 +29,7 @@
 // Every scenario puts the player back on the realm and the parcel it started on.
 import assert from 'node:assert/strict'
 import { closeToRest, spec, until, type Explorer, type WorldState } from '../driver/index.ts'
-import { NEARBY_CHAT, RAIL_CHAT, closeChat, openChat, submitLine } from './chat.ts'
+import { RAIL_CHAT, closeChat, openChat, submitLine } from './chat.ts'
 
 const scenario = spec(import.meta.url)
 
@@ -97,11 +97,8 @@ scenario(
     const { parcel } = await startingPoint(explorer, restore)
     const target = nearby(parcel, 2, 0)
     const coordinate = showParcel(target)
-    await openChat(explorer)
-    // An earlier spec can leave a community's conversation shown, whose messages /chat_history does
-    // not hold and whose members would get this one: the message goes to Nearby.
-    if (!(await explorer.hud.get(NEARBY_CHAT)).checked) await explorer.hud.click(NEARBY_CHAT)
-    await until(async () => (await explorer.hud.get(NEARBY_CHAT)).checked, (shown) => shown === true, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'the Nearby conversation to show' })
+    // openChat leaves Nearby shown, not a community's conversation an earlier spec left selected
+    // (whose members would get this message)
     await openChat(explorer)
     await submitLine(explorer, `automation teleport ${coordinate}`)
 

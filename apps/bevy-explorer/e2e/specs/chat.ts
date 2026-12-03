@@ -44,6 +44,11 @@ export async function openChat(explorer: Explorer): Promise<void> {
   }
   const nearby = await explorer.hud.find(NEARBY_CHAT)
   if (nearby && !nearby.checked) {
+    // A conversation with no input (a community the account is not connected to) leaves the panel
+    // idle, and an idle panel's rail is transparent and takes no clicks (Chat.module.css
+    // `.open:not(.active) .rail`): a click on the panel there brings the pointer in, which makes
+    // the panel active and shows the rail.
+    if (!nearby.actionable) await explorer.clickAt(nearby.x + nearby.width / 2, nearby.y + nearby.height / 2)
     await explorer.hud.click(NEARBY_CHAT)
     await until(async () => (await explorer.hud.find(NEARBY_CHAT))?.checked, (shown) => shown === true, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'the Nearby conversation to show' })
   }
