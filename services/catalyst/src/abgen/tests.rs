@@ -173,9 +173,7 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
     ));
     Worker {
         pool: pool.clone(),
-        invoker: lambda::Invoker::new(function, credentials)
-            .unwrap()
-            .with_origin(origin.to_string()),
+        invoker: lambda::Invoker::new(function, credentials, origin.to_string()).unwrap(),
         cdn: cdn::Cdn::with_client(crate::http::Outbound::for_tests(), "http://127.0.0.1:1"),
         content_url: "https://node.example.org/content".into(),
         worlds_url: "https://node.example.org/worlds-content-server".into(),
@@ -365,6 +363,28 @@ async fn a_403_leaves_the_row_queued_and_pauses_sending() {
 }
 
 #[tokio::test]
+async fn a_409_pauses_sending_and_fails_no_row() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(409).await;
+    let worker = worker(&pool, &fake.origin);
+    let rows = [id("bafyconflict"), id("bafyconflict"), id("bafyconflict")];
+    for entity in &rows {
+        queue_active(&pool, entity).await;
+    }
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "the pass ends at the first refusal");
+    for entity in &rows {
+        let (status, attempts, _) = row(&pool, entity).await;
+        assert_eq!((status.as_str(), attempts), ("queued", 0), "{entity}");
+    }
+    assert!(worker.pause.lock().until.is_some());
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "paused");
+}
+
+#[tokio::test]
 async fn a_500_ends_the_pass_with_the_row_queued_for_later() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
@@ -387,11 +407,11 @@ async fn a_500_ends_the_pass_with_the_row_queued_for_later() {
 }
 
 #[tokio::test]
-async fn a_400_fails_the_entity_without_its_body_and_the_attempts_spent_fail_unsent() {
+async fn an_unexplained_status_fails_the_entity_without_its_body_and_spent_attempts_fail_unsent() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    let fake = lambda::fake::Fake::start(400).await;
+    let fake = lambda::fake::Fake::start(302).await;
     let worker = worker(&pool, &fake.origin);
     let refused = id("bafyrefused");
     queue_active(&pool, &refused).await;
@@ -401,7 +421,7 @@ async fn a_400_fails_the_entity_without_its_body_and_the_attempts_spent_fail_uns
         (
             "failed".into(),
             1,
-            Some("status 400: AccessDeniedException".into())
+            Some("status 302: AccessDeniedException".into())
         )
     );
     assert_eq!(fake.hits(), 1);
@@ -580,6 +600,124 @@ async fn a_held_entity_is_skipped_without_an_invocation_and_does_not_count_as_fa
     // A skipped row is not claimed again.
     worker.send_due(&CancellationToken::new()).await.unwrap();
     assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn an_entity_with_a_denied_pointer_is_skipped_and_the_operator_denylist_is_not_queued() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let denylist = Denylist::default();
+    denylist.set_operator(["Denied-Pointer".to_string()]);
+    let worker = worker_holding(&pool, &fake.origin, "", denylist);
+    let pointed = id("bafypointed");
+    queue_active(&pool, &pointed).await;
+    sqlx::query("UPDATE content.deployments SET entity_pointers = ARRAY['denied-pointer'] WHERE entity_id = $1")
+        .bind(&pointed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 0);
+    assert_eq!(
+        row(&pool, &pointed).await,
+        (
+            "skipped".into(),
+            0,
+            Some("a pointer of the entity is on the content denylist".into())
+        )
+    );
+
+    // The reconcile leaves out an entity id or a pointer the operator's table lists.
+    let by_id = id("bafydeniedid");
+    let by_pointer = id("bafydeniedpointer");
+    let free = id("bafyfreeentity");
+    for entity in [&by_id, &by_pointer, &free] {
+        deployment(&pool, "scene", entity, None).await;
+        local(&pool, entity, false).await;
+    }
+    sqlx::query("UPDATE content.deployments SET entity_pointers = ARRAY['Listed-Pointer'] WHERE entity_id = $1")
+        .bind(&by_pointer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for listed in [by_id.as_str(), "listed-pointer"] {
+        sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, '0xabc')")
+            .bind(listed)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 1,
+            worlds: 0
+        }
+    );
+    assert!(queued(&pool).await.iter().any(|(entity, _, _)| *entity == free));
+    assert!(!queued(&pool).await.iter().any(|(entity, _, _)| *entity == by_id || *entity == by_pointer));
+}
+
+#[tokio::test]
+async fn the_subscription_needs_a_second_connection_of_the_pool() {
+    let Some(single) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    assert!(!listens(&single));
+    let Some(pair) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    assert!(listens(&pair));
+}
+
+fn start_config(args: &[&str]) -> Config {
+    let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
+    argv.extend_from_slice(args);
+    <Config as clap::Parser>::try_parse_from(argv).unwrap()
+}
+
+#[tokio::test]
+async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres:///catalyst")
+        .unwrap();
+    let jobs = crate::jobs::Jobs::new();
+    let attempt = |args: &[&str]| {
+        start(
+            &start_config(args),
+            &pool,
+            &jobs,
+            Arc::new(NameDenyList::new("")),
+            Arc::new(Denylist::default()),
+        )
+    };
+    let arn = "arn:aws:lambda:us-east-1:000000000000:function:example";
+    // Off while the function is unset.
+    assert!(attempt(&[]).is_ok());
+    let error = attempt(&["--abgen-lambda-function", "not-an-arn"]).unwrap_err();
+    assert!(error.to_string().contains("not a Lambda function ARN"), "{error}");
+    let error = attempt(&["--abgen-lambda-function", arn]).unwrap_err();
+    assert!(error.to_string().contains("PUBLIC_URL"), "{error}");
+    let error = attempt(&[
+        "--abgen-lambda-function",
+        arn,
+        "--public-url",
+        "https://node.example.org",
+    ])
+    .unwrap_err();
+    assert!(error.to_string().contains("ABGEN_RESULT_CDN"), "{error}");
+    let error = attempt(&[
+        "--abgen-lambda-function",
+        arn,
+        "--public-url",
+        "https://node.example.org",
+        "--abgen-result-cdn",
+        "http://localhost:1",
+    ])
+    .unwrap_err();
+    assert!(error.to_string().contains("ABGEN_RESULT_CDN"), "{error}");
 }
 
 #[tokio::test]

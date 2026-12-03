@@ -38,13 +38,14 @@ synced from other catalysts and mirrored worlds are never queued, nor are scenes
 operator blocked.
 
 **Held entities are not sent.** After a row is claimed and before the invocation, the job skips an
-entity whose id is on the content denylist, and a world scene whose world is blocked by an operator
+entity whose id or one of whose pointers is on the content denylist, and a world scene whose world is blocked by an operator
 or on the name deny list, because the node does not serve them and the function would only fail.
 The checks use the denylist and name deny list instances the node's routes consult, since the remote
 denylist and the name normalization exist only in the node's process, not in SQL. A skipped row
 ends `skipped`, its attempt uncounted and with no invocation, and does not count as `failed`. The
 catch-up sweep deletes it after an hour, so the reconcile queues the entity and it is checked again
-without a new publish.
+without a new publish. The reconcile itself leaves out an entity the operator's denylist table
+lists (id or pointer), so that cycle runs only for the remote lists, which exist in memory alone.
 
 **One send is one asynchronous Lambda invocation.** A signed `POST` (AWS Signature Version 4,
 `X-Amz-Invocation-Type: Event`) carries `{"entityId", "contentServerUrl"}`:
@@ -52,11 +53,15 @@ without a new publish.
 scene. Lambda answers 202 once it queued the event. The node sends one request at a time, at most
 one a second; that gap paces the sends, not the conversions running in the function, whose
 concurrency the function's reserved cap bounds. 429, 5xx, a timeout and a transport error retry with a doubling delay up to 12
-attempts, and a pass ends at its first retryable failure. A refusal of the configuration (401, 403,
-404, or no credentials) is not the entity's: the row stays `queued`, its attempt uncounted, and all
+attempts, and a pass ends at its first retryable failure. A refusal of the configuration (any 4xx
+other than 429, or no credentials) is not the entity's, since the request is the same two strings
+for every entity and such an answer describes the function or the identity: the row stays `queued`, its attempt uncounted, and all
 sending pauses with a delay that doubles to five minutes until a send succeeds. Any other answer
-ends the row `failed`. A stored error for a 4xx answer holds the status and the error type only,
-never the body. The request is signed in the process, without an AWS SDK. Credentials come from the
+(a status that is no success, 4xx or 5xx) ends the row `failed`. A stored error for a 4xx answer
+holds the status and the error type only, never the body. The request is signed in the process,
+without an AWS SDK: the hand-off needs one operation, the dependency tree has no AWS SDK crate (the
+lockfile's `aws-lc-*` entries are the TLS crypto provider), and a signature over `hmac` and `sha2`,
+which the tree already has, is checked against AWS's published test vector. Credentials come from the
 container credentials endpoint that EKS Pod Identity provides (`AWS_CONTAINER_CREDENTIALS_FULL_URI`,
 `https`, or `http` at a loopback or a container credentials address; the relative URI variable is
 not read), else from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
@@ -75,7 +80,11 @@ which caches an absent answer; `ABGEN_UPSTREAM_AB_CDN`, the upstream of `/ab-cdn
 `manifest/<entityId>_windows.json`. The converter writes a platform's manifest after that
 platform's bundles, also for a scene with no convertible model, and a world scene uses the same
 keys, so both manifests answering 200 with an `exitCode` of 0 or 12 means the conversion
-finished. A failure tombstone has another code and is not a result. The Bevy lane's manifest is not
+finished. The rule comes from the converter, `decentraland/abgen` at commit `66774a1f42d5`:
+`crate/src/manifest.rs` (manifest fields, exit codes), `crate/src/live.rs` (the manifest key and its
+write after each platform's bundles, whatever the bundle count), `lambda/src/output.rs` and
+`lambda/src/notify.rs` (the failure manifest). It has been checked against one published manifest,
+not against a full run. A failure tombstone has another code and is not a result. The Bevy lane's manifest is not
 read: its failure does not fail the job. The first check comes five minutes after the send, then
 one every five minutes, a few rows at a time and a bounded number of requests a second. A result
 found ends the row `converted`. None an hour after the send queues the row for another send; after
@@ -96,6 +105,14 @@ from the table. A scheduled check outside the node can ask whether conversions a
 credentials.
 
 **The node publishes to no message bus.** Delivery is a call to the function that converts.
+
+**Relation to the world reprocess hand-off.** `POST /reprocess-ab` (`worlds::core::reprocess`, behind
+the admin bearer) is an operator's batch request: for the scenes of named worlds it asks the local
+abgen runtime (`ABGEN_ADMIN_URL`, a loopback address) for each platform's manifest, and that runtime
+converts a manifest it does not hold before it answers. It is used for a deliberate reprocess of
+world scenes and keeps no state. This hand-off is automatic and continuous: it covers every locally
+published Genesis and world scene, keeps a row for each, verifies the result and resends. The two do
+not share state, and both can ask for the same entity: each converter treats an entity whose manifest it holds as already converted.
 
 ## Consequences
 

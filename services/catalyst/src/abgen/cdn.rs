@@ -1,7 +1,13 @@
 //! The asset-bundle CDN as the conversion's result: a converted entity has a
 //! manifest for each platform at `manifest/<entityId>_<platform>.json`, which the
 //! converter writes once that platform's bundles are published, a scene with no
-//! convertible model included (its manifest lists no files). The node reads the
+//! convertible model included (its manifest lists no files). The rule comes from the
+//! converter, `decentraland/abgen` at commit `66774a1f42d5`: `crate/src/manifest.rs`
+//! (the manifest's fields and its `exitCode` values 0 and 12), `crate/src/live.rs` (the
+//! `manifest/` key and the write after each platform's bundles, made whatever the bundle
+//! count), `lambda/src/output.rs` and `lambda/src/notify.rs` (the failure manifest, whose
+//! other `exitCode` names no bundle). It has been checked against one published manifest,
+//! not against a full run. The node reads the
 //! address the function publishes to, `ABGEN_RESULT_CDN`, itself: not the
 //! upstream of its own `/ab-cdn` route, which is another CDN, and not through
 //! that route, whose cache would keep an absent or failed answer. The address
@@ -14,10 +20,8 @@ use std::time::Duration;
 use anyhow::Context;
 
 use crate::http::{self, HttpClientCfg, Outbound};
+use crate::worlds::core::reprocess::PLATFORMS;
 
-/// The platforms a conversion publishes, the one written last first: a
-/// conversion still running is seen at the first request.
-const PLATFORMS: [&str; 2] = ["mac", "windows"];
 /// One request's budget, connection included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A manifest is read up to this many bytes.
@@ -83,7 +87,9 @@ impl Cdn {
         if entity_id.is_empty() || !entity_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Seen::Unknown("the entity id is not a content id".to_string());
         }
-        for platform in PLATFORMS {
+        // The converter publishes the platforms in this order, so the last one is written last:
+        // checked first, a conversion still running is seen at the first request.
+        for platform in PLATFORMS.iter().rev() {
             match self.manifest(entity_id, platform).await {
                 Seen::Converted => {}
                 other => return other,

@@ -8370,7 +8370,10 @@ Invariants:
 
 - `LISTEN` belongs to a session: each configured serve holds one connection
   of its shared pool. With a single-slot pool, the subscriber stays off and
-  mandatory host recovery plus the existing key job supply recovery.
+  mandatory host recovery plus the existing key job supply recovery. The leased
+  `abgen-conversion` job ("Asset-bundle conversion queue") holds a second
+  subscription on these channels, a wake-up for its reconcile, and is off on a
+  single-slot pool as well.
 - A payload names a public place: no address, no secret. Every role may
   `LISTEN` and `NOTIFY`; a payload only selects keys for the check, which reads
   the authority again. The world payload is cut at 1000 characters, so
@@ -8487,12 +8490,17 @@ source that have no row yet, newest first:
   to `content.deployments` by `entity_id` with `deleter_deployment IS NULL` and
   `entity_type = 'scene'`. A deploy to this node's write API records
   provenance for a scene only. A synced entity has no `local_entities` row and
-  is never queued.
+  is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
+  or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
+  by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
+  and queue cycle does not run for it; the remote lists exist only in the
+  node's memory and are checked at the claim.
 - Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
   undeployed scene has no row and a mirrored one has a source. A scene of a
   world with `worlds.worlds.blocked_since` set (an operator's block) is left out
   (`NOT EXISTS` over `worlds.worlds` by its primary key `name`), so the world's
-  scenes are queued by a later pass once it is unblocked.
+  scenes are queued by a later pass once it is unblocked. An entity id in
+  `content.denylist` is left out the same way.
 
 Workload (expected, not measured): local publishes are tens a day; the first
 pass on a node with a backlog queues 100 entities a pass, a pass each five
@@ -8517,6 +8525,12 @@ replica, a failing one is not (the route answers 503 and the next call asks agai
 
 Invariants:
 
+- The job subscribes to `new_deployment` and `world_authority` itself, on a
+  connection of the serve pool it holds for the lease, as a wake-up only (the
+  reconcile reads the tables). It is a second subscriber beside root
+  `serve_authority`, whose listener exists only when LiveKit or a scene host is
+  configured. On a single-connection pool the job does not subscribe and the
+  periodic reconcile alone fills the queue.
 - An entity has at most one row. A `sent`, `converted` or `failed` row stays
   while its entity is active, because the reconcile inserts only an entity
   without a row and a deleted row would send it again. The catch-up reconcile
@@ -8533,7 +8547,8 @@ Invariants:
 - Held entities are not sent. After a claim and before the invocation, the job
   checks the entity: its id on the content denylist (`storage::Denylist`,
   operator and remote lists, the instance the node's routes use); for a
-  `content` row, that its entity still passes the queueing predicate (an
+  `content` row, a pointer of its deployment (`content.deployments.entity_pointers`)
+  the operator denied, compared case-insensitively as the routes do, and that its entity still passes the queueing predicate (an
   untombstoned `local_entities` scene without a `deleter_deployment`), since a
   resend can reach one overwritten or unpublished after the last sweep, which
   ends `skipped` as "no longer active" and is deleted by the sweep after an
@@ -8566,9 +8581,9 @@ Invariants:
 - 202 is `sent`: `sends` is counted, `sent_at` set and the first check due five
   minutes later. 429, 5xx, a timeout and a transport error are `queued` again
   with a delay of 5 s doubling to five minutes, until 12 attempts, then
-  `failed`; any other status is `failed`. A retried answer
-  keeps a capped body; the other answers keep the status and the error type
-  (`x-amzn-errortype`) only.
+  `failed`; a status that is no success, 4xx or 5xx (a 200, a redirect) is
+  `failed`. A 5xx answer keeps a capped body; the other answers, 429 included,
+  keep the status and the error type (`x-amzn-errortype`) only.
 - Lambda drops a failed asynchronous event after two retries and tells nobody,
   so a `sent` row is verified, by the leased job only, against the upstream
   results CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, read
@@ -8599,7 +8614,9 @@ Invariants:
     the CDN never answers cleanly do not hold the 50 awaiting slots.
   No claim is more than 50 rows ahead of the results: while 50 rows are `sent`,
   no `queued` row is claimed.
-- A refused configuration (no credentials, 401, 403, 404) is the node's, not
+- A refused configuration (no credentials, or any 4xx other than 429: 400, 401,
+  403, 404, 408, 409, ...; the request is the same two strings for every
+  entity, so such an answer describes the function or the identity) is the node's, not
   the entity's: the row returns to `queued` with its attempt uncounted and the
   reason in `last_error`, and all sending pauses, the pause doubling from 10 s
   to five minutes and starting over after the next 202. The reconcile and the

@@ -11,17 +11,22 @@
 //! reconcile over the content and worlds tables ([`reconcile`]), not a hook
 //! of the publish path: a pass runs every [`RECONCILE_EVERY`] and soon after
 //! a notification on `new_deployment` or `world_authority`, which only
-//! requests a reconcile; sending and counting run on a five-second tick. The
+//! requests a reconcile (the job's subscription is its own, a second one beside
+//! the per-process listener of `serve_authority`, which exists only when LiveKit
+//! or a scene host is configured and so cannot serve this job; it holds one
+//! connection of the serve pool and is off on a single-connection pool, where the
+//! periodic reconcile alone fills the queue); sending and counting run on a five-second tick. The
 //! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
 //! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
 //! reconciles, listens and sends. It claims a due row, sends the function
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
 //! 429, 5xx, a timeout or a transport error retry with a doubling delay until
-//! [`MAX_ATTEMPTS`] (then `failed`); 401, 403, 404 and a failure to obtain
-//! credentials are the configuration's, not the entity's: the row stays
-//! `queued`, its attempt uncounted, and all sending pauses with a delay that
-//! doubles to five minutes until a send succeeds; any other answer `failed`,
-//! with the status and the error type kept. One send is in flight at a time,
+//! [`MAX_ATTEMPTS`] (then `failed`); every other 4xx and a failure to obtain
+//! credentials are the configuration's, not the entity's (the request is the
+//! same two strings for every entity): the row stays `queued`, its attempt
+//! uncounted, and all sending pauses with a delay that doubles to five minutes
+//! until a send succeeds; any other answer (a status that is no success,
+//! refusal or service failure) `failed`, with the status and the error type kept. One send is in flight at a time,
 //! at most one a second, and an unreachable function ends a pass at its first
 //! failure. A send is bounded at about 20 s, and its pacing wait is skipped on
 //! shutdown, so it normally finishes before the process stops. Delivery is at
@@ -186,7 +191,10 @@ pub const FAMILIES: &[Descriptor] = &[
 ];
 
 /// Locally published Genesis scenes that are active: not overwritten (no
-/// `deleter_deployment`) and not unpublished (not tombstoned). `local_entities`
+/// `deleter_deployment`) and not unpublished (not tombstoned), and not denied by
+/// the operator's denylist table (`content.denylist`, entity id or a pointer
+/// compared case-insensitively): the remote lists exist only in memory and are
+/// checked when a row is claimed. `local_entities`
 /// is the provenance of this node's own scene deploys; a synced entity has no row.
 const QUEUE_CONTENT: &str = "\
 INSERT INTO ops.abgen_conversion (entity_id, kind) \
@@ -196,6 +204,9 @@ JOIN content.deployments d ON d.entity_id = le.entity_id \
 WHERE le.tombstoned_at IS NULL \
   AND d.deleter_deployment IS NULL \
   AND d.entity_type = 'scene' \
+  AND NOT EXISTS (SELECT 1 FROM content.denylist dl WHERE dl.id = d.entity_id) \
+  AND NOT EXISTS (SELECT 1 FROM unnest(d.entity_pointers) p \
+                  JOIN content.denylist dl ON lower(dl.id) = lower(p)) \
   AND NOT EXISTS (SELECT 1 FROM ops.abgen_conversion q WHERE q.entity_id = d.entity_id) \
 ORDER BY le.published_at DESC, d.entity_id \
 LIMIT $1 \
@@ -204,7 +215,7 @@ ON CONFLICT (entity_id) DO NOTHING";
 /// World scenes this node hosts as its own publish: a replaced or undeployed
 /// scene has no row, and a mirrored one has a `mirror_source`. A world an
 /// operator blocked (`worlds.worlds.blocked_since`) is left out until it is
-/// unblocked.
+/// unblocked, and so is an entity id on the operator's denylist.
 const QUEUE_WORLDS: &str = "\
 INSERT INTO ops.abgen_conversion (entity_id, kind) \
 SELECT s.entity_id, 'world' \
@@ -212,6 +223,7 @@ FROM worlds.world_scenes s \
 WHERE s.mirror_source IS NULL \
   AND NOT EXISTS (SELECT 1 FROM worlds.worlds w \
                   WHERE w.name = s.world_name AND w.blocked_since IS NOT NULL) \
+  AND NOT EXISTS (SELECT 1 FROM content.denylist dl WHERE dl.id = s.entity_id) \
   AND NOT EXISTS (SELECT 1 FROM ops.abgen_conversion q WHERE q.entity_id = s.entity_id) \
 ORDER BY s.created_at DESC, s.entity_id \
 LIMIT $1 \
@@ -311,8 +323,16 @@ pub fn start(
     )?;
     let cdn = cdn::Cdn::new(&results)?;
     let credentials = lambda::CredentialSource::from_env(&|key| std::env::var(key).ok())?;
-    let invoker = lambda::Invoker::new(function, credentials)
+    let origin = function.origin();
+    let invoker = lambda::Invoker::new(function, credentials, origin)
         .context("building the asset-bundle function client")?;
+    if !listens(pool) {
+        tracing::info!(
+            job = JOB,
+            "no deployment subscription for a single-connection pool; the periodic reconcile \
+             queues new entities"
+        );
+    }
     // The function reads from this address and accepts only content hosts on its own
     // allowlist, by exact host match: a change of this node's public host reaches that
     // allowlist first, or sends are accepted and the conversions fail in the function.
@@ -388,7 +408,13 @@ impl Worker {
     /// lease; the gauges, which only the holder reports, are left at zero.
     async fn run(&self, ctx: &JobContext) -> anyhow::Result<()> {
         let result = tokio::select! {
-            _ = listen(&self.pool, &self.wake) => Ok(()),
+            _ = async {
+                if listens(&self.pool) {
+                    listen(&self.pool, &self.wake).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => Ok(()),
             result = self.work(ctx) => result,
         };
         OPEN.handle([]).set(0.0);
@@ -581,6 +607,19 @@ impl Worker {
             return Ok(Some("the entity is on the content denylist".to_string()));
         }
         if row.kind != "world" {
+            // The node also refuses an entity whose pointer the operator denied.
+            let pointers: Vec<String> = sqlx::query_scalar(
+                "SELECT unnest(entity_pointers) FROM content.deployments WHERE entity_id = $1",
+            )
+            .bind(&row.entity_id)
+            .fetch_all(&self.pool)
+            .await?;
+            if pointers
+                .iter()
+                .any(|pointer| self.denylist.denies_pointer(&pointer.to_lowercase()))
+            {
+                return Ok(Some("a pointer of the entity is on the content denylist".to_string()));
+            }
             // A resend can reach an entity that was overwritten or unpublished since its
             // last send and that the sweep has not deleted: the queueing predicate again.
             let active: bool = sqlx::query_scalar(
@@ -944,6 +983,12 @@ fn status_router_for(enabled: bool, pool: PgPool) -> axum::Router {
             }
         }),
     )
+}
+
+/// Whether the pool can spare a connection for the subscription, which holds one for the
+/// lease: not a single-connection pool, as `serve_authority` guards its own.
+fn listens(pool: &PgPool) -> bool {
+    pool.options().get_max_connections() >= 2
 }
 
 /// Wakes `wake` at each subscription and at each notice on [`CHANNELS`] that

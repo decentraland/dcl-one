@@ -74,6 +74,11 @@ impl FunctionArn {
         })
     }
 
+    /// The address of the function's Lambda endpoint.
+    pub fn origin(&self) -> String {
+        format!("https://{}", self.host())
+    }
+
     pub fn region(&self) -> &str {
         &self.region
     }
@@ -304,17 +309,20 @@ pub enum Outcome {
     Sent,
     /// Try again later: Lambda throttled or failed, or nothing answered.
     Retry(String),
-    /// The configuration, not the entity, is refused (no credentials, or
-    /// 401, 403, 404): no send can succeed until it is fixed.
+    /// The configuration, not the entity, is refused (no credentials, or any
+    /// 4xx other than 429): the request is the same two strings for every entity, so
+    /// a refusal describes the function or the node's identity, and no send can succeed
+    /// until it is fixed.
     Blocked(String),
-    /// Lambda refused this entity's request; trying again changes nothing.
+    /// An answer no state of the function explains (a status that is neither a
+    /// success, a refusal nor a failure of the service); trying again changes nothing.
     Failed(String),
 }
 
-/// 202 is the only success; 429 and 5xx are retried; 401, 403 and 404 block
-/// the node's sending; any other status is final for the entity. Only a
-/// retried answer keeps its body: the others keep the status and the error
-/// type Lambda names in `x-amzn-errortype`.
+/// 202 is the only success; 429 and 5xx are retried; every other 4xx blocks
+/// the node's sending; any other status is final for the entity. Only a 5xx
+/// answer keeps its body: the others keep the status and the error type Lambda
+/// names in `x-amzn-errortype`.
 pub fn classify(status: u16, error_type: Option<&str>, body: &str) -> Outcome {
     let described = match error_type {
         Some(kind) => format!("status {status}: {kind}"),
@@ -322,8 +330,9 @@ pub fn classify(status: u16, error_type: Option<&str>, body: &str) -> Outcome {
     };
     match status {
         202 => Outcome::Sent,
-        429 | 500..=599 => Outcome::Retry(format!("status {status}: {body}")),
-        401 | 403 | 404 => Outcome::Blocked(described),
+        429 => Outcome::Retry(described),
+        500..=599 => Outcome::Retry(format!("status {status}: {body}")),
+        400..=499 => Outcome::Blocked(described),
         _ => Outcome::Failed(described),
     }
 }
@@ -345,9 +354,8 @@ pub struct Invoker {
     client: Outbound,
     function: FunctionArn,
     credentials: CredentialSource,
-    /// Tests send to a local server instead of Lambda.
-    #[cfg(test)]
-    origin: Option<String>,
+    /// The address requests go to: [`FunctionArn::origin`], or a local server in tests.
+    origin: String,
 }
 
 impl Invoker {
@@ -355,7 +363,11 @@ impl Invoker {
     /// credentials URI (a link-local address under Pod Identity) and the
     /// function's Lambda host, which this module builds from a validated
     /// region; it never dials a URL that came from a request.
-    pub fn new(function: FunctionArn, credentials: CredentialSource) -> anyhow::Result<Self> {
+    pub fn new(
+        function: FunctionArn,
+        credentials: CredentialSource,
+        origin: String,
+    ) -> anyhow::Result<Self> {
         let client = Outbound::new(HttpClientCfg::default().with_total_timeout(REQUEST_TIMEOUT))
             .context("building the Lambda HTTP client")?
             .allowing_configured_provider_hosts();
@@ -363,24 +375,8 @@ impl Invoker {
             client,
             function,
             credentials,
-            #[cfg(test)]
-            origin: None,
+            origin,
         })
-    }
-
-    /// Tests only: sends to `origin` (`http://127.0.0.1:<port>`).
-    #[cfg(test)]
-    pub(super) fn with_origin(mut self, origin: String) -> Self {
-        self.origin = Some(origin);
-        self
-    }
-
-    fn origin(&self) -> String {
-        #[cfg(test)]
-        if let Some(origin) = &self.origin {
-            return origin.clone();
-        }
-        format!("https://{}", self.function.host())
     }
 
     /// Invokes the function asynchronously with `body`.
@@ -413,7 +409,7 @@ impl Invoker {
             &signed,
             body.as_bytes(),
         );
-        let mut request = self.client.post(format!("{}{path}", self.origin()));
+        let mut request = self.client.post(format!("{}{path}", self.origin));
         for (name, value) in headers.into_iter().filter(|(name, _)| *name != "host") {
             request = request.header(name, value);
         }
@@ -702,19 +698,25 @@ mod tests {
     #[test]
     fn lambda_answers_are_sorted_into_sent_retry_blocked_and_failed() {
         assert_eq!(classify(202, None, ""), Outcome::Sent);
-        for status in [429, 500, 502, 503] {
+        for status in [500, 502, 503] {
             assert_eq!(
                 classify(status, None, "busy"),
                 Outcome::Retry(format!("status {status}: busy"))
             );
         }
-        for status in [401, 403, 404] {
+        // A 429 keeps the status and the error type, never the body.
+        assert_eq!(
+            classify(429, Some("TooManyRequestsException"), "secret-body-example"),
+            Outcome::Retry("status 429: TooManyRequestsException".into())
+        );
+        // A 4xx describes the function or the identity, whatever the entity.
+        for status in [400, 401, 403, 404, 408, 409, 413] {
             assert_eq!(
                 classify(status, Some("AccessDeniedException"), "body"),
                 Outcome::Blocked(format!("status {status}: AccessDeniedException"))
             );
         }
-        for status in [200, 400, 413] {
+        for status in [200, 302] {
             assert_eq!(
                 classify(status, None, "body"),
                 Outcome::Failed(format!("status {status}"))
@@ -725,9 +727,12 @@ mod tests {
     fn invoker(origin: &str) -> Invoker {
         let function =
             FunctionArn::parse("arn:aws:lambda:us-east-1:000000000000:function:example").unwrap();
-        Invoker::new(function, CredentialSource::Static(example_credentials()))
-            .unwrap()
-            .with_origin(origin.to_string())
+        Invoker::new(
+            function,
+            CredentialSource::Static(example_credentials()),
+            origin.to_string(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -745,9 +750,120 @@ mod tests {
         fake.answer(400);
         assert_eq!(
             invoker.invoke("{}".into()).await,
-            Outcome::Failed("status 400: AccessDeniedException".into())
+            Outcome::Blocked("status 400: AccessDeniedException".into())
         );
-        assert_eq!(fake.hits(), 4);
+        fake.answer(302);
+        assert_eq!(
+            invoker.invoke("{}".into()).await,
+            Outcome::Failed("status 302: AccessDeniedException".into())
+        );
+        assert_eq!(fake.hits(), 5);
+    }
+
+    /// A stand-in credentials endpoint: answers `status` with `body` and records the
+    /// `Authorization` header of each request.
+    struct Endpoint {
+        url: String,
+        authorization: std::sync::Arc<parking_lot::Mutex<Vec<Option<String>>>>,
+    }
+
+    impl Endpoint {
+        async fn start(status: u16, body: String) -> Self {
+            let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let recorded = seen.clone();
+            let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+                let (recorded, body) = (recorded.clone(), body.clone());
+                async move {
+                    recorded.lock().push(
+                        headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string),
+                    );
+                    (axum::http::StatusCode::from_u16(status).unwrap(), body)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/credentials", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                url,
+                authorization: seen,
+            }
+        }
+
+        fn hits(&self) -> usize {
+            self.authorization.lock().len()
+        }
+    }
+
+    fn credentials_body(expiration: &str) -> String {
+        serde_json::json!({
+            "AccessKeyId": "AKIDEXAMPLE",
+            "SecretAccessKey": "secret-example",
+            "Token": "session-example",
+            "Expiration": expiration,
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn the_container_endpoint_answer_is_parsed_and_its_token_file_is_sent() {
+        let endpoint = Endpoint::start(200, credentials_body("2030-01-01T00:00:00Z")).await;
+        let client = Outbound::for_tests();
+        let file = std::env::temp_dir().join(format!("abgen-token-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, "token-example\n").unwrap();
+        let (credentials, expires) =
+            fetch_container(&client, &endpoint.url, file.to_str()).await.unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(credentials.access_key_id, "AKIDEXAMPLE");
+        assert_eq!(credentials.session_token.as_deref(), Some("session-example"));
+        assert_eq!(expires.to_rfc3339(), "2030-01-01T00:00:00+00:00");
+        assert_eq!(
+            endpoint.authorization.lock().as_slice(),
+            [Some("token-example".to_string())]
+        );
+        // No token file, no header; an unreadable file is an error that names no token.
+        fetch_container(&client, &endpoint.url, None).await.unwrap();
+        assert_eq!(endpoint.authorization.lock()[1], None);
+        assert!(fetch_container(&client, &endpoint.url, Some("/nonexistent/token"))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_non_success_container_answer_is_an_error_without_its_body() {
+        let endpoint = Endpoint::start(500, "secret-body-example".into()).await;
+        let error = fetch_container(&Outbound::for_tests(), &endpoint.url, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "the container credentials endpoint answered 500");
+        let endpoint = Endpoint::start(200, "not json".into()).await;
+        assert!(fetch_container(&Outbound::for_tests(), &endpoint.url, None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn container_credentials_are_cached_and_read_again_near_their_expiry() {
+        let endpoint = Endpoint::start(200, credentials_body("2030-01-01T00:00:00Z")).await;
+        let client = Outbound::for_tests();
+        let source = CredentialSource::Container {
+            uri: endpoint.url.clone(),
+            token_file: None,
+            cached: tokio::sync::Mutex::new(None),
+        };
+        let expiry: DateTime<Utc> = "2030-01-01T00:00:00Z".parse().unwrap();
+        source.get(&client, expiry - chrono::Duration::hours(1)).await.unwrap();
+        source.get(&client, expiry - chrono::Duration::minutes(30)).await.unwrap();
+        assert_eq!(endpoint.hits(), 1, "cached while the expiry is far");
+        source.get(&client, expiry - chrono::Duration::minutes(2)).await.unwrap();
+        assert_eq!(endpoint.hits(), 2, "read again inside the refresh margin");
+        source.clear().await;
+        source.get(&client, expiry - chrono::Duration::hours(1)).await.unwrap();
+        assert_eq!(endpoint.hits(), 3, "read again after the credentials were refused");
     }
 
     #[test]
