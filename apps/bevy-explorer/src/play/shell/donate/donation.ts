@@ -118,7 +118,8 @@ export interface ShellDonateServices {
   forward(hash: string, login: StoredLogin): Promise<void>
   sleep(ms: number): Promise<void>
   now(): number
-  accountUrl(): string
+  /** Where BUY MANA leads: the account's wallets, with its MANA balances. */
+  walletsUrl(): string
   supportUrl(): string
 }
 
@@ -251,7 +252,7 @@ const LIVE: ShellDonateServices = {
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
-  accountUrl: () => siteUrl('/account'),
+  walletsUrl: () => siteUrl('/account/wallets'),
   supportUrl: () => siteUrl('/help')
 }
 
@@ -728,7 +729,7 @@ export function createShellDonate(deps: ShellDonateDeps): ShellDonate {
     const toForm = (amount?: string, error?: string): void =>
       show({ ...form, ...(amount ? { amount } : {}), ...(error ? { error } : {}) }, {
         onSend: (a) => void send(a),
-        onBuyMana: () => deps.openExternal(svc.accountUrl())
+        onBuyMana: () => deps.openExternal(svc.walletsUrl())
       })
     const failed = (amount: string): void =>
       show({ step: 'failed' }, {

@@ -122,6 +122,7 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
   const views: DonateView[] = []
   let handlers: DonateHandlers = { onClose: () => {} }
   let hidden = 0
+  const openExternal = vi.fn()
   const posted: unknown[] = []
   const analytics = vi.fn()
   const services: Partial<ShellDonateServices> = {
@@ -146,7 +147,7 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
     forward: vi.fn(async () => {}),
     sleep: async () => {},
     now: clock(),
-    accountUrl: () => 'https://example.org/account',
+    walletsUrl: () => 'https://example.org/account/wallets',
     supportUrl: () => 'https://example.org/help',
     storage: () => storage,
     claim: locks.claim,
@@ -165,11 +166,11 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
     },
     post: (e) => posted.push(e),
     analytics,
-    openExternal: vi.fn(),
+    openExternal,
     otherDialogOpen: () => opts.other === true,
     services
   })
-  return { donate, views, last: () => views[views.length - 1], handlers: () => handlers, hidden: () => hidden, posted, analytics, w, services, storage, locks }
+  return { donate, views, last: () => views[views.length - 1], handlers: () => handlers, hidden: () => hidden, posted, openExternal, analytics, w, services, storage, locks }
 }
 
 const open = (d: ReturnType<typeof setup>['donate']) => d.request('donate.open', { v: 1, place: { parcel: { x: 0, y: 0 } } })
@@ -214,6 +215,13 @@ describe('the panel', () => {
     await open(s.donate)
     expect(s.views[0]).toEqual({ step: 'loading' })
     expect(s.last()).toEqual({ step: 'form', scene: 'Genesis Plaza', creator: { address: CREATOR, name: 'Aurora' }, balance: 1000, presets: [166, 333, 500], usdRate: 0.5 })
+  })
+
+  it('opens the account’s wallets from BUY MANA', async () => {
+    const s = setup({ balance: async () => 0n })
+    await open(s.donate)
+    s.handlers().onBuyMana?.()
+    expect(s.openExternal.mock.calls).toEqual([['https://example.org/account/wallets']])
   })
 
   it('closes when the place has no creator, or the payments config names another network', async () => {
