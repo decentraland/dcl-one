@@ -203,6 +203,7 @@ CREATE TABLE social.private_voice_chat_participants (
     call_id uuid NOT NULL REFERENCES social.private_voice_chats (id) ON DELETE CASCADE,
     address text NOT NULL,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT private_voice_chat_participants_pkey PRIMARY KEY (call_id, address),
@@ -410,6 +411,7 @@ CREATE TABLE social.community_voice_chat_users (
     address text NOT NULL,
     is_moderator boolean NOT NULL DEFAULT false,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     sid text,
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
@@ -1575,6 +1577,91 @@ CREATE TABLE social.archipelago_v4_assignments (
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT archipelago_v4_assignments_pkey PRIMARY KEY (deployment_audience, owner_address, lane_key)
 );
+-- Verified LiveKit events retain their ordering facts across replicas and restarts.
+-- Capacity is backpressure, never eviction of an active watermark or pending work.
+CREATE TABLE social.livekit_webhook_budget (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    events bigint NOT NULL DEFAULT 0 CHECK (events >= 0),
+    payload_bytes bigint NOT NULL DEFAULT 0 CHECK (payload_bytes >= 0)
+);
+CREATE TABLE social.livekit_webhook_rooms (
+    room text PRIMARY KEY,
+    sid text,
+    creation_time_ms bigint,
+    event_at bigint NOT NULL,
+    revision bigint NOT NULL DEFAULT 0,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0,
+    finished boolean NOT NULL DEFAULT false
+);
+CREATE TABLE social.livekit_webhook_sessions (
+    identity_key text PRIMARY KEY,
+    room text NOT NULL,
+    participant_sid text NOT NULL,
+    joined_at_ms bigint,
+    event_at bigint NOT NULL,
+    left_room boolean NOT NULL,
+    event_id text NOT NULL,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE social.livekit_webhook_ingress (
+    ingress_id text PRIMARY KEY,
+    event_at bigint NOT NULL,
+    ended boolean NOT NULL,
+    event_id text NOT NULL
+);
+CREATE TABLE social.livekit_webhook_events (
+    event_id text PRIMARY KEY,
+    payload jsonb NOT NULL,
+    session jsonb,
+    superseded boolean NOT NULL,
+    -- Admitted receiver set is immutable; acceptance is checkpointed per owner.
+    required_receivers smallint NOT NULL DEFAULT 0 CHECK (required_receivers BETWEEN 0 AND 3),
+    accepted_receivers smallint NOT NULL DEFAULT 0 CHECK (accepted_receivers BETWEEN 0 AND 3 AND (accepted_receivers & required_receivers) = accepted_receivers),
+    completed boolean NOT NULL DEFAULT false,
+    claim uuid,
+    claimed_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    retain_until bigint NOT NULL,
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    storage_bytes bigint NOT NULL,
+    CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
+);
+CREATE INDEX livekit_webhook_events_due_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_retention_idx
+    ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE TABLE social.livekit_webhook_effects (
+    event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
+    effect text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}',
+    completed boolean NOT NULL DEFAULT false,
+    superseded boolean NOT NULL DEFAULT false,
+    attempt uuid,
+    attempts bigint NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    PRIMARY KEY (event_id, effect),
+    CONSTRAINT livekit_webhook_effect_bound CHECK (pg_column_size(payload) <= 524288)
+);
+
+-- Every membership mutation, including token preparation and direct SQL imports,
+-- changes the stamp used by a delayed webhook's conditional finalization.
+CREATE FUNCTION social.stamp_voice_webhook_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.webhook_version := gen_random_uuid();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER private_voice_webhook_version
+    BEFORE UPDATE ON social.private_voice_chat_participants
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+CREATE TRIGGER community_voice_webhook_version
+    BEFORE UPDATE ON social.community_voice_chat_users
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
 -- Internal HMAC requests share two bounded replay domains across all serve replicas.
 -- The original scope rows retain the inherited clock floor and nonce FK parents.
 CREATE TABLE social.internal_request_authority (
