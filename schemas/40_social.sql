@@ -203,6 +203,7 @@ CREATE TABLE social.private_voice_chat_participants (
     call_id uuid NOT NULL REFERENCES social.private_voice_chats (id) ON DELETE CASCADE,
     address text NOT NULL,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT private_voice_chat_participants_pkey PRIMARY KEY (call_id, address),
@@ -410,6 +411,7 @@ CREATE TABLE social.community_voice_chat_users (
     address text NOT NULL,
     is_moderator boolean NOT NULL DEFAULT false,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     sid text,
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
@@ -1575,6 +1577,225 @@ CREATE TABLE social.archipelago_v4_assignments (
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT archipelago_v4_assignments_pkey PRIMARY KEY (deployment_audience, owner_address, lane_key)
 );
+-- Verified LiveKit events retain their ordering facts across replicas and restarts.
+-- Capacity is backpressure, never eviction of an active watermark or pending work.
+CREATE TABLE social.livekit_webhook_budget (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    events bigint NOT NULL DEFAULT 0 CHECK (events >= 0),
+    payload_bytes bigint NOT NULL DEFAULT 0 CHECK (payload_bytes >= 0)
+);
+CREATE TABLE social.livekit_webhook_rooms (
+    room text PRIMARY KEY,
+    sid text,
+    creation_time_ms bigint,
+    event_at bigint NOT NULL,
+    revision bigint NOT NULL DEFAULT 0,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0,
+    finished boolean NOT NULL DEFAULT false
+);
+CREATE TABLE social.livekit_webhook_sessions (
+    identity_key text PRIMARY KEY,
+    room text NOT NULL,
+    participant_sid text NOT NULL,
+    joined_at_ms bigint,
+    event_at bigint NOT NULL,
+    left_room boolean NOT NULL,
+    event_id text NOT NULL,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE social.livekit_webhook_ingress (
+    ingress_id text PRIMARY KEY,
+    event_at bigint NOT NULL,
+    ended boolean NOT NULL,
+    event_id text NOT NULL
+);
+CREATE TABLE social.livekit_webhook_events (
+    event_id text PRIMARY KEY,
+    payload jsonb NOT NULL,
+    session jsonb,
+    superseded boolean NOT NULL,
+    -- Admitted receiver set is immutable; acceptance is checkpointed per owner.
+    required_receivers smallint NOT NULL DEFAULT 0 CHECK (required_receivers BETWEEN 0 AND 3),
+    accepted_receivers smallint NOT NULL DEFAULT 0 CHECK (accepted_receivers BETWEEN 0 AND 3 AND (accepted_receivers & required_receivers) = accepted_receivers),
+    completed boolean NOT NULL DEFAULT false,
+    claim uuid,
+    claimed_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    retain_until bigint NOT NULL,
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    storage_bytes bigint NOT NULL,
+    CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
+);
+CREATE INDEX livekit_webhook_events_due_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_retention_idx
+    ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE TABLE social.livekit_webhook_effects (
+    event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
+    effect text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}',
+    completed boolean NOT NULL DEFAULT false,
+    superseded boolean NOT NULL DEFAULT false,
+    attempt uuid,
+    attempts bigint NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    PRIMARY KEY (event_id, effect),
+    CONSTRAINT livekit_webhook_effect_bound CHECK (pg_column_size(payload) <= 524288)
+);
+
+-- Every membership mutation, including token preparation and direct SQL imports,
+-- changes the stamp used by a delayed webhook's conditional finalization.
+CREATE FUNCTION social.stamp_voice_webhook_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.webhook_version := gen_random_uuid();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER private_voice_webhook_version
+    BEFORE UPDATE ON social.private_voice_chat_participants
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+CREATE TRIGGER community_voice_webhook_version
+    BEFORE UPDATE ON social.community_voice_chat_users
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+-- Internal HMAC requests share two bounded replay domains across all serve replicas.
+-- The original scope rows retain the inherited clock floor and nonce FK parents.
+CREATE TABLE social.internal_request_authority (
+    scope text NOT NULL PRIMARY KEY,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    CONSTRAINT internal_request_authority_scope_check
+        CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    CONSTRAINT internal_request_authority_count_check CHECK (
+        nonce_count >= 0 AND nonce_count <= CASE scope
+            WHEN 'pulse-room-authority-v1' THEN 262144 ELSE 1024 END)
+);
+CREATE TABLE social.internal_request_nonce (
+    scope text NOT NULL REFERENCES social.internal_request_authority(scope),
+    nonce bytea NOT NULL CHECK (octet_length(nonce) = 16),
+    expires_second bigint NOT NULL CHECK (expires_second > 0),
+    PRIMARY KEY (scope, nonce)
+);
+CREATE INDEX internal_request_nonce_expiry_idx
+    ON social.internal_request_nonce (scope, expires_second);
+
+-- Hold out old replay writers before the seed reads their accounting and facts.
+-- Reapplication leaves the established partition authority untouched.
+DO $replay_migration$
+BEGIN
+    IF to_regclass('social.internal_request_shard') IS NULL THEN
+        LOCK TABLE social.internal_request_authority, social.internal_request_nonce
+            IN SHARE ROW EXCLUSIVE MODE;
+    END IF;
+END;
+$replay_migration$;
+
+-- Fixed nonce partitions retain exact capacity without a route-wide write lock.
+CREATE TABLE social.internal_request_shard (
+    scope text NOT NULL CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    shard integer NOT NULL,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, shard),
+    CHECK (shard >= 0 AND shard < CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END),
+    CHECK (nonce_count >= 0 AND nonce_count <= CASE scope WHEN 'pulse-room-authority-v1' THEN 1024 ELSE 64 END)
+);
+-- The object installer runs this only when creating the shard relation. All
+-- partitions inherit the old clock, including ones with no retained nonces.
+-- Invalid old accounting or an overfull partition aborts the whole migration.
+INSERT INTO social.internal_request_shard(scope, shard, clock_second, nonce_count)
+SELECT domains.scope, shards.shard, coalesce(authority.clock_second, 0),
+    CASE WHEN coalesce(authority.nonce_count, 0) <> coalesce(facts.total, 0) THEN -1
+         ELSE coalesce(counts.retained, 0) END
+FROM (VALUES ('pulse-room-authority-v1', 256), ('message-router-token-v1', 16)) AS domains(scope, partitions)
+CROSS JOIN LATERAL generate_series(0, domains.partitions - 1) AS shards(shard)
+LEFT JOIN social.internal_request_authority authority ON authority.scope = domains.scope
+LEFT JOIN (SELECT scope, count(*) AS total FROM social.internal_request_nonce GROUP BY scope) facts
+    ON facts.scope = domains.scope
+LEFT JOIN (SELECT scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) AS shard, count(*) AS retained
+    FROM social.internal_request_nonce GROUP BY scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END)) counts
+    ON counts.scope = domains.scope AND counts.shard = shards.shard;
+CREATE INDEX internal_request_nonce_shard_expiry_idx ON social.internal_request_nonce
+    (scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END), expires_second);
+
+-- 0 = admitted, 1 = stale, 2 = seen, 3 = full. Await transaction completion.
+CREATE FUNCTION social.admit_internal_request_ff7f44ab39da(
+    requested_scope text, requested_nonce bytea, requested_timestamp bigint
+) RETURNS smallint LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
+    SET enable_seqscan = off SET enable_bitmapscan = off AS $replay$
+DECLARE
+    skew_seconds bigint;
+    capacity bigint;
+    requested_shard integer;
+    previous_second bigint;
+    stored_count bigint;
+    effective_second bigint;
+    removed_count bigint;
+    original_count bigint;
+    decision smallint;
+BEGIN
+    CASE requested_scope
+        WHEN 'pulse-room-authority-v1' THEN skew_seconds := 5; capacity := 1024;
+        WHEN 'message-router-token-v1' THEN skew_seconds := 30; capacity := 64;
+        ELSE RAISE EXCEPTION 'unknown replay authority' USING ERRCODE = '22023';
+    END CASE;
+    IF requested_nonce IS NULL OR octet_length(requested_nonce) <> 16
+       OR requested_timestamp IS NULL OR requested_timestamp < 0 THEN
+        RAISE EXCEPTION 'invalid replay request' USING ERRCODE = '22023';
+    END IF;
+    requested_shard := get_byte(sha256(requested_nonce), 0) %
+        CASE requested_scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END;
+    SELECT clock_second INTO STRICT previous_second FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+
+    SELECT clock_second, nonce_count INTO STRICT previous_second, stored_count
+        FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard FOR UPDATE;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+    original_count := stored_count;
+    -- The ordered index bounds candidate work even before ANALYZE. Physical row
+    -- locations are consumed within this statement and never retained.
+    DELETE FROM social.internal_request_nonce
+        WHERE ctid = ANY(ARRAY(
+            SELECT ctid FROM social.internal_request_nonce
+            WHERE scope = requested_scope AND (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) = requested_shard
+                AND expires_second <= effective_second
+            ORDER BY expires_second LIMIT 1024));
+    GET DIAGNOSTICS removed_count = ROW_COUNT;
+    stored_count := stored_count - removed_count;
+    IF stored_count >= capacity THEN
+        decision := 3;
+    ELSE
+        -- Only a previously unused domain needs its original FK parent created.
+        IF NOT EXISTS (SELECT 1 FROM social.internal_request_authority WHERE scope = requested_scope) THEN
+            INSERT INTO social.internal_request_authority(scope) VALUES (requested_scope) ON CONFLICT DO NOTHING;
+        END IF;
+        INSERT INTO social.internal_request_nonce(scope, nonce, expires_second)
+            VALUES (requested_scope, requested_nonce, effective_second + 2 * skew_seconds + 1);
+        stored_count := stored_count + 1;
+        decision := 0;
+    END IF;
+    IF stored_count <> original_count OR (decision = 0 OR removed_count > 0) AND previous_second <> effective_second THEN
+        UPDATE social.internal_request_shard SET clock_second = effective_second, nonce_count = stored_count
+            WHERE scope = requested_scope AND shard = requested_shard;
+    END IF;
+    RETURN decision;
+END;
+$replay$;
+
 -- ==== end section: comms ====
 
 -- ==== section: notifications ====
@@ -1951,3 +2172,58 @@ BEGIN
         WHERE world_name = $1 AND subject = $2 AND window_start = $3;
     END IF;
 END $admission$;
+
+
+-- Comms owns incarnation-bound presenter authority and repair progress. A claim
+-- coordinates workers; LiveKit's room-name API cannot fence delayed requests.
+CREATE TABLE social.room_metadata_projection (
+    room_name text PRIMARY KEY,
+    room_sid text NOT NULL CHECK (length(room_sid) BETWEEN 1 AND 128),
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claim_id uuid,
+    claim_until timestamptz,
+    verified_at timestamptz,
+    CHECK ((claim_id IS NULL) = (claim_until IS NULL))
+);
+CREATE INDEX room_metadata_projection_due_idx
+    ON social.room_metadata_projection(next_attempt_at, room_name);
+
+CREATE TABLE social.room_presenters (
+    room_name text NOT NULL REFERENCES social.room_metadata_projection(room_name) ON DELETE CASCADE,
+    room_sid text NOT NULL,
+    identity text NOT NULL,
+    position bigserial NOT NULL,
+    enabled boolean NOT NULL DEFAULT false,
+    manual_revision bigint NOT NULL DEFAULT 0,
+    manual_event_id text,
+    suppressed_sid text,
+    observed_suppressed_sid text,
+    participant_sid text,
+    PRIMARY KEY (room_name, room_sid, identity)
+);
+CREATE INDEX room_presenters_authority_idx
+    ON social.room_presenters(room_name, room_sid, lower(identity)) WHERE enabled;
+
+-- Logical World lobby moderation survives physical room recreation. Only
+-- authorized scene operations or World removal register a projection scope.
+CREATE TABLE social.world_lobby_metadata (
+    room_name text PRIMARY KEY,
+    initialized boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    removal_cutoff timestamp without time zone
+);
+CREATE INDEX world_lobby_metadata_due_idx
+    ON social.world_lobby_metadata(next_attempt_at, room_name);
+
+CREATE TABLE social.world_lobby_members (
+    room_name text NOT NULL REFERENCES social.world_lobby_metadata(room_name) ON DELETE CASCADE,
+    field text NOT NULL CHECK (field IN ('sceneAdmins', 'bannedAddresses')),
+    address text NOT NULL,
+    enabled boolean NOT NULL,
+    explicit_at timestamp without time zone,
+    PRIMARY KEY (room_name, field, address)
+);

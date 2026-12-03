@@ -98,6 +98,13 @@ export const PROJECT_ASSETS_CHANGED_EVENT = 'project.assetsChanged';
 
 export type ProjectAssetsChangedEvent = { path: string };
 
+// The editor's own scene save reached the disk in a watched project: the composite or
+// scene.json was written. The title bar's save status turns to "saved" on it. Events for
+// every watched project arrive; filter by `path`.
+export const PROJECT_SCENE_SAVED_EVENT = 'project.sceneSaved';
+
+export type ProjectSceneSavedEvent = { path: string };
+
 // Scene-graph mutation ops (AI assistant, Phase 2) run in the inspector iframe via its
 // SceneRpc. Main pushes an op request over this channel; the renderer routes it to the
 // SceneRpcClient and answers with `ai.sceneOpResult`, correlated by `id`. `op` is the
@@ -398,7 +405,15 @@ export type DeploymentLogEntry =
       target: 'world' | 'land';
       baseParcel: string;
     }
-  | { outcome: 'failed'; error: string };
+  | { outcome: 'failed'; error: string }
+  | {
+      outcome: 'status';
+      rootCID: string;
+      /** The asset-bundle registry the status is read from. */
+      registry: string;
+      /** `polling` when the status starts being read from `registry`, then the final result. */
+      result: string;
+    };
 
 /** An error a screen crashed on, written to main.log so a user's log shows it. */
 export type RendererErrorLogEntry = {

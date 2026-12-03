@@ -194,8 +194,12 @@ fn parse_args() -> Args {
             "--automation-token and --automation-port are for a client run: --server-mode takes no console server",
         );
     }
-    if args.server_mode && args.launch.portables.is_some() {
-        usage_error("--portables is for a client run: --server-mode runs no startup scenes");
+    if args.server_mode {
+        if let Some(flag) = args.launch.startup_scenes_flag() {
+            usage_error(format!(
+                "{flag} is for a client run: --server-mode runs no startup scenes"
+            ));
+        }
     }
     args
 }
@@ -471,6 +475,8 @@ fn main() -> AppExit {
             load: -1.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring: 0.0,
+            stand_ins: false,
         });
     }
 

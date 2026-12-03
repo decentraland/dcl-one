@@ -67,18 +67,21 @@ import { SurfaceBoundary } from './features/error/SurfaceBoundary'
 import { CrashModal } from './features/error/CrashModal'
 import { openRealmError } from './features/error/RealmErrorModal'
 import { ConnectivityFeedback } from './features/error/ConnectivityFeedback'
+import { LoadingFailure } from './features/error/LoadingFailure'
+import { exitApplication } from './features/gate/exitApplication'
+import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
 import { EDITOR_BUILD, editorOffered, FEATURES_PARAM } from '@explorer-core/features/editorHost/config'
 import { EditorOffered } from './features/editorHost/EditorOffered'
 import { useTipEmote } from './features/donate/useDonate'
 import { useGiftTransfers } from './features/gifting/giftTracking'
+import { openWebShop, shopInWorld } from './features/shop/whereShopOpens'
+import { menuPageRoute } from './features/menu/menuPageRoute'
 // The scene editor's host and Create page: loaded once Create is first opened. lazy() keeps a
 // failed load, so a crash swaps in a fresh one for the next open.
 const loadEditorHost = () => lazy(() => import('./features/editorHost/EditorHost'))
 let EditorHost = /* @__PURE__ */ loadEditorHost()
-
-const STARTUP_LOBBY_PAGES = ['backpack', 'settings', 'communities', 'map', 'places', 'events', 'gallery', 'profile']
 
 const params = new URLSearchParams(location.search)
 // MOCK (?mock=1): UI only, no engine, fake bridge (?previousLogin=1 → returning user).
@@ -400,11 +403,10 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // Top-nav navigation between the full-screen menu pages (Settings/Backpack/Map)
   // and the Communities panel. Each toggle is mutually exclusive.
   const goToMenuPage = (page: string): void => {
-    // over the startup lobby LOBBY closes the menus, and only the pages a destination is found in open
-    if (session.phase === 'lobby') {
-      if (page === 'lobby') return session.closeAllPanels()
-      if (!STARTUP_LOBBY_PAGES.includes(page)) return
-    }
+    const route = menuPageRoute(session.phase, page, shopInWorld())
+    if (route === 'closeAll') return session.closeAllPanels()
+    if (route === 'drop') return
+    if (route === 'webShop') return openWebShop()
     if (page === 'lobby') session.lobbyPage.toggle()
     else if (page === 'settings') session.settings.toggle()
     else if (page === 'backpack') session.backpack.toggle()
@@ -449,6 +451,19 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       </SurfaceBoundary>
     </>
   )
+  // The Shop opens over the world and over the lobby (its Shop button), before the world as in it.
+  const shopPage = (
+    <SurfaceBoundary
+      name="Shop"
+      open={session.shop.open}
+      onCrash={() => {
+        host.onShopCrash?.()
+        session.closeAllPanels()
+      }}
+    >
+      <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} />
+    </SurfaceBoundary>
+  )
 
 
   // A full-screen MainMenuShell page is open (covers the whole HUD).
@@ -460,6 +475,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // photo mode shows only its own overlay (and the reticle) over the world; the HideUi key hides
   // the chrome and the reticle and keeps the scene's own UI
   const chrome = !pageOpen && editorMode === 'off' && !session.photoMode.active && !session.hudHidden
+  const loadingShown = loadingScreenShown({ phase: session.phase, editorMode, createOpen: session.create.open })
 
   // Tell the engine how much of the screen the persistent HUD occupies. A full-screen page is
   // transient, so the last in-world value stands while one is open.
@@ -499,9 +515,10 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal />
           </SurfaceBoundary>
           {discoveryPages}
+          {shopPage}
         </>
       )}
-      {session.phase === 'entering' && editorMode === 'off' && !session.create.open && (
+      {loadingShown && (
         <SceneLoadingOverlay scene={session.sceneLoading} progress={session.loadingProgress} travellingTo={session.travellingTo} />
       )}
       {session.phase === 'world' && !session.menuOpen && (
@@ -561,16 +578,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal={session.lobbyPage.open} />
           </SurfaceBoundary>
           {discoveryPages}
-          <SurfaceBoundary
-            name="Shop"
-            open={session.shop.open}
-            onCrash={() => {
-              host.onShopCrash?.()
-              session.closeAllPanels()
-            }}
-          >
-            <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} />
-          </SurfaceBoundary>
+          {shopPage}
         </EditorOffered.Provider>
       )}
       {EDITOR_BUILD && EDITOR && editorWanted && (
@@ -592,7 +600,8 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
       <ToastHost />
-      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={session.logout} />
+      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} />
+      <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} />
       <VoiceChatToasts />
       <NearbyVoiceRefusals />
