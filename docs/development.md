@@ -398,7 +398,7 @@ below the limit that the step names: the delete takes one to two minutes.
 `BEVY_E2E_WINDOWS_RUNNER` stays the separate switch for the GPU scenarios job, the one
 privileged job on a variable because GitHub hosts no such machine; its runner must serve no
 `RUNNER_*` label. Benchmark laptop registration and job scheduling belong to
-`decentraland/performance-testing`. When remote benchmarking is enabled, dcl-one automatically submits eligible PR builds through the
+`decentraland/performance-testing`. When remote benchmarking is enabled, dcl-one automatically submits eligible builds of PRs labelled `performance-suite` (a temporary limit, until the laptops can take every Explorer PR) through the
 [GitHub App dispatcher](../.github/workflows/bevy-explorer-benchmark-dispatch.yml). The job that holds the UI library's Figma file key (`key-scan`
 in `ui-library-key-scan.yml`) follows the same rule under its own check, the key reader
 policy (`library/ui/figma/test/workflows.test.ts`).

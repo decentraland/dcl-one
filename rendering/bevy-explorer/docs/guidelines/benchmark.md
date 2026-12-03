@@ -13,21 +13,34 @@ record the revisions, scenario and hardware alongside dated results from the aut
 
 Set the dcl-one Actions repository variable `BEVY_PERF_REMOTE_ENABLED` to `true` to enable the
 [hosted dispatch workflow](../../../../.github/workflows/bevy-explorer-benchmark-dispatch.yml).
-With the variable unset or false, dcl-one sends no benchmark requests. When enabled, PR CI builds
-optimized web apps. When disabled, PRs that compile the engine can skip wasm-opt. PRs reusing a
-main engine use that optimized engine. Main and manual CI builds stay optimized.
+With the variable unset or false, dcl-one sends no benchmark requests.
 
-Automatic laptop runs require a change to an input of the Bevy web build, such as the engine,
+While the variable is `true`, a PR is benchmarked only when it has the `performance-suite` label.
+Add the label, then push or reopen the PR: CI reads the label when a run starts, and re-running
+an earlier run does not see it. CI builds an optimized web app for a labelled PR. An unlabelled
+PR that compiles the engine skips wasm-opt, as every PR does while the variable is off. PRs
+reusing a main engine use that optimized engine. Main and manual CI builds stay optimized.
+Remove the label to stop further benchmarks of the PR.
+
+**The label is a temporary measure.** The benchmark is meant to run for every PR that changes
+the Explorer. The laptops cannot take that many builds yet: each runs one job at a time and
+their queue is shared with the Unity benchmark (see [The fleet](#the-fleet)), so dispatching
+every eligible build fills the queue. When the fleet has the capacity, remove the label
+condition from the dispatcher (`LABEL` in `tooling/benchmark-dispatch.py`) and from
+*Bevy Explorer / CI* (`BEVY_WEB_OPT` and the build manifest step), so every eligible build is
+dispatched again.
+
+A labelled PR's laptop runs also require a change to an input of the Bevy web build, such as the engine,
 web HUD or a shared dependency the HUD imports. Documentation, unrelated Sites or Catalyst
 changes, and headless-only changes skip the laptops. Explorer CI can also rebuild the web app
 when it cannot compare revisions. That fallback build does not trigger a benchmark.
 
 After *Bevy Explorer / CI* succeeds for a same-repository `pull_request` event, the dispatcher
-checks that the PR is open, its current head matches the run and the run has exactly one unexpired
+checks that the PR is open and has the label now, its current head matches the run and the run has exactly one unexpired
 `bevy-explorer-web-<sha>` artifact. The artifact name can include the CI merge SHA. The dispatcher
 requires the build manifest that Explorer CI publishes for that exact artifact ID when a changed
-web input qualifies. The hosted dispatch job rechecks the PR head, CI run and artifact before minting the App
-token. If the PR head, run attempt or artifact has changed, it skips dispatch and records why
+web input qualifies. The hosted dispatch job rechecks the PR head, label, CI run and artifact before minting the App
+token. If the PR head, run attempt or artifact has changed, or the label is gone, it skips dispatch and records why
 in the Actions run. A new PR head triggers another benchmark once its own eligible build succeeds.
 
 The App dispatches `bevy-explorer-benchmark.yml` on `main` in `decentraland/performance-testing`
@@ -70,7 +83,8 @@ The private run keeps the report, per-run CSVs and logs.
    benchmark on `main` while `BEVY_PERF_REMOTE_ENABLED` is off.
 5. For the first dispatch from dcl-one, merge both workflows to their default branches and
    confirm the dispatch environment is restricted to `main`. Set `BEVY_PERF_REMOTE_ENABLED`
-   to `true` in dcl-one and push a web change to the pilot PR. When CI succeeds, open the
+   to `true` in dcl-one, add the `performance-suite` label to the pilot PR and push a web
+   change to it. When CI succeeds, open the
    private run linked in the dispatch job summary. Verify that it started automatically for
    the same PR head and web artifact ID. Push a second web change and match the next
    successful build to its own benchmark run.
@@ -88,6 +102,7 @@ have accepted the request before the response was lost.
 ### Roll back
 
 Unset `BEVY_PERF_REMOTE_ENABLED` or set it to `false` to stop new dispatches from dcl-one.
+Remove the `performance-suite` label from a PR to stop them for that PR alone.
 Cancel any in-flight dispatch jobs or private benchmark runs you intend to stop.
 
 ## The fleet

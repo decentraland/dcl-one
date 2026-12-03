@@ -45,7 +45,8 @@ class DispatchTest(unittest.TestCase):
                                           'head_repository_id': 42}}
         self.manifest = {'name': 'bevy-benchmark-input-70', 'expired': False}
         self.artifacts = {'total_count': 2, 'artifacts': [self.artifact, self.manifest]}
-        self.pr = {'number': 7, 'state': 'open', 'head': {'sha': HEAD, 'repo': repo}, 'base': {'repo': repo}}
+        self.pr = {'number': 7, 'state': 'open', 'head': {'sha': HEAD, 'repo': repo}, 'base': {'repo': repo},
+                   'labels': [{'name': 'ci:macos'}, {'name': 'performance-suite'}]}
         self.calls = []
         self.responses = {RUN: self.run, ARTIFACTS: self.artifacts, PR: self.pr,
                           DESTINATION: {'workflow_run_id': 99}}
@@ -92,6 +93,24 @@ class DispatchTest(unittest.TestCase):
                 code, outputs, log = self.run_command('gate')
                 self.assertEqual((code, outputs), (0, {}), log)
                 self.assertIn('PR #7', log)
+
+    def test_a_pull_request_without_the_label_never_dispatches(self):
+        for labels in ([], [{'name': 'ci:macos'}, {'name': 'performance'}], None, ['performance-suite']):
+            with self.subTest(labels=labels):
+                self.pr['labels'] = labels
+                for command in ('gate', 'revalidate'):
+                    code, outputs, log = self.run_command(command)
+                    self.assertEqual((code, outputs), (0, {}), log)
+                    self.assertIn('PR #7 does not have the performance-suite label', log)
+        self.assertFalse(any(call[0] == 'POST' for call in self.calls))
+
+    def test_removing_the_label_after_the_gate_skips_the_dispatch(self):
+        code, outputs, log = self.run_command('gate')
+        self.assertEqual((code, outputs.get('artifact_id')), (0, '70'), log)
+        self.pr['labels'] = []
+        code, outputs, log = self.run_command('revalidate')
+        self.assertEqual((code, outputs), (0, {}), log)
+        self.assertIn('::notice title=Benchmark dispatch skipped::', log)
 
     def test_failed_forked_and_ambiguous_events_do_not_use_the_api(self):
         cases = [{'conclusion': 'failure'}, {'head_repository': {'id': 43, 'full_name': 'fork/dcl-one'}},
@@ -207,6 +226,12 @@ class DispatchTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    def dispatch_label(self):
+        spec = importlib.util.spec_from_file_location('benchmark_dispatch', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.LABEL
+
     def test_producer_publishes_the_manifest_only_for_selected_pr_builds(self):
         workflow = (ROOT / CI).read_text(encoding='utf-8')
         self.assertIn('benchmark: ${{ steps.plan.outputs.benchmark }}', workflow)
@@ -214,9 +239,13 @@ class WorkflowTest(unittest.TestCase):
         web, manifest = upload.split('      - name: Publish the build manifest for a Bevy benchmark\n', 1)
         self.assertIn('id: web_artifact', web)
         manifest = manifest.split('\n    defaults:', 1)[0]
+        label = "contains(github.event.pull_request.labels.*.name, 'performance-suite')"
         for condition in ("github.event_name == 'pull_request'", "needs.changes.outputs.benchmark == 'true'",
-                          "vars.BEVY_PERF_REMOTE_ENABLED == 'true'"):
+                          "vars.BEVY_PERF_REMOTE_ENABLED == 'true'", label):
             self.assertIn(condition, manifest)
+        # The dispatcher reads the same label, and the build is optimized on the same condition.
+        self.assertEqual(self.dispatch_label(), 'performance-suite')
+        self.assertEqual(workflow.count(label), 2)
         self.assertIn('name: bevy-benchmark-input-${{ steps.web_artifact.outputs.artifact-id }}', manifest)
         self.assertIn('path: apps/bevy-explorer/dist/web/sites-play.json', manifest)
 

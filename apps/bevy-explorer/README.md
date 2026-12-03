@@ -256,7 +256,8 @@ checkout SHA. It uses the PR tag to look up the version if the run lacks a usabl
 or was dispatched manually.
 A PR publish failure does not fail the build, and closing the PR removes the tag (the trusted
 publisher needs "npm dist-tag"). A `pr-<n>` version is for testing only, never for a rollout;
-a PR that compiles the engine skips wasm-opt unless `BEVY_PERF_REMOTE_ENABLED` is `true`. The
+a PR that compiles the engine skips wasm-opt unless `BEVY_PERF_REMOTE_ENABLED` is `true` and
+the PR has the `performance-suite` label. The
 automatic rollout takes only main builds, so `publish-tag` builds need "Manual CDN rollout".
 Before archiving `decentraland/bevy-explorer`, verify one `next` of each package and re-adapt
 `apps/bevy-explorer/src/play`.

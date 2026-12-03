@@ -106,7 +106,7 @@ section_default() {
     tests) printf '![Tests](https://img.shields.io/badge/Tests-Waiting-lightgrey?logo=rust&logoColor=white&style=for-the-badge)\n\n_Waiting for the test suite…_' ;;
     performance)
       printf '![Performance](https://img.shields.io/badge/Performance-Waiting-lightgrey?logo=speedtest&logoColor=white&style=for-the-badge)\n\n'
-      printf '_When remote benchmarks are enabled, eligible web builds are queued automatically for comparison with main. The report identifies the measured PR commit. See the [benchmark guide](https://github.com/%s/blob/main/rendering/bevy-explorer/docs/guidelines/benchmark.md)._' "$REPO"
+      printf '_While remote benchmarks are enabled, add the `performance-suite` label, then push or reopen, to queue this PR'\''s eligible web builds for comparison with main. The report identifies the measured PR commit. See the [benchmark guide](https://github.com/%s/blob/main/rendering/bevy-explorer/docs/guidelines/benchmark.md)._' "$REPO"
       ;;
     automation) printf '![Automation](https://img.shields.io/badge/Automation-Waiting-lightgrey?logo=github&logoColor=white&style=for-the-badge)\n\n_Waiting for the automation suite…_' ;;
     protocol) printf '![Protocol](https://img.shields.io/badge/Protocol-Waiting-lightgrey?logo=npm&logoColor=white&style=for-the-badge)\n\n_Waiting for the protocol preview package…_' ;;

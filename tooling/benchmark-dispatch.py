@@ -1,4 +1,4 @@
-"""Check the Bevy CI event and automatically dispatch an eligible PR build to the benchmark workflow."""
+"""Check the Bevy CI event and dispatch an eligible build of a labelled PR to the benchmark workflow."""
 
 import argparse
 from http.client import HTTPException
@@ -19,6 +19,10 @@ SHA = re.compile(r'[0-9a-f]{40}')
 DECIMAL = re.compile(r'[1-9][0-9]*')
 WEB_ARTIFACT = re.compile(r'bevy-explorer-web-[0-9a-f]{40}')
 RETRY_HINT = 'Check the private workflow run list before retrying.'
+# Temporary: every Explorer PR should be benchmarked, and the laptops cannot take that many builds
+# yet, so a PR asks for it with this label. Bevy Explorer / CI optimizes the web build on the same
+# label. Remove both conditions when the fleet has the capacity (benchmark.md).
+LABEL = 'performance-suite'
 
 
 class Skip(Exception):
@@ -118,6 +122,9 @@ def resolve(event, repo):
         raise Skip(f'PR #{number} is no longer open.')
     if head.get('sha') != sha:
         raise Skip(f'PR #{number} has moved since CI run {run_id}.')
+    # The labels the PR has now, not those of the CI event: removing the label stops a queued dispatch.
+    if not any(isinstance(label, dict) and label.get('name') == LABEL for label in pull.get('labels') or []):
+        raise Skip(f'PR #{number} does not have the {LABEL} label.')
     return {'pr': str(number), 'change_sha': sha, 'artifact_id': str(artifact['id'])}
 
 
