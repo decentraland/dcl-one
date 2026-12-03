@@ -384,8 +384,12 @@ value wins over these defaults, including an inherited
 `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL. The runbook lists the
 direct reads that still use the collections subgraph URLs. A start or stop
 block override excludes the network from the default ownership list.
-Existing database ownership stays in place until hand-back. Sepolia and
-Amoy keep their collections mirrors and subgraphs.
+Existing database ownership stays in place until hand-back. An existing
+Sepolia writer hands Polygon to the Amoy walk at its next restart: its
+collections mirror stops writing `matic`, and Polygon catalogue reads return
+HTTP 503 until that walk's first publication. Warm the walk on the index
+worker first, as above, to shorten that window. Ethereum on Sepolia keeps its
+collections mirror and subgraph.
 On Ethereum mainnet the same switch walks the 42 collections-v1 contracts over the `TRADE_RPC_URLS`
 entry for chain 1 (else `ETH_RPC_URL`), from block 8,828,687. Its first walk is a one-time catch-up:
 on an endpoint that takes 10,000 blocks per `eth_getLogs`, it measured 18 passes, about 7,100 RPC
