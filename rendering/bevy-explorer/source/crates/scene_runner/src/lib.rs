@@ -94,6 +94,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;

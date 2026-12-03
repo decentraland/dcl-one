@@ -196,7 +196,16 @@ a read. The `catalyst-jobs` crate is its only writer.
   one (an upstream call, a blob) keeps its own guard, and so does a pass that
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
-  projections, and `social.pulse_authority_generation` that of Pulse.
+  projections, and `social.pulse_authority_generation` that of Pulse. Four
+  chain index writes check neither, because a superseded process would write
+  the same thing: the collections gate's creation reads
+  (`shop.collection_seed`, fixed by the walked block's hash and written only
+  while the walk's owner generation and epoch are the ones read with it, a
+  proven row never replaced); the retirement of a completed Ethereum bid
+  refold checkpoint; the Amoy seed of `shop.sale_venue` (constants, existing
+  rows kept); and the curation repair's first backoff, bound to the scan it
+  began on, which can hold that scan back 30 seconds and never shortens a
+  longer backoff.
 - Jobs that make the check: `land-authz-index` in each range commit and in its
   fold, and `credits-usage-index` in each window commit. Both also advance
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
@@ -217,6 +226,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   the page inserts nothing, and an adoption that claims while a page is
   being written waits for it and adopts its rows. `explorer-denylist-mirror`
   checks it in the transaction that replaces `explore_api.denylist_users`.
+- The scheduled `communities-mirror` checks its generation before each write
+  transaction commits. This covers the page and its cursor, pass initialization,
+  error and completion records, thumbnail updates and the deactivation sweep.
+  Each transaction adds one keyed `FOR SHARE` read. The mirror fetches upstream
+  pages and probes thumbnails outside those transactions. A stale generation
+  stops the pass. A database error while storing a thumbnail leaves it for a
+  later pass. A failed page checkpoint leaves the last committed cursor available
+  for the next runner.
 - `explorer-map-grid` and `content-snapshots` write in transactions of the
   pool that make the check, not on the lease session: the grid's stored
   body and its `checked_at`, the snapshot request's acknowledgment
@@ -232,6 +249,56 @@ a read. The `catalyst-jobs` crate is its only writer.
   passes make no check. The process that runs fleet jobs is stopped before a
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
+
+Operating the leases:
+
+- Replacing the process that runs fleet jobs: stop it, then start the new
+  one. Two such processes on one namespace are safe for every transaction
+  that makes the check, and the standby takes each lease at its next poll.
+  What the check does not cover can overlap for the pass in flight when the
+  lease moves: a request already on its way to an upstream, an email being
+  sent. A stopped process ends its session, so its locks are free at once;
+  one that lost only its session notices within about two keepalives.
+- Who holds what, from any session of the database:
+
+  ```sql
+  SELECT f.name, f.generation, f.backend_pid AS claimed_by, f.claimed_at,
+         l.pid AS held_by, a.client_addr, a.backend_start
+  FROM ops.job_lease_fence f
+  LEFT JOIN pg_locks l
+         ON l.locktype = 'advisory' AND l.granted AND l.objsubid = 2
+        AND l.database = (SELECT oid FROM pg_database
+                          WHERE datname = current_database())
+        AND l.classid = hashtext(f.namespace)::oid
+        AND l.objid = f.name_hash::oid
+  LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+  WHERE f.namespace = 'catalyst'
+  ORDER BY f.name;
+  ```
+
+  `held_by` is empty while a job waits out a retry after a failed pass, and
+  for a name nobody runs. A healthy fleet shows one `held_by` per
+  process that runs fleet jobs, equal to `claimed_by` on the rows it holds.
+- A takeover raises `generation` on every lease the new holder takes, and so
+  does a retry after a failed pass; the value only says which claim is the
+  latest. Each process reports `dcl_job_leases_held` and
+  `dcl_job_lease_session_faults_total{reason}`, and logs `lease acquired` and
+  `lease lost; stopping and standing by` per job.
+- A pass refused by the check fails with an error that says the lease was
+  taken again. One such failure per running pass is what a takeover looks
+  like. Refusals that repeat on a process that reports its leases held mean
+  another process is claiming the same names: check that every process uses
+  one `JOB_LEASE_NAMESPACE` and that none reaches the database through a
+  pooler in transaction mode.
+- Covered by tests: two `catalyst index` processes over one database, where
+  the standby claims nothing, a killed holder's leases are claimed by the
+  other process and a lost lease session is claimed again
+  (`tests/fleet_lease_takeover.rs`); a pass whose lease session died after
+  its read, refused once the other instance wrote
+  (`a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover`
+  in `catalyst-jobs`); and one stale-fence test per fenced job. The credits
+  revocation send, which claims its row before it transmits and does not use
+  the fence, has `overlapping_passes_over_one_pending_row_send_once`.
 
 Shop mirrors and the fence:
 
@@ -252,6 +319,23 @@ Shop mirrors and the fence:
   mid-rebuild, and two swaps never interleave.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
+
+Presence and place maintenance:
+
+- `presence-collector` checks the fence in the snapshot's transaction, and
+  its pass ends once its token is cancelled (the lease was lost, or the
+  process is stopping): it stops reading its sources and records nothing. A
+  second snapshot of the same moment, beside the one the process holding the
+  lease records, would weigh that moment twice in the day's averages. A pass
+  cancelled after its snapshot skips the daily rollup and the retention sweep.
+  Workload: one keyed `FOR SHARE` read per snapshot.
+- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+  locks its `explore.place_removal_pending` row and commits `cleaned_at` with
+  the work, and each notice moves `recipient_cursor` only from the value it
+  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  further removal, sends no further notice and adds no retry delay; what it
+  leaves stays due for the process that holds the lease.
+
 Worlds jobs and the fence:
 
 - `worlds-content-mirror` checks it in every transaction of a pass: the
@@ -272,8 +356,12 @@ Worlds jobs and the fence:
   any transaction, so one already on its way when the lease moves still
   arrives. A row of `worlds.forward_outbox` is also not claimed while another
   row of the same world and target is `sending`, claimed less than half the
-  upstream's five-minute window ago (2.5 min): the upstream applies the last
-  publish it receives, so a world's rows go one at a time. The bound is below
+  upstream's five-minute window ago (2.5 min), so a world's rows go one at a
+  time. The upstream's source (`decentraland/worlds-content-server` at
+  `ebbf8d4`) refuses a scene when a deployed one with a greater entity
+  timestamp, ties broken by entity id, holds any of its parcels, under a lock
+  per world; that covers publishes of overlapping parcels, read from the
+  source and not checked against the server that runs. The bound is below
   the claim's own 15 minutes because a worker that died with its claim must
   not hold the world's next publish until its signature is too old; a send
   still in flight past the bound can therefore arrive after a newer one. The
@@ -4003,6 +4091,16 @@ block alone, so a flag never holds credits a wallet has), a studio's grant
 studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
+
+The listener checks its lease's fence ("Fleet job leases") in each flag and
+unflag transaction. A listener whose lease another process took stays
+subscribed until it notices, and both would apply each notification: two audit
+rows, and a flag possibly committed after the unflag that followed it. The
+stale listener rolls back the refused write and drops its subscription. The job
+backs off and returns to standby until it can acquire the lease again. Neither
+listener applies a notification that commits between the new holder's claim
+and its `LISTEN`, as happens when no listener is up. The admin routes take no
+lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
 
 The channel's writers are whoever can connect: Postgres grants no privilege on
 `NOTIFY`, so every role of the database can raise or release a flag, and the
