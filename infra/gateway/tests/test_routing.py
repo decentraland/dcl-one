@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import re
 import unittest
@@ -16,6 +17,34 @@ TABLE = {"sites": [], "internal": ["/internal/pulse", "/metrics"], "node": [], "
 def route(host, request_uri):
     cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
     return nginx_map.route(gateway.render(TABLE, cfg, "/mime.types"), host, request_uri)
+
+
+class DocumentFallbackTest(unittest.TestCase):
+    def setUp(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        self.maps = nginx_map.parse(gateway.render(TABLE, cfg, "/mime.types"))
+
+    def eligible(self, uri):
+        return nginx_map.Request(self.maps, uri=uri)["document_path"] == "1"
+
+    def test_missing_pages_and_resource_boundaries(self):
+        for uri in ["/qa-no-such-page", "/foo/bar/qa", "/v1-guide/intro", "/missing.html"]:
+            self.assertTrue(self.eligible(uri), uri)
+        for uri in ["/v1/missing", "/shop-api", "/new-service/missing", "/assets-cdn/no.png", "/no.js"]:
+            self.assertFalse(self.eligible(uri), uri)
+
+    def test_missing_paths_in_explorer_services_and_content_api_mounts_stay_with_the_api(self):
+        root = Path(__file__).parents[3]
+        source = (root / "library/explorer-core/engine/generated/serviceTable.ts").read_text()
+        services = json.loads(source[source.index("= [") + 2:source.rindex("]") + 1])
+        mounts = {service["gatewayDirect"] for service in services
+                  if service["value"] == "http" and service["gatewayDirect"]}
+        content = (root / "services/catalyst/content/src/routing.rs").read_text()
+        for paths in re.findall(r"const (?:CONTENT_ROUTE_PATHS|CASE_SENSITIVE_ROUTE_PATHS): .*?= &\[(.*?)\];", content, re.S):
+            mounts.update(re.findall(r'"/([^"/]+)', paths))
+        self.assertIn("deployments", mounts)
+        for mount in mounts:
+            self.assertFalse(self.eligible("/" + mount + "/missing"), mount)
 
 
 class HostAliasTest(unittest.TestCase):

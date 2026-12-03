@@ -208,6 +208,24 @@ CREDITS_SERVER_MOUNTS = ("authorize", "authorize-publication", "iap", "orders")
 # page; /cast/... is the gatekeeper's, except the stream and watch links below.
 SITES_EXACT_PAGES = ("/cast",)
 
+# Bare Catalyst API mounts which also accept browser navigation on the apex.
+# Service suffixes, versioned routes and file requests are matched separately.
+APEX_API_ROOTS = """
+    _gateway _scene about accounts address admin api archipelago-ea-stats
+    archipelago-ea-ws-connector asset-bundle-registry assets-cdn audit available-content badges
+    banned-names bans bvimposters camera-reel captcha cast challenge comms comms-gatekeeper
+    community-voice-chat config confirm-email content contents contracts core-status credits
+    dcl-lists denylist deployments entities events events-assets-099ac00 explorer failed-deployments
+    feature-flags federation flags forwarding get-comms-adapter get-scene-adapter
+    get-server-scene-adapter health hot-scenes identities images internal ipfs islands lamb2 lambdas
+    livekit-webhook market media metrics mirrors notifications onboarding opensea outfits parcels
+    peers ping places pointer-changes pois poster poster-vertical presence price profile-images
+    profiles queries realm-provider-ea realms rental-listings rentals-index rentals-listings
+    report-user rpc satellite scene-admin scene-bans scene-participants scene-state scenes set-email
+    snapshot snapshots social-rpc stats status subscription translate twirp unsubscribe usage-index
+    voice-calls wallet wallets world world-storage worlds writes ws
+""".split()
+
 
 def render(table, cfg, mime):
     if not cfg["apis"] or not cfg["sites"]:
@@ -470,7 +488,14 @@ def render(table, cfg, mime):
                    + security_headers)
     locations += location("= /__protected_storage", "return 404;")
     locations += location("^~ /__protected_storage/", storage)
-    locations += location("/", proxy("apis"))
+    # The API can distinguish its unmatched route from a registered handler's 404.
+    # Negotiate the named internal redirect only on the apex catch-all.
+    locations += location("/", proxy("apis", 'set $gateway_document $apex_document;\n'
+        'add_header_inherit merge; add_header Vary $document_vary always;'))
+    locations += location("@apex_document_not_found", "error_page 404 /errors/404.html; return 404;")
+    locations += location("= /errors/404.html", proxy("sites",
+        'add_header_inherit merge; add_header Vary "Sec-Fetch-Mode, Sec-Fetch-Dest" always;'))
+    api_roots = "|".join(re.escape(root) for root in APEX_API_ROOTS)
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.
     return f"""
@@ -520,6 +545,18 @@ http {{
         {apex_hosts}
         "~^(?<gateway_sub>[a-z0-9-]+)\\.{domain}$" $gateway_sub;
     }}
+    map $uri $document_path {{
+        default 1;
+        "~*^/({api_roots}|v[0-9]+|[^/]+-(api|server|service|service-ea|cdn))(/|$)" 0;
+        "~*[.]html?$" 1;
+        "~[.][^/]+$" 0;
+    }}
+    map "$gateway_subdomain:$request_method:$http_sec_fetch_mode:$http_sec_fetch_dest:$document_path" $apex_document {{
+        default "";
+        ":GET:navigate:document:1" 1;
+        ":HEAD:navigate:document:1" 1;
+    }}
+    map "$gateway_subdomain:$document_path" $document_vary {{ ":1" "Sec-Fetch-Mode, Sec-Fetch-Dest"; default ""; }}
     map $gateway_subdomain $content_root {{
         default apis;
         "" sites;
@@ -641,6 +678,7 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
+    proxy_set_header X-Dcl-Gateway-Document $gateway_document;
     proxy_set_header x-original-path $original_path;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_keepalive;
@@ -655,6 +693,7 @@ http {{
     server {{
         listen 8080;
         server_name {domain_names};
+        set $gateway_document "";
         if ($storage_raw_uri) {{ rewrite ^ /__gateway_storage_raw last; }}
         if ($ambiguous_path) {{ return 400; }}
         if ($gateway_uri) {{ rewrite ^ $gateway_uri; }}

@@ -134,7 +134,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use bytes::Bytes;
@@ -861,8 +861,21 @@ async fn empty_scenes() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({ "scenes": [], "total": 0 }))
 }
 
-async fn not_found() -> Response {
-    not_found_response()
+async fn not_found(request: axum::extract::Request) -> Response {
+    let mut response = not_found_response();
+    // The gateway offers Sites' document fallback only for an unclaimed browser path.
+    // A registered resource's 404 keeps its own representation.
+    if request
+        .headers()
+        .get("x-dcl-gateway-document")
+        .is_some_and(|value| value == "1")
+    {
+        response.headers_mut().insert(
+            "x-accel-redirect",
+            HeaderValue::from_static("@apex_document_not_found"),
+        );
+    }
+    response
 }
 
 /// The router's answer for a path it does not serve.

@@ -283,6 +283,36 @@ async fn replay_one(router: Router, section: &str, fx: &Fixture) -> Vec<String> 
 }
 
 #[tokio::test]
+async fn only_an_unmatched_gateway_document_offers_the_sites_page() {
+    let router = TestNode::without_db("gateway-document").await.router();
+    for (path, offer, redirect) in [
+        ("/missing-document", None, false),
+        ("/missing-document", Some("0"), false),
+        ("/missing-document", Some("1"), true),
+        ("/scenes", Some("1"), false),
+    ] {
+        let mut request = Request::get(path);
+        if let Some(value) = offer {
+            request = request.header("x-dcl-gateway-document", value);
+        }
+        let (status, headers, body) =
+            send(router.clone(), request.body(Body::empty()).unwrap()).await;
+        assert_eq!(
+            headers
+                .get("x-accel-redirect")
+                .map(|value| value.as_bytes()),
+            redirect.then_some(b"@apex_document_not_found".as_slice())
+        );
+        if path == "/missing-document" {
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, b"Not found");
+        } else {
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+}
+
+#[tokio::test]
 async fn edge_case_fixtures_replay_exactly() {
     let node = match TestNode::with_db("fixtures").await {
         Some(node) => node,
