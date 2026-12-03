@@ -1,0 +1,195 @@
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use bevy::asset::io::{
+    memory::{Dir, MemoryAssetReader},
+    AssetSource, AssetSourceId,
+};
+use bevy_kira_audio::prelude::WavLoader;
+use dcl_component::SceneEntityId;
+use dcl_types::SceneId;
+use ipfs::{ContentMap, IpfsIo, IpfsResource};
+
+use super::*;
+
+const SCENE: &str = "bafyscene";
+const STEP_FILE: &str = "assets/sounds/step.wav";
+const STEP_HASH: &str = "bafystep";
+
+/// A silent mono 16-bit PCM wav of 16 samples.
+fn silent_wav() -> Vec<u8> {
+    let samples = 16u32;
+    let data_len = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&8000u32.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(wav.len() + data_len as usize, 0);
+    wav
+}
+
+fn step_path() -> PathBuf {
+    PathBuf::from(&IpfsPath::new(IpfsType::new_content_file(
+        SCENE.to_owned(),
+        STEP_FILE.to_owned(),
+    )))
+}
+
+/// A scene whose content holds one step sound, and the entity of its `AssetLoad` of that file.
+fn app_with_preloaded_step() -> (App, Entity) {
+    let files = Dir::default();
+    files.insert_asset(&step_path(), silent_wav());
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSource::build().with_reader(move || {
+            Box::new(MemoryAssetReader {
+                root: files.clone(),
+            })
+        }),
+    );
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Gltf>()
+        .init_asset::<bevy_kira_audio::AudioSource>()
+        .register_asset_loader(WavLoader)
+        .init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>()
+        .insert_resource(IpfsResource {
+            inner: Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .add_observer(asset_load_on_insert)
+        .add_observer(asset_load_on_replace)
+        .add_systems(Update, verify_preload_state);
+    app.world().resource::<IpfsResource>().add_collection(
+        SCENE.to_owned(),
+        ContentMap::new_single(STEP_FILE.to_owned(), STEP_HASH.to_owned()),
+        None,
+        None,
+    );
+
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    let context = RendererSceneContext::new(
+        SceneId(root),
+        SCENE.to_owned(),
+        String::new(),
+        true,
+        0,
+        String::new(),
+        IVec2::ZERO,
+        default(),
+        Vec::new(),
+        default(),
+        Vec::new(),
+        root,
+        0.0,
+        false,
+        "",
+        false,
+        false,
+    );
+    world.entity_mut(root).insert(context);
+    let asset_load = world
+        .spawn((
+            ContainerEntity {
+                container: root,
+                root,
+                container_id: SceneEntityId {
+                    id: 512,
+                    generation: 0,
+                },
+            },
+            AssetLoad {
+                assets: vec![STEP_FILE.to_owned()],
+            },
+        ))
+        .id();
+    (app, asset_load)
+}
+
+/// Runs the app until the step sound is loaded and its load state reported.
+fn update_until_reported(app: &mut App) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        app.update();
+        let mut loading = app
+            .world_mut()
+            .query_filtered::<(), With<LoadingPreloadedAsset>>();
+        if loading.iter(app.world()).next().is_none() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the step sound never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // a dropped handle is freed on the next frames
+    app.update();
+    app.update();
+}
+
+fn held_step(app: &App) -> Option<Handle<bevy_kira_audio::AudioSource>> {
+    app.world()
+        .resource::<AssetServer>()
+        .get_handle::<bevy_kira_audio::AudioSource>(step_path())
+}
+
+#[test]
+fn an_asset_loaded_audio_file_stays_loaded_while_its_asset_load_lives_and_is_released_with_it() {
+    let (mut app, asset_load) = app_with_preloaded_step();
+    update_until_reported(&mut app);
+
+    let held = held_step(&app).expect("the loaded step sound is still held");
+    assert!(
+        app.world()
+            .resource::<Assets<bevy_kira_audio::AudioSource>>()
+            .contains(held.id()),
+        "the held step sound is decoded and in the assets"
+    );
+    let id = held.id();
+    drop(held);
+
+    // the AssetLoad entity goes, as it does with its scene
+    app.world_mut().entity_mut(asset_load).despawn();
+    app.update();
+    app.update();
+
+    assert!(held_step(&app).is_none(), "nothing holds the step sound");
+    assert!(
+        !app.world()
+            .resource::<Assets<bevy_kira_audio::AudioSource>>()
+            .contains(id),
+        "the step sound is released"
+    );
+}
+
+#[test]
+fn an_asset_loaded_audio_file_is_found_by_its_scene_and_content_hash() {
+    let (mut app, _) = app_with_preloaded_step();
+    update_until_reported(&mut app);
+
+    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+    let found = preloaded
+        .iter(app.world())
+        .find(|p| p.scene_hash == SCENE && p.content_hash == STEP_HASH)
+        .map(|p| p.handle.id());
+    assert_eq!(found, held_step(&app).map(|h| h.id()));
+    assert!(found.is_some());
+}

@@ -62,6 +62,8 @@ struct Preloader(Vec<Entity>);
 pub(crate) struct PreloadedAsset {
     pub(crate) file_path: String,
     handle: UntypedHandle,
+    /// Held until its `AssetLoad` goes rather than dropped once loaded.
+    hold: bool,
 }
 
 #[derive(Component)]
@@ -77,6 +79,19 @@ pub struct PreloadedGltf {
     pub handle: Handle<Gltf>,
 }
 
+/// An audio file an `AssetLoad` holds, by scene and content hash. Avatar movement sounds load a
+/// scene's files by content hash, a different asset path from the scene's file path, so they play
+/// a preloaded file through this.
+#[derive(Component)]
+pub struct PreloadedAudio {
+    pub scene_hash: String,
+    pub content_hash: String,
+    pub handle: Handle<bevy_kira_audio::AudioSource>,
+}
+
+/// The extensions of the audio files kira loads by path.
+const AUDIO_EXTENSIONS: [&str; 6] = [".wav", ".mp3", ".ogg", ".oga", ".spx", ".flac"];
+
 fn asset_load_on_insert(
     trigger: Trigger<OnInsert, AssetLoad>,
     mut commands: Commands,
@@ -85,6 +100,7 @@ fn asset_load_on_insert(
     ipfas: IpfsAssetServer,
     timestamp: Res<MonotonicTimestamp<PbAssetLoadLoadingState>>,
     no_render_app: Option<Res<NoRenderApp>>,
+    audio_assets: Option<Res<Assets<bevy_kira_audio::AudioSource>>>,
 ) {
     let asset_server = ipfas.asset_server();
     let entity = trigger.target();
@@ -113,10 +129,20 @@ fn asset_load_on_insert(
         // gltfs must load with the same settings as gltf containers: assets are keyed by
         // path and the first load's settings win, so preloading with default settings
         // would strip `include_source` (and the render asset usages) from any
-        // GltfContainer sharing the file
+        // GltfContainer sharing the file.
+        // Audio is held as well: kira's loaders take no settings, so every user of the file
+        // (a scene `AudioSource`, avatar movement sounds) shares the held clip. A runtime
+        // without kira's assets (the headless server) only warms the file, as before.
         let lower_file_path = file_path.to_lowercase();
+        let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
+        let is_audio = audio_assets.is_some()
+            && AUDIO_EXTENSIONS
+                .iter()
+                .any(|ext| lower_file_path.ends_with(ext));
+        let content_hash = || ipfs_path.hash(&ipfas.ipfs().context.blocking_read());
+        let scene_hash = renderer_scene_context.hash.to_string();
         let mut preloaded = commands.spawn((PreloadedAssetOf(entity), LoadingPreloadedAsset));
-        let handle = if lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf") {
+        let handle = if is_gltf {
             let gltf = asset_server.load_with_settings::<Gltf, GltfLoaderSettings>(
                 PathBuf::from(&ipfs_path),
                 scene_gltf_loader_settings(
@@ -124,15 +150,25 @@ fn asset_load_on_insert(
                     no_render_app.is_some(),
                 ),
             );
-            let content_hash = ipfs_path.hash(&ipfas.ipfs().context.blocking_read());
-            if let Some(content_hash) = content_hash {
+            if let Some(content_hash) = content_hash() {
                 preloaded.insert(PreloadedGltf {
-                    scene_hash: renderer_scene_context.hash.to_string(),
+                    scene_hash,
                     content_hash,
                     handle: gltf.clone(),
                 });
             }
             gltf.untyped()
+        } else if is_audio {
+            let audio =
+                asset_server.load::<bevy_kira_audio::AudioSource>(PathBuf::from(&ipfs_path));
+            if let Some(content_hash) = content_hash() {
+                preloaded.insert(PreloadedAudio {
+                    scene_hash,
+                    content_hash,
+                    handle: audio.clone(),
+                });
+            }
+            audio.untyped()
         } else {
             asset_server
                 .load_untyped(PathBuf::from(&ipfs_path))
@@ -141,6 +177,7 @@ fn asset_load_on_insert(
         preloaded.insert(PreloadedAsset {
             file_path: file_path.to_owned(),
             handle,
+            hold: is_gltf || is_audio,
         });
 
         let event = PbAssetLoadLoadingState {
@@ -183,17 +220,13 @@ fn asset_load_on_replace(
         });
 }
 
-/// Reports each asset's load state once. A loaded glb stays held until its `AssetLoad` goes, so
-/// avatar animation can play it; other assets are dropped once loaded, as is a failed one.
+/// Reports each asset's load state once. A loaded glb or audio file stays held until its
+/// `AssetLoad` goes, so avatar animation and movement sounds can play it; other assets are dropped
+/// once loaded, as is a failed one.
 fn verify_preload_state(
     mut commands: Commands,
     preloaded_assets: Populated<
-        (
-            Entity,
-            &PreloadedAsset,
-            &PreloadedAssetOf,
-            Has<PreloadedGltf>,
-        ),
+        (Entity, &PreloadedAsset, &PreloadedAssetOf),
         With<LoadingPreloadedAsset>,
     >,
     asset_loads: Query<&ContainerEntity, With<AssetLoad>>,
@@ -201,7 +234,7 @@ fn verify_preload_state(
     asset_server: Res<AssetServer>,
     timestamp: Res<MonotonicTimestamp<PbAssetLoadLoadingState>>,
 ) {
-    for (entity, preloaded_asset, preloaded_asset_of, is_gltf) in preloaded_assets.into_inner() {
+    for (entity, preloaded_asset, preloaded_asset_of) in preloaded_assets.into_inner() {
         let Ok(container_entity) = asset_loads.get(preloaded_asset_of.get()) else {
             debug_panic!("Could not get the AssetLoad of a PreloadedAsset.");
         };
@@ -226,10 +259,11 @@ fn verify_preload_state(
                     container_entity.container_id,
                     &event,
                 );
-                // Holding is only safe for glbs: every glb consumer shares one set of loader
-                // settings (`scene_gltf_loader_settings`). Other types don't (a material sets its
-                // own sampler on each texture), so a held image would pin the default settings.
-                if is_gltf {
+                // Holding is only safe for glbs and audio: every glb consumer shares one set of
+                // loader settings (`scene_gltf_loader_settings`), and audio has none. Other types
+                // don't (a material sets its own sampler on each texture), so a held image would
+                // pin the default settings.
+                if preloaded_asset.hold {
                     commands.entity(entity).remove::<LoadingPreloadedAsset>();
                 } else {
                     commands.entity(entity).despawn();
@@ -269,3 +303,6 @@ fn verify_preload_state(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
