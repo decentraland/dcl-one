@@ -37,6 +37,8 @@ use crate::checkout::claims::{
 };
 use crate::http::Outbound;
 
+mod multi_instance;
+
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
 fn router(state: SharedState) -> axum::Router {
