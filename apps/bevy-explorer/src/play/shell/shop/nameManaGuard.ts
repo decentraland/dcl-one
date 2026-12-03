@@ -52,16 +52,18 @@ export async function readNameOwnership(op: NameRecord, rpc: NameReadRpc): Promi
   return { height: block.number, blockHash: block.hash, owner }
 }
 
-/** Only the hash saved from this request's own response can settle its step. */
-export async function checkNameEvidence(op: NameRecord, rpc: NameReadRpc): Promise<'pending' | 'missing' | 'unfinalized' | 'reverted' | 'confirmed'> {
+/**
+ * Only the hash saved from this request's own response can settle its step. `mismatch`: that hash is, at a finalized
+ * canonical block, a transaction other than this step's call, so it was never this request's answer.
+ */
+export async function checkNameEvidence(op: NameRecord, rpc: NameReadRpc): Promise<'pending' | 'missing' | 'unfinalized' | 'reverted' | 'confirmed' | 'mismatch'> {
   const h = op.handoffs.at(-1)
   if (!h?.hash || h.outcome !== 'pending') return 'pending'
   const hash = h.hash
   const raw = await rpc('eth_getTransactionReceipt', [hash])
   if (raw === null) return 'missing'
   const receipt = object(raw)
-  if (!receipt || !eq(receipt.transactionHash, hash) || (receipt.from !== undefined && !eq(receipt.from, op.buyer)) ||
-      (receipt.to !== undefined && !eq(receipt.to, h.to))) return 'pending'
+  if (!receipt || !eq(receipt.transactionHash, hash)) return 'pending'
   const height = quantity(receipt.blockNumber)
   const index = quantity(receipt.transactionIndex)
   if (height === null || index === null || index > BigInt(Number.MAX_SAFE_INTEGER) || typeof receipt.blockHash !== 'string' || !TX_HASH.test(receipt.blockHash)) return 'pending'
@@ -72,8 +74,9 @@ export async function checkNameEvidence(op: NameRecord, rpc: NameReadRpc): Promi
   const block = object(await rpc('eth_getBlockByNumber', [receipt.blockNumber, true]))
   if (!block || quantity(block.number) !== height || !eq(block.hash, receipt.blockHash) || !Array.isArray(block.transactions)) return 'pending'
   const tx = object(block.transactions[Number(index)])
-  if (!tx || !eq(tx.hash, hash) || !eq(tx.blockHash, receipt.blockHash) || quantity(tx.blockNumber) !== height || quantity(tx.transactionIndex) !== index ||
-      !eq(tx.from, op.buyer) || !eq(tx.to, h.to) || !eq(tx.input, h.data) || quantity(tx.value) !== 0n) return 'pending'
+  if (!tx || !eq(tx.hash, hash) || !eq(tx.blockHash, receipt.blockHash) || quantity(tx.blockNumber) !== height || quantity(tx.transactionIndex) !== index) return 'pending'
+  if (!eq(tx.from, op.buyer) || !eq(tx.to, h.to) || !eq(tx.input, h.data) || quantity(tx.value) !== 0n ||
+      (receipt.from !== undefined && !eq(receipt.from, op.buyer)) || (receipt.to !== undefined && !eq(receipt.to, h.to))) return finalized < height ? 'pending' : 'mismatch'
   if (receipt.status === '0x0') return finalized < height ? 'unfinalized' : 'reverted'
   if (receipt.status !== '0x1') return 'pending'
   const success = finalized < height ? 'unfinalized' : 'confirmed'

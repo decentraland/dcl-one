@@ -161,9 +161,19 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     const h = op.handoffs.at(-1)
     if (!op.released || nameState(op) !== 'pending' || !h) return false
     try {
-      const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown } | null
-      return allowed?.attempt === h.id && allowed.hash === h.hash
+      const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown; ambiguous?: unknown } | null
+      return allowed?.attempt === h.id && allowed.hash === h.hash && allowed.ambiguous === (h.ambiguous ?? null)
     } catch { return false }
+  }
+  async function usable(op: NameRecord, unsaved: (attempt: string) => boolean) {
+    if (!allowsWeb(op)) return false
+    const h = op.handoffs.at(-1)!
+    if (h.hash !== null) return true
+    const key = attemptKey(op)
+    if (owned.has(key)) return !unsaved(h.id)
+    const unlock = await tryOwnerLock(key)
+    unlock?.()
+    return unlock !== null
   }
   // The buyer's consent to `use` the unresolved attempt it was shown, rechecked under the grant lock: the same attempt and
   // hash, and a hashless one only from its sender (with no answer awaiting storage) or once that sender is gone.
@@ -176,8 +186,8 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       const unlock = basis === 'hashless' && !owned.has(key) ? await tryOwnerLock(key) : undefined
       if (unlock === null) throw new NameSenderUnavailable()
       try {
-        if (!op || !h || !current() || op.label !== record.label || h.id !== expected.id ||
-            h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
+        if (!op || !h || !current() || op.label !== record.label || h.id !== expected.id || h.outcome !== 'pending' ||
+            h.hash !== expected.hash || (h.ambiguous ?? null) !== (expected.ambiguous ?? null) || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
         return use(op)
       } finally { unlock?.() }
     })
@@ -266,7 +276,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         const s = storage()
         if (!op.released || nameState(op) !== 'pending' || !s) throw shopBusy()
         const h = op.handoffs.at(-1)!
-        const raw = JSON.stringify({ attempt: h.id, hash: h.hash, at: now })
+        const raw = JSON.stringify({ attempt: h.id, hash: h.hash, ambiguous: h.ambiguous ?? null, at: now })
         try {
           s.setItem(webKey(op), raw)
           if (s.getItem(webKey(op)) !== raw) throw storageError()
@@ -276,17 +286,16 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     },
     allowsWeb,
     /**
-     * Whether that permission can be used now. For a hashless attempt a live sender may hold an answer it hasn't saved:
-     * `sender` when that is this page (the caller checks its own unsaved answers), and false while another page is.
+     * The buyer's records with whether each permission can be used now, all from one read under the grant lock (where a
+     * sender saves its answer). A hashless attempt qualifies only with no unsaved answer: in its sending page
+     * (`unsaved`), or once that sender is gone.
      */
-    async usesWeb(op: NameRecord): Promise<boolean | 'sender'> {
-      if (!allowsWeb(op)) return false
-      if (op.handoffs.at(-1)!.hash !== null) return true
-      const key = attemptKey(op)
-      if (owned.has(key)) return 'sender'
-      const unlock = await tryOwnerLock(key)
-      unlock?.()
-      return unlock !== null
+    async readWeb(buyer: string, unsaved: (attempt: string) => boolean) {
+      return locked(buyer, async rows => {
+        const result: { op: NameRecord; web: boolean }[] = []
+        for (const op of rows) result.push({ op, web: await usable(op, unsaved) })
+        return result
+      })
     },
     /** Whether this browser holds no journal record of the buyer's, damaged ones included; throws without storage. */
     empty(buyer: string) {
@@ -295,6 +304,31 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       const base = prefix(buyer)
       for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(base)) return false
       return true
+    },
+    /**
+     * `hash`, bound to `record`'s attempt, is proven another call's: it becomes that attempt's ambiguous answer, and the
+     * attempt whose own call it is (`claimant`, holding it as ambiguous) takes it. Both are rechecked under the lock.
+     */
+    async reattribute(record: NameRecord, hash: string, claimant: NameRecord | null) {
+      return locked(record.buyer, rows => {
+        const op = rows.find(row => row.id === record.id)
+        const h = op?.handoffs.at(-1)
+        if (!op || !h || h.id !== record.handoffs.at(-1)!.id || h.hash !== hash || h.outcome !== 'pending') throw shopBusy()
+        const owner = claimant && rows.find(row => row.id === claimant.id)
+        const c = owner?.handoffs.at(-1)
+        if (claimant && (!owner || !c || c.id !== claimant.handoffs.at(-1)!.id || c.ambiguous !== hash || c.hash !== null || c.outcome !== 'pending')) throw shopBusy()
+        h.hash = null
+        h.ambiguous = hash
+        if (owner && c) {
+          c.hash = hash
+          delete c.ambiguous
+        }
+        // An ended attempt's release recorded the hash it ended with; the ambiguous one now ends it hashless.
+        if (op.released?.attempt === h.id) op.released = { ...op.released, hash: null, basis: 'hashless' }
+        save(op)
+        if (owner && owner !== op) save(owner)
+        return { op, owner: owner ?? null }
+      })
     },
     async observe(record: NameRecord, observation: OwnershipObservation) {
       return locked(record.buyer, rows => {

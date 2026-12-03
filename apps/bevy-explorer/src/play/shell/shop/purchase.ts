@@ -1230,8 +1230,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const liveStatus = async () => {
     const who = signedIn()
     if (!who) return { v: SHOP_PROTOCOL, buyer: null, operations: [] }
-    const records = await liveNames.status({ buyer: who.buyer, login: loginKey(who.login) })
-    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: await Promise.all(records.map(liveNames.snapshot)) }
+    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: await liveNames.statusSnapshots({ buyer: who.buyer, login: loginKey(who.login) }) }
   }
   /** BUY NAME (./namePurchase): its own operations, in memory only, in the same dialog as the items'. */
   const names = createNamePurchase({

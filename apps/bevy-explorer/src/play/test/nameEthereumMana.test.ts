@@ -9,7 +9,7 @@ import { nameManaCalls } from '@shop/names/mana'
 import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
 import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
-import { nameManaJournal, nameSnapshot, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
+import { nameManaJournal, nameSnapshot, nameState, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { parseBuyNameRequest } from '@dcl/one-ui/apps/shop/shopProtocol'
 
@@ -169,7 +169,8 @@ describe('mainnet NAME registration', () => {
     log.address = network.nameRegistrar
     receipt.status = '0x0'
     tx.input = '0x'
-    expect(await nameEvidence(bound, rpc)).toBe('pending')
+    // At a finalized canonical block, another call under this hash proves it was never this request's answer.
+    expect(await nameEvidence(bound, rpc)).toBe('mismatch')
     tx.input = bound.handoffs[0].data
     expect(await nameEvidence(bound, rpc)).toBe('reverted')
     receipt.blockHash = hash
@@ -944,13 +945,24 @@ describe('mainnet NAME registration', () => {
       const [durable] = await journal.read(buyer)
       expect(durable.handoffs[0].hash).toBeNull()
       // Neither the sender nor another tab with sends off may use the permission: the sender holds an unsaved answer.
-      const sibling = createLiveNamePurchase({ ...ctx, enabled: () => false }, terms, rpc)
+      // The other tab's check of the sender runs under the grant lock, so the sender can't save in between: pause it
+      // there, let storage recover and the retry fire, then resume it.
+      let resume!: () => void
+      const gate = new Promise<void>(resolve => { resume = resolve })
+      const base = ctx.locks()
+      const paused = { request: (key: string, opts: LockOptions, run: (lock: object | null) => Promise<void>) =>
+        key.includes(':sender:') ? gate.then(() => base.request(key, opts, run)) : base.request(key, opts, run) } as unknown as LockManager
+      const sibling = createLiveNamePurchase({ ...ctx, enabled: () => false, locks: () => paused }, terms, rpc)
       expect(await sender.snapshot(durable)).not.toHaveProperty('retry')
-      expect(await sibling.snapshot(durable)).not.toHaveProperty('retry')
-      // Storage recovers: the retry saves the hash and checks it at once, and the old permission no longer applies.
+      const checking = sibling.snapshot(durable)
       set.mockImplementation(write)
       rpc.mockClear()
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect((await journal.peek(buyer))[0].handoffs[0].hash).toBeNull()
+      resume()
+      expect(await checking).not.toHaveProperty('retry')
+      // Storage recovered: the retry saves the hash and checks it at once, and the old permission no longer applies.
+      await act(async () => { await vi.waitFor(async () => expect(journal.peek(buyer)[0].handoffs[0].hash).toBe(hash)) })
       const [bound] = await journal.read(buyer)
       expect(bound.handoffs[0].hash).toBe(hash)
       expect(rpc).toHaveBeenCalledWith('eth_getTransactionReceipt', [hash])
@@ -1048,5 +1060,87 @@ describe('mainnet NAME registration', () => {
     expect(parseBuyNameRequest({ ...request, operation: op.id })).toMatchObject({ operation: op.id })
     expect(() => parseBuyNameRequest({ ...request, operation: 'n1' })).toThrow()
     expect(() => parseBuyNameRequest({ v: 1, name: 'MiXed', method: 'credits', mode: 'simulation', operation: op.id })).toThrow()
+  })
+
+  it.each(['the wrong checkout', 'the right checkout'] as const)('credits a finalized mint to its own call once when %s holds the hash first, also after reload', async first => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const alpha = input('Alpha'), beta = input('Beta')
+    const ended = await journal.handoff(alpha, async () => 'register')
+    await journal.release(ended, 'hashless', Date.now(), () => true)
+    await journal.handoff(beta, async () => 'register')
+    // The hash is Alpha's finalized registration; each wallet answered it.
+    const [winner, loser] = first === 'the wrong checkout' ? [beta, alpha] : [alpha, beta]
+    await journal.update(buyer, winner.id, winner.attempt, { hash })
+    await journal.update(buyer, loser.id, loser.attempt, { hash })
+    const alphaCall = (await journal.read(buyer)).find(row => row.id === alpha.id)!
+    const { rpc } = evidenceChain({ ...alphaCall, handoffs: [{ ...alphaCall.handoffs[0], hash, ambiguous: undefined }] })
+    // A reloaded page, whose Check again settles it from the finalized transaction.
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    const checked = (name: string) => rail.buy({ ...request, name }).then(() => slot.shown()!.handlers.onCheckAgain!())
+    if (first === 'the wrong checkout') {
+      await checked('Beta')
+    } else {
+      await checked('Alpha')
+      await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ result: 'registered', hash }))
+      slot.shown()!.handlers.onClose()
+      await rail.buy({ ...request, name: 'Beta' })
+    }
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', message: expect.stringContaining('belongs to another checkout') }))
+    // Alpha is credited once; Beta keeps the hash as its ambiguous answer, with the disclosed exit.
+    await vi.waitFor(async () => expect(nameState((await journal.read(buyer)).find(row => row.id === alpha.id)!)).toBe('succeeded'))
+    const rows = await journal.read(buyer)
+    expect(rows.find(row => row.id === beta.id)!.handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+    expect(rows.filter(row => nameState(row) === 'succeeded').map(row => row.id)).toEqual([alpha.id])
+    await expect(journal.handoff(input('Gamma'), async () => 'register')).rejects.toThrow()
+    expect(slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+    slot.shown()!.handlers.onEndCheckout!()
+    expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', message: expect.stringContaining('belongs to another checkout') })
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect((await journal.read(buyer)).find(row => row.id === beta.id)!.released).toBeDefined())
+    await expect(journal.handoff(input('Gamma'), async () => 'register')).resolves.toMatchObject({ name: 'Gamma' })
+  })
+
+  it('voids a web permission, granted or still being confirmed, once a new ambiguous answer arrives', async () => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const alpha = input('Alpha'), alef = input('Alef'), beta = input('Beta')
+    await journal.release(await journal.handoff(alpha, async () => 'register'), 'hashless', Date.now(), () => true)
+    await journal.release(await journal.handoff(alef, async () => 'register'), 'hashless', Date.now(), () => true)
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    const row = async (id: string) => (await journal.read(buyer)).find(r => r.id === id)!
+    // Alpha's permission is granted; Alef's confirmation is open.
+    await rail.buy({ ...request, name: 'Alpha' })
+    slot.shown()!.handlers.onEndCheckout!()
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(async () => expect(await rail.snapshot(await row(alpha.id))).toMatchObject({ retry: 'web' }))
+    slot.shown()!.handlers.onClose()
+    await rail.buy({ ...request, name: 'Alef' })
+    slot.shown()!.handlers.onEndCheckout!()
+    expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', ended: true })
+    // Beta takes the hash; then both silent wallets answer the same one.
+    await journal.handoff(beta, async () => 'register')
+    await journal.update(buyer, beta.id, beta.attempt, { hash })
+    await journal.update(buyer, alpha.id, alpha.attempt, { hash })
+    await journal.update(buyer, alef.id, alef.attempt, { hash })
+    expect(await createLiveNamePurchase(ctx, terms, async () => null).snapshot(await row(alpha.id))).not.toHaveProperty('retry')
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', message: expect.stringContaining('belongs to another checkout') }))
+    expect(journal.allowsWeb(await row(alef.id))).toBe(false)
+  })
+
+  it('stops a watcher a passive read started once another tab ends that checkout and no dialog shows it', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const rpc = vi.fn<NameReadRpc>(async () => null)
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.status(session)
+    await journal.release(bound, 'missing', Date.now(), () => true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(rpc).not.toHaveBeenCalled()
   })
 })

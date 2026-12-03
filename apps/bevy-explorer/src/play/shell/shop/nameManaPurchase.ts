@@ -61,10 +61,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const code = await ctx.code(session.buyer)
     return accountCodeKind(code) === 'eoa' && current(session) && ctx.enabled() && ctx.sender(session.buyer) === provider
   }
-  /** A fresh status row: `retry: 'web'` only where that permission can be used now (events never carry it). */
+  // A status row carries `retry: 'web'` only where that permission can be used now, from one read under the grant lock;
+  // events never carry it.
+  const unsaved = (attempt: string) => bindings.has(attempt)
   const snapshot = async (record: NameRecord) => {
-    const web = await journal.usesWeb(record)
-    return nameSnapshot(record, web === 'sender' ? !bindings.has(record.handoffs.at(-1)!.id) : web)
+    const found = (await journal.readWeb(record.buyer, unsaved)).find(row => row.op.id === record.id)
+    return nameSnapshot(found?.op ?? record, found?.web ?? false)
   }
   const publish = (record: NameRecord) => {
     if (ctx.session()?.buyer === record.buyer) ctx.post({ ...nameSnapshot(record), type: SHOP_EVENT })
@@ -82,11 +84,14 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         nameState(record) !== 'pending' || watching.has(record.id)) return
     watching.add(record.id)
     window.setTimeout(async () => {
+      let latest = record
       try {
-        if (ctx.session()?.buyer !== record.buyer || (record.released && !viewing(record.id))) return
+        if (ctx.session()?.buyer !== record.buyer) return
         const fresh = (await journal.read(record.buyer)).find(op => op.id === record.id)
-        if (!fresh) return
+        // The visibility rule applies to the row as it is now: another tab may have ended it meanwhile.
+        if (!fresh || (fresh.released && !viewing(fresh.id))) return
         const updated = await reconcile(fresh)
+        latest = updated
         if (nameState(updated) !== 'pending' || updated.ownership?.owner !== fresh.ownership?.owner) {
           const owner = ctx.slot.holder()
           const view = owner && openViews.get(owner)
@@ -96,7 +101,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       } catch {
         // A temporary read failure leaves the bound transaction pending.
       } finally { watching.delete(record.id) }
-      watch(record)
+      watch(latest)
     }, 15_000)
   }
   async function reconcile(record: NameRecord, checked?: Evidence) {
@@ -107,6 +112,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const h = record.handoffs.at(-1)
     if (!h?.hash || h.outcome !== 'pending') return record
     const outcome = checked ?? await checkNameEvidence(record, rpc).catch(() => 'pending' as const)
+    if (outcome === 'mismatch') return reattribute(record, h.hash)
     if (outcome !== 'confirmed' && outcome !== 'reverted') return record
     const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome })
     if (updated) {
@@ -114,6 +120,30 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       return updated
     }
     return (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+  }
+  // A bound hash proven another call's: the attempt whose call it is, checked by the same evidence, takes it once that
+  // evidence is final; this attempt keeps it as ambiguous, with the disclosed exit.
+  async function reattribute(record: NameRecord, hash: string) {
+    let claimant: NameRecord | null = null
+    for (const row of await journal.read(record.buyer)) {
+      const c = row.handoffs.at(-1)
+      if (row.id === record.id || !c || c.ambiguous !== hash || c.hash !== null || c.outcome !== 'pending') continue
+      const trial = structuredClone(row)
+      const step = trial.handoffs.at(-1)!
+      step.hash = hash
+      delete step.ambiguous
+      const evidence = await checkNameEvidence(trial, rpc).catch(() => 'pending' as const)
+      if (evidence === 'confirmed' || evidence === 'reverted') {
+        claimant = row
+        break
+      }
+    }
+    // A record that changed meanwhile is left as it now is, for the next check.
+    const moved = await journal.reattribute(record, hash, claimant).catch(() => null)
+    if (!moved) return (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+    publish(moved.op)
+    if (moved.owner) publish(await reconcile(moved.owner).catch(() => moved.owner!))
+    return moved.op
   }
   // Keep the original wallet answer available for another storage attempt while this page lives.
   // The possibly-sent checkpoint already survives a reload even if saving the hash never succeeds.
@@ -178,6 +208,14 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       }
     }, 15_000)
   }
+  async function statusRows(session: Session) {
+    // Every record is written under a Web Lock, so without Web Locks a browser can only hold records another session
+    // wrote: none of this buyer's means none to report, and any means they can't be read here. No storage: unreadable.
+    const rows = ctx.locks() || !journal.empty(session.buyer) ? await journal.readWeb(session.buyer, unsaved) : []
+    if (!current(session)) throw new Error('Your sign-in changed.')
+    rows.forEach(row => watch(row.op, true))
+    return rows
+  }
   function pendingMessage(saved: NameRecord, checked?: Evidence) {
     const last = saved.handoffs.at(-1)!
     const ambiguous = !last.hash && last.ambiguous
@@ -204,12 +242,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     },
     snapshot,
     async status(session: Session) {
-      // Every record is written under a Web Lock, so without Web Locks a browser can only hold records another session
-      // wrote: none of this buyer's means none to report, and any means they can't be read here. No storage: unreadable.
-      const rows = ctx.locks() ? await journal.read(session.buyer) : journal.empty(session.buyer) ? [] : await journal.read(session.buyer)
-      if (!current(session)) throw new Error('Your sign-in changed.')
-      rows.forEach(row => watch(row, true))
-      return rows
+      return (await statusRows(session)).map(row => row.op)
+    },
+    /** shop.nameStatus: the buyer's operations, each with the web permission only where it can be used now. */
+    async statusSnapshots(session: Session) {
+      return (await statusRows(session)).map(row => nameSnapshot(row.op, row.web))
     },
     async eligible() {
       const session = ctx.session()
