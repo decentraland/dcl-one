@@ -455,7 +455,7 @@ pub(crate) fn update_mesh(
                     true,
                     false,
                     lookup,
-                    false,
+                    None,
                     &mut meshes,
                     &asset_server,
                 ) else {
