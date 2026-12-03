@@ -1185,6 +1185,10 @@
           "kind": "regular"
         },
         {
+          "name": "catalogRows.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "catalogRows.ts",
           "kind": "regular"
         },
@@ -1242,6 +1246,14 @@
         },
         {
           "name": "outfit.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "outfitRef.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "outfitRef.ts",
           "kind": "regular"
         },
         {
