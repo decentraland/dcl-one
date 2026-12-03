@@ -10,7 +10,8 @@ import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
 import { batchAuthorization, creatorTrade, resaleTrade } from "./fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
-import { cartPicturesScript, PRIORITY_LINE_COUNT } from "../cart/pictures";
+import { cartPicturesScript } from "@web-core/cartPictures";
+import { CART_PICTURES, PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { preloaded, preloads, SIGNED_OUT } from "../cart/pictures.test-helper";
 import { resetIapModeCache } from "../credits/iap";
 import { takeTopUpReturn } from "../credits/returns";
@@ -115,7 +116,7 @@ describe("the cart line, drawn as upstream's", () => {
     const pictures = lines.map((l) => within(screen.getByRole("article", { name: l.name })).getByRole("img", { name: l.name }));
     expect(pictures.map((p) => [p.getAttribute("loading"), p.getAttribute("fetchpriority")])).toEqual([...lines.slice(0, PRIORITY_LINE_COUNT).map(() => ["eager", "high"]), ["lazy", null]]);
     // The script reads the lines back from storage, before any page code: the same lines come first.
-    new Function(cartPicturesScript(SIGNED_OUT))();
+    new Function(cartPicturesScript(CART_PICTURES, SIGNED_OUT))();
     onTestFinished(() => preloads().forEach((link) => link.remove()));
     expect(preloaded()).toEqual(pictures.slice(0, PRIORITY_LINE_COUNT).map((p) => p.getAttribute("src")));
     await walletSettled();
@@ -245,6 +246,33 @@ describe("the cart page", () => {
       expect(demo.relay.posts).toHaveLength(0);
       expect(demo.wallet.sent).toHaveLength(0);
       expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("older MetaMask's transient disconnect (1013) keeps the confirmation: the purchase is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => demo.wallet.emit("disconnect", { code: 1013, message: "Try again later" }));
+      await release(demo);
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
+    });
+
+    it("a transient disconnect followed by an account change still ends the confirmation: nothing is relayed", async () => {
+      const { demo } = await paidAndHeld();
+      act(() => {
+        demo.wallet.emit("disconnect", { code: 1013, message: "Try again later" });
+        demo.wallet.emit("accountsChanged", [BOOK.reseller]);
+      });
+      await release(demo);
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(demo.wallet.sent).toHaveLength(0);
+      expect(demo.shop.log.some((r) => r.name === "cancelCreditAuthorizations")).toBe(true);
+    });
+
+    it("a disconnect while no purchase runs ends nothing: the next purchase goes through", async () => {
+      const { demo } = renderCart({ session: "web3", lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }] });
+      await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+      act(() => demo.wallet.emit("disconnect", { code: 1011, message: "Disconnected" }));
+      await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+      await waitFor(() => expect(demo.relay.posts).toHaveLength(1), { timeout: 5000 });
     });
 
     it("the stock running out at the same price before the wallet answers: nothing is relayed, and the credit goes back", async () => {

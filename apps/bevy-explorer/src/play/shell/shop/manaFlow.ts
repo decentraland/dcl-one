@@ -16,7 +16,7 @@ import type { RailContext } from '@ui/shop/checkout/purchase/rail'
 import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { gaslessEnabled, settlementChainId } from '@ui/shop/checkout/chain/config'
 import { chainLabel } from '@shop/model/chain'
-import { friendlyError, isRejection } from '@ui/shop/checkout/lib/errors'
+import { friendlyError, isRejection } from '@shop/checkout/lib/errors'
 import { setAuthorization } from '@ui/shop/checkout/lib/authorizations'
 import type { ManaWei, UsdCents } from '@shop/model/money'
 import type { CartLine, PurchaseOffer } from '@shop/model/purchase'
@@ -620,7 +620,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       void check(op as Operation & { buyer: string }, store).catch(() => false)
       return { kind: 'went', confirmed: result.status === 'confirmed' }
     }
-    const message = result.status === 'skipped' ? "This purchase couldn't run. No MANA was spent." : result.failure.message
+    // A MANA group asks for no credit, so it never ends `authUnknown`: whatever isn't a failure here didn't run.
+    const message = result.status === 'failed' ? result.failure.message : "This purchase couldn't run. No MANA was spent."
     // Shown as pending at its dispatch, then the relay's late answer proved nothing went (a marked refusal): it ends
     // unbought, on the dialog still up for it, or quietly when that was closed (its item is free again).
     if (op.state === 'pending' && !slot.holds(op)) {
