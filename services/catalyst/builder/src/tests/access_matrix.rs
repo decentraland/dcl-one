@@ -60,7 +60,7 @@ enum Caller {
     Validator,
     /// A wallet `BUILDER_ADMIN_ADDRESSES` lists.
     Admin,
-    /// A wallet the collections subgraph no longer lists on the committee.
+    /// A wallet the committee index no longer holds on the committee.
     FormerCommittee,
     /// A minter the copy lists for an on-chain collection.
     Minter,
@@ -2505,11 +2505,11 @@ async fn the_loser_of_a_concurrent_creation_is_refused_as_a_stranger() {
 
 /// What any signer sees of published content never depends on the
 /// committee; a committee member gets the wide view of a published
-/// collection's items and of a minted item only while the collections
-/// subgraph lists it: not once it stops listing it (past the read window),
-/// nor while the subgraph can't tell.
+/// collection's items and of a minted item only while the committee index
+/// holds it: not once it stops holding it (past the read window), nor while
+/// the index can't tell.
 #[tokio::test]
-async fn the_committee_widens_published_content_only_while_the_subgraph_lists_it() {
+async fn the_committee_widens_published_content_only_while_the_index_holds_it() {
     let committee = FakeCommittee::with(&[&Committee.address()]);
     let Some(m) = matrix(&committee).await else {
         return;

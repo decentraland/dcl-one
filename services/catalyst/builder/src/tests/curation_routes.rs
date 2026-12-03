@@ -1379,9 +1379,111 @@ async fn a_creator_reads_its_curations_whatever_case_the_copy_holds_its_address_
     assert_eq!((status, listed), (200, true), "{answer}");
 }
 
-/// A curator, or an assignee, the collections subgraph drops after the
-/// decision writes nothing, even one that still holds a role on the
-/// collection: the write reads the committee again inside its transaction.
+/// Waits until a statement of this database waits for another's lock.
+async fn blocked_on_a_lock(pool: &PgPool) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("no statement ever waited for a lock");
+}
+
+/// The committee read a write makes again inside its own transaction, after
+/// its row locks: an index that loses its publication while the write waits
+/// for the lock refuses the write with 503 and leaves the curation as it
+/// was, although the decision before the transaction read a committee that
+/// held the signer.
+#[tokio::test]
+async fn an_index_that_stops_answering_under_a_write_refuses_it() {
+    let Some(n) = node(Options::default()).await else {
+        return;
+    };
+    let id = standard(&n.pool, "Underway").await;
+    collection_curation(&n.pool, id, "pending").await;
+    let mut holder = n.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM builder.collections WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let approving = tokio::spawn({
+        let (app, path) = (n.app.clone(), format!("/v1/collections/{id}/curation"));
+        async move {
+            call(
+                &app,
+                Some(COMMITTEE_KEY),
+                "PATCH",
+                &path,
+                Some(json!({ "curation": { "status": "approved" } })),
+            )
+            .await
+        }
+    });
+    blocked_on_a_lock(&n.pool).await;
+    sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer = $1")
+        .bind(crate::chain_index::committee_index::INDEXER)
+        .execute(&n.pool)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+    let (status, body) = approving.await.unwrap();
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (
+            503,
+            Some("The curation committee is not available. Try again later.")
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        statuses(&n.pool, Curation::Collection, id).await,
+        ["pending"]
+    );
+}
+
+/// A curation write never waits for a connection of its own: the committee
+/// it decides again inside its transaction is read on that transaction's
+/// connection, so the write goes through on a pool of one.
+#[tokio::test]
+async fn a_curation_write_goes_through_on_a_pool_of_one() {
+    let Some(pool) = own_pool(1).await else {
+        return;
+    };
+    let n = node_over(pool, Options::default()).await;
+    let id = standard(&n.pool, "Alone").await;
+    collection_curation(&n.pool, id, "pending").await;
+    let path = format!("/v1/collections/{id}/curation");
+    let (status, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        call(
+            &n.app,
+            Some(COMMITTEE_KEY),
+            "PATCH",
+            &path,
+            Some(json!({ "curation": { "status": "approved" } })),
+        ),
+    )
+    .await
+    .expect("the write waited for a second connection");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        statuses(&n.pool, Curation::Collection, id).await,
+        ["approved"]
+    );
+}
+
+/// A curator, or an assignee, the committee index drops after the decision
+/// writes nothing, even one that still holds a role on the collection: the
+/// write reads the committee again inside its transaction.
 #[tokio::test]
 async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
     let Some(pool) = own_pool(6).await else {
@@ -1482,19 +1584,7 @@ async fn a_committee_member_dropped_after_the_decision_writes_nothing() {
         let state = n.state.clone();
         async move { crate::curation::writes::update_collection(&state, assigning, assign()).await }
     });
-    for _ in 0..500 {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
-             WHERE NOT l.granted AND d.datname = current_database()",
-        )
-        .fetch_one(&n.pool)
-        .await
-        .unwrap();
-        if waiting > 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    blocked_on_a_lock(&n.pool).await;
     drop_member(ADMIN_KEY).await;
     holder.commit().await.unwrap();
     let assigned = assigning.await.unwrap();
